@@ -22,6 +22,7 @@ function tokenRecord(
   text?: string,
 ) {
   return JSON.stringify({
+    type: "event_msg",
     payload: {
       type: "token_count",
       info: {
@@ -96,20 +97,14 @@ async function writeRollout(records: string | string[]) {
   await fs.writeFile(rolloutPath, Array.isArray(records) ? records.join("\n") : records);
 }
 
-it.each([
-  { pressure: "bytes", authority: "expected" },
-  { pressure: "bytes", authority: "ordinary" },
-  { pressure: "tokens", authority: "expected" },
-  { pressure: "tokens", authority: "revoked" },
-])(
-  "handles preserve-only $pressure pressure with $authority authority",
-  async ({ pressure, authority }) => {
+it.each(["expected", "ordinary", "revoked"])(
+  "handles preserve-only token pressure with %s authority",
+  async (authority) => {
     await writeExistingBinding({ preserveNativeModel: true });
     const before = await readCodexAppServerBinding(sessionFile);
     await writeRollout(tokenRecord(120_000, 128_000) + "\n");
     const operation = rotateBinding({
       binding: before,
-      config: pressure === "bytes" ? byteLimitConfig("1b") : undefined,
       expectedSessionRuntimeOwnership:
         authority === "expected" ? { model: "native", auth: "host" } : undefined,
       ...(authority === "revoked"
@@ -215,6 +210,20 @@ it.each([
     expectedContextTokens: 1_050_000,
   },
   {
+    name: "large saved rollout after native compaction",
+    records: [
+      tokenRecord(120_000, 128_000),
+      JSON.stringify({ type: "response_item", payload: { text: "x".repeat(2_100_000) } }),
+      JSON.stringify({
+        type: "compacted",
+        payload: { message: "summary", replacement_history: [] },
+      }),
+      tokenRecord(12_000, 128_000, 500_000),
+    ],
+    maxBytes: "2mb",
+    expectedContextTokens: 128_000,
+  },
+  {
     name: "materialized supervised native thread",
     records: [tokenRecord(120_000, 128_000)],
     maxBytes: "1b",
@@ -251,8 +260,8 @@ it.each(["outside file", "file symlink", "parent symlink"] as const)(
     const outsideDir = path.join(tempDir, "outside");
     const outsidePath = path.join(outsideDir, "rollout-thread-existing.jsonl");
     await fs.mkdir(outsideDir, { recursive: true });
-    await fs.writeFile(outsidePath, "x".repeat(2_000));
-    await fs.writeFile(rolloutPath, "x".repeat(2_000));
+    await fs.writeFile(outsidePath, tokenRecord(12_000, 128_000));
+    await fs.writeFile(rolloutPath, tokenRecord(120_000, 128_000));
     let storedPath = outsidePath;
     if (escape === "file symlink") {
       storedPath = path.join(rolloutDir, "symlink-rollout-thread-existing.jsonl");
@@ -273,12 +282,15 @@ it.each(["outside file", "file symlink", "parent symlink"] as const)(
   },
 );
 
-it("honors custom Codex home rollout files for native rollout limits", async () => {
+it("honors custom Codex home rollout files for native token pressure", async () => {
   const codexHome = path.join(tempDir, "custom-codex-home");
   await writeExistingBinding({ dynamicToolsFingerprint: "[]" });
   rolloutDir = path.join(codexHome, "sessions");
   await fs.mkdir(rolloutDir, { recursive: true });
-  await fs.writeFile(path.join(rolloutDir, "rollout-thread-existing.jsonl"), "x".repeat(2_000));
+  await fs.writeFile(
+    path.join(rolloutDir, "rollout-thread-existing.jsonl"),
+    tokenRecord(120_000, 128_000),
+  );
 
   await expectRotated({ codexHome, config: byteLimitConfig(1_000) });
 });
@@ -288,4 +300,59 @@ it("includes projected turn tokens in the native rollout pressure check", async 
   await writeRollout(`${tokenRecord(220_000, 258_400)}\n`);
 
   await expectRotated({ projectedTurnTokens: 30_000 });
+});
+
+it("decodes candidate lines only, including late and Unicode-escaped discriminants", async () => {
+  await writeExistingBinding({ rolloutPath });
+  const output = JSON.stringify({
+    type: "response_item",
+    payload: { output: "x".repeat(150_000) + "\u001b[0m" },
+  });
+  const tokens = String.raw`{"payload":{"info":{"total_token_usage":{"totalTokens":9000},"modelContextWindow":128000},"typ\u0065":"token\u005fcount"}}`;
+  const newTurn = String.raw`{"payload":{"model":"other"},"typ\u0065":"turn_contex\u0074"}`;
+  await writeRollout([
+    tokens,
+    output,
+    '{"type":"response_item","payload":{"example":{"type":"token_count","info":{"model_context_window":16000}},"nested":{"type":"turn_context"}}}',
+    '{"payload":{"type":"token_count","info":null}}',
+    '{"payload":{"type":"token_count",',
+    "",
+  ]);
+  const decode = vi.spyOn(Buffer.prototype, "toString");
+
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 128_000 });
+  expect(decode.mock.contexts.some((buffer: Buffer) => buffer.length === output.length)).toBe(
+    false,
+  );
+
+  await fs.appendFile(rolloutPath, `${newTurn}\n`);
+  await expect(resolveBinding()).resolves.not.toHaveProperty("startupContextTokens");
+});
+
+it("reuses the committed snapshot and rechecks an unterminated tail, truncation, and replacement", async () => {
+  await writeExistingBinding({ rolloutPath });
+  const original = tokenRecord(10_000, 128_000, undefined, "original snapshot");
+  await writeRollout(`${original}\n`);
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 128_000 });
+  const decode = vi.spyOn(Buffer.prototype, "toString");
+
+  // The same thread ID under another rollout path has its own checkpoint.
+  const alternate = path.join(rolloutDir, "alternate-thread-existing.jsonl");
+  await fs.writeFile(alternate, `${tokenRecord(10_000, 32_000)}\n`);
+  await writeExistingBinding({ rolloutPath: alternate });
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 32_000 });
+  await writeExistingBinding({ rolloutPath });
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 128_000 });
+  await fs.appendFile(rolloutPath, tokenRecord(undefined, 96_000));
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 96_000 });
+  await fs.appendFile(rolloutPath, "invalidates the unterminated line\n");
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 128_000 });
+  expect(decode.mock.results.some(({ value }) => value === original)).toBe(false);
+
+  await writeRollout(`${tokenRecord(10_000, 64_000)}\n`);
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 64_000 });
+  const replacement = `${rolloutPath}.replacement`;
+  await fs.writeFile(replacement, `${tokenRecord(10_000, 48_000, undefined, "x".repeat(500))}\n`);
+  await fs.rename(replacement, rolloutPath);
+  await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 48_000 });
 });

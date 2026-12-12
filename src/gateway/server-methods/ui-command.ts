@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
+  isControlUiClient,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
@@ -20,7 +20,6 @@ import {
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
-import { assertActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
 import type {
   GatewayClient,
   GatewayRequestHandlerOptions,
@@ -124,7 +123,7 @@ export function dispatchUiCommandToRequester({
         !recipient.invalidated &&
         !recipient.connectionSignal?.aborted &&
         (!target.profileId || recipient.authenticatedUserProfile?.profileId === target.profileId) &&
-        recipient.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+        isControlUiClient(recipient.connect.client) &&
         hasGatewayClientCap(recipient.connect.caps, GATEWAY_CLIENT_CAPS.UI_COMMANDS) &&
         (!requiredCommandCapability ||
           hasGatewayClientCap(recipient.connect.caps, requiredCommandCapability));
@@ -161,7 +160,8 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
       const pending = presentations.get(params.requestId);
       if (
         !pending ||
-        client?.connect.client.id !== GATEWAY_CLIENT_IDS.CONTROL_UI ||
+        !client ||
+        !isControlUiClient(client.connect.client) ||
         client.connId !== pending.recipient.connId ||
         pending.recipient.invalidated ||
         pending.recipient.connectionSignal?.aborted ||
@@ -180,7 +180,6 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
     "ui.command",
     validateUiCommandParams,
     async (options) => {
-      assertActiveAgentRuntimeAuthority(options.client, options.context);
       const command = options.params.command;
       const requestId =
         command.kind === "panel" && command.panel === "portal" && command.open
@@ -208,7 +207,6 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
       });
       if (result.ok) {
         const presentation = observation ? await observation : undefined;
-        assertActiveAgentRuntimeAuthority(options.client, options.context);
         resolveGatewayPersonalToolParticipant(
           options.client?.internal?.agentRuntimeIdentity,
         )?.assertCurrent();

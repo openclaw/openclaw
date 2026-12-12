@@ -5,6 +5,7 @@ import { loadSettings } from "../app/settings.ts";
 import type { AuthenticatedUser } from "../app/user-profile.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { presenceViewerLastActivity, profilePresenceViewer } from "../lib/presence-users.ts";
+import { navigationDestination } from "../plugins/navigation-sections.ts";
 import { readSidebarBrandPresentation, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
@@ -33,10 +34,6 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
   const context = host.sessionDataContext;
   if (!host.connected || !context) {
     return false;
-  }
-  if (host.navigationView === "pages") {
-    const pages = host.navigationCatalog.dashboards;
-    return pages?.loading === false && (pages.readSucceeded === true || pages.error !== null);
   }
   const sessions = context.sessions;
   const rootsSettled =
@@ -91,17 +88,21 @@ export function captureSidebarSnapshotModel(
   rows: SidebarRecentSession[],
   sections: SidebarVisibleSections["sections"],
 ): SidebarSnapshotModel | null {
+  const windowKeys = host.scroll?.windowKeys();
+  // Capture the resting sidebar so startup never shows a transient drop target.
+  if (!windowKeys || host.sessionOrganizer.draggingSession) {
+    return null;
+  }
   const bootRoster = context.sessions.captureBootRoster();
   const agents = context.agents.state.agentsList;
   if (!bootRoster || !agents) {
     return null;
   }
   const zone = host.reconciledSidebarZone(rows);
+  const ownerId = host.sessionOwnerFilterId;
   const roster = rosterActivityStore(context).snapshot;
   if (
     host.sidebarSnapshot ||
-    (host.navigationView === "pages" &&
-      host.navigationCatalog.dashboards?.readSucceeded !== true) ||
     host.sessionData.sessionListError !== null ||
     context.sessions.state.error !== null ||
     (host.navigationView === "online" && host.sessionData.ownerCounts.error !== null) ||
@@ -111,16 +112,10 @@ export function captureSidebarSnapshotModel(
     return null;
   }
   const online = sidebarOnlineOrder(host);
-  const plugins = [...zone.pluginTabs].map(([key, tab]) => ({
-    key,
-    pluginId: tab.pluginId,
-    id: tab.id,
-    label: tab.label,
-    icon: tab.icon,
-  }));
-  for (const { key, pluginId, value } of host.pluginNavigation()) {
-    plugins.push({ key, pluginId, id: value.page.id, label: value.label, icon: value.icon });
-  }
+  const plugins = [
+    ...Array.from(zone.pluginTabs, ([key, tab]) => ({ ...tab, key })),
+    ...host.pluginNavigation().map(navigationDestination),
+  ];
   const presentation = (row: SidebarRecentSession) => ({
     childrenDisplayMode: host.sessionProjection.children.capture(row.key),
     snapshotSubtitle: row.snapshot
@@ -138,13 +133,6 @@ export function captureSidebarSnapshotModel(
     mode: host.sidebarAgentsMode,
     grouping: host.effectiveSessionsGrouping(),
     navigationView: host.navigationView,
-    pages: snapshotSessions(
-      (host.navigationCatalog.dashboards?.result?.sessions ?? []).map((row) =>
-        host.getSessionNavigationState().toSidebarSession(row),
-      ),
-      presentation,
-    ),
-    pageScopeId: context.agentSelection.state.scopeId,
     pinnedSessions: snapshotSessions(
       zone.sidebarEntries.flatMap((value) => {
         const entry = parseSidebarEntry(value);
@@ -153,6 +141,13 @@ export function captureSidebarSnapshotModel(
       }),
       presentation,
     ),
+    ...(ownerId && {
+      ownerScopedPinKeys: zone.entries.flatMap((entry) =>
+        entry.type === "session" && !entry.rail && !isIncognitoSessionKey(entry.key)
+          ? [entry.key]
+          : [],
+      ),
+    }),
     entries: zone.sidebarEntries.filter((value) => {
       const entry = parseSidebarEntry(value);
       return (
@@ -181,8 +176,10 @@ export function captureSidebarSnapshotModel(
     offlineUsers: (host.peopleView?.directory()?.result?.profiles ?? [])
       .filter((profile) => !profile.mergedInto)
       .map(profilePresenceViewer),
-    ownerId: host.sessionOwnerFilterId,
+    ownerId,
     involvingMe: host.sessionInvolvingMeFilterActive,
+    windowKeys: windowKeys.filter((key) => !isIncognitoSessionKey(key)),
+    rowFloor: host.scroll?.rowFloor() ?? 32,
     footer: displayUser(context.gateway.snapshot.selfUser),
     brand: readSidebarBrandPresentation(host),
   });

@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "../../../src/infra/update-run-legacy-expiry.js";
 import {
   isAcknowledgedAbandonedUpdateRun,
@@ -175,7 +176,7 @@ function lastLogLine(tail: string | null | undefined): string | null {
     .map((line) => line.trim())
     .filter(Boolean);
   const last = lines.at(-1);
-  return last ? last.slice(0, MAX_UPDATE_FAILURE_CAUSE_CHARS) : null;
+  return last ? truncateUtf16Safe(last, MAX_UPDATE_FAILURE_CAUSE_CHARS) : null;
 }
 
 export type UpdateRunResponse = {
@@ -205,58 +206,85 @@ export function createUpdateStatusRefresher(params: {
   ) => void | Promise<void>;
   onError: (error: unknown, mode: "manual" | "completion") => void;
 }) {
-  const refresh = async (
-    mode: "manual" | "background" | "completion" = "manual",
-  ): Promise<boolean> => {
+  let manualCheck: {
+    client: GatewayBrowserClient;
+    epoch: number;
+    authorization: GatewayHelloOk["auth"] | undefined;
+    result: Promise<boolean>;
+  } | null = null;
+  const refresh = (mode: "manual" | "background" | "completion" = "manual"): Promise<boolean> => {
     const client = params.getClient();
     const epoch = params.getEpoch();
     // A later admin grant cannot authorize a response issued under a revoked grant.
     const authorization = params.getAuthorization();
     if (!client || !params.canRefresh() || !params.isCurrent(client, epoch)) {
-      return false;
+      return Promise.resolve(false);
     }
     const refreshCheckout = mode === "manual";
+    if (
+      refreshCheckout &&
+      manualCheck?.client === client &&
+      manualCheck.epoch === epoch &&
+      manualCheck.authorization === authorization
+    ) {
+      return manualCheck.result;
+    }
     const isCurrent = () =>
       params.isCurrent(client, epoch) &&
       params.getAuthorization() === authorization &&
       params.canRefresh();
-    if (refreshCheckout) {
-      params.onRefreshing(true);
-    }
-    try {
-      const pending = client.request<UpdateRestartStatusResponse>(
-        "update.status",
-        refreshCheckout ? { refreshCheckout: true } : {},
-        // Checkout discovery uses the Gateway's Git command budgets.
-        { timeoutMs: refreshCheckout ? null : 5_000 },
-      );
-      // Start discovery first, but do not make progress wait for network Git.
-      const progress = refreshCheckout ? refresh("background") : null;
-      const response = await pending;
-      if (response && isCurrent()) {
-        if (refreshCheckout) {
-          params.onError(null, "manual");
+    const read = async (): Promise<boolean> => {
+      try {
+        const pending = client.request<UpdateRestartStatusResponse>(
+          "update.status",
+          refreshCheckout ? { refreshCheckout: true } : {},
+          // Checkout discovery uses the Gateway's Git command budgets.
+          { timeoutMs: refreshCheckout ? null : 5_000 },
+        );
+        // Start discovery first, but do not make progress wait for network Git.
+        const progress = refreshCheckout ? refresh("background") : null;
+        const response = await pending;
+        if (response && isCurrent()) {
+          if (refreshCheckout) {
+            params.onError(null, "manual");
+            await params.onStatus(response, isCurrent);
+            // The fast read may predate the fetch. Reconcile the target before
+            // the caller opens confirmation.
+            await progress;
+            return isCurrent() && (await refresh("completion"));
+          }
+          params.onError(null, "completion");
           await params.onStatus(response, isCurrent);
-          // The fast read may predate the fetch. Reconcile the target before
-          // the caller opens confirmation.
-          await progress;
-          return isCurrent() && (await refresh("completion"));
+          return isCurrent();
         }
-        params.onError(null, "completion");
-        await params.onStatus(response, isCurrent);
-        return isCurrent();
+        return false;
+      } catch (error) {
+        if (mode !== "background" && isCurrent()) {
+          params.onError(error, mode);
+        }
+        return false;
       }
-      return false;
-    } catch (error) {
-      if (mode !== "background" && isCurrent()) {
-        params.onError(error, mode);
-      }
-      return false;
-    } finally {
-      if (refreshCheckout && params.isCurrent(client, epoch)) {
-        params.onRefreshing(false);
-      }
+    };
+    if (!refreshCheckout) {
+      return read();
     }
+    const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+    manualCheck = { client, epoch, authorization, result: promise };
+    const runManual = async () => {
+      try {
+        params.onRefreshing(true);
+        return await read();
+      } finally {
+        if (manualCheck?.result === promise) {
+          manualCheck = null;
+          if (params.isCurrent(client, epoch)) {
+            params.onRefreshing(false);
+          }
+        }
+      }
+    };
+    void runManual().then(resolve, reject);
+    return promise;
   };
   return refresh;
 }
@@ -306,7 +334,7 @@ export async function projectUpdateRunFailure(
   ) {
     return null;
   }
-  const { renderUpdateRunReport } = await import("../../../src/infra/update-run-report.js");
+  const { renderUpdateRunSummary } = await import("../../../src/infra/update-run-notice.js");
   const step = run.steps.findLast((entry) => entry.status === "failed");
   return {
     id: run.runId,
@@ -314,7 +342,7 @@ export async function projectUpdateRunFailure(
     outcome: "failed",
     banner: {
       tone: run.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON ? "warn" : "danger",
-      text: renderUpdateRunReport(run).markdown,
+      text: renderUpdateRunSummary(run),
     },
     attempt: {
       timestampMs: run.finishedAtMs ?? run.updatedAtMs,
@@ -337,6 +365,12 @@ export function resolveUpdateStatusCheckBanner(error: unknown): ApplicationStatu
   };
 }
 
+export function resolveKnownUpdateGuidance(reason: string | null): string | undefined {
+  return reason && Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, reason)
+    ? t(UPDATE_FAILURE_REASON_KEYS[reason]!)
+    : undefined;
+}
+
 export function resolveUpdateStatusBanner(params: {
   status?: string;
   reason?: string;
@@ -344,10 +378,7 @@ export function resolveUpdateStatusBanner(params: {
 }): ApplicationStatusBanner {
   const status = (params.status ?? "error").trim() || "error";
   const reason = (params.reason ?? "unexpected-error").trim() || "unexpected-error";
-  const guidanceKey = Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, reason)
-    ? UPDATE_FAILURE_REASON_KEYS[reason]
-    : undefined;
-  const guidance = t(guidanceKey ?? "updates.failureReasons.default");
+  const guidance = resolveKnownUpdateGuidance(reason) ?? t("updates.failureReasons.default");
   const cause = params.cause;
   return {
     tone: status === "skipped" ? "warn" : "danger",

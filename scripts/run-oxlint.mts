@@ -10,11 +10,7 @@ import { fileURLToPath } from "node:url";
 import JSON5 from "json5";
 import type { DummyRuleMap, OxlintConfig } from "oxlint";
 import { ensureKyselyTypes } from "./generate-kysely-types.mts";
-import {
-  limitsAreAdvisory,
-  releaseBranchForChecks,
-  reportLimitViolations,
-} from "./lib/check-limits.mts";
+import { limitsAreAdvisory, reportLimitViolations } from "./lib/check-limits.mts";
 import { parseStaticDiagnostics } from "./lib/ci-static-check-evidence.mjs";
 import { resolveDevTool } from "./lib/dev-tool.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -26,7 +22,6 @@ import {
 import { checkLintParity } from "./lib/lint-parity.mts";
 import { applyLocalOxlintPolicy, resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
 import { createManagedCommandInvocation, runManagedCommand } from "./lib/managed-child-process.mts";
-import { resolveUntouchedOxlintExclusions } from "./lib/oxlint-changed-scope.mts";
 import { isCiEnvironment } from "./lib/pinned-bun.mts";
 import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { resolvePathEnvKey } from "./windows-cmd-helpers.mjs";
@@ -63,16 +58,14 @@ const OXLINT_BOUNDARY_FREE_TS_CONFIGS = new Set([
   "config/tsconfig/oxlint.core.json",
   "config/tsconfig/oxlint.scripts.json",
   "test/tsconfig/tsconfig.test.root.json",
+  "test/tsconfig/tsconfig.test.root.tooling.json",
+  "test/tsconfig/tsconfig.test.root.scripts.json",
+  "test/tsconfig/tsconfig.test.root.other.json",
+  "test/tsconfig/tsconfig.test.root.e2e.json",
   "tsconfig.ui.json",
 ]);
 const OPENCLAW_FOCUSED_CONFIG_FLAG = "--openclaw-focused-config";
-const LIMIT_RULES = new Set([
-  "max-lines",
-  "max-lines-per-function",
-  "max-statements",
-  "max-depth",
-  "complexity",
-]);
+const LIMIT_RULES = new Set(["max-statements", "max-depth", "complexity"]);
 
 type OxlintDiagnostic = {
   filename: string;
@@ -120,21 +113,14 @@ function oxlintOption(args: string[], name: string, short: string) {
   };
 }
 
-function advisoryLimitRules(
-  rules: DummyRuleMap | undefined,
-  onlyMaxLines = false,
-  release = false,
-) {
+function advisoryLimitRules(rules: DummyRuleMap | undefined) {
   const overrides: DummyRuleMap = {};
-  const originalRules: DummyRuleMap = {};
   let enabled = false;
   for (const [name, rule] of Object.entries(rules ?? {})) {
     const id = name.startsWith("eslint/") ? name.slice("eslint/".length) : name;
-    const releaseLineLimit = release && (id === "max-lines" || id === "max-lines-per-function");
-    if (!LIMIT_RULES.has(id) || (onlyMaxLines && id !== "max-lines" && !releaseLineLimit)) {
+    if (!LIMIT_RULES.has(id)) {
       continue;
     }
-    originalRules[name] = rule;
     overrides[name] = rule;
     const severity = Array.isArray(rule) ? rule[0] : rule;
     // Replay disabled scopes too: a later exclusion must still override an earlier limit.
@@ -149,12 +135,11 @@ function advisoryLimitRules(
     ) {
       continue;
     }
-    // Keep rules enabled as warnings so existing size suppressions remain used.
-    // Turning them off makes strict unused-directive checks reject release backports.
+    // Warn rather than disabling the rule so strict suppression checks remain accurate.
     overrides[name] = Array.isArray(rule) ? ["warn", ...rule.slice(1)] : "warn";
     enabled = true;
   }
-  return { rules: overrides, originalRules, enabled };
+  return { rules: overrides, enabled };
 }
 
 async function runWithAdvisoryLimits(
@@ -181,97 +166,66 @@ async function runWithAdvisoryLimits(
     /^[\w:-]{1,160}$/u.test(evidenceId) &&
     !writesOutput;
   const githubAdvisory = limitsAreAdvisory(env);
-  const release = Boolean(releaseBranchForChecks(process.cwd(), env));
   // Windows has no automatic fork staging; an explicit executable still enables parity.
   const parity =
     isCiEnvironment(env) &&
     !writesOutput &&
     (process.platform !== "win32" || Boolean(env.OPENCLAW_BUN_PATH?.trim()));
-  let untouchedExclusions =
-    githubAdvisory || release ? undefined : resolveUntouchedOxlintExclusions(configPath, env);
   if (
-    (!githubAdvisory && !release && !untouchedExclusions && !evidenceEnabled && !parity) ||
+    (!githubAdvisory && !evidenceEnabled && !parity) ||
     args.some((arg) => OXLINT_PREPARE_SKIP_FLAGS.has(arg.replace(/[=][\s\S]*$/u, ""))) ||
     !fs.existsSync(configPath)
   ) {
     return { status: await runManagedCommand(command) };
   }
-  const config = JSON5.parse<OxlintConfig>(fs.readFileSync(configPath, "utf8"));
-  // A child alone cannot replay inherited cap exceptions or disabled scopes safely.
-  if (!githubAdvisory && config.extends?.length) {
-    untouchedExclusions = undefined;
-  }
-  const rootRules = advisoryLimitRules(config.rules, !githubAdvisory, release);
-  let enabled = rootRules.enabled;
-  const overrides: NonNullable<OxlintConfig["overrides"]> = [];
-  if (untouchedExclusions && rootRules.enabled) {
-    overrides.push({
-      files: ["**/*"],
-      excludeFiles: untouchedExclusions,
-      rules: rootRules.rules,
-    });
-  }
-  for (const scope of config.overrides ?? []) {
-    const scopedRules = advisoryLimitRules(scope.rules, !githubAdvisory, release);
-    enabled ||= scopedRules.enabled;
-    if (Object.keys(scopedRules.rules).length === 0) {
-      continue;
+  let advisoryConfig: string | undefined;
+  if (githubAdvisory) {
+    const config = JSON5.parse<OxlintConfig>(fs.readFileSync(configPath, "utf8"));
+    const rootRules = advisoryLimitRules(config.rules);
+    let enabled = rootRules.enabled;
+    const overrides: NonNullable<OxlintConfig["overrides"]> = [];
+    for (const scope of config.overrides ?? []) {
+      const scopedRules = advisoryLimitRules(scope.rules);
+      enabled ||= scopedRules.enabled;
+      if (Object.keys(scopedRules.rules).length > 0) {
+        overrides.push({
+          files: scope.files,
+          excludeFiles: scope.excludeFiles,
+          rules: scopedRules.rules,
+        });
+      }
     }
-    if (untouchedExclusions) {
-      overrides.push({
-        files: scope.files,
-        excludeFiles: scope.excludeFiles,
-        rules: scopedRules.originalRules,
-      });
-    }
-    overrides.push({
-      files: scope.files,
-      excludeFiles: untouchedExclusions
-        ? [...(scope.excludeFiles ?? []), ...untouchedExclusions]
-        : scope.excludeFiles,
-      rules: scopedRules.rules,
-    });
-  }
-  enabled &&= githubAdvisory || release || Boolean(untouchedExclusions);
-  if (!enabled && !evidenceEnabled && !parity) {
-    return { status: await runManagedCommand(command) };
-  }
-
-  if (enabled) {
-    const configRoot = fs.realpathSync(path.dirname(configPath));
-    const directory = resolveDistArtifactLockPath(configRoot);
-    if (ownedDirectory !== directory) {
-      // Oxlint anchors inherited globs at this directory. Keep its transient
-      // config here, but exclude compilers from the entire create/remove lifetime.
-      return await withDistArtifactOwnership(configRoot, () =>
-        runWithAdvisoryLimits(bin, args, env, directory),
+    if (enabled) {
+      const configRoot = fs.realpathSync(path.dirname(configPath));
+      const directory = resolveDistArtifactLockPath(configRoot);
+      if (ownedDirectory !== directory) {
+        // Oxlint anchors inherited globs here. Exclude compilers from the transient config's lifetime.
+        return await withDistArtifactOwnership(configRoot, () =>
+          runWithAdvisoryLimits(bin, args, env, directory),
+        );
+      }
+      // CLI --warn enables rules outside their file scopes. Extend the original so native
+      // validation, relative globs and plugin paths are preserved.
+      advisoryConfig = path.join(configRoot, `.oxlint-limits-${randomUUID()}.json`);
+      fs.writeFileSync(
+        advisoryConfig,
+        JSON.stringify({
+          extends: [configPath],
+          rules: rootRules.rules,
+          overrides,
+          plugins: config.plugins,
+          categories: config.categories,
+          // Oxlint 1.82 keeps these fields from the child rather than inheriting them.
+          env: config.env,
+          globals: config.globals,
+          settings: config.settings,
+          ignorePatterns: config.ignorePatterns,
+        }),
+        { flag: "wx" },
       );
+    } else if (!evidenceEnabled && !parity) {
+      return { status: await runManagedCommand(command) };
     }
-  }
-
-  // CLI --warn cannot replace scoped severities and enables rules outside their file scopes.
-  // Keep the transient config beside its owner so relative globs and plugin paths do not move.
-  const advisoryConfig = enabled
-    ? path.join(path.dirname(configPath), `.oxlint-limits-${randomUUID()}.json`)
-    : undefined;
-  // Extending the original preserves native syntax/schema validation before the override.
-  if (advisoryConfig) {
-    fs.writeFileSync(
-      advisoryConfig,
-      JSON.stringify({
-        extends: [configPath],
-        rules: githubAdvisory || release ? rootRules.rules : undefined,
-        overrides,
-        plugins: config.plugins,
-        categories: config.categories,
-        // Oxlint 1.82 keeps these fields from the child rather than inheriting them.
-        env: config.env,
-        globals: config.globals,
-        settings: config.settings,
-        ignorePatterns: config.ignorePatterns,
-      }),
-      { flag: "wx" },
-    );
   }
   const outputListeners = new Set<() => void>();
   const forward = (source: Readable, target: NodeJS.WriteStream, chunk: string) => {
@@ -289,9 +243,6 @@ async function runWithAdvisoryLimits(
   };
   try {
     const configuredArgs = advisoryConfig ? configOption.replace(advisoryConfig) : args;
-    if (!githubAdvisory && !evidenceEnabled && !parity) {
-      return { status: await runManagedCommand({ ...command, args: configuredArgs }) };
-    }
     const format = oxlintOption(configuredArgs, "--format", "-f");
     let output = "";
     let stderr = "";
@@ -343,7 +294,7 @@ async function runWithAdvisoryLimits(
       },
     });
     if (overflow) {
-      if (enabled) {
+      if (advisoryConfig) {
         reportLimitViolations(
           [
             {

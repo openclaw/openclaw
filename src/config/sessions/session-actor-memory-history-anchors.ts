@@ -11,21 +11,21 @@ import type { SessionTranscriptAnchorFacts } from "./session-transcript-anchor-r
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Classify an entry like the SQLite projection: exact leaf, active ancestor, or off-path. */
-function readActivePathRelation(
+/** Like the SQLite projection: the leaf or an active ancestor; `null` only when empty. */
+function readActivePathFacts(
   window: SessionActorMemoryWindow,
   entryId: string | null,
-): NonNullable<SessionTranscriptAnchorFacts["activePathRelation"]> {
+): Pick<SessionTranscriptAnchorFacts, "onActivePath"> {
   const navigation = createSessionActorMemoryHistoryNavigation(window);
-  const leafId = navigation.tree.leafId ?? null;
-  if (leafId === entryId || entryId === null) {
-    return leafId === entryId ? "exact" : "off-path";
-  }
-  return navigation.active.some(({ event }) => isRecord(event) && event.id === entryId)
-    ? "ancestor"
-    : "off-path";
+  return {
+    onActivePath:
+      (navigation.tree.leafId ?? null) === entryId ||
+      (entryId !== null &&
+        navigation.active.some(({ event }) => isRecord(event) && event.id === entryId)),
+  };
 }
 
 /** Current logical authority is separate from the selected, possibly historical transcript. */
@@ -114,10 +114,34 @@ export function readSessionActorMemoryAnchors(
       .map((anchor) => [anchor.entryId, anchor]),
   );
   const selected = selection.entryIds.flatMap((entryId) => available.get(entryId) ?? []);
+  const { inheritedMessage } = selection;
   const facts: SessionTranscriptAnchorFacts = {
     anchors: selected,
+    ...(inheritedMessage && {
+      inheritedMessageSource: readInheritedTranscriptEntrySource(
+        current,
+        inheritedMessage,
+        () => window.events[0]?.event,
+        (id) => available.get(id),
+        (tips) => {
+          const end = tips.reduce(
+            (last, tip) =>
+              Math.max(
+                last,
+                admitted.events.findIndex(({ event }) => asOptionalRecord(event)?.id === tip),
+              ),
+            -1,
+          );
+          return admitted.events.slice(0, end + 1).map(({ event }) => event);
+        },
+        () =>
+          window.hot.transcript.idempotency.find(
+            ({ eventId }) => eventId === inheritedMessage.messageId,
+          )?.key,
+      ),
+    }),
     ...(selection.activePathEntryId !== undefined
-      ? { activePathRelation: readActivePathRelation(window, selection.activePathEntryId) }
+      ? readActivePathFacts(window, selection.activePathEntryId)
       : {}),
     ...(contextAuthority ? { contextAuthority } : {}),
     ...(context ? { contextValidated: true } : {}),

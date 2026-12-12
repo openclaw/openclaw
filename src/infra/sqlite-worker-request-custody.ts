@@ -32,6 +32,10 @@ export class SqliteWorkerSlotCustody {
     return new SqliteWorkerRequestCustody(this.state);
   }
 
+  get retired(): boolean {
+    return Atomics.load(this.state, 0) === 0;
+  }
+
   retire(): void {
     Atomics.store(this.state, 0, 0);
   }

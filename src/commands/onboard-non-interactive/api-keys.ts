@@ -7,7 +7,7 @@ import { isMalformedApiKeyInput } from "../../agents/auth-profiles/credential-st
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ProviderNonInteractiveApiKeyResult } from "../../plugins/provider-authentication.types.js";
+import type { ProviderNonInteractiveApiKeyResult } from "../../plugins/provider-auth-types.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { rejectOnboardingOption } from "../onboard-options.js";
@@ -77,6 +77,11 @@ export async function resolveNonInteractiveApiKey(params: {
   if (useSecretRefMode && flagKey) {
     const explicitEnvKey = normalizeOptionalSecretInput(process.env[explicitEnvVar]);
     if (explicitEnvKey) {
+      if (!isMalformedApiKeyInput(explicitEnvKey) && flagKey !== explicitEnvKey) {
+        return reject(
+          `${params.flagName} does not match ${explicitEnvVar}. Set the environment variable to the same value or omit the flag.`,
+        );
+      }
       return returnOperatorKey(explicitEnvKey, "env", explicitEnvVar);
     }
     // A literal flag value cannot be converted into a durable secret reference;

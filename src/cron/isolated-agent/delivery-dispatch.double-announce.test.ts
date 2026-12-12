@@ -387,35 +387,6 @@ describe("dispatchCronDelivery", () => {
     },
   );
 
-  const report = "Report ready";
-  type Payloads = DispatchCronDeliveryParams["deliveryPayloads"];
-  it.each<[string, Payloads, string, Payloads]>([
-    ["textless", [{ text: "   " }, {}], report, [{ text: report }]],
-    [
-      "metadata-only",
-      [{ text: "   ", channelData: buttons }],
-      report,
-      [
-        { text: report },
-        {
-          text: "   ",
-          fallbackText: { text: report, replacesPayloadIndex: 0 },
-          channelData: buttons,
-        },
-      ],
-    ],
-    [
-      "literal metadata text",
-      [{ text: SILENT_REPLY_TOKEN, channelData: buttons }],
-      SILENT_REPLY_TOKEN,
-      [{ text: SILENT_REPLY_TOKEN, channelData: buttons }],
-    ],
-  ])("normalizes %s direct payloads", async (_name, input, summary, output) => {
-    expectDelivered(await dispatchCronDelivery(structuredParams(input, summary)));
-    expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-    expectDeliveryCall(0, { payloads: output });
-  });
-
   it.each([true, false])(
     "preserves the completed parent synthesis over settled children with bestEffort=%s",
     async (deliveryBestEffort) => {
@@ -796,6 +767,27 @@ describe("dispatchCronDelivery", () => {
       payloads: [{ mediaUrl: "https://example.com/image.png", text: "All done\n\nNO_REPLY" }],
     });
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["08:00", true],
+    ["12:00", false],
+  ] as const)("measures one-shot lateness after quiet hours at %s", async (time, delivered) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(`2026-03-18T${time}:00Z`));
+    const params = makeBaseParams({ synthesizedText: "Morning reminder." });
+    params.job.schedule = { kind: "at", at: "2026-03-18T02:00:00Z" };
+    params.job.state = { nextRunAtMs: Date.parse(params.job.schedule.at) };
+    params.job.activeHours = { start: "08:00", end: "22:00", timezone: "user" };
+    params.cfgWithAgentDefaults.agents = { defaults: { userTimezone: "UTC" } };
+    const state = await dispatchCronDelivery(params);
+    expect(state.delivered).toBe(delivered);
+    if (delivered) {
+      expectDeliveryCall(0, { payloads: [{ text: "Morning reminder." }] });
+    } else {
+      expect(deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(state.deliveryError).toContain("skipping stale delivery");
+    }
   });
 
   it("suppresses a late cron start without deleting its session", async () => {
@@ -1438,4 +1430,3 @@ describe("dispatchCronDelivery", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

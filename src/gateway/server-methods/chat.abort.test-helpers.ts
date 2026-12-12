@@ -19,7 +19,8 @@ import type {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createChatRunState, type ChatRunState } from "../server-chat-state.js";
-import type { GatewayRequestHandler, RespondFn } from "./types.js";
+import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
+import type { GatewayRequestContext, GatewayRequestHandler, RespondFn } from "./types.js";
 
 type TestChatRunRecord = ReturnType<ChatRunState["getOrCreate"]>;
 
@@ -193,4 +194,25 @@ export async function invokeChatAbortHandler(params: {
     isWebchatConnect: () => false,
   });
   return respond;
+}
+
+/**
+ * Arms the stopped-reply fallback the way a real producer start does, for a synthetic run.
+ * The producer completes as soon as the run is aborted; await `entry.adapter.abortedPartialSave`
+ * before reading the transcript.
+ */
+export function armTestProducer(context: ChatAbortTestContext, runId: string, entry: RpcSourceRef) {
+  const completed = new Promise<unknown>((resolve) => {
+    entry.input.abortSignal.addEventListener("abort", () => resolve(undefined), { once: true });
+  });
+  // Synthetic contexts carry only the fields the abort path reads; run work inline if untracked.
+  const trackExecution =
+    (context.trackExecution as GatewayRequestContext["trackExecution"] | undefined) ??
+    (async (run) => await run());
+  armAbortedPartialFallback({
+    context: { ...context, trackExecution } as never,
+    runId,
+    entry,
+    producer: { abortSignal: entry.input.abortSignal, completed },
+  });
 }

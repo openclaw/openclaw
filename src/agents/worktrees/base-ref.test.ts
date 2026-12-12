@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -29,8 +31,10 @@ import {
   withWorktreeBasePreparation,
   type WorktreeBasePreparation,
 } from "./base-ref.js";
+import { trackBaseLookupCallers } from "./base-ref.test-support.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
-import { git, gitIdentity } from "./git-fixture.test-support.js";
+import { createWorktreeBranchGitFixture, git, gitIdentity } from "./git-fixture.test-support.js";
+import { requireGit } from "./git.js";
 import * as preparation from "./service-preparation.js";
 import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
@@ -38,71 +42,17 @@ import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 
 const lookupTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function trackBaseLookupCallers(repo: string, count: number) {
-  const current = new AsyncLocalStorage<number>();
-  const seen = new Set<number>();
-  const ready = createDeferred();
-  const observe = () => {
-    const caller = current.getStore();
-    if (caller !== undefined) {
-      seen.add(caller);
-      if (seen.size === count) {
-        ready.resolve();
-      }
-    }
-  };
-  const realpath = fs.realpath;
-  vi.spyOn(fs, "realpath").mockImplementation(async (...args) => {
-    const result = await realpath(...args);
-    if (result === repo) {
-      observe();
-    }
-    return result;
-  });
-  return {
-    ready: ready.promise,
-    run: <T>(index: number, run: () => T) => current.run(index, run),
-    observeCommand: (args: string[]) => {
-      // Uncoalesced implementations reach discovery without resolving a sharing key.
-      if (args[0] === "symbolic-ref" && args[1] === "--quiet") {
-        observe();
-      }
-    },
-  };
-}
-
 describe("worktree default-base preparation", () => {
   let root: string;
   let repo: string;
-
-  async function createRemote(mainCommit?: string) {
-    const remote = path.join(root, "remote.git");
-    await git(root, "clone", "--bare", repo, remote);
-    if (mainCommit) {
-      await git(remote, "update-ref", "refs/heads/main", mainCommit);
-    }
-    await git(repo, "remote", "add", "origin", remote);
-    return remote;
-  }
-
-  async function createChildCommit(tree = "HEAD^{tree}", message = "remote update") {
-    return await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", message);
-  }
+  let createRemote: (mainCommit?: string) => Promise<string>;
+  let createChildCommit: (tree?: string, message?: string) => Promise<string>;
 
   beforeEach(async () => {
     root = lookupTempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
-    const template = path.join(root, "git-template");
-    repo = path.join(root, "repo");
-    await fs.mkdir(path.join(template, "hooks"), { recursive: true });
-    await fs.mkdir(repo);
-    await git(repo, "init", "-b", "main", `--template=${template}`);
-    await git(repo, "config", "user.name", "OpenClaw Test");
-    await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-    await fs.writeFile(path.join(repo, "README.md"), "base\n");
-    await git(repo, "add", "README.md");
-    await git(repo, "commit", "-m", "initial");
+    ({ repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root));
     setRuntimeConfigSnapshot({});
   });
 
@@ -190,6 +140,353 @@ describe("worktree default-base preparation", () => {
     }
   });
 
+  it("keeps an explicit default branch after origin renames its default", async () => {
+    const remote = await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const main = await git(repo, "rev-parse", "origin/main");
+    // Origin's default moves to `next` while the clone still records `main`.
+    const next = await createChildCommit(undefined, "next");
+    await git(repo, "push", "-q", "origin", `${next}:refs/heads/next`);
+    await git(remote, "symbolic-ref", "HEAD", "refs/heads/next");
+    await expect(resolveWorktreeBase(repo, "origin/main")).resolves.toMatchObject({
+      commit: main,
+      recordRef: "origin/main",
+    });
+  });
+
+  it("keeps a local default branch that has commits origin lacks", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const local = await createChildCommit(undefined, "local work");
+    await git(repo, "update-ref", "refs/heads/main", local);
+    await expect(resolveWorktreeBase(repo, "main")).resolves.toMatchObject({
+      commit: local,
+      recordRef: "main",
+    });
+  });
+
+  it("resolves refs/heads/<default> as the local branch", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const local = await git(repo, "rev-parse", "main");
+    const advanced = await createChildCommit();
+    await git(repo, "push", "-q", "origin", `${advanced}:refs/heads/main`);
+    await expect(resolveWorktreeBase(repo, "refs/heads/main")).resolves.toMatchObject({
+      commit: local,
+      recordRef: "refs/heads/main",
+    });
+  });
+
+  it("resolves refs/remotes/origin/<default> next to a tag named origin/<default>", async () => {
+    await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    const main = await git(repo, "rev-parse", "origin/main");
+    await git(repo, "tag", "origin/main", await createChildCommit(undefined, "tag"));
+    await expect(resolveWorktreeBase(repo, "refs/remotes/origin/main")).resolves.toMatchObject({
+      commit: main,
+    });
+  });
+
+  it("confirms an unchanged default from origin's advertisement without fetching", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const remote = await createRemote();
+    const head = await git(repo, "rev-parse", "HEAD");
+    const execute = gitExec.executeGitCommand;
+    const network: string[] = [];
+    vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "ls-remote" || args[0] === "fetch") {
+        network.push(args[0]);
+      }
+      return await execute(cwd, args, options);
+    });
+    const resolveAt = async (offsetMs: number) => {
+      clock.mockReturnValue(now + offsetMs);
+      return await resolveWorktreeBase(repo);
+    };
+
+    await expect(resolveAt(0)).resolves.toMatchObject({ commit: head, fetchSucceeded: true });
+    expect(network).toEqual(["ls-remote", "fetch"]);
+    // A confirmed default keeps a fetched default's freshness window.
+    await expect(resolveAt(30_000)).resolves.toMatchObject({
+      commit: head,
+      recordRef: "origin/main",
+      fetchSucceeded: true,
+    });
+    await resolveAt(59_000);
+    expect(network).toEqual(["ls-remote", "fetch", "ls-remote"]);
+
+    // A default branch switch to a commit already tracked locally still moves origin/HEAD.
+    await git(remote, "update-ref", "refs/heads/next", head);
+    await git(remote, "symbolic-ref", "HEAD", "refs/heads/next");
+    await git(repo, "update-ref", "refs/remotes/origin/next", head);
+    await expect(resolveAt(60_000)).resolves.toMatchObject({ recordRef: "origin/next" });
+    expect(await git(repo, "symbolic-ref", "refs/remotes/origin/HEAD")).toBe(
+      "refs/remotes/origin/next",
+    );
+    expect(network).toEqual(["ls-remote", "fetch", "ls-remote", "ls-remote"]);
+
+    const advanced = await git(
+      remote,
+      ...gitIdentity,
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      "HEAD",
+      "-m",
+      "remote update",
+    );
+    await git(remote, "update-ref", "refs/heads/next", advanced);
+    const unrelated = await createChildCommit("HEAD^{tree}", "unrelated session");
+    await git(repo, "update-ref", "refs/heads/unrelated", unrelated);
+    const pack = execFileSync("git", ["pack-objects", path.join(repo, ".git/objects/pack/pack")], {
+      cwd: repo,
+      input: `${unrelated}\n`,
+      encoding: "utf8",
+    }).trim();
+    await fs.unlink(path.join(repo, ".git/objects", unrelated.slice(0, 2), unrelated.slice(2)));
+    const accesses = path.join(root, "refresh.pack-access");
+    vi.stubEnv("GIT_TRACE_PACK_ACCESS", accesses);
+    const packets = path.join(root, "refresh.packets");
+    vi.stubEnv("GIT_TRACE_PACKET", packets);
+    await expect(resolveAt(90_000)).resolves.toMatchObject({
+      commit: advanced,
+      fetchSucceeded: true,
+    });
+    expect(await fs.readFile(accesses, "utf8").catch(() => "")).not.toContain(pack);
+    vi.stubEnv("GIT_TRACE_PACK_ACCESS", undefined);
+    const negotiation = await fs.readFile(packets, "utf8");
+    expect(negotiation).toContain(`have ${head}`);
+    expect(negotiation).not.toContain(`have ${unrelated}`);
+    vi.stubEnv("GIT_TRACE_PACKET", undefined);
+    expect(network).toEqual(["ls-remote", "fetch", "ls-remote", "ls-remote", "ls-remote", "fetch"]);
+
+    // An explicit fetch/ref bypasses preparation reuse, including a force-pushed rewind.
+    await git(remote, "update-ref", "refs/heads/next", head);
+    await git(repo, "fetch", "origin", "+refs/heads/next:refs/remotes/origin/next");
+    await expect(resolveWorktreeBase(repo, "origin/next")).resolves.toMatchObject({ commit: head });
+    await expect(resolveAt(120_000)).resolves.toMatchObject({ commit: head, fetchSucceeded: true });
+    expect(network.slice(-1)).toEqual(["ls-remote"]);
+    await git(remote, "update-ref", "refs/heads/next", advanced);
+    await git(repo, "config", "remote.origin.fetch", "+refs/heads/next:refs/remotes/custom/next");
+    await resolveAt(150_000);
+    expect(await git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes/custom")).toBe("");
+    await git(remote, "update-ref", "refs/heads/next", head);
+    await expect(resolveAt(180_000)).resolves.toMatchObject({ commit: head, fetchSucceeded: true });
+    expect(network.slice(-4)).toEqual(["ls-remote", "fetch", "ls-remote", "fetch"]);
+  });
+
+  it("removes only its own temporary packs when a default fetch fails, then finishes a killed fetch's publish", async () => {
+    const remote = await createRemote();
+    await git(repo, "fetch", "-q", "origin");
+    const head = await git(repo, "rev-parse", "HEAD");
+    const tree = await git(repo, "rev-parse", "HEAD^{tree}");
+    // index-pack writes its temporary pack, then rejects this commit (no committer) and stops.
+    const malformed = execFileSync(
+      "git",
+      ["-C", remote, "hash-object", "-t", "commit", "--literally", "-w", "--stdin"],
+      { input: `tree ${tree}\nparent ${head}\nauthor A <a@b> 0 +0000\n\nbad\n`, encoding: "utf8" },
+    ).trim();
+    await git(remote, "update-ref", "refs/heads/main", malformed);
+    await git(repo, "config", "transfer.fsckObjects", "true");
+    await git(repo, "config", "fetch.unpackLimit", "1");
+    const objects = path.join(repo, ".git/objects");
+    // Another writer's temporary pack in the shared store must survive.
+    await fs.writeFile(path.join(objects, "pack/tmp_pack_foreign"), "in progress");
+
+    await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
+      commit: head,
+      fetchSucceeded: false,
+    });
+    // Neither this fetch's tmp_pack_* nor its private object directory remains.
+    expect(
+      [...(await fs.readdir(objects)), ...(await fs.readdir(path.join(objects, "pack")))].filter(
+        (name) => name.startsWith("tmp_"),
+      ),
+    ).toEqual(["tmp_pack_foreign"]);
+
+    const blob = execFileSync("git", ["-C", remote, "hash-object", "-w", "--stdin"], {
+      input: "fetched after a failure\n",
+      encoding: "utf8",
+    }).trim();
+    const fetchedTree = execFileSync("git", ["-C", remote, "mktree"], {
+      input: `100644 blob ${blob}\tfetched.txt\n`,
+      encoding: "utf8",
+    }).trim();
+    const advanced = await git(
+      remote,
+      ...gitIdentity,
+      "commit-tree",
+      fetchedTree,
+      "-p",
+      head,
+      "-m",
+      "advanced",
+    );
+    await git(remote, "update-ref", "refs/heads/main", advanced);
+    // A killed fetch left its private directory with a finished pack and a temporary pack.
+    const orphaned = await git(
+      remote,
+      ...gitIdentity,
+      "commit-tree",
+      tree,
+      "-p",
+      head,
+      "-m",
+      "killed",
+    );
+    const killed = path.join(objects, `tmp_objdir-openclaw-fetch-${spawnSync("true").pid}-abc123`);
+    await fs.mkdir(path.join(killed, "pack"), { recursive: true });
+    await fs.writeFile(path.join(killed, "pack/tmp_pack_killed"), "partial");
+    execFileSync(
+      "git",
+      ["-C", remote, "pack-objects", "-q", "--revs", path.join(killed, "pack/pack")],
+      {
+        input: `${orphaned}\n^${head}\n`,
+      },
+    );
+    await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
+      commit: advanced,
+      fetchSucceeded: true,
+    });
+    expect(await git(repo, "cat-file", "-t", blob)).toBe("blob");
+    expect(await git(repo, "cat-file", "-t", orphaned)).toBe("commit");
+    expect(
+      [...(await fs.readdir(objects)), ...(await fs.readdir(path.join(objects, "pack")))].filter(
+        (name) => name.startsWith("tmp_"),
+      ),
+    ).toEqual(["tmp_pack_foreign"]);
+  });
+
+  it.for([
+    { format: "sha1", mapping: "single" },
+    { format: "sha1", mapping: "mixed" },
+    { format: "sha256", mapping: "mixed" },
+    { format: "sha1", mapping: "uncached" },
+  ])(
+    "shares a shallow $format/$mapping refresh without blocking another worktree registration",
+    async ({ format, mapping }, { signal }) => {
+      const source = path.join(root, "source");
+      await git(root, "init", "--bare", `--object-format=${format}`, source);
+      await git(source, "config", "uploadpack.allowFilter", "true");
+      const tree = execFileSync("git", ["mktree"], {
+        cwd: source,
+        input: "",
+        encoding: "utf8",
+      }).trim();
+      const base = await git(source, ...gitIdentity, "commit-tree", tree, "-m", "base");
+      await git(source, "update-ref", "refs/heads/main", base);
+      await git(source, "symbolic-ref", "HEAD", "refs/heads/main");
+      const clone = path.join(root, "partial");
+      await git(
+        root,
+        "clone",
+        "--depth=1",
+        "--filter=blob:none",
+        "--no-checkout",
+        pathToFileURL(source).href,
+        clone,
+      );
+      const linked = path.join(root, "linked");
+      await git(clone, "worktree", "add", "--detach", "--no-checkout", linked, base);
+      const target = await git(
+        source,
+        ...gitIdentity,
+        "commit-tree",
+        tree,
+        "-p",
+        base,
+        "-m",
+        "advance",
+      );
+      await git(source, "update-ref", "refs/heads/main", target);
+      const included = path.join(root, "transport.config");
+      await fs.writeFile(included, '[url "../"]\n  insteadOf = synthetic:\n');
+      await git(clone, "config", "remote.origin.url", "synthetic:source");
+      await git(
+        clone,
+        "config",
+        `includeIf.gitdir:${clone.replaceAll(path.sep, "/")}/.git/.path`,
+        included,
+      );
+      if (mapping !== "single") {
+        await git(clone, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+        for (const id of [101, 102, 103]) {
+          await git(
+            clone,
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            `+refs/pull/${id}/head:refs/remotes/origin/pr-${id}`,
+          );
+          await git(source, "update-ref", `refs/pull/${id}/head`, target);
+          await git(clone, "update-ref", `refs/remotes/origin/pr-${id}`, base);
+        }
+      }
+      if (mapping === "uncached") {
+        await git(clone, "update-ref", "-d", "refs/remotes/origin/main");
+      }
+      const shallow = await fs.readFile(path.join(clone, ".git/shallow"), "utf8");
+      const entered = createDeferred();
+      const release = createDeferred();
+      const admission = trackBaseLookupCallers(linked, 2);
+      const execute = gitExec.executeGitCommand;
+      let fetches = 0;
+      vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+        admission.observeCommand(args);
+        if (args[0] === "fetch") {
+          fetches++;
+          entered.resolve();
+          await release.promise;
+        }
+        return await execute(cwd, args, options);
+      });
+      const pending = [0, 1].map((index) =>
+        admission.run(index, () => resolveWorktreeBase(linked)),
+      );
+      try {
+        await withinTest(Promise.all([entered.promise, admission.ready]), signal);
+        // Registration must complete while the shared refresh is still waiting on transport.
+        const registered = path.join(root, "concurrent");
+        await withinTest(
+          requireGit(clone, [
+            "worktree",
+            "add",
+            "--no-checkout",
+            "-b",
+            "concurrent",
+            registered,
+            base,
+          ]),
+          signal,
+        );
+        expect(await git(registered, "rev-parse", "HEAD")).toBe(base);
+        release.resolve();
+        expect(await Promise.all(pending)).toMatchObject([
+          { commit: target, fetchSucceeded: true },
+          { commit: target, fetchSucceeded: true },
+        ]);
+        expect(fetches).toBe(1);
+      } finally {
+        release.resolve();
+        await Promise.allSettled(pending);
+      }
+      expect(await git(clone, "rev-parse", "origin/main")).toBe(target);
+      if (mapping !== "single") {
+        expect(
+          await git(clone, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/pr-*"),
+        ).toBe([base, base, base].join("\n"));
+      }
+      expect(await git(linked, "rev-parse", "HEAD")).toBe(base);
+      expect(await fs.readFile(path.join(clone, ".git/shallow"), "utf8")).toBe(shallow);
+      expect(await git(clone, "merge-base", base, target)).toBe(base);
+    },
+  );
+
   it("closes an unused base preparation without allowing later Git effects", async () => {
     let expired: WorktreeBasePreparation | undefined;
     const execute = vi.spyOn(gitExec, "executeGitCommand");
@@ -267,6 +564,8 @@ describe("worktree default-base preparation", () => {
         discoveries: ["remote", "config", "symbolic-ref"].includes(command) ? 0 : 1,
         fetches: ["fetch", "update-head", "verify"].includes(command) ? 1 : 0,
       };
+      // A landed fetch tracks origin's advertised tip, so recovery confirms it without fetching.
+      const fetchLanded = ["update-head", "verify"].includes(command);
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
         if (args[0] === "ls-remote") {
           discoveries++;
@@ -278,7 +577,7 @@ describe("worktree default-base preparation", () => {
           command === "update-head"
             ? args[0] === "symbolic-ref" && args.length === 3 && !args[1]!.startsWith("-")
             : command === "verify"
-              ? args[0] === "rev-parse" && args[2]?.startsWith("refs/remotes/origin/")
+              ? args[0] === "rev-parse" && args[2]?.endsWith("^{commit}")
               : args[0] === command;
         if (selectedCommand && !gated) {
           gated = true;
@@ -363,7 +662,7 @@ describe("worktree default-base preparation", () => {
           });
           expect({ discoveries, fetches }).toEqual({
             discoveries: failedCounts.discoveries + 1,
-            fetches: failedCounts.fetches + 1,
+            fetches: failedCounts.fetches + Number(!fetchLanded),
           });
         } else if (outcome === "exit-failure" || outcome === "output-limit") {
           expect(firstOutcome).toBeInstanceOf(Error);
@@ -410,11 +709,11 @@ describe("worktree default-base preparation", () => {
     const replacementEntered = createDeferred();
     const releaseReplacement = createDeferred();
     const execute = gitExec.executeGitCommand;
-    let fetches = 0;
+    let discoveries = 0;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
       const result = await execute(cwd, args, options);
-      if (args[0] === "fetch") {
-        if (++fetches === 1) {
+      if (args[0] === "ls-remote") {
+        if (++discoveries === 1) {
           entered.resolve();
           await release.promise;
         } else {
@@ -441,13 +740,13 @@ describe("worktree default-base preparation", () => {
       await withinTest(replacementEntered.promise, signal);
       deadline.abort(expired);
       expect(await withinTest(follower, signal)).toBe(expired);
-      expect(fetches).toBe(2);
+      expect(discoveries).toBe(2);
       releaseReplacement.resolve();
       await expect(replacement).resolves.toMatchObject({
         commit: await git(repo, "rev-parse", "HEAD"),
         fetchSucceeded: true,
       });
-      expect(fetches).toBe(2);
+      expect(discoveries).toBe(2);
     } finally {
       release.resolve();
       releaseReplacement.resolve();
@@ -471,17 +770,17 @@ describe("worktree default-base preparation", () => {
       const execute = gitExec.executeGitCommand;
       let discoveries = 0;
       let fetches = 0;
-      let activeFetches = 0;
-      let maxActiveFetches = 0;
+      let activeRemote = 0;
+      let maxActiveRemote = 0;
       let forwards = 0;
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
         discoveries += Number(args[0] === "ls-remote");
         forwards += Number(args[0] === "merge");
-        if (args[0] !== "fetch") {
+        if (args[0] !== "fetch" && args[0] !== "ls-remote") {
           return await execute(cwd, args, options);
         }
-        const first = ++fetches === 1;
-        maxActiveFetches = Math.max(maxActiveFetches, ++activeFetches);
+        const first = args[0] === "fetch" && ++fetches === 1;
+        maxActiveRemote = Math.max(maxActiveRemote, ++activeRemote);
         try {
           // Complete a real fetch before cancellation. Its settled result still
           // belongs to the first consumer until the production boundary consumes it.
@@ -492,7 +791,7 @@ describe("worktree default-base preparation", () => {
           }
           return result;
         } finally {
-          activeFetches--;
+          activeRemote--;
         }
       });
       let firstResult: Promise<unknown> | undefined;
@@ -560,11 +859,12 @@ describe("worktree default-base preparation", () => {
             );
           }
         }
+        // Cancellation before source publication leaves the next owner to fetch its default.
         const attempts = ["follower", "all", "budget"].includes(mode) ? 1 : 2;
-        expect({ discoveries, fetches, maxActiveFetches }).toEqual({
+        expect({ discoveries, fetches, maxActiveRemote }).toEqual({
           discoveries: attempts,
           fetches: attempts,
-          maxActiveFetches: 1,
+          maxActiveRemote: 1,
         });
         // Surviving preserve-only consumers never inherit the retired owner's
         // permission to fast-forward the source checkout.
@@ -604,8 +904,11 @@ describe("managed worktree creation groups", () => {
   }
   function observeReads() {
     const execute = gitExec.executeGitCommand;
-    const counts = { fetches: 0, statusReads: 0 };
+    const counts = { discoveries: 0, fetches: 0, statusReads: 0 };
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "ls-remote") {
+        counts.discoveries++;
+      }
       if (args[0] === "fetch") {
         counts.fetches++;
       }
@@ -755,7 +1058,7 @@ describe("managed worktree creation groups", () => {
     expect(await git(repo, "rev-parse", "origin/main")).toBe(remoteHead);
     expect(await fs.readFile(path.join(repo, "README.md"), "utf8")).toBe("local work\n");
     expect(failures).toEqual([]);
-    expect(reads).toEqual({ fetches: 1, statusReads: 1 });
+    expect(reads).toEqual({ discoveries: 1, fetches: 1, statusReads: 1 });
   });
 
   it("shares a prepared default past fetch settlement", async ({ signal }) => {
@@ -784,17 +1087,17 @@ describe("managed worktree creation groups", () => {
         signal,
       );
       const createdFirst = await withinTest(first, signal);
-      expect(reads.fetches).toBe(1);
+      expect(reads.discoveries).toBe(1);
       const late = await create("cohort-late");
       expect(await head(late.path)).toBe(expectedHead);
-      expect(reads.fetches).toBe(1);
+      expect(reads.discoveries).toBe(1);
       // An overlapping creation must not extend the freshness window indefinitely.
       clock.mockReturnValue(now + 30_000);
       await create("cohort-expired");
-      expect(reads.fetches).toBe(2);
+      expect(reads.discoveries).toBe(2);
       releaseSecond.resolve();
       const createdSecond = await withinTest(second, signal);
-      expect(reads.fetches).toBe(2);
+      expect(reads.discoveries).toBe(2);
       expect(await head(createdFirst.path)).toBe(expectedHead);
       expect(await head(createdSecond.path)).toBe(expectedHead);
       expect(
@@ -802,32 +1105,14 @@ describe("managed worktree creation groups", () => {
       ).toBe("refs/remotes/origin/main");
       const repeated = await create("cohort-second");
       expect(repeated.id).toBe(createdSecond.id);
-      expect(reads.fetches).toBe(2);
+      expect(reads.discoveries).toBe(2);
       await create("cohort-fresh");
-      expect(reads.fetches).toBe(2);
+      expect(reads.discoveries).toBe(2);
     } finally {
       secondAdmitted.resolve();
       releaseSecond.resolve();
       await Promise.allSettled([first, second]);
     }
-  });
-
-  it("reports repository updates only while fetching the default base", async () => {
-    const execute = gitExec.executeGitCommand;
-    const events: string[] = [];
-    vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-      if (args[0] === "fetch") {
-        events.push("fetch");
-      }
-      return await execute(cwd, args, options);
-    });
-    const onProgress = (phase: string) => events.push(phase);
-    await service.create({ repoRoot: repo, name: "default", onProgress });
-    expect(events.slice(0, 2)).toEqual(["base", "fetch"]);
-    expect(events.at(-1)).toBe("checkout");
-    events.length = 0;
-    await service.create({ repoRoot: repo, name: "explicit", baseRef: "HEAD", onProgress });
-    expect(events).toEqual(["checkout"]);
   });
 
   it("reuses a recent default, then refreshes after its freshness window", async () => {

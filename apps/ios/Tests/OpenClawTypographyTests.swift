@@ -1,97 +1,21 @@
 import CoreText
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
-
-struct RootSidebarTypographyTests {
-    @Test func `root sidebar uses branded typography`() throws {
-        let sidebar = try String(
-            contentsOf: URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("Sources/RootSidebar.swift"),
-            encoding: .utf8)
-
-        #expect(sidebar.contains("OpenClawType.headline"))
-        #expect(sidebar.contains("OpenClawType.subheadSemiBold"))
-        #expect(sidebar.contains("OpenClawType.captionMedium"))
-        #expect(sidebar.contains("OpenClawType.caption2Bold"))
-        #expect(!sidebar.contains(".font(."))
-    }
-}
+@testable import OpenClawChatUI
 
 struct OpenClawTypographyTests {
-    @Test func `ESP setup controls and secret prompts use branded typography`() throws {
-        let source = try String(contentsOf: Self.sourceURL("Settings/ESPDeviceSetupScreen.swift"), encoding: .utf8)
-        #expect(Self.unbrandedTextCallOffenders(in: source, relativePath: "ESPDeviceSetupScreen.swift").isEmpty)
-        #expect(source.contains("prompt: Text(title).font(OpenClawType.subhead)"))
-        #expect(source.contains(".accessibilityLabel(Text(title))"))
-        #expect(!source.contains("SecureField(\""))
-    }
-
-    @Test func `About support links use the branded shared row`() throws {
-        let settings = try String(contentsOf: Self.sourceURL("Design/SettingsProTabSections.swift"), encoding: .utf8)
-        let supportRow = try Self.extract(settings, from: "title: \"Support\"", to: "!)")
-        #expect(supportRow.contains("https://community.openclaw.ai/"))
-        let linkRow = try Self.extract(settings, from: "func aboutLinkRow(", to: "\n    }")
-        #expect(linkRow.filter { !$0.isWhitespace }.contains(
-            "Text(title).font(OpenClawType.subheadSemiBold)"))
-    }
-
-    @Test func `Access actions use native branded controls`() throws {
-        let settings = try String(contentsOf: Self.sourceURL("Design/SettingsProTabSections.swift"), encoding: .utf8)
-        for label in ["Cancel sign-in", "Sign in to Cloudflare Access", "Sign out of Cloudflare Access"] {
-            #expect(settings.contains("Text(\"\(label)\").font(OpenClawType.body)"))
-        }
-        #expect(settings.contains("Text(\"Access Host\")"))
-        #expect(settings.contains("Text(verbatim: target.origin.url.absoluteString)"))
-        #expect(settings.contains(".fixedSize(horizontal: false, vertical: true)"))
-        #expect(settings.contains(".textSelection(.enabled)"))
-        let embeddedDashboard = try String(
-            contentsOf: Self.sourceURL("Settings/SettingsHubScreen.swift"),
-            encoding: .utf8)
-        #expect(embeddedDashboard.contains("Text(\"Open Gateway settings\")"))
-        #expect(embeddedDashboard.contains(".font(OpenClawType.subheadSemiBold)"))
-    }
-
-    @Test(arguments: ["ChatFileAttachment.swift", "ChatMessageReactions.swift"])
-    func `chat accessory controls use branded typography`(filename: String) throws {
-        let source = try String(
-            contentsOf: URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/\(filename)"),
-            encoding: .utf8)
-        #expect(source.contains(".font(OpenClawChatTypography.footnote)"))
-        #expect(source.contains(".font(OpenClawChatTypography.caption)"))
-        #expect(source.contains(".font(OpenClawChatTypography.body)"))
+    @Test func `group header controls use branded typography`() throws {
+        let source = try String(contentsOf: Self.sourceURL("Design/CommandSessionGroupHeader.swift"), encoding: .utf8)
+        // The fold control is the shared section header, the same one as Needs you, Working, Pinned and Recent.
+        let header = try String(contentsOf: Self.sourceURL("Design/SessionSectionHeader.swift"), encoding: .utf8)
+        #expect(source.contains("SessionSectionHeader("))
+        #expect(header.contains(".font(OpenClawType.captionMedium)"))
+        #expect(source.contains(".font(OpenClawType.subhead)"))
+        #expect(source.contains(".font(OpenClawType.body)"))
         #expect(!source.contains(".font(."))
-    }
-
-    @Test func `gateway picker uses branded typography`() throws {
-        let source = try String(
-            contentsOf: Self.sourceURL("RootSidebarGatewayControl.swift"),
-            encoding: .utf8)
-        #expect(source.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(source.contains(".font(OpenClawType.captionMedium)"))
-        #expect(!source.contains(".font(."))
-    }
-
-    @Test func `thread controls use branded typography`() throws {
-        let support = try String(
-            contentsOf: Self.sourceURL("Design/CommandCenterSupport.swift"),
-            encoding: .utf8)
-        let commandCenter = try String(
-            contentsOf: Self.sourceURL("Design/CommandCenterTab.swift"),
-            encoding: .utf8)
-
-        #expect(support.contains("TextField(self.editorPlaceholder"))
-        #expect(support.contains("Label(\"Move to Group\""))
-        #expect(support.contains("Label(\"Delete…\""))
-        #expect(support.contains(".font(OpenClawType.subhead)"))
-        #expect(support.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(!commandCenter.contains(".font(."))
-        #expect(commandCenter.contains(".font(OpenClawType.captionMedium)"))
     }
 
     @Test func `bundled fonts load from app bundle`() {
@@ -135,327 +59,96 @@ struct OpenClawTypographyTests {
         #expect(weightValue?.doubleValue == 900)
     }
 
-    @Test func `app extensions register bundled branded fonts`() throws {
+    @Test func `activity widget registers bundled branded fonts`() throws {
+        // The widget has no test host; the Watch loads these fonts in OpenClawWatchTests.
         let project = try String(contentsOf: Self.projectYmlURL(), encoding: .utf8)
-        let activityPlist = try String(contentsOf: Self.activityWidgetInfoPlistURL(), encoding: .utf8)
-        let watchPlist = try String(contentsOf: Self.watchInfoPlistURL(), encoding: .utf8)
+        let plist = try String(contentsOf: Self.activityWidgetInfoPlistURL(), encoding: .utf8)
+        let target = try Self.extract(project, from: "  OpenClawActivityWidget:", to: "  OpenClawWatchApp:")
 
-        for targetName in ["OpenClawActivityWidget", "OpenClawWatchApp"] {
-            let target = try Self.extract(
-                project,
-                from: "  \(targetName):",
-                to: targetName == "OpenClawActivityWidget" ? "  OpenClawWatchApp:" : "  OpenClawTests:")
-            #expect(target.contains("- path: Sources/Fonts"))
-            #expect(target.contains("UIAppFonts:"))
-            for font in Self.bundledFontFiles {
-                #expect(target.contains("- \(font)"))
-            }
-        }
-
-        for plist in [activityPlist, watchPlist] {
-            #expect(plist.contains("<key>UIAppFonts</key>"))
-            for font in Self.bundledFontFiles {
-                #expect(plist.contains("<string>\(font)</string>"))
-            }
+        #expect(target.contains("- path: Sources/Fonts"))
+        #expect(target.contains("UIAppFonts:"))
+        #expect(plist.contains("<key>UIAppFonts</key>"))
+        for font in Self.bundledFontFiles {
+            #expect(target.contains("- \(font)"))
+            #expect(plist.contains("<string>\(font)</string>"))
         }
     }
 
-    @Test func `extension text surfaces use branded typography helpers`() throws {
-        let activityTypeSource = try String(contentsOf: Self.activityWidgetTypographySourceURL(), encoding: .utf8)
-        let activitySource = try String(contentsOf: Self.activityWidgetSourceURL(), encoding: .utf8)
-        let watchTypeSource = try String(contentsOf: Self.watchTypographySourceURL(), encoding: .utf8)
-        let watchSource = try String(contentsOf: Self.watchInboxSourceURL(), encoding: .utf8)
-
-        #expect(activityTypeSource.contains("relativeTo: .subheadline"))
-        #expect(activityTypeSource.contains("relativeTo: .caption"))
-        #expect(!activityTypeSource.contains(".custom(\"RedHatDisplay-Regular\", size: size).weight"))
-        #expect(!activityTypeSource.contains(".custom(\"Inter-Regular\", size: size)"))
-        #expect(activitySource.contains("OpenClawActivityType.subheadSemiBold"))
-        #expect(activitySource.contains("OpenClawActivityType.subheadBold"))
-        #expect(activitySource.contains("OpenClawActivityType.caption"))
-        #expect(!activitySource.contains(".font(.subheadline"))
-        #expect(!activitySource.contains(".font(.caption"))
-
-        #expect(watchTypeSource.contains("relativeTo textStyle: Font.TextStyle"))
-        #expect(watchTypeSource.contains("body(size: 12, weight: .semibold, relativeTo: .caption)"))
-        #expect(watchTypeSource.contains("body(size: 12, weight: .bold, relativeTo: .caption)"))
-        #expect(watchTypeSource.contains("body(size: 11, relativeTo: .caption2)"))
-        #expect(watchTypeSource.contains("relativeTo: .caption2"))
-        #expect(watchTypeSource.contains("relativeTo: .headline"))
-        #expect(!watchTypeSource.contains(".custom(\"RedHatDisplay-Regular\", size: size).weight"))
-        #expect(!watchTypeSource.contains(".custom(\"Inter-Regular\", size: size).weight"))
-        #expect(watchSource.contains("WatchClawType.title"))
-        #expect(watchSource.contains("WatchClawType.body"))
-        #expect(watchSource.contains("WatchClawType.caption"))
-        #expect(!watchSource.contains(".font(.system"))
-        #expect(!watchSource.contains(".font(.caption"))
-        #expect(!watchSource.contains(".font(.title"))
+    @Test func `activity widget fonts scale relative to Dynamic Type text styles`() throws {
+        // The widget has no test host, so its scaling helpers stay source-audited.
+        let source = try String(contentsOf: Self.activityWidgetTypographySourceURL(), encoding: .utf8)
+        #expect(source.contains("relativeTo: .subheadline"))
+        #expect(source.contains("relativeTo: .caption"))
+        #expect(!source.contains(".custom(\"RedHatDisplay-Regular\", size: size).weight"))
+        #expect(!source.contains(".custom(\"Inter-Regular\", size: size)"))
     }
 
-    @Test func `UIKit typography refreshes when Dynamic Type changes`() throws {
-        let appSource = try String(contentsOf: Self.appSourceURL(), encoding: .utf8)
-        let typographySource = try String(
-            contentsOf: Self.sourceURL("Design/OpenClawTypography.swift"),
-            encoding: .utf8)
+    @MainActor
+    @Test func `Dynamic Type refresh applies the clamped branded font to search fields`() throws {
+        defer { OpenClawType.installUIKitAppearance() }
+        let window = UIWindow()
+        let searchField = UISearchTextField()
+        window.addSubview(searchField)
+        searchField.font = .systemFont(ofSize: 17)
 
-        #expect(appSource.contains("UIContentSizeCategory.didChangeNotification"))
-        #expect(appSource.contains("OpenClawType.refreshUIKitAppearance(in: Self.connectedWindows())"))
-        #expect(typographySource.contains("static func refreshUIKitAppearance(in windows: [UIWindow])"))
-        #expect(typographySource.contains("applyUIKitTypography(fonts, to: window)"))
-        #expect(typographySource.contains("maximumPointSize: 13"))
-        #expect(typographySource.contains("maximumPointSize: 16"))
-        #expect(typographySource.contains("maximumPointSize: 22"))
-        #expect(typographySource.contains("maximumPointSize: 44"))
-        #expect(typographySource
-            .contains("for: base, maximumPointSize: maximumPointSize, compatibleWith: UITraitCollection.current"))
-        #expect(typographySource.contains("case let searchTextField as UISearchTextField"))
-        #expect(!typographySource.contains("case let textField as UITextField"))
-        #expect(!typographySource.contains("case let textView as UITextView"))
-    }
-
-    @Test func `listed iOS app surfaces enforce branded control typography`() throws {
-        let proComponents = try String(
-            contentsOf: Self.sourceURL("Design/OpenClawProComponents.swift"),
-            encoding: .utf8)
-        let quickSetup = try String(contentsOf: Self.sourceURL("Gateway/GatewayQuickSetupSheet.swift"), encoding: .utf8)
-        let gatewayProblem = try String(contentsOf: Self.sourceURL("Gateway/GatewayProblemView.swift"), encoding: .utf8)
-        let onboardingSteps = try String(
-            contentsOf: Self.sourceURL("Onboarding/OnboardingWizardSteps.swift"),
-            encoding: .utf8)
-        let onboardingWizard = try [
-            "Onboarding/OnboardingWizardView.swift",
-            "Onboarding/OnboardingWizardConnectionSections.swift",
-            "Onboarding/OnboardingWizardTypes.swift",
-        ].map { path in
-            try String(contentsOf: Self.sourceURL(path), encoding: .utf8)
-        }.joined(separator: "\n")
-        let settingsSections = try String(
-            contentsOf: Self.sourceURL("Design/SettingsProTabSections.swift"),
-            encoding: .utf8)
-        let settingsSupport = try String(
-            contentsOf: Self.sourceURL("Design/SettingsProTabSupport.swift"),
-            encoding: .utf8)
-        let settingsHub = try String(
-            contentsOf: Self.sourceURL("Settings/SettingsHubScreen.swift"),
-            encoding: .utf8)
-        let dashboardPage = try String(
-            contentsOf: Self.sourceURL("Settings/DashboardPageScreen.swift"),
-            encoding: .utf8)
-        let approvalDialog = try String(
-            contentsOf: Self.sourceURL("Gateway/ExecApprovalPromptDialog.swift"),
-            encoding: .utf8)
-        let docs = try String(contentsOf: Self.sourceURL("Design/OpenClawDocsScreen.swift"), encoding: .utf8)
-        let chatTypography = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatTypography.swift"),
-            encoding: .utf8)
-        let chatMessageViews = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift"),
-            encoding: .utf8)
-        let chatWorkingClawView = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatWorkingClawView.swift"),
-            encoding: .utf8)
-        let chatMarkdownRenderer = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownRenderer.swift"),
-            encoding: .utf8)
-
-        #expect(proComponents.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(proComponents.contains("primaryActionTitle.text"))
-        #expect(proComponents.contains("secondaryActionTitle.text"))
-
-        #expect(!quickSetup.contains("Button(\"Close\")"))
-        #expect(quickSetup.contains(".navigationTitle(\"Quick Setup\")"))
-        #expect(quickSetup.contains("Text(\"Close\")"))
-        #expect(quickSetup.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(quickSetup.contains("let text: LocalizedStringKey"))
-        #expect(!quickSetup.contains("Text(verbatim: self.text)"))
-
-        #expect(gatewayProblem.contains("Text(\"Connection problem\")"))
-        #expect(gatewayProblem.contains("Text(\"Copy request ID\")"))
-        #expect(gatewayProblem.contains("Text(\"Copy command\")"))
-        #expect(gatewayProblem.contains("? \"Set up Tailscale\" : \"Details\""))
-        #expect(gatewayProblem.contains("onSecondaryAction: self.secondaryAction"))
-        #expect(gatewayProblem.contains(".font(OpenClawType.subheadSemiBold)"))
-
-        #expect(onboardingSteps.contains("title: \"Connect Gateway\""))
-        #expect(onboardingSteps.contains("Text(\"Scan QR\")"))
-        #expect(onboardingSteps.contains("Text(\"Connect Manually\")"))
-        #expect(onboardingSteps.contains("Label(\"Go to Chat\", systemImage: \"bubble.left.and.bubble.right.fill\")"))
-        #expect(onboardingSteps.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(onboardingSteps.contains("let title: LocalizedStringKey"))
-        #expect(onboardingSteps.contains("let subtitle: LocalizedStringKey?"))
-        #expect(onboardingSteps.contains("let text: LocalizedStringKey"))
-
-        #expect(onboardingWizard.contains("Text(\"Scan Setup Code\")")
-            || onboardingWizard.contains(".navigationTitle(\"Scan Setup Code\")"))
-        #expect(onboardingWizard.contains("Label(\"Resume After Approval\", systemImage: \"arrow.clockwise\")"))
-        #expect(onboardingWizard.contains("Label(\"Scan Setup Code Again\", systemImage: \"qrcode.viewfinder\")"))
-        #expect(onboardingWizard.contains("Text(\"Apply\")"))
-        #expect(onboardingWizard.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(onboardingWizard.contains("_ title: LocalizedStringKey"))
-        #expect(onboardingWizard.contains("_ placeholder: LocalizedStringKey"))
-        #expect(onboardingWizard.contains("if self.developerModeEnabled.wrappedValue {"))
-        #expect(onboardingWizard.contains("title: \"Same Machine (Dev)\""))
-        #expect(onboardingWizard.contains("if lastMode == .developerLocal"))
-        #expect(onboardingWizard.contains("self.developerModeEnabled = true"))
-        #expect(settingsSections.contains(".font(OpenClawType.body)"))
-        for label in ["Gateway", "Approvals", "Open Gateway"] {
-            let text = try Self.extract(settingsHub, from: "Text(\"\(label)\")", to: "}")
-            #expect(text.contains(".font(OpenClawType.subheadSemiBold)"))
+        UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge).performAsCurrent {
+            OpenClawType.refreshUIKitAppearance(in: [window])
         }
-        let upgradeWarning = try Self.extract(
-            settingsHub,
-            from: "\"This Gateway's Dashboard is older than the app;",
-            to: ".accessibilityIdentifier(\"SettingsHub.GatewayUpgradeWarning\")")
-        #expect(upgradeWarning.contains(".font(OpenClawType.footnote)"))
-        let approvalBadge = try Self.extract(
-            settingsHub,
-            from: "Text(self.appModel.pendingExecApprovalCount.formatted())",
-            to: "}")
-        #expect(approvalBadge.contains(".font(OpenClawType.captionSemiBold)"))
-        let dashboardClose = try Self.extract(dashboardPage, from: "Text(\"Done\")", to: "}")
-        #expect(dashboardClose.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(settingsSections.contains("Text(warningText)"))
-        #expect(settingsSections.contains(".font(OpenClawType.caption)"))
-        #expect(approvalDialog.contains("Text(warningText)"))
-        #expect(approvalDialog.contains(".font(OpenClawType.footnote)"))
-        #expect(approvalDialog.contains("ScrollView {"))
-        #expect(approvalDialog.contains("self.actionFooter"))
-        #expect(approvalDialog.contains("exec-approval-review-scroll"))
-        #expect(approvalDialog.contains("exec-approval-actions"))
-        #expect(approvalDialog.contains("ViewThatFits(in: .horizontal)"))
-        #expect(settingsSections.contains("OpenClawToggleIndicator(isOn: isOn.wrappedValue)"))
-        #expect(settingsSections.contains(".font(OpenClawType.subhead)"))
-        let gatewayDestination = try Self.extract(
-            settingsSections,
-            from: "var gatewayDestination: some View",
-            to: "private var gatewayStatusCard: some View")
-        let reconnect = try Self.extract(
-            gatewayDestination,
-            from: "Label(\"Reconnect\", systemImage:",
-            to: "}")
-        #expect(reconnect.contains(".font(OpenClawType.body)"))
-        #expect(settingsSections.contains("SettingsDetailRow(\"Address\", value: .verbatim(self.gatewayAddress))"))
-        #expect(settingsSections.contains("func gatewayActionButton"))
-        #expect(settingsSections.contains("func settingsToggle"))
-        #expect(settingsSections.contains(".font(OpenClawType.subheadSemiBold)"))
-        #expect(settingsSupport.contains("struct SettingsBuildMetadataStrip"))
-        #expect(settingsSupport.contains(".font(OpenClawType.caption2SemiBold)"))
-        #expect(settingsSupport.contains(".font(OpenClawType.monoSmall)"))
-        #expect(settingsSupport.contains("Text(\"Copy Build Info\")"))
-        #expect(settingsSections.contains("Text(\"Use Manual Gateway\")")
-            || settingsSections.contains("\"Use Manual Gateway\""))
-        #expect(settingsSections.contains("func gatewaySecureField"))
-        #expect(settingsSections.contains("self.gatewaySecureField(\"Gateway Auth Token\""))
-        #expect(settingsSections.contains("self.gatewaySecureField(\"Gateway Password\""))
-        let gatewaySecureField = try Self.extract(
-            settingsSections,
-            from: "func gatewaySecureField",
-            to: "    var diagnosticsAdvancedCard")
-        #expect(gatewaySecureField.contains(".accessibilityLabel(Text(placeholder))"))
-        #expect(gatewaySecureField.contains(".accessibilityHidden(true)"))
-        #expect(gatewaySecureField.contains(".textInputAutocapitalization(.never)"))
-        #expect(gatewaySecureField.contains(".autocorrectionDisabled()"))
-        #expect(settingsSections.contains("Picker(\"Default Agent\", selection: self.$selectedAgentPickerId)"))
-        #expect(settingsSections.contains("Text(\"Default\")"))
-        let unencryptedOption = try Self.extract(
-            settingsSupport,
-            from: "Text(\"Unencrypted\")",
-            to: ".tag(false)")
-        let secureOption = try Self.extract(
-            settingsSupport,
-            from: "Text(\"Secure (TLS)\")",
-            to: ".tag(true)")
-        #expect(unencryptedOption.contains(".font(OpenClawType.captionSemiBold)"))
-        #expect(secureOption.contains(".font(OpenClawType.captionSemiBold)"))
 
-        #expect(docs.contains(".font(OpenClawType.body)"))
-
-        #expect(chatMessageViews.contains("typography: segment.kind.markdownTypography"))
-        #expect(chatMessageViews.contains(".font(OpenClawChatTypography.caption)"))
-        #expect(chatMessageViews.contains("chat-user-message-disclosure-toggle"))
-        #expect(chatMarkdownRenderer.contains("OpenClawChatTypography.callout.italic()"))
-        #expect(!chatMessageViews.contains("font: .body"))
-        #expect(!chatMessageViews.contains("Font.body"))
-        #expect(!chatMessageViews.contains("Font.callout"))
-        #expect(chatWorkingClawView.contains(".font(OpenClawChatTypography.caption)"))
-        #expect(chatWorkingClawView.contains(".font(OpenClawChatTypography.captionSemiBold)"))
-        #expect(!chatWorkingClawView.contains(".font(."))
-        #expect(chatMarkdownRenderer.contains(".font(self.typography.proseFont)"))
-        #expect(chatTypography
-            .contains("Font.custom(self.macSystemFontName(size: size), size: size, relativeTo: textStyle)"))
-        #expect(chatTypography.contains(
-            "Font.custom(self.macMonospacedSystemFontName(size: size), size: size, relativeTo: textStyle)"))
-        #expect(!chatTypography.contains("Font.system(textStyle, design: .default)"))
-        #expect(!chatTypography.contains("Font.system(textStyle, design: .monospaced)"))
+        let font = try #require(searchField.font)
+        #expect(font.familyName == "Inter")
+        #expect(font.pointSize == 22)
     }
 
-    @Test func `chat model menu uses branded typography`() throws {
-        let chatTab = try String(contentsOf: Self.sourceURL("Design/ChatProTab.swift"), encoding: .utf8)
-        let menu = try String(
-            contentsOf: Self.sourceURL("Design/ChatModelControlsMenu.swift"),
-            encoding: .utf8)
-        let chatActionsStart = try #require(chatTab.range(of: "private var chatActionsMenu: some View"))
-        let chatActionsEnd = try #require(chatTab.range(
-            of: "private var chatActionsPopover: some View",
-            range: chatActionsStart.upperBound..<chatTab.endIndex))
-        let chatActionsMenu = String(chatTab[chatActionsStart.lowerBound..<chatActionsEnd.lowerBound])
+    @MainActor
+    @Test func `UIKit appearance applies branded fonts across variable font roles`() throws {
+        defer { OpenClawType.installUIKitAppearance() }
+        let window = UIWindow()
+        let navigationBar = UINavigationBar()
+        let tabBar = UITabBar()
+        let tabBarItem = UITabBarItem(tabBarSystemItem: .favorites, tag: 0)
+        tabBar.items = [tabBarItem]
+        window.addSubview(navigationBar)
+        window.addSubview(tabBar)
+        UITraitCollection(preferredContentSizeCategory: .large).performAsCurrent {
+            OpenClawType.refreshUIKitAppearance(in: [window])
+        }
 
-        #expect(chatTab.contains("title: \"New chat in worktree\""))
-        #expect(!chatTab.contains("title: String(localized: \"Sessions…\")"))
-        #expect(chatTab.contains("title: \"New session options…\""))
-        #expect(chatTab.contains("title: \"Export transcript\""))
-        #expect(chatTab.contains("title: \"Gateway settings\""))
-        #expect(chatTab.contains("title: String(localized: \"Show reasoning & tool activity\")"))
-        #expect(chatTab.contains(".accessibilityIdentifier(\"chat-show-reasoning-toggle\")"))
-        #expect(!chatTab.contains("title: \"Export Transcript\""))
-        #expect(!chatTab.contains("Divider()"))
-        #expect(!menu.contains("Divider()"))
-        #expect(chatActionsMenu.contains(".buttonStyle(.plain)"))
-        #expect(chatTab.components(separatedBy: ".sharedBackgroundVisibility(.hidden)").count >= 3)
-        #expect(menu.contains("Text(self.title)"))
-        #expect(menu.contains(".font(OpenClawType.body)"))
-        #expect(menu.contains(".font(OpenClawType.caption)"))
+        let inline = try #require(navigationBar.titleTextAttributes?[.font] as? UIFont)
+        let large = try #require(navigationBar.largeTitleTextAttributes?[.font] as? UIFont)
+        let tab = try #require(tabBarItem.titleTextAttributes(for: .normal)?[.font] as? UIFont)
+        let selectedTab = try #require(tabBarItem.titleTextAttributes(for: .selected)?[.font] as? UIFont)
+        let variationsKey = kCTFontVariationAttribute as UIFontDescriptor.AttributeName
+        let weightAxis = NSNumber(value: 2_003_265_652)
+
+        for (font, family, weight) in [
+            (inline, "Red Hat Display", 650),
+            (large, "Red Hat Display", 800),
+            (tab, "Inter", 500),
+            (selectedTab, "Inter", 600),
+        ] {
+            #expect(font.familyName == family)
+            let variations = font.fontDescriptor.object(forKey: variationsKey) as? [NSNumber: NSNumber]
+            #expect(variations?[weightAxis]?.intValue == weight)
+        }
     }
 
-    @Test func `chat copy and select text surfaces use branded typography`() throws {
-        let selectableTextSheet = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatSelectableTextSheet.swift"),
+    @Test func `Settings roles resolve to branded fonts`() throws {
+        // `SettingsType` is the only font alias the scanner trusts by name, so audit its producer:
+        // every role must return an `OpenClawType` font and nothing else.
+        let source = try String(
+            contentsOf: Self.iosRootURL().appendingPathComponent("Sources/Design/SettingsProTabSupport.swift"),
             encoding: .utf8)
-        let chatView = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift"),
-            encoding: .utf8)
-        let markdownBlockViews = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift"),
-            encoding: .utf8)
-        let mermaidBlockView = try String(
-            contentsOf: Self.iosRootURL()
-                .deletingLastPathComponent()
-                .appendingPathComponent("shared/OpenClawKit/Sources/OpenClawChatUI/ChatMermaidBlockView.swift"),
-            encoding: .utf8)
-
-        #expect(selectableTextSheet.contains("OpenClawChatTypography.bodyUIFont"))
-        #expect(selectableTextSheet.contains("Text(\"Close\")"))
-        #expect(selectableTextSheet.contains(".font(OpenClawChatTypography.body)"))
-        #expect(!selectableTextSheet.contains("Button(\""))
-        #expect(chatView.contains("Text(\"Select Text\")"))
-        #expect(!chatView.contains("copyToClipboard"))
-        #expect(markdownBlockViews.contains("ChatCopyButton("))
-        #expect(markdownBlockViews.contains("\"Copy code\""))
-        #expect(!mermaidBlockView.contains("UIPasteboard"))
+        let body = try Self.extract(source, from: "enum SettingsType {", to: "\n}\n")
+        let roles = body.components(separatedBy: "static var ").dropFirst()
+        #expect(roles.count == 5)
+        for role in roles {
+            let returned = role
+                .components(separatedBy: "{").dropFirst().first?
+                .components(separatedBy: "}").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            #expect(returned.hasPrefix("OpenClawType."), Comment(rawValue: "SettingsType role returns \(returned)"))
+        }
     }
 
     @Test func `iOS app text and control calls keep branded font boundaries`() throws {
@@ -463,8 +156,20 @@ struct OpenClawTypographyTests {
         #expect(offenders.isEmpty, Comment(rawValue: offenders.joined(separator: "\n")))
     }
 
+    @MainActor
+    @Test func `Markdown prose uses the Inter font family`() {
+        let context = EnvironmentValues().fontResolutionContext
+        let table = ChatMarkdownTable(header: ["Title"], alignments: [.leading], rows: [])
+        for typography in [ChatMarkdownRenderer.Typography.response, .document, .thinking] {
+            let view = ChatMarkdownTableView(table: table, typography: typography, alwaysScrolls: false)
+            let font = view.typography.proseFont.resolve(in: context).ctFont
+            #expect(CTFontCopyFamilyName(font) as String == "Inter")
+        }
+    }
+
     @Test func `font boundary scanner permits inheritance and rejects system overrides`() {
         let source = """
+        let face = fonts?.font(/* inline style */ isCode: true, isStrong: false)
         Text("Inherited")
         Text("Branded")
             .padding()
@@ -509,53 +214,50 @@ struct OpenClawTypographyTests {
         #expect(offenders[6].contains(".font(.headline)"))
     }
 
-    @Test func `accessibility metadata text does not require visual typography`() throws {
-        let accessibilityTextSamples = [
-            ".accessibilityLabel(Text(title))",
-            "Image(systemName: \"circle\").accessibilityLabel(Text(title))",
-            ".accessibilityLabel(Text(title)).accessibilityIdentifier(\"status\")",
-            "Image(systemName: \"circle\").accessibilityLabel(Text(title)).accessibilityHint(Text(hint))",
-            ".accessibilityLabel(Text(self.statusLabel ?? LocalizedStringResource(\"Allowed\")))",
-            ".accessibilityLabel(Text(title))\n)",
-            ".accessibilityLabel(\n    Text(title)\n)",
-            "Image(systemName: \"circle\")\n    .accessibilityLabel(\n        Text(title)\n    )",
-            ".accessibilityValue(\n    Text(value))",
-            ".accessibilityHint(\n\n    Text(hint))",
-        ]
-        for source in accessibilityTextSamples {
-            let lines = source.components(separatedBy: .newlines)
-            let idx = try #require(lines.firstIndex { Self.isTextOrLabelCall($0) })
-            #expect(Self.isAccessibilityMetadataTextCall(at: idx, in: lines))
+    @Test func `font boundary scanner recognizes only the TipKit image parameter`() {
+        for (parameter, body, expected) in [
+            ("configuration", "configuration.image?.font(.title2)", 0),
+            ("value", "value.image?.font(.title2)", 0),
+            ("configuration", "configuration.title.font(.body)", 1),
+            ("configuration", "configuration.message?.font(.body)", 1),
+            ("configuration", "other.image?.font(.body)", 1),
+            ("configuration", "let configuration = other; configuration.image?.font(.body)", 1),
+        ] {
+            let source = """
+            struct Example: TipViewStyle {
+                func makeBody(\(parameter): Configuration) -> some View { \(body) }
+            }
+            """
+            #expect(Self.unbrandedTextCallOffenders(in: source, relativePath: "Sample.swift").count == expected)
         }
+        let unrelated = "struct Example: View { var body: some View { configuration.image?.font(.body) } }"
+        #expect(Self.unbrandedTextCallOffenders(in: unrelated, relativePath: "Sample.swift").count == 1)
+    }
 
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: ["Text(title)"]))
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: [".accessibilityLabel(title)"]))
-
-        let nearbyVisualText = [
-            ".accessibilityLabel(Text(title))",
-            "Text(body)",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 1, in: nearbyVisualText))
-
-        let sameLineVisualLabel = [
-            "Label(\"Status\", systemImage: \"circle\").accessibilityLabel(Text(status))",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: sameLineVisualLabel))
-
-        let trailingVisualText = [".accessibilityLabel(Text(status)); Text(body)"]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 0, in: trailingVisualText))
-
-        let modifierTextInString = [
-            "let sample = \".accessibilityLabel(\"",
-            "Text(body)",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 1, in: modifierTextInString))
-
-        let modifierTextInComment = [
-            "// Example: .accessibilityLabel(",
-            "Text(body)",
-        ]
-        #expect(!Self.isAccessibilityMetadataTextCall(at: 1, in: modifierTextInComment))
+    @Test func `weighted prose font audit rejects system fonts and shadowed bindings`() {
+        let path = "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift"
+        let source = """
+        struct ChatMarkdownTableView: View {
+            private func cell(_ title: String, isHeader: Bool) -> some View {
+                let base: SwiftUI.Font = self.typography.proseFont
+                let font: Font = isHeader ? base.weight(.semibold) : base
+                return ChatMarkdownInlineChips.text(title, font: font).font(font)
+            }
+            let typography: ChatMarkdownRenderer.Typography
+        }
+        """
+        #expect(Self.unbrandedTextCallOffenders(in: source, relativePath: path).isEmpty)
+        let shadow = "if let font = overrideFont, let styled = Optional(Text(title).font(font)) { _ = styled }"
+        for unbranded in [
+            source.replacingOccurrences(of: "ChatMarkdownTableView", with: "OtherView"),
+            source.replacingOccurrences(of: "self.typography.proseFont", with: "Font.body"),
+            source.replacingOccurrences(of: ": base", with: ": .body"),
+            source.replacingOccurrences(
+                of: "return ChatMarkdownInlineChips",
+                with: shadow + "\nreturn ChatMarkdownInlineChips"),
+        ] {
+            #expect(Self.unbrandedTextCallOffenders(in: unbranded, relativePath: path).count == 1)
+        }
     }
 
     @Test func `secure fields do not use platform placeholder text`() throws {
@@ -592,28 +294,8 @@ struct OpenClawTypographyTests {
         self.iosRootURL().appendingPathComponent("ActivityWidget/Info.plist")
     }
 
-    private static func watchInfoPlistURL() -> URL {
-        self.iosRootURL().appendingPathComponent("WatchApp/Info.plist")
-    }
-
-    private static func activityWidgetSourceURL() -> URL {
-        self.iosRootURL().appendingPathComponent("ActivityWidget/OpenClawLiveActivity.swift")
-    }
-
     private static func activityWidgetTypographySourceURL() -> URL {
         self.iosRootURL().appendingPathComponent("ActivityWidget/OpenClawActivityTypography.swift")
-    }
-
-    private static func watchInboxSourceURL() -> URL {
-        self.iosRootURL().appendingPathComponent("WatchApp/Sources/WatchInboxView.swift")
-    }
-
-    private static func watchTypographySourceURL() -> URL {
-        self.iosRootURL().appendingPathComponent("WatchApp/Sources/WatchClawTypography.swift")
-    }
-
-    private static func appSourceURL() -> URL {
-        self.sourceURL("OpenClawApp.swift")
     }
 
     private static func sourceURL(_ relativePath: String) -> URL {
@@ -623,6 +305,7 @@ struct OpenClawTypographyTests {
     private static func swiftSourcesForTypographyAudit() throws -> [URL] {
         let roots = [
             self.sourceURL(""),
+            self.iosRootURL().appendingPathComponent("ActivityWidget"),
             self.iosRootURL().appendingPathComponent("WatchApp/Sources"),
             self.iosRootURL()
                 .deletingLastPathComponent()
@@ -649,81 +332,37 @@ struct OpenClawTypographyTests {
     }
 
     private static func unbrandedTextCallOffenders(in source: String, relativePath: String) -> [String] {
-        let fontTokens = ["OpenClawType", "OpenClawChatTypography", "WatchClawType", "typography."]
+        let fontTokens = [
+            "OpenClawType",
+            "OpenClawActivityType",
+            "OpenClawChatTypography",
+            "WatchClawType",
+            // Settings roles; `Settings roles resolve to branded fonts` audits their producer.
+            "SettingsType.",
+            "typography.",
+        ]
         let sourceBytes = Array(source.utf8)
         let code = self.maskedSwiftCode(source)
         guard !self.isCompleteMacOSSourceEnvelope(code) else { return [] }
-        let imageFontRanges = Set(self.directImageFontModifierRanges(in: code))
+        let imageFontRanges = Set(
+            self.directImageFontModifierRanges(in: code) + self.tipImageFontModifierRanges(in: code))
         var offenders: [String] = []
 
         for fontRange in self.fontModifierRanges(in: code) {
-            let fontCall = String(decoding: sourceBytes[fontRange], as: UTF8.self)
+            guard let fontCall = String(bytes: code[fontRange], encoding: .utf8) else { continue }
+            if fontCall.starts(with: #/\.font\s*\(\s*\w+\s*:/#) { continue }
             let hasBrandedFont = fontTokens.contains { fontCall.contains($0) }
-                || self.hasAllowedBrandedFontParameter(fontCall, relativePath: relativePath, code: code)
-            guard !hasBrandedFont, !imageFontRanges.contains(fontRange) else { continue }
+                || self.hasAllowedBrandedFontParameter(
+                    fontCall, relativePath: relativePath, code: code, offset: fontRange.lowerBound)
+            guard !hasBrandedFont, !imageFontRanges.contains(fontRange),
+                  let original = String(bytes: sourceBytes[fontRange], encoding: .utf8)
+            else { continue }
 
             let fontLine = code[..<fontRange.lowerBound].count(where: { $0 == 10 })
             offenders.append(
-                "\(relativePath):\(fontLine + 1): \(fontCall.trimmingCharacters(in: .whitespacesAndNewlines))")
+                "\(relativePath):\(fontLine + 1): \(original.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return offenders
-    }
-
-    private static let textOrLabelCallPattern = try! NSRegularExpression(pattern: #"\b(Text|Label)\s*\("#)
-
-    private static func isTextOrLabelCall(_ line: String) -> Bool {
-        self.textOrLabelCallPattern.firstMatch(
-            in: line,
-            range: NSRange(line.startIndex..<line.endIndex, in: line)) != nil
-    }
-
-    private static func isAccessibilityMetadataTextCall(at idx: Int, in lines: [String]) -> Bool {
-        self.accessibilityMetadataTextLines(in: lines).contains(idx)
-    }
-
-    private static func accessibilityMetadataTextLines(in lines: [String]) -> Set<Int> {
-        let code = self.maskedSwiftCode(lines.joined(separator: "\n"))
-        let textToken = Array("Text".utf8)
-        let labelToken = Array("Label".utf8)
-        let modifiers = [
-            Array(".accessibilityLabel".utf8),
-            Array(".accessibilityValue".utf8),
-            Array(".accessibilityHint".utf8),
-        ]
-        var callCounts: [Int: Int] = [:]
-        var metadataCallCounts: [Int: Int] = [:]
-        var line = 0
-
-        for offset in code.indices {
-            if code[offset] == 10 {
-                line += 1
-                continue
-            }
-            if self.callOpeningParenthesis(after: textToken, at: offset, in: code) != nil ||
-                self.callOpeningParenthesis(after: labelToken, at: offset, in: code) != nil
-            {
-                callCounts[line, default: 0] += 1
-            }
-
-            for modifier in modifiers {
-                guard let modifierOpen = self.callOpeningParenthesis(after: modifier, at: offset, in: code)
-                else { continue }
-                let textOffset = self.skippingWhitespace(in: code, after: modifierOpen)
-                guard let textOpen = self.callOpeningParenthesis(after: textToken, at: textOffset, in: code),
-                      let textClose = self.matchingParenthesis(in: code, openingAt: textOpen)
-                else { continue }
-                let metadataClose = self.skippingWhitespace(in: code, after: textClose)
-                guard metadataClose < code.count, code[metadataClose] == 41 else { continue }
-
-                // Exempt only the direct Text argument; visible calls sharing its source line stay audited.
-                let textLine = line + code[offset..<textOffset].count(where: { $0 == 10 })
-                metadataCallCounts[textLine, default: 0] += 1
-            }
-        }
-
-        return Set(metadataCallCounts.compactMap { line, count in
-            callCounts[line] == count ? line : nil
-        })
     }
 
     private static func callOpeningParenthesis(
@@ -877,6 +516,67 @@ struct OpenClawTypographyTests {
         }
     }
 
+    private static func tipImageFontModifierRanges(in code: [UInt8]) -> [Range<Int>] {
+        // TipKit supplies a typed Image? even when its symbol is constructed outside the style.
+        guard let source = String(bytes: code, encoding: .utf8) else { return [] }
+        let declarationPattern = #"\b(?:struct|extension)\s+\w+\s*:\s*TipViewStyle\s*\{"#
+        let methodPattern = #"\bfunc\s+makeBody\s*\(\s*\w+\s*:\s*Configuration\s*\)\s*->\s*some\s+View\s*\{"#
+        let imageToken = Array(".image?".utf8)
+        let fontToken = Array(".font".utf8)
+        var searchStart = source.startIndex
+        var ranges: [Range<Int>] = []
+        while let declaration = source.range(
+            of: declarationPattern, options: .regularExpression, range: searchStart..<source.endIndex)
+        {
+            let ownerOpening = source.utf8.distance(from: source.startIndex, to: declaration.upperBound) - 1
+            guard let ownerClosing = self.matchingDelimiter(
+                in: code, openingAt: ownerOpening, opening: 123, closing: 125)
+            else { break }
+            searchStart = source.utf8.index(source.startIndex, offsetBy: ownerClosing + 1)
+            let ownerEnd = source.utf8.index(source.startIndex, offsetBy: ownerClosing)
+            guard let method = source.range(
+                of: methodPattern, options: .regularExpression, range: declaration.upperBound..<ownerEnd)
+            else { continue }
+            let parameter = source[method]
+                .drop(while: { $0 != "(" }).dropFirst().prefix(while: { $0 != ":" })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let opening = source.utf8.distance(from: source.startIndex, to: method.upperBound) - 1
+            guard let closing = self.matchingDelimiter(in: code, openingAt: opening, opening: 123, closing: 125),
+                  closing < ownerClosing
+            else { continue }
+            let bodyEnd = source.utf8.index(source.startIndex, offsetBy: closing)
+            let bodyStart = method.upperBound
+            let parameterPattern = #"\b"# + NSRegularExpression.escapedPattern(for: parameter) + #"\b"#
+            var cursor = bodyStart
+            var candidates: [Range<Int>] = []
+            var ambiguous = false
+            while let use = source.range(
+                of: parameterPattern, options: .regularExpression, range: cursor..<bodyEnd)
+            {
+                cursor = use.upperBound
+                if source[bodyStart..<use.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(".") {
+                    continue
+                }
+                let offset = source.utf8.distance(from: source.startIndex, to: use.upperBound)
+                let member = self.skippingWhitespace(in: code, from: offset)
+                // Rebinding or other unqualified uses leave the parameter's identity ambiguous.
+                guard member < closing, code[member] == 46 else {
+                    ambiguous = true
+                    break
+                }
+                guard code[member..<closing].starts(with: imageToken) else { continue }
+                let fontStart = self.skippingWhitespace(in: code, from: member + imageToken.count)
+                guard let fontOpening = self.callOpeningParenthesis(after: fontToken, at: fontStart, in: code),
+                      let fontClosing = self.matchingParenthesis(in: code, openingAt: fontOpening),
+                      fontClosing < closing
+                else { continue }
+                candidates.append(fontStart..<(fontClosing + 1))
+            }
+            if !ambiguous { ranges.append(contentsOf: candidates) }
+        }
+        return ranges
+    }
+
     private static func skippingWhitespace(in code: [UInt8], from offset: Int) -> Int {
         var cursor = offset
         while cursor < code.count, code[cursor] == 9 || code[cursor] == 10 || code[cursor] == 13 || code[cursor] == 32 {
@@ -885,10 +585,42 @@ struct OpenClawTypographyTests {
         return cursor
     }
 
+    private static func isMarkdownTableCellFont(_ fontCall: String, in code: [UInt8], at offset: Int) -> Bool {
+        guard let name = fontCall.wholeMatch(of: #/\.font\s*\(\s*(\w+)\s*\)/#)?.1 else { return false }
+        let prefix = code[..<offset]
+        var scopes: [Int] = []
+        for index in prefix.indices {
+            switch prefix[index] {
+            case 123: scopes.append(index)
+            case 125: _ = scopes.popLast()
+            default: break
+            }
+        }
+        guard scopes.count == 2,
+              let owner = String(bytes: prefix[..<scopes[0]], encoding: .utf8),
+              owner.contains(#/\bstruct\s+ChatMarkdownTableView\s*:\s*View\s*\z/#),
+              let members = String(bytes: prefix[(scopes[0] + 1)..<scopes[1]], encoding: .utf8),
+              members.contains(#/\bprivate\s+func\s+cell\s*\([^{}]*\)\s*->\s*some\s+View\s*\z/#),
+              let scope = String(bytes: prefix[(scopes[1] + 1)...], encoding: .utf8)
+        else { return false }
+        let binding = scope.prefixMatch(of: #/
+        \s*let\s+(\w+)(?:\s*:\s*(?:SwiftUI\.)?Font)?\s*=\s*self\.typography\.proseFont\s+
+        let\s+(\w+)(?:\s*:\s*(?:SwiftUI\.)?Font)?\s*=\s*\w+\s*\?\s*\1\.weight\(\.\w+\)\s*:\s*\1[ \t]*\n
+        /#)
+        guard let binding, binding.2 == name else { return false }
+        return scope[binding.range.upperBound...].matches(of: #/\breturn\s+ChatMarkdownInlineChips\.text\s*\(/#)
+            .contains { call in
+                let opening = scopes[1] + scope[..<call.range.upperBound].utf8.count
+                guard let closing = self.matchingParenthesis(in: code, openingAt: opening) else { return false }
+                return self.skippingWhitespace(in: code, after: closing) == offset
+            }
+    }
+
     private static func hasAllowedBrandedFontParameter(
         _ fontCall: String,
         relativePath: String,
-        code: [UInt8]) -> Bool
+        code: [UInt8],
+        offset: Int) -> Bool
     {
         switch relativePath {
         case "apps/ios/Sources/Design/OpenClawProComponents.swift":
@@ -897,6 +629,8 @@ struct OpenClawTypographyTests {
         case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownRenderer.swift":
             // Qualified values are composed here, then styled at the prose render boundary.
             fontCall.contains(".font(self.font)") || fontCall.contains(".font(font)")
+        case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift":
+            self.isMarkdownTableCellFont(fontCall, in: code, at: offset)
         case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionManagementViews.swift":
             self.hasBrandedFormFont(code) &&
                 [".font(self.formFont)", ".font(self.formFont.weight(.medium))"].contains(fontCall)

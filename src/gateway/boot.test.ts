@@ -76,13 +76,11 @@ describe("runBootOnce", () => {
     return call as Record<string, unknown>;
   };
 
-  const runBootAndReturnCall = async (
-    params: {
-      content?: string;
-      cfg?: OpenClawConfig;
-      agentId?: string;
-    } = {},
-  ): Promise<Record<string, unknown>> => {
+  const runBootAndReturnCall = async (params: {
+    content?: string;
+    cfg?: OpenClawConfig;
+    agentId?: string;
+  }): Promise<Record<string, unknown>> => {
     await writeBoot(params.content ?? "Check status.");
     agentCommand.mockResolvedValue(undefined);
     await expect(runBoot(params.cfg, params.agentId)).resolves.toEqual({ status: "ran" });
@@ -107,6 +105,77 @@ describe("runBootOnce", () => {
   });
 
   it.each([
+    ["all", { defaults: { sandbox: { mode: "all" } } }, false],
+    ["non-main", { defaults: { sandbox: { mode: "non-main" } } }, false],
+    ["agent override", { entries: { main: { sandbox: { mode: "all" } } } }, false],
+    ["off", {}, true],
+    [
+      "agent override off",
+      {
+        defaults: { sandbox: { mode: "all" } },
+        entries: { main: { sandbox: { mode: "off" } } },
+      },
+      true,
+    ],
+  ] satisfies [string, OpenClawConfig["agents"], boolean][])(
+    "applies the %s sandbox policy before reading an external BOOT.md link",
+    async (_name, agents, allowed) => {
+      const outsidePath = path.join(tempDirs.make("openclaw-boot-outside-"), "host.md");
+      await fs.writeFile(outsidePath, "Host-only checklist.");
+      await fs.symlink(outsidePath, bootPath());
+      agentCommand.mockResolvedValue(undefined);
+
+      const result = await runBoot({ agents });
+      if (allowed) {
+        expect(result).toEqual({ status: "ran" });
+        expect(requireAgentCall().runtimeContextFragments).toContainEqual({
+          kind: "runtime-instruction",
+          text: "BOOT.md:\nHost-only checklist.",
+        });
+      } else {
+        expect(result).toEqual({
+          status: "failed",
+          reason: expect.stringMatching(/workspace root/),
+        });
+        expect(agentCommand).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["symlink", "hardlink"] as const)(
+    "runs sandboxed BOOT.md through an in-workspace %s",
+    async (kind) => {
+      const target = path.join(workspaceDir, "checklist.md");
+      await fs.writeFile(target, "Linked checklist.");
+      if (kind === "symlink") {
+        await fs.symlink("checklist.md", bootPath());
+      } else {
+        await fs.link(target, bootPath());
+      }
+      agentCommand.mockResolvedValue(undefined);
+
+      await expect(
+        runBoot({ agents: { defaults: { sandbox: { mode: "all" } } } }),
+      ).resolves.toEqual({ status: "ran" });
+      expect(requireAgentCall().runtimeContextFragments).toContainEqual({
+        kind: "runtime-instruction",
+        text: "BOOT.md:\nLinked checklist.",
+      });
+    },
+  );
+
+  it.each([false, true])("skips a missing sandboxed BOOT.md (dangling link=%s)", async (link) => {
+    if (link) {
+      await fs.symlink("missing.md", bootPath());
+    }
+    await expect(runBoot({ agents: { defaults: { sandbox: { mode: "all" } } } })).resolves.toEqual({
+      status: "skipped",
+      reason: "missing",
+    });
+    expect(agentCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
     [
       "oversized",
       () => writeBoot(Buffer.alloc(16 * 1024 * 1024 + 1, "x")),
@@ -115,16 +184,23 @@ describe("runBootOnce", () => {
     ["directory", () => fs.mkdir(bootPath()), /./s],
   ] as const)("returns failed when BOOT.md is %s", async (_name, create, reason) => {
     await create();
-    await expect(runBoot()).resolves.toEqual({
-      status: "failed",
-      reason: expect.stringMatching(reason),
-    });
+    for (const mode of ["off", "all"] as const) {
+      await expect(runBoot({ agents: { defaults: { sandbox: { mode } } } })).resolves.toEqual({
+        status: "failed",
+        reason: expect.stringMatching(reason),
+      });
+    }
     expect(agentCommand).not.toHaveBeenCalled();
   });
 
   it("skips when BOOT.md is whitespace-only", async () => {
     await writeBoot("\n\t ");
-    await expect(runBoot()).resolves.toEqual({ status: "skipped", reason: "empty" });
+    for (const mode of ["off", "all"] as const) {
+      await expect(runBoot({ agents: { defaults: { sandbox: { mode } } } })).resolves.toEqual({
+        status: "skipped",
+        reason: "empty",
+      });
+    }
     expect(agentCommand).not.toHaveBeenCalled();
   });
 

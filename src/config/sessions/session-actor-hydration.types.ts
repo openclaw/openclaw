@@ -6,7 +6,7 @@ import type {
   SessionEntrySnapshotRow,
 } from "./session-entry-storage.types.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
-import type { SessionPendingInputRow } from "./session-pending-input.types.js";
+import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
 import type { SessionTranscriptProjectionState } from "./session-transcript-projection-append.js";
 import type {
   SessionTranscriptContextMetadata,
@@ -32,7 +32,8 @@ export type SessionActorStoredState = {
   >;
   window: SessionEntryWindowRow | undefined;
   hasBoard: boolean;
-  pendingInputs: Map<string, SessionPendingInputRow>;
+  /** Unconsumed custody only; consumed source receipts use indexed SQLite reads. */
+  pendingInputs: Map<string, SessionPendingInputCustodyRow>;
   completions: Map<string, Selectable<DB["session_input_completions"]>>;
   /** Only a complete cache can prove that a durable completion is absent. */
   completionsComplete: boolean;

@@ -137,6 +137,10 @@ suite.define(() => {
       const isQueueAsset = (text: string) =>
         queueModule.test(text) || text.includes(`/assets/${queueStyles[0]}`);
       await page.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", {
+          configurable: true,
+          value: Object.assign(new EventTarget(), { saveData: true, effectiveType: "4g" }),
+        });
         window.addEventListener("vite:preloadError", (event) => {
           console.debug(
             "outbox-preload-error: " + String((event as Event & { payload?: unknown }).payload),
@@ -168,9 +172,8 @@ suite.define(() => {
       await expect.poll(() => payloadCount(page)).toBe(1);
       await expect.poll(() => composerFor(page).inputValue()).toBe("");
       await expectRequestCountStable(gateway, "chat.send", 0);
-      const reloaded = page.waitForEvent("domcontentloaded");
       await context.setOffline(false);
-      await reloaded;
+      await page.reload({ waitUntil: "domcontentloaded" });
       await gateway.setOnline(true);
       const sent = await gateway.waitForRequest("chat.send");
       expectAttachmentSend(sent.params, { message, idempotencyKey: queued.sendRunId });

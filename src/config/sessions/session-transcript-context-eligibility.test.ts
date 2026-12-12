@@ -9,6 +9,7 @@ import { withOpenClawTestState as withState } from "../../test-utils/openclaw-te
 import { persistSessionTranscriptTurn } from "./session-accessor.js";
 import {
   readRecentSessionTranscriptActiveEvents,
+  readSessionTranscriptBoundedMessageTailPage,
   readSessionTranscriptMessageEventPage as readMessagePage,
 } from "./session-accessor.sqlite-active-events.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
@@ -28,15 +29,23 @@ import {
 } from "./session-transcript-index.js";
 import { SessionTranscriptProjectionUnavailableError as ProjectionUnavailable } from "./session-transcript-projection-error.js";
 import {
-  prepareSessionTranscriptProjection as prepareProjection,
+  prepareSessionTranscriptProjection as prepareStreamingProjection,
   claimPreparedSessionTranscriptProjectionInTransaction as claimProjection,
   deletePreparedSessionTranscriptProjectionChunkInTransaction as deleteProjectionChunk,
   appendPreparedSessionTranscriptProjectionChunkInTransaction as appendProjectionChunk,
   finalizePreparedSessionTranscriptProjectionInTransaction as finalizeProjection,
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
-import { waitForSessionTranscriptIndexReconcile as reconcile } from "./session-transcript-reconcile.js";
+import {
+  reconcileSessionTranscriptIndexes,
+  waitForSessionTranscriptIndexReconcile as reconcile,
+} from "./session-transcript-reconcile.js";
 import { messageEvent } from "./transcript-message.test-support.js";
+
+function prepareProjection(...args: Parameters<typeof prepareStreamingProjection>) {
+  const plan = prepareStreamingProjection(...args);
+  return plan ? { ...plan, ftsRows: [...plan.ftsRows] } : undefined;
+}
 
 const sessionId = "eligibility";
 const entries = [
@@ -79,17 +88,20 @@ function projectionFixture(env: NodeJS.ProcessEnv) {
     return prepared;
   };
   const publish = (
-    prepared: PreparedSessionTranscriptProjection,
+    prepared: NonNullable<ReturnType<typeof prepareProjection>>,
     partial = false,
     run: (action: () => void) => void = (action) => action(),
   ) => {
     run(() => expect(claimProjection(db(), prepared, -1)).toBe(true));
     run(() => {
       const connection = db();
-      expect(deleteProjectionChunk(connection, { sessionId, maxRowsPerTable: 512 })).toEqual({
+      expect(
+        deleteProjectionChunk(connection, { sessionId, claimId: -1, maxRowsPerTable: 512 }),
+      ).toEqual({
         hasMore: false,
       });
       appendProjectionChunk(connection, {
+        claimId: -1,
         sessionId,
         activeRows: partial ? prepared.activeRows.slice(0, 1) : prepared.activeRows,
         ...(partial ? {} : { ftsRows: prepared.ftsRows }),
@@ -118,6 +130,60 @@ const rawRows = (db: DatabaseSync) =>
       "SELECT seq, event_json, created_at FROM transcript_events WHERE session_id = ? ORDER BY seq",
     )
     .all(sessionId);
+
+it("repairs historical leading projection loss without rewriting durable events or healthy sessions", () =>
+  withState({ label: "transcript-leading-gap" }, async ({ env }) => {
+    const { scope, db: open, indexState } = projectionFixture(env);
+    const sibling = { ...scope, sessionId: "healthy", sessionKey: "agent:main:healthy" };
+    runOpenClawAgentWriteTransaction((database) => {
+      appendEvents(database, scope, entries);
+      appendEvents(database, sibling, entries);
+    }, scope);
+    const db = open();
+    const expected = projectionRows(db);
+    const durable = rawRows(db);
+    const healthyRows = () =>
+      db
+        .prepare("SELECT * FROM session_transcript_active_events WHERE session_id = 'healthy'")
+        .all();
+    const healthy = healthyRows();
+    db.prepare(
+      "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position < 2",
+    ).run(sessionId);
+    expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
+    const options = { offset: 0, maxMessages: 10, maxBytes: 64 * 1024 };
+    expect(() => readSessionTranscriptBoundedMessageTailPage(scope, options)).toThrow(
+      "Active transcript bounded message page is incomplete",
+    );
+    expect(needsReconcile(db, sessionId)).toBe(false);
+
+    // Startup maintenance must find the loss even though no writer marked the watermark dirty.
+    await reconcileSessionTranscriptIndexes(scope);
+
+    expect(projectionRows(db)).toEqual(expected);
+    expect(rawRows(db)).toEqual(durable);
+    expect(healthyRows()).toEqual(healthy);
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).not.toContain(sessionId);
+    expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
+  }));
+
+it("saves the next message after repairing a position beyond the saved message count", () =>
+  withState({ label: "transcript-message-position" }, async ({ env }) => {
+    const { scope, db, write } = projectionFixture(env);
+    write((database) => appendEvents(database, scope, entries));
+    db()
+      .prepare(
+        "UPDATE session_transcript_active_events SET message_position = 3 WHERE session_id = ? AND message_position = 2",
+      )
+      .run(sessionId);
+    await reconcileSessionTranscriptIndexes(scope);
+    const turn = await persistSessionTranscriptTurn(scope, {
+      messages: [
+        { eventId: "next", parentId: "answer", message: { role: "user", content: "next" } },
+      ],
+    });
+    expect(turn.messages[0]?.appended).toBe(true);
+  }));
 
 async function prepareDirtyProjection(env: NodeJS.ProcessEnv, label: string) {
   const f = projectionFixture(env);
@@ -171,6 +237,11 @@ it("converges an older current-watermark rebuild and a following append without 
     const db = open();
     const expectedRows = projectionRows(db);
     expect(expectedRows.map((row) => row.context_eligible)).toEqual([1, 1, 0, 1]);
+    expect(
+      db
+        .prepare("SELECT * FROM session_transcript_active_event_facts WHERE session_id = ?")
+        .all(sessionId),
+    ).toHaveLength(4);
     expect(readRecentSessionTranscriptActiveEvents(scope, 3)).toEqual([
       entries[0],
       entries[1],
@@ -197,7 +268,7 @@ it("converges an older current-watermark rebuild and a following append without 
     expect(needsReconcile(db, sessionId)).toBe(false);
     expect(rawRows(db).slice(0, before.length)).toEqual(before);
     expect(projectionRows(db).slice(0, expectedRows.length)).toEqual(expectedRows);
-    expect(readStats(scope).eventCount).toBe(4);
+    expect(readStats(scope).eventCount).toBe(3);
     expect(readMessagePage(scope, { offset: 0, maxMessages: 10 }).totalMessages).toBe(4);
   }));
 
@@ -218,7 +289,12 @@ it("reclassifies exact rewrites in both directions and deletes eligibility with 
         rewriteEvents(database, scope, [{ seq: 2, event, expectedEventJson }]);
       }, scope);
       expect(projectionRows(db)[2]?.context_eligible).toBe(excludeFromContext ? 0 : 1);
-      expect(readStats(scope).eventCount).toBe(excludeFromContext ? 3 : 4);
+      expect(
+        db
+          .prepare("SELECT * FROM session_transcript_active_event_facts WHERE session_id = ?")
+          .all(sessionId),
+      ).toHaveLength(4);
+      expect(readStats(scope).eventCount).toBe(excludeFromContext ? 2 : 3);
       expect(readMessagePage(scope, { offset: 0, maxMessages: 10 }).totalMessages).toBe(3);
       expect(rawRows(db).filter((entry) => entry.seq !== 2)).toEqual(
         before.filter((entry) => entry.seq !== 2),
@@ -227,6 +303,11 @@ it("reclassifies exact rewrites in both directions and deletes eligibility with 
     await replaceTranscriptEvents(scope, []);
     expect(projectionRows(db)).toEqual([]);
     expect(rawRows(db)).toEqual([]);
+    expect(
+      db
+        .prepare("SELECT * FROM session_transcript_active_event_facts WHERE session_id = ?")
+        .all(sessionId),
+    ).toEqual([]);
     expect(readStats(scope)).toEqual({ eventCount: 0, sizeBytes: 0 });
   }));
 
@@ -242,7 +323,7 @@ it("keeps a prepared projection unpublished after a same-sequence rewrite", () =
     });
     expect(() => readStats(f.scope)).toThrow(ProjectionUnavailable);
     await reconcile(f.scope);
-    expect(readStats(f.scope).eventCount).toBe(4);
+    expect(readStats(f.scope).eventCount).toBe(3);
   }));
 
 it.each(["interrupted", "rewrite", "delete"])(
@@ -275,7 +356,7 @@ it.each(["interrupted", "rewrite", "delete"])(
       await reconcile(scope);
       expect(needsReconcile(db, sessionId)).toBe(false);
       expect(readStats(scope).eventCount).toBe(
-        change === "delete" ? 0 : change === "rewrite" ? 4 : 3,
+        change === "delete" ? 0 : change === "rewrite" ? 3 : 2,
       );
       expect(projectionRows(db).every((row) => row.context_eligible !== null)).toBe(true);
     }),
@@ -372,3 +453,38 @@ it.each(["append", "reset", "branch", "generation", "claim"])(
       expect(fixture.status()).toEqual({ needs_rebuild: 1 });
     }),
 );
+
+it("clears payload facts on an index-preserving rewrite and restores them on rollback", () =>
+  withState({ label: "transcript-facts-rewrite" }, async (state) => {
+    const f = projectionFixture(state.env);
+    await replaceTranscriptEvents(f.scope, [...entries]);
+    const db = f.db();
+    const facts = () =>
+      db
+        .prepare(
+          "SELECT * FROM session_transcript_active_event_facts WHERE session_id = ? ORDER BY seq",
+        )
+        .all(sessionId);
+    const before = facts();
+    expect(before).toHaveLength(4);
+    const rewrite = (database: Parameters<typeof rewriteEvents>[0]) =>
+      rewriteEvents(database, f.scope, [
+        {
+          seq: 3,
+          expectedEventJson: JSON.stringify(entries[3]),
+          event: { ...entries[3], message: { ...entries[3].message, model: "rewritten-model" } },
+        },
+      ]);
+    expect(() =>
+      f.write((database) => {
+        rewrite(database);
+        expect(f.indexState()).toEqual({ needs_rebuild: 0 });
+        expect(facts()).toHaveLength(3);
+        throw new Error("rollback facts");
+      }),
+    ).toThrow("rollback facts");
+    expect(facts()).toEqual(before);
+    f.write(rewrite);
+    expect(facts().map((row) => row.seq)).toEqual([0, 1, 2]);
+    expect(readStats(f.scope).eventCount).toBe(2);
+  }));

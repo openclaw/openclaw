@@ -36,6 +36,7 @@ export async function loadStagedWorkerWorkspace(
   root: string,
   stagedResultRef: string,
   buildCacheInputs?: string[],
+  reconciliation?: { baseManifestRef: string; alreadyAccepted?: boolean },
 ): Promise<
   Omit<StagedWorkerWorkspaceInventory, "reconciliation"> & {
     nodes: {
@@ -123,10 +124,19 @@ export async function loadStagedWorkerWorkspace(
   ) {
     throw new Error("Cloud workspace staged Git history is invalid");
   }
-  // Stored receipts predate admission limits. Keep accepted work recoverable;
-  // manifests, payload bytes, and the apply owner's rollback records stay bounded.
+  // Inspect accepted receipts without replaying them. Unapplied historical results
+  // must pass the same admission as new publication before materializing any files.
   const nodes = { baseNodes: manifestNodes(base), currentNodes: manifestNodes(current) };
-  const changedResult = parseChangedWorkspaceResult(base, current, false, nodes);
+  const changedResult = parseChangedWorkspaceResult(
+    base,
+    current,
+    Boolean(
+      reconciliation &&
+      !reconciliation.alreadyAccepted &&
+      reconciliation.baseManifestRef === baseManifestRef,
+    ),
+    nodes,
+  );
   const changedEntries = changedResult.entries;
   const treeEntries =
     version === 1
@@ -280,6 +290,7 @@ export async function materializeStagedWorkerWorkspace(
   snapshot: Pick<StagedWorkerWorkspaceInventory, "changedEntries" | "objectsByPath">,
 ): Promise<void> {
   let nextEntry = 0;
+  const symlinks: (() => Promise<void>)[] = [];
   while (nextEntry < snapshot.changedEntries.length) {
     const entries: StagedWorkerWorkspaceReadEntry[] = [];
     let bytes = 0;
@@ -305,12 +316,13 @@ export async function materializeStagedWorkerWorkspace(
       const content =
         entry.type === "file" ? contents.subarray(offset, offset + entry.size) : undefined;
       offset += entry.type === "file" ? entry.size : 0;
+      const target = path.join(stagingRoot, entry.path);
+      if (entry.type === "symlink") {
+        symlinks.push(() => fs.symlink(entry.target, target));
+      }
       return async () => {
-        const target = path.join(stagingRoot, entry.path);
         await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-        if (entry.type === "symlink") {
-          await fs.symlink(entry.target, target);
-        } else {
+        if (entry.type === "file") {
           await fs.writeFile(target, content!, { mode: entry.mode, flag: "wx" });
           await fs.chmod(target, entry.mode);
         }
@@ -320,6 +332,11 @@ export async function materializeStagedWorkerWorkspace(
     if (result.hasError) {
       throw result.firstError;
     }
+  }
+  // Defer links across every read batch so later file writes cannot follow them.
+  const result = await runTasksWithConcurrency({ tasks: symlinks, limit: 4, errorMode: "stop" });
+  if (result.hasError) {
+    throw result.firstError;
   }
 }
 

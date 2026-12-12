@@ -1,4 +1,7 @@
-import type { ReplyOperation } from "./session-controller.contracts.js";
+import type {
+  ReplyOperation,
+  SessionControllerSourceAdapter,
+} from "./session-controller.contracts.js";
 import {
   getCurrentSessionControllerOwner,
   getCurrentSessionControllerClaim,
@@ -39,6 +42,8 @@ export type SessionTurnAdmission = {
   abortSignal?: AbortSignal;
   /** False for background work that must leave the session idle in operator views. */
   projectSessionActive?: false;
+  /** The connection that asked for this work, recorded like a chat run's owner. */
+  requester?: SessionControllerSourceAdapter["requester"];
   /** Cancellation notification for a source reserved by this admission, before it settles. */
   onCancelled?: (reason?: unknown) => void;
   /** Source-specific terminal publication after a queued admission is cancelled. */
@@ -212,6 +217,7 @@ export async function withSessionTurn<T>(
           target,
           signal: params.abortSignal,
           projectSessionActive: params.projectSessionActive,
+          requester: params.requester,
           onCancelled: params.onCancelled,
           onSettled: params.onSettled,
           start: materialize,

@@ -14,7 +14,7 @@ import { SettingsRow } from "./solid/settings-ui.tsx";
 import "../styles/base.css";
 import "../styles/settings-controls.css";
 import "../styles/settings.css";
-import "../styles/model-providers.css";
+import "./solid/model-settings-rows.css";
 
 // Geometry assertions measure the settled list, not the Select entry scale.
 document.documentElement.style.setProperty("--select-enter-duration", "0s");
@@ -82,18 +82,40 @@ async function mountPickers(content: () => JSX.Element, style = "", direction = 
 }
 
 describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout", () => {
-  it("retains virtual rows when a search edit leaves the choices unchanged", async () => {
-    const { page, role } = await browser(390);
-    const { picker } = await mountModel(numberedModels(1000), "width:320px;margin:24px", {
+  it("retains virtual rows and their measurements across navigation and equivalent searches", async () => {
+    const { page, role, userEvent } = await browser(390);
+    const models = numberedModels(1000);
+    const offscreen = models[500]!;
+    const readOffscreenKey = vi.fn(() => offscreen.value);
+    models[500] = {
+      ...offscreen,
+      get value() {
+        return readOffscreenKey();
+      },
+    };
+    const { picker } = await mountModel(models, "width:320px;margin:24px", {
       windowed: true,
     });
     await role("button", "Model: Model 0").click();
     const first = () => picker.querySelector('[role="option"][data-value="fixture/model-0"]');
     await expect.poll(first).not.toBeNull();
     const original = first();
-    picker.querySelector<HTMLButtonElement>(".header-search__toggle")!.click();
     await expect.poll(() => picker.querySelector(".picker-select__search")).not.toBeNull();
     const search = picker.querySelector<HTMLInputElement>(".picker-select__search")!;
+    await expect
+      .poll(() => picker.querySelector("[data-active]")?.getAttribute("data-value"))
+      .toBe("fixture/model-0");
+    search.focus();
+    readOffscreenKey.mockClear();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect
+      .poll(() =>
+        document
+          .getElementById(search.getAttribute("aria-activedescendant")!)
+          ?.getAttribute("data-value"),
+      )
+      .toBe("fixture/model-1");
+    expect(readOffscreenKey).not.toHaveBeenCalled();
     await page.elementLocator(search).fill("Model");
     await new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
@@ -333,19 +355,21 @@ describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout
       for (const picker of pickers) {
         const trigger = picker.querySelector<HTMLButtonElement>("button")!;
         await page.elementLocator(trigger).click();
-        await expect.poll(() => picker.querySelector(".header-search__toggle")).not.toBeNull();
-        picker.querySelector<HTMLButtonElement>(".header-search__toggle")!.click();
         await expect.poll(() => picker.querySelector('input[role="combobox"]')).not.toBeNull();
         const search = picker.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+        if (width === 390) {
+          // A phone sheet leaves its field unfocused until it is tapped.
+          await page.elementLocator(search).click();
+        }
         await expect.element(search).toHaveFocus();
         expect(getComputedStyle(search).direction).toBe(direction);
         expect(getComputedStyle(search).textAlign).toBe("start");
         await page.elementLocator(search).fill("one");
         expect(getComputedStyle(search).textAlign).toBe("start");
+        // Escape clears the query and stays in the field; a second Escape closes.
         await userEvent.keyboard("{Escape}");
-        await expect
-          .element(picker.querySelector<HTMLButtonElement>(".header-search__toggle")!)
-          .toHaveFocus();
+        expect(search.value).toBe("");
+        await expect.element(search).toHaveFocus();
         await userEvent.keyboard("{Escape}");
         await expect.element(trigger).toHaveFocus();
       }
@@ -473,11 +497,12 @@ describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout
         } else {
           expect(count()).toBe(1000);
         }
+        const [plain, branded] = list.querySelectorAll("[role=option] .picker-select__label");
+        expect(plain!.getBoundingClientRect().left).toBe(branded!.getBoundingClientRect().left);
         const open = menu.getBoundingClientRect().width;
         if (width === 1280) {
           expect(open).toBeGreaterThan(trigger.getBoundingClientRect().width + 20);
         }
-        picker.querySelector<HTMLButtonElement>(".header-search__toggle")!.click();
         await expect.poll(() => picker.querySelector(".picker-select__search")).not.toBeNull();
         const search = picker.querySelector<HTMLInputElement>(".picker-select__search")!;
         await page.elementLocator(search).fill("long provider");
@@ -518,7 +543,6 @@ describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout
     const utility = role("button", "Utility Model: retired/not-offered");
     await expect.element(utility).toBeVisible();
     await utility.click();
-    await role("button", "Search").click();
     await role("combobox", "Search").fill("retired/not-offered");
     await userEvent.keyboard("{Enter}");
     expect(utilityChange).not.toHaveBeenCalled();
@@ -541,13 +565,14 @@ describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout
       );
       const trigger = role("button", "Model: anchor");
       await trigger.click();
-      await expect.element(role("listbox", "Model")).toHaveFocus();
+      // The anchored menu opens in its search field.
+      await expect.element(role("combobox", "Search")).toHaveFocus();
       await userEvent.keyboard("{Escape}");
       await expect.element(trigger).toHaveFocus();
       await page.viewport(390, 844);
       expect(scrollX).toBe(0);
       await trigger.click();
-      await expect.element(role("listbox", "Model")).toHaveFocus();
+      await expect.element(role("combobox", "Search")).toHaveFocus();
       const bounds = picker.querySelector("button")!.getBoundingClientRect();
       expect(scrollX).toBe(0);
       expect(bounds.left).toBeGreaterThanOrEqual(0);
@@ -582,8 +607,8 @@ describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout
       );
       let trigger = role("button", "Decision model: Alpha decision model");
       await trigger.click();
-      await expect.element(role("button", "Search")).toBeVisible();
-      const alpha = role("button", "Alpha 1");
+      await expect.element(role("combobox", "Search")).toHaveFocus();
+      const alpha = role("button", "alpha 1");
       await userEvent.keyboard("{Tab}");
       await expect.element(alpha).toHaveFocus();
       const menu = picker.querySelector<HTMLElement>(".picker-select__menu")!;
@@ -597,7 +622,7 @@ describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout
       await picker.updateComplete;
       trigger = role("button", "Decision model: Beta decision model");
       expect(document.activeElement).toBe(
-        picker.querySelector('[role="group"][aria-label="Beta"] button'),
+        picker.querySelector('[role="group"][aria-label="beta"] button'),
       );
       await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
       expect(onChange).not.toHaveBeenCalled();

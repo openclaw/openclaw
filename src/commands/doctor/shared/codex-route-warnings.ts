@@ -12,15 +12,6 @@ import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.rost
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { detectWindowsSpawnCommandInlineArgs } from "../../../plugin-sdk/windows-spawn.js";
 import { listMutableCodexRouteAgentEntries } from "./codex-route-agent-entries.js";
-import {
-  canAutoMigrateLegacyLosslessCompaction,
-  collectLegacyLosslessCompactionConfigs,
-  collectUnsupportedCodexCompactionOverrides,
-  getSharedDefaultCompactionOverrideConsumers,
-  LOSSLESS_CONTEXT_ENGINE_ID,
-  readLosslessSummaryModel,
-  sharedDefaultLosslessCompactionHasNonCodexConsumer,
-} from "./codex-route-compaction-scan.js";
 import { rewriteConfigModelRefs } from "./codex-route-config-repair.js";
 import {
   codexPluginRepairIsBlocked,
@@ -36,11 +27,7 @@ import {
   toCanonicalOpenAIModelRef,
 } from "./codex-route-model-ref.js";
 import { maybeRepairCodexSessionRoutes } from "./codex-route-session-repair.js";
-import type {
-  CodexRuntimeRouteHit,
-  LegacyLosslessCompactionConfig,
-  UnsupportedCodexCompactionOverride,
-} from "./codex-route-types.js";
+import type { CodexRuntimeRouteHit } from "./codex-route-types.js";
 import {
   collectBlockedLegacyOpenAICodexProviderPlan,
   type BlockedLegacyOpenAICodexProviderPlan,
@@ -63,48 +50,6 @@ export function resolveKnownModelRefMigrationTarget(
   const migrated = rewriteKnownModelRefs(providerRef, "model", []).value;
   return typeof migrated === "string" && migrated !== ref ? migrated : undefined;
 }
-
-function formatUnsupportedCompactionWarning(params: {
-  hits: UnsupportedCodexCompactionOverride[];
-  fixHint: string;
-}): string {
-  return [
-    "- Codex runtime ignores compaction.provider; compaction.model still applies to OpenClaw host summaries.",
-    ...params.hits.map(
-      (hit) => `- ${hit.path}: ${hit.value} is ignored while this agent uses Codex runtime.`,
-    ),
-    params.fixHint,
-  ].join("\n");
-}
-
-function formatLegacyLosslessCompactionWarning(params: {
-  hits: LegacyLosslessCompactionConfig[];
-  canAutoFix: boolean;
-}): string {
-  const configLines: string[] = [];
-  const providerPaths = new Set<string>();
-  for (const hit of params.hits) {
-    if (!providerPaths.has(hit.providerPath)) {
-      providerPaths.add(hit.providerPath);
-      configLines.push(
-        `- ${hit.providerPath}: ${hit.providerValue} should become plugins.slots.contextEngine: ${LOSSLESS_CONTEXT_ENGINE_ID}.`,
-      );
-    }
-    if (hit.modelPath && hit.modelValue) {
-      configLines.push(
-        `- ${hit.modelPath}: ${hit.modelValue} should become plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID}.config.summaryModel.`,
-      );
-    }
-  }
-  return [
-    "- Legacy Lossless compaction config should use the Lossless context-engine slot for Codex.",
-    ...configLines,
-    params.canAutoFix
-      ? "- Run `openclaw doctor --fix`: it migrates legacy Lossless compaction config to the Lossless context-engine slot."
-      : "- Move the Lossless config manually; doctor will not overwrite an existing non-Lossless context-engine slot or collapse conflicting per-agent summary models.",
-  ].join("\n");
-}
-
 function formatDisabledCodexPluginWarning(params: {
   hits: CodexRuntimeRouteHit[];
   repairBlocked: boolean;
@@ -309,7 +254,10 @@ export function collectCodexRuntimeCompatibilityWarnings(
   const warnings = collectCodexAppServerCommandWarnings(cfg, advisories);
   const modelParamHits = collectCodexModelParamHits(cfg, env);
   if (modelParamHits.length > 0) {
-    warnings.push(formatCodexModelParamWarning(modelParamHits));
+    const target = modelParamHits.some((hit) => hit.removable)
+      ? warnings
+      : (advisories ?? warnings);
+    target.push(formatCodexModelParamWarning(modelParamHits));
   }
   return warnings;
 }
@@ -349,7 +297,7 @@ function collectCodexComputerUseWarnings(cfg: OpenClawConfig): string[] {
   ];
 }
 
-/** Collect doctor warnings for legacy Codex model refs and compaction overrides. */
+/** Collect doctor warnings for legacy Codex model refs. */
 export function collectCodexRouteWarnings(params: {
   cfg: OpenClawConfigWithLegacyRoster;
   env?: NodeJS.ProcessEnv;
@@ -357,25 +305,11 @@ export function collectCodexRouteWarnings(params: {
   advisories?: string[];
 }): string[] {
   const env = params.env ?? process.env;
-  const compactionContext = { cfg: params.cfg, env };
   const blockedProviderPlan =
     params.blockedProviderPlan ?? collectBlockedLegacyOpenAICodexProviderPlan(params.cfg);
   const blockedModelIdentities = new Set(blockedProviderPlan.blockedModelIdentities);
   const hits = collectConfigModelRefs(params.cfg, blockedModelIdentities);
   const disabledCodexPluginHits = collectDisabledCodexPluginRouteHits(params.cfg, env);
-  const legacyLosslessCompactionConfigs = collectLegacyLosslessCompactionConfigs(compactionContext);
-  const legacyLosslessCompactionPaths = new Set(
-    legacyLosslessCompactionConfigs.flatMap((hit) =>
-      hit.modelPath ? [hit.providerPath, hit.modelPath] : [hit.providerPath],
-    ),
-  );
-  const unsupportedCompactionOverrides = collectUnsupportedCodexCompactionOverrides(
-    compactionContext,
-  ).filter((hit) => !legacyLosslessCompactionPaths.has(hit.path));
-  const sharedDefaultCompactionConsumers =
-    getSharedDefaultCompactionOverrideConsumers(compactionContext);
-  const sharedLosslessDefaultHasNonCodexConsumer =
-    sharedDefaultLosslessCompactionHasNonCodexConsumer(compactionContext);
   const warnings = [
     ...(blockedProviderPlan.warning ? [blockedProviderPlan.warning] : []),
     ...collectCodexRuntimeCompatibilityWarnings(params.cfg, env, params.advisories),
@@ -390,55 +324,11 @@ export function collectCodexRouteWarnings(params: {
       ].join("\n"),
     );
   }
-  if (legacyLosslessCompactionConfigs.length > 0) {
-    const plugins = asMutableRecord(params.cfg.plugins);
-    const contextEngine = normalizeString(asMutableRecord(plugins?.slots)?.contextEngine);
-    warnings.push(
-      formatLegacyLosslessCompactionWarning({
-        hits: legacyLosslessCompactionConfigs,
-        canAutoFix:
-          !sharedLosslessDefaultHasNonCodexConsumer &&
-          canAutoMigrateLegacyLosslessCompaction({
-            hits: legacyLosslessCompactionConfigs,
-            contextEngine,
-            summaryModel: readLosslessSummaryModel(plugins),
-          }),
-      }),
-    );
-  }
   if (disabledCodexPluginHits.length > 0) {
     warnings.push(
       formatDisabledCodexPluginWarning({
         hits: disabledCodexPluginHits,
         repairBlocked: codexPluginRepairIsBlocked(params.cfg),
-      }),
-    );
-  }
-  const preservedSharedDefaultHits = unsupportedCompactionOverrides.filter(
-    (hit) =>
-      hit.path.startsWith("agents.defaults.compaction.") &&
-      sharedDefaultCompactionConsumers[hit.key],
-  );
-  const fixableHits = unsupportedCompactionOverrides.filter(
-    (hit) =>
-      !hit.path.startsWith("agents.defaults.compaction.") ||
-      !sharedDefaultCompactionConsumers[hit.key],
-  );
-  if (preservedSharedDefaultHits.length > 0) {
-    warnings.push(
-      formatUnsupportedCompactionWarning({
-        hits: preservedSharedDefaultHits,
-        fixHint:
-          "- Move or remove shared `agents.defaults.compaction.provider` manually; doctor keeps shared defaults while non-Codex agents can inherit them.",
-      }),
-    );
-  }
-  if (fixableHits.length > 0) {
-    warnings.push(
-      formatUnsupportedCompactionWarning({
-        hits: fixableHits,
-        fixHint:
-          "- Run `openclaw doctor --fix`: it removes unsupported Codex compaction overrides.",
       }),
     );
   }
@@ -464,18 +354,12 @@ export function maybeRepairCodexRoutes(params: {
   const blockedModelIdentities = new Set(blockedProviderPlan.blockedModelIdentities);
   const hits = collectConfigModelRefs(params.cfg, blockedModelIdentities);
   const disabledCodexPluginHits = collectDisabledCodexPluginRouteHits(params.cfg, env);
-  const compactionContext = { cfg: params.cfg, env };
-  const unsupportedCompactionOverrides =
-    collectUnsupportedCodexCompactionOverrides(compactionContext);
-  const legacyLosslessCompactionConfigs = collectLegacyLosslessCompactionConfigs(compactionContext);
   const hasRemovableServiceTier = collectCodexModelParamHits(params.cfg, env).some(
     (hit) => hit.removable,
   );
   if (
     hits.length === 0 &&
     disabledCodexPluginHits.length === 0 &&
-    unsupportedCompactionOverrides.length === 0 &&
-    legacyLosslessCompactionConfigs.length === 0 &&
     !hasRemovableServiceTier &&
     !blockedProviderPlan.warning
   ) {
@@ -522,7 +406,6 @@ export function maybeRepairCodexRoutes(params: {
     changes: [
       ...routeChanges,
       ...repaired.runtimePolicyChanges,
-      ...repaired.unsupportedCompactionChanges,
       ...codexPluginRepair.changes,
       ...serviceTierRepair.changes,
     ],

@@ -9,7 +9,7 @@ const callerScope = new AsyncLocalStorage<object>();
 type LeaseOptions = Parameters<typeof withOpenClawStateLease>[0];
 
 async function captureCompletedLease(options: LeaseOptions) {
-  const caller = { label: "previous gateway generation" };
+  let caller: object | undefined = { label: "previous gateway generation" };
   const reference = new WeakRef(caller);
   let worker: Worker | undefined;
   const observeWorker = (observed: Worker) => {
@@ -32,6 +32,8 @@ async function captureCompletedLease(options: LeaseOptions) {
     );
     return { reference, worker, ...retained };
   } finally {
+    // oxlint-disable-next-line no-useless-assignment -- Bun retains this fixture binding through the live timer closure.
+    caller = undefined;
     process.removeListener("worker", observeWorker);
   }
 }

@@ -11,7 +11,6 @@ import {
   registerMatrix,
   seedDeliverySession,
 } from "./delivery-completion.shard-test-support.js";
-import { enqueueDeliveryOnce } from "./delivery-queue-storage.js";
 import { loadPendingDeliveries } from "./delivery-queue.test-helpers.js";
 
 const fixtures = installRecoveryHooks(false);
@@ -84,20 +83,7 @@ it.each(
         },
       });
     const recover = () => fixtures.recover(runDelivery);
-    const params = {
-      cfg: {},
-      ...context,
-      payloads,
-      deliveryCompletion: completion,
-      deliveryIntentId: completion.deliveryId,
-      queuePolicy: "required" as const,
-    };
-    if (mode === "live") {
-      await runDelivery(params);
-    } else {
-      await enqueueDeliveryOnce(params, completion.deliveryId, tmpDir);
-      await recover();
-    }
+    await fixtures.deliverPendingFinal(mode, context, payloads, completion, runDelivery);
     const receipt = loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt;
     if (disposition === "complete") {
       expect(receipt).toMatchObject({
@@ -114,6 +100,17 @@ it.each(
     }
     await recover();
     expect(send).toHaveBeenCalledTimes(2);
-    expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+    const pending = await loadPendingDeliveries(tmpDir);
+    if (mode === "recovery" && disposition.startsWith("unidentified")) {
+      expect(pending).toEqual([
+        expect.objectContaining({
+          id: completion.deliveryId,
+          recoveryState: "unknown_after_send",
+          retryCount: 1,
+        }),
+      ]);
+    } else {
+      expect(pending).toEqual([]);
+    }
   },
 );

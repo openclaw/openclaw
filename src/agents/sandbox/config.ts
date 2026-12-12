@@ -84,9 +84,7 @@ function resolveSandboxDockerConfig(
     agentEnv: agentDocker?.env,
   });
 
-  const ulimits = agentDocker?.ulimits
-    ? { ...globalDocker?.ulimits, ...agentDocker.ulimits }
-    : globalDocker?.ulimits;
+  const ulimits = { core: "0", ...globalDocker?.ulimits, ...agentDocker?.ulimits };
 
   const binds = [...(globalDocker?.binds ?? []), ...(agentDocker?.binds ?? [])];
 
@@ -229,6 +227,10 @@ export function resolveSandboxRuntimeSettings(
   };
 }
 
+export function isLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]): boolean {
+  return backend === "docker" || backend === "podman";
+}
+
 export function resolveSandboxConfigForAgent(
   cfg?: OpenClawConfig,
   agentId?: string,
@@ -249,6 +251,8 @@ export function resolveSandboxConfigForAgent(
   return {
     mode: runtime.mode,
     backend: agentSandbox?.backend?.trim() || agent?.backend?.trim() || "docker",
+    dangerous_network_mode:
+      scopedAgentSandbox?.dangerous_network_mode ?? agent?.dangerous_network_mode,
     scope,
     workspaceAccess: runtime.workspaceAccess,
     workspaceRoot:

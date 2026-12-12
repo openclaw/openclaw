@@ -28,43 +28,106 @@ function bootGateway(page: Parameters<typeof installMockGateway>[0], heldMethods
 }
 
 suite.define(() => {
+  it("expands the clipped cold connection recovery instruction beside the phone draft", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const recoveryKey = "agent:main:thread:boot-recovery";
+        const session = { key: recoveryKey, kind: "direct" as const, sessionId: "boot-recovery" };
+        const earlierReply = "The conversation is ready.";
+        const gateway = await installMockGateway(page, {
+          sessionKey: recoveryKey,
+          authMethod: "token",
+          authMode: "token",
+          heldMethods: ["connect"],
+          awaitInitialRoster: false,
+          presenceUsers: [{ id: "boot-recovery-user", self: true }],
+          sessions: [session],
+          subscriptionInitialHistory: false,
+          methodResponses: {
+            "chat.startup": {
+              sessionInfo: session,
+              sessionId: session.sessionId,
+              messages: [{ role: "assistant", content: earlierReply }],
+              hasMore: false,
+              deltaCursor: "boot-recovery-cursor",
+              metadata: { models: [] },
+            },
+          },
+        });
+        await page.goto(
+          controlUiSessionUrl(suite.server.baseUrl, recoveryKey) + "#token=test-token",
+        );
+        await gateway.waitForRequest("connect");
+        const instruction = "Finishing connection recovery. Try sending again when it is ready.";
+        const notice = page.getByRole("alert").filter({ hasText: instruction });
+        const text = notice.locator(".agent-chat__composer-status-text");
+        await text.waitFor();
+        const draft = "Keep this draft while Chat reconnects";
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.tap();
+        await page.keyboard.type(draft);
+        expect(await composer.inputValue()).toBe(draft);
+        await page.evaluate(() => document.fonts.ready);
+        const toggle = notice.getByRole("button", { name: "Show more" });
+        await toggle.waitFor();
+        expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+        expect(await text.textContent()).toBe(instruction);
+        const clippedWidth = await text.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        );
+
+        await text.tap();
+        const collapse = notice.getByRole("button", { name: "Show less" });
+        await collapse.waitFor();
+        expect(await collapse.getAttribute("aria-expanded")).toBe("true");
+        const expandedWidth = await text.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        );
+        const composerBox = await composer.boundingBox();
+        expect(await composer.evaluate((element) => document.activeElement === element)).toBe(true);
+
+        await collapse.focus();
+        await page.keyboard.press("Enter");
+        await toggle.waitFor();
+        await page.keyboard.press("Space");
+        await collapse.waitFor();
+        await composer.focus();
+
+        await gateway.resolveDeferred("connect");
+        await page.getByText(earlierReply, { exact: true }).waitFor();
+        await notice.waitFor({ state: "hidden" });
+        expect(await composer.inputValue()).toBe(draft);
+        expect(await composer.evaluate((element) => document.activeElement === element)).toBe(true);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        expect(clippedWidth).toBeGreaterThan(1);
+        expect(expandedWidth).toBeLessThanOrEqual(1);
+        expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(844);
+      },
+    );
+  });
+
   it("accepts typing before the Gateway and route are ready, then sends Enter once", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await bootGateway(page, ["connect", "sessions.resolve"]);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
         waitUntil: "domcontentloaded",
       });
-      const boot = page.locator(".connect-splash #openclaw-boot-composer");
+      const boot = page.locator("#openclaw-boot-composer");
       await boot.waitFor({ state: "visible" });
       // Like the chat composer, it takes focus only from the operator; nothing covers it.
       expect(await boot.evaluate((el) => el === document.activeElement)).toBe(false);
-      await boot.click();
-      await expect
-        .poll(() =>
-          page.evaluate(() => {
-            const status = document
-              .querySelector(".connect-splash__status")
-              ?.getBoundingClientRect();
-            const frame = document
-              .querySelector(".loading-skeleton__composer")
-              ?.getBoundingClientRect();
-            return Boolean(
-              status &&
-              frame &&
-              status.height > 0 &&
-              frame.height > 0 &&
-              status.bottom <= frame.top,
-            );
-          }),
-        )
-        .toBe(true);
-      await page.keyboard.type("Ship the boot ");
-
-      // The Gateway admits the browser; the same element moves into the shell's route frame.
-      await gateway.waitForRequest("connect");
-      await gateway.resolveDeferred("connect");
       const routeFrame = page.locator(".lazy-view-state--route #openclaw-boot-composer");
       await routeFrame.waitFor({ state: "visible" });
+      await boot.click();
+      await page.locator(".loading-skeleton__composer").first().waitFor({ state: "visible" });
+      // The skeleton alone signals loading; no generic label sits above the composer.
+      expect(await page.locator(".connect-splash__status").count()).toBe(0);
+      await page.keyboard.type("Ship the boot ");
+
+      // The Gateway admits the browser while session resolution is still pending.
+      await gateway.waitForRequest("connect");
+      await gateway.resolveDeferred("connect");
       await page.keyboard.type("composer");
       await page.keyboard.press("Enter");
       expect(await routeFrame.inputValue()).toBe("Ship the boot composer");
@@ -210,6 +273,24 @@ suite.define(() => {
     },
   );
 
+  it("drops an empty early composer when the route cannot open", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        mainSessionKey: "agent:main:main",
+        heldMethods: ["connect"],
+        awaitInitialRoster: false,
+      });
+      await page.goto(`${suite.server.baseUrl}chat/main/deadbeef`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.locator("#openclaw-boot-composer").waitFor({ state: "visible" });
+      await gateway.waitForRequest("connect");
+      await gateway.resolveDeferred("connect");
+      await page.locator(".session-route-not-found").waitFor({ state: "visible" });
+      expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
+    });
+  });
+
   it("never sends early input to a session the route cannot open", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -230,13 +311,18 @@ suite.define(() => {
       await missing.waitFor({ state: "visible" });
       const retained = page.locator("#openclaw-boot-composer");
       await retained.waitFor({ state: "visible" });
-      expect(
-        await retained.evaluate((element) => {
-          const frame = element.closest(".lazy-view-state--route")!.getBoundingClientRect();
-          const outlet = element.closest("openclaw-router-outlet")!.getBoundingClientRect();
-          return Math.abs(frame.width - outlet.width) < 1;
-        }),
-      ).toBe(true);
+      const [frameWidth, contentWidth] = await retained.evaluate((element) => {
+        const frame = element.closest(".lazy-view-state--route")!.getBoundingClientRect();
+        const content = element.closest<HTMLElement>(".content--chat")!;
+        const style = getComputedStyle(content);
+        return [
+          frame.width,
+          content.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight),
+        ];
+      });
+      expect(frameWidth).toBeCloseTo(contentWidth, 0);
       expect(await original?.evaluate((element) => element.isConnected)).toBe(true);
       expect(await retained.inputValue()).toBe("Send this only if the session opens");
       // A resolved route must not leave a loading animation intercepting the editor.

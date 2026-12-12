@@ -2,6 +2,35 @@ import { describe, expect, it } from "vitest";
 import { AgentsSchema } from "./zod-schema.agents.js";
 import { OpenClawSchema } from "./zod-schema.js";
 
+describe("agent recommended prompts", () => {
+  it("shares plugin whitespace and Unicode limits", () => {
+    const recommendedPrompts = ["  Brief\n me  ", "🦞".repeat(128)];
+    expect(AgentsSchema.parse({ entries: { briefing: { recommendedPrompts } } })).toMatchObject({
+      entries: { briefing: { recommendedPrompts: ["Brief me", "🦞".repeat(128)] } },
+    });
+  });
+  it.each([undefined, [], ["Brief me", "Set up a repository"]])(
+    "accepts optional starters %j",
+    (recommendedPrompts) => {
+      const result = AgentsSchema.safeParse({
+        entries: { briefing: { description: "Follows repositories.", recommendedPrompts } },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data).toMatchObject({ entries: { briefing: { recommendedPrompts } } });
+      }
+    },
+  );
+  it.each(["Brief me", [""], ["   "], [12], ["a", "b", "c", "d"], ["x".repeat(129)]])(
+    "rejects invalid starters %j",
+    (recommendedPrompts) => {
+      expect(
+        AgentsSchema.safeParse({ entries: { briefing: { recommendedPrompts } } }).success,
+      ).toBe(false);
+    },
+  );
+});
+
 describe("workspace file modes", () => {
   it.each(["0600", "0620", "0640", "0660"])("accepts %s at either scope", (mode) => {
     expect(
@@ -29,6 +58,31 @@ describe("workspace file modes", () => {
   );
 });
 
+describe("delegated persistent change approval", () => {
+  it.each([true, false, undefined])(
+    "preserves %s at global and agent scope",
+    (autoApproveChanges) => {
+      const openclaw = autoApproveChanges === undefined ? {} : { autoApproveChanges };
+      const config = {
+        tools: { openclaw },
+        agents: { entries: { main: { tools: { openclaw } } } },
+      };
+      const result = OpenClawSchema.safeParse(config);
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.tools?.openclaw).toEqual(openclaw);
+        expect(result.data.agents?.entries?.main?.tools?.openclaw).toEqual(openclaw);
+      }
+    },
+  );
+
+  it.each(["true", 1, null])("rejects non-boolean authorization %j", (autoApproveChanges) => {
+    const tools = { openclaw: { autoApproveChanges } };
+    expect(OpenClawSchema.safeParse({ tools }).success).toBe(false);
+    expect(AgentsSchema.safeParse({ entries: { main: { tools } } }).success).toBe(false);
+  });
+});
+
 describe("agent roster ownership", () => {
   it("rejects an empty roster after load-time migration", () => {
     expect(AgentsSchema.safeParse({ entries: {} }).success).toBe(false);
@@ -52,21 +106,35 @@ describe("agent roster ownership", () => {
     ).toBe(false);
   });
 
-  it("rejects entry keys that resolve to the same agent id", () => {
-    const result = AgentsSchema.safeParse({
-      ownership: "explicit",
-      entries: { Ops: {}, ops: {} },
-    });
+  const spellings = ["o", "O"].flatMap((o) =>
+    ["p", "P"].flatMap((p) => ["s", "S"].map((s) => o + p + s)),
+  );
+  it.each(spellings.flatMap((first) => spellings.map((second) => ({ first, second }))))(
+    "requires one canonical agent identity for $first and $second",
+    ({ first, second }) => {
+      const entries =
+        first === second ? { [first]: {} } : { [first]: {}, archive: {}, [second]: {} };
+      const result = AgentsSchema.safeParse({ ownership: "explicit", entries });
 
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0]).toMatchObject({
-        path: ["entries", "ops"],
-        message:
-          'agents.entries keys "Ops" and "ops" resolve to the same agent id "ops"; rename one key so each agent has a unique id',
-      });
-    }
-  });
+      if (first === second) {
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.data?.entries).toEqual(entries);
+        }
+      } else {
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues).toEqual([
+            {
+              code: "custom",
+              path: ["entries", second],
+              message: `agents.entries keys "${first}" and "${second}" resolve to the same agent id "ops"; rename one key so each agent has a unique id`,
+            },
+          ]);
+        }
+      }
+    },
+  );
 
   it("rejects a legacy marker with explicit ownership", () => {
     expect(

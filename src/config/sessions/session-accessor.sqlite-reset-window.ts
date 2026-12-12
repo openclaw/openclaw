@@ -25,12 +25,14 @@ import {
   getActiveTranscriptKysely,
   selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
+  selectActiveTranscriptMetadataRows,
   getMessageRangeReaders,
   selectMessageRows,
   selectMessagePayload,
   selectMessageMetadata,
   type MessageRangeSelection,
   parseActiveTranscriptMessageRow,
+  selectBoundedMessagePayload,
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -266,7 +268,7 @@ export function readLatestActiveResetBoundary(
   return readLatestActiveBoundaryMetadataByType(projection, "reset", beforeRawSeq);
 }
 
-function readLatestActiveBoundaryMetadata(
+export function readLatestActiveBoundaryMetadata(
   projection: CurrentTranscriptProjection,
   scope: BoundaryWindowScope,
   beforeRawSeq?: number,
@@ -521,29 +523,41 @@ export function readVisibleMessageRange(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  standInAboveBytes?: number,
 ): SessionTranscriptMessageEvent[] {
-  return Array.from(iterateVisibleMessageRange(projection, start, endExclusive));
+  return Array.from(iterateVisibleMessageRange(projection, start, endExclusive, standInAboveBytes));
 }
 
 export function* iterateVisibleMessageRange(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  /** History pages pass their stand-in bound; context reads decode every payload whole. */
+  standInAboveBytes?: number,
 ): IterableIterator<SessionTranscriptMessageEvent> {
   for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
     const rows =
-      "positions" in range
+      standInAboveBytes !== undefined
         ? iterateSqliteQuerySync(
             projection.database.db,
-            selectMessagePayload(
+            selectBoundedMessagePayload(
+              projection.database,
               selectMessageRows(projection.database, projection.resolved.sessionId, range),
+              standInAboveBytes,
             ),
           )
-        : getMessageRangeReaders(projection.database).messages({
-            sessionId: projection.resolved.sessionId,
-            start: range.start,
-            endExclusive: range.endExclusive,
-          });
+        : "positions" in range
+          ? iterateSqliteQuerySync(
+              projection.database.db,
+              selectMessagePayload(
+                selectMessageRows(projection.database, projection.resolved.sessionId, range),
+              ),
+            )
+          : getMessageRangeReaders(projection.database).messages({
+              sessionId: projection.resolved.sessionId,
+              start: range.start,
+              endExclusive: range.endExclusive,
+            });
     for (const row of rows) {
       yield parseActiveTranscriptMessageRow(row, projection);
     }
@@ -665,18 +679,38 @@ export function readVisibleTranscriptStats(
   }
   // Metadata-only rewrites retain generation and positions but can change retained-prefix bytes.
   const window = findLatestResetMessageWindow(projection, "context");
-  const base = selectActiveTranscriptEventRows(projection.database)
-    .select((eb) => [
-      eb.fn.countAll<number>().as("event_count"),
-      /* kysely-allow-raw: JSONL size includes one terminating newline per event. */
-      sql<number>`CAST(COALESCE(SUM(${transcriptEventReadBytesSql("event")} ), 0)
-        + COUNT(*) AS BIGINT)`.as("size_bytes"),
-    ])
+  const metadata = selectActiveTranscriptMetadataRows(projection.database)
     .where("active.session_id", "=", projection.resolved.sessionId)
-    .where("active.context_eligible", "=", 1);
+    .where("active.context_eligible", "=", 1)
+    // Same charge as transcriptEventChargesContextBytes: custom state entries are not charged.
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("transcript_events as event")
+            .select("event.seq")
+            .whereRef("event.session_id", "=", "active.session_id")
+            .whereRef("event.seq", "=", "active.event_seq")
+            .where(
+              transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
+              "=",
+              "custom",
+            ),
+        ),
+      ),
+    )
+    .$if(window !== null, (query) =>
+      query.where("active.active_position", ">", window!.boundaryActivePosition),
+    );
   const row = executeSqliteQueryTakeFirstSync(
     projection.database.db,
-    window ? base.where("active.active_position", ">", window.boundaryActivePosition) : base,
+    getActiveTranscriptKysely(projection.database)
+      .selectFrom(metadata.as("metadata"))
+      .select((eb) => [
+        eb.fn.countAll<number>().as("event_count"),
+        /* kysely-allow-raw: exact serialized facts already include each JSONL separator. */
+        sql<number>`CAST(COALESCE(SUM(metadata.serialized_bytes), 0) AS BIGINT)`.as("size_bytes"),
+      ]),
   );
   const result = Object.freeze({
     eventCount: (row?.event_count ?? 0) + (window?.contextPrefixEventCount ?? 0),

@@ -1,12 +1,3 @@
-.chat-mobile-host {
-  --mobile-list-surface: color-mix(in srgb, var(--popover) 95%, var(--text) 5%);
-  --mobile-list-radius: var(--radius-lg);
-  --mobile-list-lead: 18px;
-  --mobile-list-icon: 15px;
-  --mobile-list-gap: 10px;
-  --mobile-list-inset: 12px;
-}
-
 /* The mobile host owns the scroll container, its conditional fades and the surrounding dock. */
 .chat-details-mobile-root {
   display: flex;
@@ -32,64 +23,6 @@
   line-height: 18px;
 }
 
-.chat-details-mobile-root__group {
-  min-width: 0;
-  border-radius: var(--mobile-list-radius);
-  background: var(--mobile-list-surface);
-}
-
-.chat-details-mobile-root__group > * {
-  position: relative;
-}
-
-.chat-details-mobile-root__group > :first-child {
-  border-start-start-radius: var(--mobile-list-radius);
-  border-start-end-radius: var(--mobile-list-radius);
-}
-
-.chat-details-mobile-root__group > :last-child {
-  border-end-start-radius: var(--mobile-list-radius);
-  border-end-end-radius: var(--mobile-list-radius);
-}
-
-.chat-details-mobile-root__entry {
-  display: flex;
-  align-items: center;
-  gap: var(--mobile-list-gap);
-  width: 100%;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 8px var(--mobile-list-inset);
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 14px;
-  line-height: 20px;
-  text-align: start;
-  cursor: var(--cursor-action);
-}
-
-@media (hover: hover) {
-  .chat-details-mobile-root__entry:hover {
-    background: color-mix(in srgb, var(--text) 3%, transparent);
-  }
-}
-
-.chat-details-mobile-root__entry:active {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-}
-
-.chat-details-mobile-root__entry:focus-visible {
-  z-index: 1;
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
-.chat-details-mobile-root__entry:disabled {
-  cursor: default;
-}
-
 .chat-details-mobile-root__leading {
   display: inline-flex;
   flex: none;
@@ -99,7 +32,10 @@
   color: var(--muted);
 }
 
-.chat-details-mobile-root__leading > svg {
+.chat-details-mobile-root__leading > svg,
+.chat-details-mobile-root__step-marker > :is(svg, .session-run-spinner),
+.chat-details-mobile-root .chat-details-subagents__avatar > svg,
+.chat-details-mobile-processes .chat-details-processes__icon > svg {
   width: var(--mobile-list-icon);
   height: var(--mobile-list-icon);
 }
@@ -175,11 +111,6 @@
   font: 400 12px/20px var(--mono);
 }
 
-/* Root rows have no inner divider; the collection page keeps its own divider. */
-.chat-details-mobile-root__group > .chat-pr-mobile__row + .chat-pr-mobile__row {
-  border-top: 0;
-}
-
 .chat-details-mobile-root__avatars {
   display: flex;
   padding-inline-start: 4px;
@@ -235,11 +166,6 @@
   justify-content: center;
   width: var(--mobile-list-lead);
   height: var(--mobile-list-lead);
-}
-
-.chat-details-mobile-root__step-marker > :is(svg, .session-run-spinner) {
-  width: var(--mobile-list-icon);
-  height: var(--mobile-list-icon);
 }
 
 .chat-details-mobile-root__step-marker[data-status="in_progress"] {
@@ -314,10 +240,6 @@
 .chat-details-mobile-root :is(.chat-pr-mobile__row-meta, .chat-environment-mobile__row > small) {
   font: 400 12px/18px var(--font-body);
   color: var(--muted);
-}
-
-.chat-details-mobile-root .chat-pr-mobile__row-copy {
-  gap: 0;
 }
 
 .chat-details-mobile-root
@@ -397,11 +319,6 @@
   display: none;
 }
 
-.chat-details-mobile-root .chat-details-subagents__avatar > svg {
-  width: var(--mobile-list-icon);
-  height: var(--mobile-list-icon);
-}
-
 .chat-details-mobile-root
   .chat-details-subagents__list
   > [role="listitem"]
@@ -422,11 +339,6 @@
 .chat-details-mobile-processes .chat-details-processes__icon {
   width: var(--mobile-list-lead);
   height: var(--mobile-list-lead);
-}
-
-.chat-details-mobile-processes .chat-details-processes__icon > svg {
-  width: var(--mobile-list-icon);
-  height: var(--mobile-list-icon);
 }
 
 .chat-details-mobile-processes .chat-details__process-elapsed {

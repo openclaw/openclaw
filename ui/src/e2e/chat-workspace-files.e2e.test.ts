@@ -137,7 +137,7 @@ suite.define(() => {
         }
         const selector = mobile
           ? '.chat-workspace-mobile__group[role="list"] .chat-workspace-mobile__row'
-          : ".workspace-desktop__attachments .workspace-desktop__row";
+          : ".workspace-desktop__session-scroll .workspace-desktop__row";
         const attachments = page.locator(selector);
         await expect.poll(() => attachments.count()).toBe(2);
         await attachments.first().waitFor();
@@ -188,14 +188,13 @@ suite.define(() => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+      const session = createControlUiSessionRow("agent:main:main", "Delivery notes", Date.now(), {
+        visibility: "shared",
+        sharingRole: "owner",
+      });
       const gateway = await installMockGateway(page, {
         operatorScopes: ["operator.sessions.read", "operator.sessions.write"],
-        sessions: [
-          createControlUiSessionRow("agent:main:main", "Delivery notes", Date.now(), {
-            visibility: "shared",
-            sharingRole: "owner",
-          }),
-        ],
+        sessions: [session],
         methodResponses: {
           "artifacts.list": { artifacts: [] },
           "sessions.files.list": {
@@ -227,9 +226,22 @@ suite.define(() => {
           },
         },
       });
-      await page.route("**/api/artifacts/download/navigation/notes", (route) =>
-        route.fulfill({ body: "# Delivery notes\n", contentType: "text/markdown" }),
-      );
+      await page.route("**/api/artifacts/download/navigation/notes", async (route) => {
+        // Keep the original HTTP bytes pending until the same-session frame commits.
+        await gateway.emitGatewayEvent("sessions.changed", {
+          ...session,
+          sessionKey: session.key,
+          label: "Delivery notes updated",
+          reason: "patch",
+          updatedAt: Date.now() + 1,
+        });
+        await page
+          .getByText("Delivery notes updated", { exact: true })
+          .first()
+          .waitFor({ state: "attached" });
+        await waitForLayoutSettled(page, ".agent-chat__composer-combobox");
+        await route.fulfill({ body: "# Delivery notes\n", contentType: "text/markdown" });
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
       const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
       await composer.fill("Please review the delivery notes before publishing.");
@@ -376,8 +388,15 @@ suite.define(() => {
         gateway.setMethodResponse("sessions.files.list", {
           files: [{ kind: "modified", name, path: `/workspace/${name}` }],
         });
-      const listRequests = () => gateway.getRequests("sessions.files.list");
+      const catalog = { sessionKey: "agent:main:main", agentId: "main" };
+      const assistantOutputs = { ...catalog, messageRole: "assistant" };
+      const rootListing = { ...catalog, path: "", search: "" };
+      const listRequests = async () =>
+        (await gateway.getRequests("sessions.files.list")).map(({ params }) => params);
+      const catalogRequests = async () =>
+        (await gateway.getRequests("artifacts.list")).map(({ params }) => params);
       await page.goto(`${suite.server.baseUrl}chat`);
+      await expect.poll(catalogRequests).toEqual([assistantOutputs]);
       expect(await listRequests()).toHaveLength(0);
       expect(await page.locator(".workspace-desktop:visible").count()).toBe(0);
 
@@ -386,8 +405,8 @@ suite.define(() => {
       await waitForFile("preview.png");
       await page.getByText("Project files").waitFor({ timeout: 10_000 });
       await waitForFile("package.json");
-      expect(await listRequests()).toHaveLength(1);
-      expect(await gateway.getRequests("artifacts.list")).toHaveLength(1);
+      expect(await listRequests()).toEqual([rootListing]);
+      expect(await catalogRequests()).toEqual([assistantOutputs, catalog]);
       expect(
         await page.locator(".workspace-desktop").evaluate((element) => {
           return window.innerWidth - element.getBoundingClientRect().right;
@@ -423,7 +442,7 @@ suite.define(() => {
       await page.locator('[data-panel-slot="detail"]:not([hidden])').waitFor();
       await page.getByRole("button", { name: "Actions for AFTER_RUN.md" }).click();
       await page.locator('openclaw-session-diff-menu button[value="reveal-file"]').click();
-      await expect.poll(listRequests).toHaveLength(2);
+      await expect.poll(listRequests).toEqual([rootListing, rootListing]);
       await waitForFile("AFTER_RUN.md");
       await page.setViewportSize({ height: 900, width: 640 });
       await openChatPanels(page, "mobile");
@@ -437,6 +456,159 @@ suite.define(() => {
         .toBe(true);
       expect(await page.locator(".chat-workspace-rail__dock").count()).toBe(0);
       expect(await page.locator(".chat-workspace-rail__grip").count()).toBe(0);
+    });
+  });
+
+  it("tiles session files in the chosen order and remembers the display", async () => {
+    const evidence = createControlUiE2eArtifactDir("session-files-grid");
+    const swatch = (fill: string) =>
+      `data:image/svg+xml;utf8,${encodeURIComponent(
+        `<svg xmlns='http://www.w3.org/2000/svg' width='400' height='300'><rect width='100%' height='100%' fill='${fill}'/><circle cx='200' cy='150' r='90' fill='white' fill-opacity='0.35'/></svg>`,
+      )}`;
+    const document = (label: string, mimeType: string) => ({
+      type: "attachment",
+      attachment: {
+        kind: "document",
+        label,
+        mimeType,
+        url: `https://example.com/${label}`,
+      },
+    });
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, {
+        historyMessages: [
+          {
+            role: "assistant",
+            timestamp: 1_700_000_100_000,
+            content: [
+              { type: "image", url: swatch("#8e2b2b") },
+              { type: "image", url: swatch("#1f1f1f") },
+              document("Back_Isometric_on_Black.jpg", "image/jpeg"),
+              document("ClawCon_Shenzhen_Isometric_Concept_11.pdf", "application/pdf"),
+              document("ClawCon_Shenzhen_Isometric_Artwork_11.zip", "application/zip"),
+            ],
+          },
+          {
+            role: "assistant",
+            timestamp: 1_700_000_300_000,
+            content: [
+              { type: "image", url: swatch("#2b5f8e"), alt: "Silicon_Front_Detail.png" },
+              { type: "image", url: swatch("#e8e2d6") },
+              document("ClawCon_Shenzhen_Silicon_Concept_12.pdf", "application/pdf"),
+            ],
+          },
+        ],
+        methodResponses: {
+          "artifacts.list": { artifacts: [] },
+          "sessions.files.list": {
+            sessionKey: "main",
+            root: "/workspace",
+            files: [
+              {
+                path: "/tmp/outputs/notes.md",
+                name: "notes.md",
+                kind: "modified",
+                missing: false,
+                workspacePath: "/tmp/outputs/notes.md",
+                updatedAtMs: 1_700_000_200_000,
+              },
+            ],
+          },
+        },
+      });
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Files");
+      const sessionList = page.getByRole("list", { name: "Session files" });
+      const rows = sessionList.locator("[role=listitem] > button");
+      await expect.poll(() => rows.count()).toBe(9);
+      const labels = () => rows.evaluateAll((items) => items.map((item) => item.ariaLabel));
+      expect(await labels()).toEqual([
+        "/tmp/outputs/notes.md",
+        "Image",
+        "Image",
+        "Back_Isometric_on_Black.jpg",
+        "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
+        "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
+        "Silicon_Front_Detail.png",
+        "Image",
+        "ClawCon_Shenzhen_Silicon_Concept_12.pdf",
+      ]);
+      const panel = page.locator('[data-panel-slot="workspace"]:not([hidden])');
+      const capture = async (stage: string) => {
+        await page.mouse.move(0, 0);
+        const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [panel], {
+          animations: "disabled",
+          elements: [panel],
+        });
+        await fs.writeFile(path.join(evidence, `${stage}.png`), frame.png);
+        await fs.writeFile(path.join(evidence, `${stage}-panel.png`), frame.elements[0]!.png);
+      };
+      await capture("list");
+
+      const display = page.getByRole("button", { name: "Session files view and order" });
+      await display.click();
+      await page.getByRole("menuitemradio", { name: "Grid" }).click();
+      const tiles = sessionList.locator(".workspace-desktop__tile");
+      await expect.poll(() => tiles.count()).toBe(9);
+      // Untitled transcript images show their pixels without a generic caption; files keep names.
+      const untitled = tiles.nth(1);
+      await untitled.locator("img.workspace-desktop__tile-media").waitFor();
+      expect(await untitled.locator(".workspace-desktop__filename").count()).toBe(0);
+      await expect
+        .poll(() =>
+          untitled.locator("img").evaluate((image) => (image as HTMLImageElement).naturalWidth > 0),
+        )
+        .toBe(true);
+      expect(await tiles.nth(3).locator(".workspace-desktop__filename").textContent()).toBe(
+        "Back_Isometric_on_Black.jpg",
+      );
+      const tileBoxes = await Promise.all(
+        [0, 1, 2].map(async (index) => (await tiles.nth(index).boundingBox())!),
+      );
+      expect(tileBoxes[0]!.y).toBe(tileBoxes[1]!.y);
+      expect(tileBoxes[1]!.x).toBeGreaterThan(tileBoxes[0]!.x);
+      await capture("grid");
+
+      await display.click();
+      await page.getByRole("menuitemradio", { name: "Type" }).click();
+      await expect
+        .poll(labels)
+        .toEqual([
+          "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
+          "Back_Isometric_on_Black.jpg",
+          "Image",
+          "Image",
+          "Image",
+          "Silicon_Front_Detail.png",
+          "/tmp/outputs/notes.md",
+          "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
+          "ClawCon_Shenzhen_Silicon_Concept_12.pdf",
+        ]);
+      await capture("grid-by-type");
+
+      // Date interleaves the session file (modified between the two messages) by real time.
+      await display.click();
+      await page.getByRole("menuitemradio", { name: "Date" }).click();
+      await expect
+        .poll(labels)
+        .toEqual([
+          "Silicon_Front_Detail.png",
+          "Image",
+          "ClawCon_Shenzhen_Silicon_Concept_12.pdf",
+          "/tmp/outputs/notes.md",
+          "Image",
+          "Image",
+          "Back_Isometric_on_Black.jpg",
+          "ClawCon_Shenzhen_Isometric_Concept_11.pdf",
+          "ClawCon_Shenzhen_Isometric_Artwork_11.zip",
+        ]);
+
+      // The display is a browser preference: a reload keeps grid and date order.
+      await page.reload();
+      await openChatSidePanelType(page, "Files");
+      await expect.poll(() => sessionList.locator(".workspace-desktop__tile").count()).toBe(9);
+      expect((await labels())[0]).toBe("Silicon_Front_Detail.png");
     });
   });
 });

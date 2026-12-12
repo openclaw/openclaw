@@ -41,7 +41,7 @@ const API = {
 // Binds a server (accepting ALPN) and a client, both with relays disabled, and dials directly.
 async function directPair() {
   const server = await binding.bind({ secretKey: crypto.randomBytes(32), alpns: [ALPN] });
-  const client = await binding.bind({ secretKey: crypto.randomBytes(32) });
+  const client = await binding.bind({ secretKey: crypto.randomBytes(32), keepAliveMs: 1_000 });
   const accepted = server.accept();
   const conn = await client.connect(server.id(), ALPN, {
     directAddrs: loopbackAddrs(server.boundSockets()),
@@ -57,6 +57,13 @@ test("exports the spike binding API", () => {
     );
     assert.deepEqual(own.toSorted(), methods, cls);
   }
+});
+
+test("rejects a zero keep-alive interval", async () => {
+  await assert.rejects(
+    binding.bind({ secretKey: crypto.randomBytes(32), keepAliveMs: 0 }),
+    /keepAliveMs must be positive/,
+  );
 });
 
 test("rejects a secret key that is not 32 bytes", async () => {
@@ -237,3 +244,22 @@ async function writeUntilStopped(send) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+test("relay lists validate every URL and take precedence over the single option", async () => {
+  await assert.rejects(
+    binding.bind({ secretKey: crypto.randomBytes(32), relayUrls: [] }),
+    /relayUrls must not be empty/,
+  );
+  await assert.rejects(
+    binding.bind({
+      secretKey: crypto.randomBytes(32),
+      relayUrls: ["https://relay.example/", "not a URL"],
+    }),
+  );
+  const endpoint = await binding.bind({
+    secretKey: crypto.randomBytes(32),
+    relayUrl: "not a URL",
+    relayUrls: ["http://127.0.0.1:9/", "http://127.0.0.1:10/"],
+  });
+  await endpoint.close();
+});

@@ -1,15 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
-import { MEMORY_PATH_POSTGRES_INDEX_SQL } from "../../packages/memory-host-sdk/src/host/memory-path-postgres.js";
 import { admitStoreSearch } from "../infra/database-engine/adapters.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import type { SearchSchema, StoreSchema } from "../infra/database-engine/contract.js";
 import { openEngineStore } from "../infra/database-engine/open.js";
 import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import {
-  postgresIndexOrderingMigration,
-  withLegacyPostgresIndexOrdering,
-} from "../infra/database-engine/postgres-index-ordering.js";
-import { arePostgresSearchExtensionsAdmitted } from "../infra/database-engine/search-extension.js";
+  admitStoreSearchExtension,
+  arePostgresSearchExtensionsAdmitted,
+} from "../infra/database-engine/search-extension.js";
 import {
   isPostgresSqlConnection,
   type EngineConnection,
@@ -19,58 +17,16 @@ import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { VERSION } from "../version.js";
-import {
-  agentColdArchiveChunksPostgresMigration,
-  withoutAgentPostgresColdArchiveChunks,
-} from "./openclaw-agent-cold-archive-chunks-schema.js";
-import {
-  agentColdNavigationPostgresMigration,
-  withoutAgentPostgresColdNavigation,
-} from "./openclaw-agent-cold-navigation-schema.js";
-import {
-  AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
-  withoutAgentPostgresCreationOperations,
-  agentCreationOperationsPostgresMigration,
-} from "./openclaw-agent-creation-operations-schema.js";
-import {
-  AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION,
-  AGENT_COLD_NAVIGATION_SCHEMA_VERSION,
-  AGENT_INDEX_RETIREMENT_SCHEMA_VERSION,
-  AGENT_MEMORY_REVISION_SCHEMA_VERSION,
-  AGENT_VECTOR_DECODER_SCHEMA_VERSION,
-  AGENT_TEXT_SEARCH_SCHEMA_VERSION,
-  AGENT_VECTOR_SEARCH_SCHEMA_VERSION,
-  AGENT_WRITE_LAYOUT_SCHEMA_VERSION,
-  AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION,
-  OPENCLAW_AGENT_SCHEMA_VERSION,
-} from "./openclaw-agent-db-contract.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { assertAgentDatabaseMaintenanceAuthority } from "./openclaw-agent-db-maintenance-authority.js";
 import {
   publishAgentSchemaMetadata,
   readExistingAgentSchemaMeta,
 } from "./openclaw-agent-db-metadata.js";
 import { assertCurrentAgentSchemaMetadata } from "./openclaw-agent-db-schema-read.js";
-import {
-  AGENT_INDEX_RETIREMENT_SQL,
-  withLegacyAgentPostgresIndexes,
-} from "./openclaw-agent-index-retirement-migration.js";
-import { withLegacyAgentPostgresMemoryPaths } from "./openclaw-agent-memory-path-migration.js";
-import {
-  AGENT_MEMORY_REVISION_POSTGRES_SQL,
-  withLegacyAgentPostgresMemoryRevisionTriggers,
-} from "./openclaw-agent-memory-revision-migration.js";
+import { createAgentPostgresMigrations } from "./openclaw-agent-postgres-migrations.js";
 import { agentTranscriptSearchSchema } from "./openclaw-agent-search-schema.js";
-import { AGENT_TEXT_SEARCH_POSTGRES_SQL } from "./openclaw-agent-text-search-migration.js";
-import {
-  AGENT_TRAJECTORY_STORAGE_POSTGRES_MIGRATION_SQL,
-  withLegacyAgentPostgresTrajectoryStorage,
-} from "./openclaw-agent-trajectory-storage-migration.js";
-import { AGENT_VECTOR_DECODER_POSTGRES_SQL } from "./openclaw-agent-vector-decoder-migration.js";
-import { AGENT_VECTOR_SEARCH_POSTGRES_SQL } from "./openclaw-agent-vector-search-migration.js";
-import {
-  AGENT_WRITE_LAYOUT_POSTGRES_MIGRATION_SQL,
-  withLegacyAgentPostgresWriteLayout,
-} from "./openclaw-agent-write-layout-migration.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
 import { agentSearchPostgresRuntime } from "./postgres-schema.generated/agent-search-runtime.js";
 
@@ -83,6 +39,7 @@ export function admitAgentEngineSearchExtensions(
   db: EngineConnection,
   definitions: Readonly<Record<string, SearchSchema>>,
   admit: (stage: "transaction" | "commit") => void,
+  rebuild = false,
 ): void {
   if (!isPostgresSqlConnection(db)) {
     return;
@@ -97,7 +54,7 @@ export function admitAgentEngineSearchExtensions(
     () => {
       admit("transaction");
       for (const [name, definition] of Object.entries(definitions)) {
-        admitStoreSearch(db, definition, { extension: name });
+        admitStoreSearchExtension(db, name, definition, rebuild);
       }
     },
     {
@@ -109,241 +66,40 @@ export function admitAgentEngineSearchExtensions(
   );
 }
 
-const agentPostgresSql = `${agentPostgresRuntime.sql}\n${agentSearchPostgresRuntime.sql}`;
-const agentPostgresV39Sql = withoutAgentPostgresCreationOperations(agentPostgresSql);
-const agentPostgresV38Sql = withoutAgentPostgresColdNavigation(agentPostgresV39Sql);
-const agentPostgresV36Sql = withoutAgentPostgresColdArchiveChunks(agentPostgresV38Sql);
-const agentPostgresV35Sql = withLegacyAgentPostgresMemoryPaths(agentPostgresV36Sql);
-const agentPostgresV34Sql = withLegacyPostgresIndexOrdering(
-  agentPostgresV35Sql,
-  "schema-nullability",
-);
-const agentPostgresV33Sql = withLegacyPostgresIndexOrdering(agentPostgresV34Sql);
-const agentPostgresV30Sql = withLegacyAgentPostgresMemoryRevisionTriggers(agentPostgresV33Sql);
-const agentPostgresV29Sql = withLegacyAgentPostgresTrajectoryStorage(agentPostgresV30Sql);
-const agentPostgresV28Sql = withLegacyAgentPostgresIndexes(agentPostgresV29Sql);
+/** The floor a fresh store publishes; `check:schema-reader-floor` compares it with the policy. */
+const FRESH_AGENT_MIN_READER = agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION);
 
-export const agentEngineSchema: StoreSchema = {
+export const agentEngineSchema: StoreSchema & { postgres: string } = {
   id: "agent",
   version: OPENCLAW_AGENT_SCHEMA_VERSION,
+  minReader: FRESH_AGENT_MIN_READER,
   sqlite: "",
-  postgres: agentPostgresSql,
+  get postgres() {
+    // SQLite readers import this owner but never consume its PostgreSQL DDL or catalog.
+    const value = `${agentPostgresRuntime.sql}\n${agentSearchPostgresRuntime.sql}`;
+    Object.defineProperty(this, "postgres", {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return value;
+  },
   postgresVectorDecoderVersion: 2,
   postgresVectorSearchVersion: 2,
-  postgresTextSearchVersion: 2,
+  postgresTextSearchVersion: 3,
   search: agentTranscriptSearchSchema,
-  postgresMigrations: [
-    {
-      version: AGENT_WRITE_LAYOUT_SCHEMA_VERSION,
-      fromSchema: { postgres: withLegacyAgentPostgresWriteLayout(agentPostgresV28Sql) },
-      schema: { postgres: agentPostgresV28Sql },
-      sql: `${AGENT_WRITE_LAYOUT_POSTGRES_MIGRATION_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_WRITE_LAYOUT_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_INDEX_RETIREMENT_SCHEMA_VERSION,
-      fromSchema: { postgres: agentPostgresV28Sql },
-      schema: { postgres: agentPostgresV29Sql },
-      sql: `${AGENT_INDEX_RETIREMENT_SQL}
-        ALTER FUNCTION openclaw_transcript_navigation_check(text)
-          STRICT SET search_path = pg_catalog;
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_INDEX_RETIREMENT_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION,
-      fromSchema: { postgres: agentPostgresV29Sql },
-      schema: { postgres: agentPostgresV30Sql },
-      sql: `${AGENT_TRAJECTORY_STORAGE_POSTGRES_MIGRATION_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_MEMORY_REVISION_SCHEMA_VERSION,
-      fromSchema: { postgres: agentPostgresV30Sql },
-      schema: { postgres: agentPostgresV33Sql },
-      sql: `${AGENT_MEMORY_REVISION_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_MEMORY_REVISION_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_VECTOR_DECODER_SCHEMA_VERSION,
-      fromSchema: { postgres: agentPostgresV33Sql },
-      schema: { postgres: agentPostgresV33Sql, postgresVectorDecoderVersion: 2 },
-      sql: `${AGENT_VECTOR_DECODER_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_VECTOR_DECODER_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_VECTOR_SEARCH_SCHEMA_VERSION,
-      fromSchema: { postgres: agentPostgresV33Sql, postgresVectorDecoderVersion: 2 },
-      schema: {
-        postgres: agentPostgresV33Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${AGENT_VECTOR_SEARCH_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_VECTOR_SEARCH_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: 34,
-      fromSchema: {
-        postgres: agentPostgresV33Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV34Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${postgresIndexOrderingMigration(agentPostgresV34Sql)}
-        UPDATE schema_meta
-        SET schema_version = 34,
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: 35,
-      fromSchema: {
-        postgres: agentPostgresV34Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV35Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${postgresIndexOrderingMigration(agentPostgresV35Sql, "schema-nullability")}
-        UPDATE schema_meta
-        SET schema_version = 35,
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: 36,
-      fromSchema: {
-        postgres: agentPostgresV35Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV36Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${MEMORY_PATH_POSTGRES_INDEX_SQL}
-        UPDATE schema_meta
-        SET schema_version = 36,
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV36Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${agentColdArchiveChunksPostgresMigration(agentPostgresV38Sql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_TEXT_SEARCH_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${AGENT_TEXT_SEARCH_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_TEXT_SEARCH_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_COLD_NAVIGATION_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV39Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${agentColdNavigationPostgresMigration(agentPostgresV39Sql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_COLD_NAVIGATION_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-    {
-      version: AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV39Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresSql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${agentCreationOperationsPostgresMigration(agentPostgresSql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_CREATION_OPERATIONS_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
-    },
-  ],
+  get postgresMigrations() {
+    // SQLite workers never need historical PostgreSQL schemas. Materialize once on first use.
+    const value = createAgentPostgresMigrations(agentEngineSchema.postgres);
+    Object.defineProperty(this, "postgresMigrations", {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return value;
+  },
 };
 
 function admitAgentPostgres(
@@ -375,18 +131,21 @@ function admitAgentPostgres(
       agentId,
       role: "agent",
       schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+      minReader: FRESH_AGENT_MIN_READER,
     });
   }
+  const facts = getPostgresPhysicalFacts(db);
   const metadata = readExistingAgentSchemaMeta(db);
-  assertCurrentAgentSchemaMetadata(
-    metadata,
-    agentId ?? metadata?.agentId ?? "",
-    pathname,
-    agentEngineSchema.version,
-  );
-  if (getPostgresPhysicalFacts(db)?.version !== agentEngineSchema.version) {
+  if (!facts || metadata?.schemaVersion !== facts.version) {
     throw new Error("Agent database has no current PostgreSQL schema admission");
   }
+  // Engine admission verified the selected schema and reader floor, including on historical reads.
+  assertCurrentAgentSchemaMetadata(
+    metadata,
+    agentId ?? metadata.agentId ?? "",
+    pathname,
+    Math.min(facts.version, agentEngineSchema.version),
+  );
   // Nested worker writes must see the identity anchor's completed native admission.
   admitSqliteSchema(db.anchor);
 }
@@ -396,7 +155,7 @@ export function openAgentEngineStore(
   anchor: DatabaseSync,
   agentId: string | undefined,
   pathname: string,
-  existingOnly = false,
+  existingOnly: boolean | "inspect" = false,
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never,
   /** Short read-only leases may retain an idle PostgreSQL transport in this worker. */
   reusePostgresConnection = false,
@@ -420,7 +179,8 @@ export function openAgentEngineStore(
       anchor,
       schema: agentEngineSchema,
       input,
-      existingOnly: existingOnly || retainedPostgres,
+      existingOnly: Boolean(existingOnly || retainedPostgres),
+      existingVersion: existingOnly === "inspect",
       reusePostgresConnection,
       closeOnFailure,
       assertMigrationCurrent: assertAgentDatabaseMaintenanceAuthority,

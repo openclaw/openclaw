@@ -1,9 +1,9 @@
+import os from "node:os";
 import { performance } from "node:perf_hooks";
-import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { createProcessSupervisor } from "./supervisor.js";
 import { createStubChildAdapter, type StubChildAdapter } from "./supervisor.test-support.js";
@@ -12,24 +12,14 @@ import type { SpawnInput } from "./types.js";
 const { child, pty, readMemory } = vi.hoisted(() => ({
   child: vi.fn(),
   pty: vi.fn(),
-  readMemory: vi.fn<(path: string, callback: (error: null, text: Buffer) => void) => void>(),
+  readMemory: vi.fn<(path: string) => Buffer>(),
 }));
-const memoryOwner = vi.hoisted(() => ({
-  setBudget: (_budget: { memoryBytes: number; swapBytes: number } | undefined) => {},
-}));
-vi.mock("../../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../shared/global-singleton.js")>();
+vi.mock("../../../node-version.mjs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../node-version.mjs")>();
   return {
     ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      const owner = actual.resolveGlobalSingleton(...args);
-      if (args[0] === Symbol.for("openclaw.hostExecMemory") && owner && typeof owner === "object") {
-        memoryOwner.setBudget = (budget) => {
-          Object.assign(owner, { budget });
-        };
-      }
-      return owner;
-    },
+    parseNodeReleaseVersion: (version: string) =>
+      actual.parseNodeReleaseVersion(version === process.versions.node ? "24.22.1" : version),
   };
 });
 vi.mock("./adapters/child.js", () => ({
@@ -43,7 +33,14 @@ vi.mock("./adapters/child.js", () => ({
 vi.mock("./adapters/pty.js", () => ({ createPtyAdapter: pty }));
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
-  readFile: readMemory,
+  readFile: (
+    path: string,
+    optionsOrCallback: { buffer: Buffer } | ((error: null, content: Buffer) => void) | undefined,
+    callback?: (error: null, content: Buffer) => void,
+  ) => {
+    const done = typeof optionsOrCallback === "function" ? optionsOrCallback : callback!;
+    done(null, readMemory(path));
+  },
 }));
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
@@ -104,10 +101,10 @@ beforeEach(() => {
   supervisor = createProcessSupervisor();
 });
 afterEach(() => {
-  memoryOwner.setBudget(undefined);
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("process supervisor", () => {
@@ -130,26 +127,30 @@ describe("process supervisor", () => {
     const run = await spawn({ scopeKey: "scope" });
     adapter.settle(0);
     await run.wait();
-    const failure = new ExpiredCaller().fail();
+    const { failure, caller: callerRef } = (() => {
+      const caller = new ExpiredCaller();
+      return { failure: caller.fail(), caller: new WeakRef(caller) };
+    })();
     extinction.reject(failure);
     await run.waitForExtinction!().catch(() => undefined);
-    await nextTurn();
-    expect(queryObjects(ExpiredCaller)).toBe(0);
+    await expectCollected(callerRef);
     await expect(cleanup()).rejects.toBe(failure);
-    await expect(supervisor.shutdown()).rejects.toBe(failure);
+    await expect(supervisor.shutdown()).resolves.toBeUndefined();
     expect(failure.code).toBe("ECLEANUP");
     expect(failure.stack).toContain("cleanup identity lost");
   });
 
-  it.each(["child", "pty", "external"] as const)(
+  it.each(["child", "pty", "external", "sandbox-worker", "sandbox-gateway"] as const)(
     "enforces host memory ownership for %s",
     async (mode) => {
       vi.useFakeTimers();
+      vi.stubGlobal("WORKER_DEPLOY_BUILD", mode === "sandbox-worker");
       mockProcessPlatform("linux");
-      memoryOwner.setBudget({ memoryBytes: 128 * 1024, swapBytes: 0 });
-      const read = readMemory.mockImplementation((_path, callback) => {
-        callback(null, Buffer.from("Name:\tfixture\nVmRSS:\t256 kB\n"));
-      });
+      // Budget 128 KiB: a quarter of total RAM, half of what the Gateway leaves.
+      vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024);
+      vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+      vi.spyOn(process.memoryUsage, "rss").mockReturnValue(256 * 1024);
+      const read = readMemory.mockReturnValue(Buffer.from("Name:\tfixture\nVmRSS:\t256 kB\n"));
       const adapter = terminating();
       adapter.memoryRootPid = 4321;
       if (mode === "pty") {
@@ -162,14 +163,15 @@ describe("process supervisor", () => {
         argv: ["fixture"],
         executionIntent: "agent-tool",
         ...(mode === "external" ? { cleanupOwnership: "external" } : {}),
+        ...(mode.startsWith("sandbox-") ? { workerMemoryBoundary: "sandbox" as const } : {}),
       });
       try {
         await vi.advanceTimersByTimeAsync(1000);
-        if (mode === "external") {
+        if (mode === "external" || mode === "sandbox-worker") {
           expect(read).not.toHaveBeenCalled();
           adapter.settle(0);
         } else {
-          expect(read).toHaveBeenCalledWith("/proc/4321/status", expect.any(Function));
+          expect(read).toHaveBeenCalledWith("/proc/4321/status");
           expect(adapter.killMock).toHaveBeenCalledExactlyOnceWith("SIGKILL");
           await expect(run.wait()).resolves.toMatchObject({
             reason: "memory-limit",
@@ -715,7 +717,9 @@ describe("process supervisor", () => {
     },
   );
 
-  it("retains a cleanup failure for its owner without poisoning a later scope", async () => {
+  it("retains a terminal cleanup failure for its owner without poisoning later shutdown", async () => {
+    const log = await import("./supervisor-log.runtime.js");
+    const warning = vi.spyOn(log, "warnProcessSupervisorFailure").mockImplementation(() => {});
     const { adapter, extinction } = owned();
     const cleanup = supervisor.acquireScopeCleanup("scope", { processTree: "required-all" });
     const run = await spawn({ scopeKey: "scope" });
@@ -728,7 +732,10 @@ describe("process supervisor", () => {
     await expect(
       supervisor.acquireScopeCleanup("scope", { processTree: "required-all" })(),
     ).resolves.toBeUndefined();
-    await expect(supervisor.shutdown()).rejects.toThrow("cleanup identity lost");
+    await expect(supervisor.shutdown()).resolves.toBeUndefined();
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      "Earlier cleanup failed: Error: cleanup identity lost",
+    );
     await expect(spawn()).rejects.toThrow("process supervisor is shut down");
   });
 
@@ -807,7 +814,7 @@ describe("process supervisor", () => {
       await expect(
         supervisor.acquireScopeCleanup("scope", { processTree: "required-all" })(),
       ).resolves.toBeUndefined();
-      await expect(supervisor.shutdown()).rejects.toThrow("cleanup identity lost");
+      await expect(supervisor.shutdown()).resolves.toBeUndefined();
       await expect(spawn()).rejects.toThrow("process supervisor is shut down");
     },
   );

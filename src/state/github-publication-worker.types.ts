@@ -49,9 +49,6 @@ export type SharedGitHubPublicationWorkspaceSnapshot = {
   sourceIndexTree: string;
   workspaceTree: string;
 };
-export type SharedGitHubPublicationAcceptedSnapshot = SharedGitHubPublicationWorkspaceSnapshot & {
-  claim: WorkerSessionTurnClaim;
-};
 export type SharedGitHubPublicationPublishingFacts = {
   row: GitHubPublicationRow;
   repository: string;
@@ -94,10 +91,10 @@ export type RepositoryPublicationMutation =
     }
   | { operation: "failPreparation"; row: RepositoryPublicationRow; nextAction: string }
   | { operation: "retire"; row: RepositoryPublicationRow }
+  | { operation: "reopen"; row: RepositoryPublicationRow }
   | { operation: "defer"; selection: GitHubPublicationDeferral };
 
 export type SharedPublicationMutation =
-  | { operation: "bindAcceptedSnapshot"; input: SharedGitHubPublicationAcceptedSnapshot }
   | { operation: "report"; requestId: string }
   | { operation: "claim"; requestId: string; instanceId: string }
   | {

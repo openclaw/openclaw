@@ -1,13 +1,15 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
+import { ClawHubRequestError } from "../infra/clawhub-client.js";
 import type { ClawHubPackageSearchResult } from "../infra/clawhub-packages.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { searchInstallablePluginPackages } from "../plugins/catalog-search.js";
 import { isBareNpmPackageName } from "../plugins/install-source-spec.js";
 import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
-import { ExpectedCliError } from "./expected-cli-error.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatVersionLabel } from "./version-format.js";
 
 export type PluginsSearchOptions = {
@@ -38,12 +40,18 @@ export async function runPluginsSearchCommand(
     Array.isArray(queryParts) ? queryParts.join(" ") : queryParts,
   );
   if (!query) {
-    const message = "Usage: openclaw plugins search <query>";
-    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+    throwExpectedCliError("Usage: openclaw plugins search <query>");
   }
 
+  const signal = getAsyncWorkSignal();
+  if (signal?.aborted) {
+    return;
+  }
   try {
-    const results = await searchInstallablePluginPackages({ query, limit: opts.limit });
+    const results = await searchInstallablePluginPackages({ query, limit: opts.limit, signal });
+    if (signal?.aborted) {
+      return;
+    }
 
     if (opts.json) {
       writeRuntimeJson(runtime, { results });
@@ -56,6 +64,12 @@ export async function runPluginsSearchCommand(
     runtime.log(`${theme.heading("ClawHub plugins")} ${theme.muted(`(${results.length})`)}`);
     runtime.log(results.map(formatPackageSearchLine).join("\n"));
   } catch (error) {
+    if (signal?.aborted) {
+      return;
+    }
+    if (error instanceof ClawHubRequestError && error.status === 404) {
+      throwExpectedCliError("This registry does not support plugin search.");
+    }
     if (opts.json) {
       throw error;
     }

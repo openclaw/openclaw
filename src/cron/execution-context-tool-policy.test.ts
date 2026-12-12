@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { ensureGatewayOwnerProfile } from "../state/user-profiles.js";
 import type { CronStoredJob } from "./types.js";
 
 // Stands in for the Gateway transport under the automations tool's real request
@@ -37,13 +40,6 @@ vi.mock("../agents/tools/gateway.js", async (importOriginal) => ({
   },
 }));
 
-// The resident profile catalog is the profile requester's owner check; this
-// requester's profile is current, so an owner child gets the owner scope.
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: () => ({ assertCurrent: () => {} }),
-}));
-
 const { consumeCronNextCheckProposal } = await import("../infra/agent-run-registry.automation.js");
 const { claimAgentRunContext, releaseAgentRunContext } =
   await import("../infra/agent-run-registry.js");
@@ -56,7 +52,7 @@ const { prepareCronRunAdmission } = await import("./run-admission.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
-const PROFILE = { type: "human", source: "profile", id: "profile-requester" } as const;
+const PROFILE = { type: "human", source: "profile", id: GATEWAY_OWNER_PROFILE_ID } as const;
 const CFG: OpenClawConfig = {};
 const SCOPE_ERROR = "Automations tool is restricted to the current automation.";
 const dispatched = () => gateway.dispatches.map((call) => call.method);
@@ -118,8 +114,12 @@ const RUNS = [
 
 useWidgetHarness();
 
-beforeEach(() => {
+let releaseProfiles: (() => void) | undefined;
+
+beforeEach(async () => {
   setRuntimeConfigSnapshot(CFG);
+  ensureGatewayOwnerProfile(null);
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
   gateway.dispatches.length = 0;
   gateway.holdGet = undefined;
   replaceSessionEntrySync(
@@ -130,6 +130,11 @@ beforeEach(() => {
     { sessionKey: RUN_KEY },
     { sessionId: "run-session", updatedAt: Date.now() },
   );
+});
+
+afterEach(() => {
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
 const settles: (() => void)[] = [];
@@ -147,7 +152,7 @@ async function admitRun(stored: CronStoredJob, runKey: string, toolsAllow: strin
     agentId: "main",
     trigger: "cron",
   });
-  const scheduledExecution = occurrence.mint({
+  const scheduledExecution = await occurrence.mint({
     cfg: CFG,
     agentId: "main",
     runId: "run-1",
@@ -319,7 +324,7 @@ describe("scheduled automations scope", () => {
       expect(dispatched()).toEqual(["cron.list"]);
     });
 
-    it.each(["embedded", "cli"] as const)("%s run ends on yield", async (runtime) => {
+    it.each(["embedded", "cli"] as const)("%s empty yield stays active", async (runtime) => {
       const run = await admitRun(entry.job, entry.runKey, ["*"]);
       const onYield = vi.fn();
       const tools =
@@ -328,10 +333,10 @@ describe("scheduled automations scope", () => {
       expect(yieldTool).toBeDefined();
       const result = await yieldTool!.execute("yield", {}, undefined, undefined);
       expect(result.details).toMatchObject({
-        status: "yielded",
-        note: expect.stringContaining("scheduler"),
+        status: "nothing_pending",
+        message: expect.stringContaining("Nothing is pending"),
       });
-      expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
+      expect(onYield).not.toHaveBeenCalled();
     });
   });
 

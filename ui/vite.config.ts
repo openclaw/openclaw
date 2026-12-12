@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
 import { gzip } from "libdeflate";
+import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import {
   runnerImport,
   type Plugin,
@@ -38,6 +39,8 @@ import { controlUiPluginDistributionsPlugin } from "./config/control-ui-plugin-d
 import { controlUiSocialCardPlugin } from "./config/control-ui-social-card.ts";
 import { controlUiSolidPlugin } from "./config/control-ui-solid.ts";
 import { extractControlUiStartupAssetPaths } from "./config/control-ui-startup-assets.ts";
+import { inlineControlUiStatusSidebar } from "./config/control-ui-status-sidebar.ts";
+import { controlUiUpdateCachePlugins } from "./config/control-ui-update-cache.ts";
 import { normalizeControlUiBuildInfo } from "./src/build-info-normalizers.ts";
 import type { ControlUiBuildInfo } from "./src/build-info.ts";
 
@@ -68,6 +71,7 @@ export const commonJsOptimizeDeps = [
   "highlight.js/lib/languages/typescript",
   "highlight.js/lib/languages/xml",
   "highlight.js/lib/languages/yaml",
+  "qrcode",
 ] as const;
 // npm excludes dist/**/*.map; sidecars would bypass that rule and ship source
 // maps that the browser never needs during normal runtime.
@@ -101,23 +105,18 @@ export async function createControlUiPrecompressedAssetVariants(
   if (!shouldPrecompressControlUiAsset(fileName, body.byteLength, bootAssets.has(fileName))) {
     return [];
   }
+  // Gzip is synchronous WASM; run it while Brotli runs on the libuv pool.
+  const brotli = compressBrotli(body, {
+    // Spend maximum compression effort only where it shortens the first load.
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]:
+        fileName === "sw.js" || bootAssets.has(fileName) ? 11 : 10,
+    },
+  });
+  const gzipped = Buffer.from(gzip(body, 12));
   const variants = [
-    {
-      fileName: `${fileName}.br`,
-      source: await compressBrotli(body, {
-        // Spend maximum compression effort only where it shortens the first load.
-        params: {
-          [zlibConstants.BROTLI_PARAM_QUALITY]:
-            fileName === "sw.js" || bootAssets.has(fileName) ? 11 : 10,
-        },
-      }),
-    },
-    {
-      fileName: `${fileName}.gz`,
-      // Pinned WASM keeps gzip bytes independent of the host zlib and CPU.
-      // Prefer maximum gzip effort for shipped assets; benchmark the added build cost.
-      source: Buffer.from(gzip(body, 12)),
-    },
+    { fileName: `${fileName}.br`, source: await brotli },
+    { fileName: `${fileName}.gz`, source: gzipped },
   ];
   return variants.filter((variant) => variant.source.byteLength < body.byteLength);
 }
@@ -443,6 +442,7 @@ export async function refreshControlUiBuildOutput(
   const publicContent = publicDir ? collectControlUiPublicAssets(publicDir) : undefined;
   const publicAssets = publicContent?.paths ?? [];
   const cacheId = publicContent ? `${buildInfo.buildId}-${publicContent.hash}` : undefined;
+  const publicAssetVersion = publicContent?.hash;
   let selectedBootAssets = bootAssets;
   if (!selectedBootAssets) {
     // Reuse the build-owned graph already serialized by this producer, never a fetched document.
@@ -473,13 +473,13 @@ export async function refreshControlUiBuildOutput(
         // Relative CSS URLs do not inherit their parent stylesheet's query.
         const versioned = assetSource.replace(
           /url\("([^"/?#]+\.woff2)"\)/gu,
-          `url("$1?v=${cacheId}")`,
+          `url("$1?v=${publicAssetVersion}")`,
         );
         fs.writeFileSync(filePath, versioned);
       } else {
         const manifest = JSON.parse(assetSource) as { icons: Array<{ src: string }> };
         for (const icon of manifest.icons) {
-          icon.src += `?v=${cacheId}`;
+          icon.src += `?v=${publicAssetVersion}`;
         }
         fs.writeFileSync(filePath, `${JSON.stringify(manifest, null, 2)}\n`);
       }
@@ -509,13 +509,19 @@ export async function refreshControlUiBuildOutput(
       ...new Set([
         ...selectedBootAssets,
         ...publicAssets.filter(
-          (asset) => /\.(?:css|woff2)$/u.test(asset) && isControlUiVersionedPublicAsset(asset),
+          (asset) =>
+            // The native palette is versioned but only iOS embeds request it.
+            asset !== "themes/native-ios.css" &&
+            /\.(?:css|woff2)$/u.test(asset) &&
+            isControlUiVersionedPublicAsset(asset),
         ),
       ]),
     ]
       .toSorted()
       .map((file) => ({
-        path: file.startsWith("assets/") ? file : `${file}?v=${encodeURIComponent(cacheId ?? "")}`,
+        path: file.startsWith("assets/")
+          ? file
+          : `${file}?v=${encodeURIComponent(publicAssetVersion ?? "")}`,
         integrity:
           "sha256-" +
           createHash("sha256")
@@ -524,7 +530,7 @@ export async function refreshControlUiBuildOutput(
       })),
   };
   const bootPaths = new Set(selectedBootAssets);
-  const deferredSize = { count: 0, rawBytes: 0, gzipBytes: 0 };
+  const deferredSize = { count: 0, rawBytes: 0 };
   const deferredAssets = fs
     .readdirSync(path.join(buildOutDir, "assets"))
     .map((name) => `assets/${name}`)
@@ -537,10 +543,8 @@ export async function refreshControlUiBuildOutput(
     .toSorted()
     .map((file) => {
       const assetSource = fs.readFileSync(path.join(buildOutDir, file));
-      // Inventory must work before compression sidecars have been written.
       deferredSize.count++;
       deferredSize.rawBytes += assetSource.byteLength;
-      deferredSize.gzipBytes += gzip(assetSource, 12).byteLength;
       return {
         path: file,
         integrity: "sha256-" + createHash("sha256").update(assetSource).digest("base64"),
@@ -560,7 +564,7 @@ export async function refreshControlUiBuildOutput(
     csp: csp.buildControlUiCspHeader({
       inlineScriptHashes: csp.computeInlineScriptHashes(offlineShell.html),
     }),
-    publicAssetVersion: cacheId,
+    publicAssetVersion,
     publicAssets: publicAssets.filter(isControlUiVersionedPublicAsset),
     id: createHash("sha256")
       .update(JSON.stringify({ ...offlineShell, deferredAssets }))
@@ -663,6 +667,47 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
   };
 }
 
+function compactControlUiDocument(html: string): string {
+  // Dev and preview share this config; only production builds need the minifier.
+  const { transformSync }: typeof import("esbuild") = require("esbuild");
+  // Keep recovery self-contained when every external request fails. Vite already
+  // minifies CSS; compact scripts and markup without changing visible spacing.
+  const scripts = html.replace(
+    /<script\b([^>]*)>([\s\S]*?)<\/script>/gu,
+    (element, attributes: string, source: string) => {
+      if (!source.trim() || /\bsrc\s*=/u.test(attributes)) {
+        return element;
+      }
+      const { code } = transformSync(source, {
+        loader: "js",
+        minify: true,
+        legalComments: "none",
+        charset: "utf8",
+        // The no-module explanation must still run in older browsers.
+        target: /\bnomodule\b/u.test(attributes) ? "es5" : "es2020",
+      });
+      return `<script${attributes}>${code.trim()}</script>`;
+    },
+  );
+  const document = parse(scripts);
+  const compactIndentation = (node: DefaultTreeAdapterMap["node"]) => {
+    if ("tagName" in node && /^(?:script|style|pre|textarea)$/u.test(node.tagName)) {
+      return;
+    }
+    if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
+      node.value = " ";
+    }
+    if ("content" in node) {
+      compactIndentation(node.content);
+    }
+    if ("childNodes" in node) {
+      node.childNodes.forEach(compactIndentation);
+    }
+  };
+  compactIndentation(document);
+  return serialize(document);
+}
+
 function controlUiBuildOutputPlugin(
   buildInfo: ControlUiBuildInfo,
   copiedInputs: Set<string>,
@@ -694,7 +739,7 @@ function controlUiBuildOutputPlugin(
             link.replace('rel="stylesheet"', 'rel="preload" as="style"') +
             link.replace(/>$/u, ' id="openclaw-boot-styles" media="print">'),
         );
-        return controlUiBuildIdentityHtml(nonblocking, buildInfo);
+        return compactControlUiDocument(controlUiBuildIdentityHtml(nonblocking, buildInfo));
       },
     },
     writeBundle: {
@@ -724,7 +769,7 @@ function controlUiBuildOutputPlugin(
           .toSorted();
         fs.writeFileSync(path.join(buildOutDir, ".build-inputs.json"), JSON.stringify(inputs));
         this.environment.logger.info(
-          `Control UI deferred offline inventory: ${deferred.count} assets, ${deferred.rawBytes} B raw, ${deferred.gzipBytes} B gzip`,
+          `Control UI deferred offline inventory: ${deferred.count} assets, ${deferred.rawBytes} B raw`,
         );
       },
     },
@@ -968,7 +1013,12 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
+      {
+        name: "control-ui-status-sidebar",
+        transformIndexHtml: { order: "pre", handler: inlineControlUiStatusSidebar },
+      },
       controlUiBuildOutputPlugin(buildInfo, copiedInputs),
+      ...controlUiUpdateCachePlugins(),
       {
         name: "control-ui-dev-stubs",
         configureServer(server) {

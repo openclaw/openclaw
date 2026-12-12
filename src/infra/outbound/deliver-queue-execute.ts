@@ -30,6 +30,7 @@ import {
 } from "./deliver-queue-state.js";
 import {
   areOutboundPayloadsIntentionallySuppressed,
+  hasMissingDeliveryIdentity,
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   isOutboundDeliveryAdmissionClosedError,
@@ -369,10 +370,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       queueOwner &&
       reusableProducerClaimId &&
       results.length > 0 &&
-      payloadOutcomes.some(
-        (outcome) =>
-          outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity",
-      )
+      payloadOutcomes.some(hasMissingDeliveryIdentity)
     ) {
       const error = "platform send returned no delivery identity for part of the delivery batch";
       await failAfterPlatformSend(queueOwner, error);
@@ -616,9 +614,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
             } else {
               // A caller that resends this failure itself must not leave a row
               // behind: the recovery drain would send the same message again
-              // behind that retry (#124279). Callers that only report the error
+              // behind that retry. Callers that only report the error
               // (CLI, gateway RPC) and durable completions keep their own owner,
-              // so their rows stay replayable (#100979).
+              // so their rows stay replayable.
               const callerOwnsRetry =
                 failureIsProvenNotSent &&
                 params.deliveryRetryOwner === "caller" &&

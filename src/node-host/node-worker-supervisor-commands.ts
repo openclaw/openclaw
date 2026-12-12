@@ -5,7 +5,6 @@ import type {
   SessionsProcessesListResult,
   SessionsProcessesStopResult,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
-import { WORKER_PUBLIC_INGRESS_PATH } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import {
   boundedWorkerError,
@@ -27,6 +26,7 @@ import {
   NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
 } from "../infra/node-commands.js";
 import { logWarn } from "../logger.js";
+import { recordUnobservedProcessExecution } from "../process/process-execution-witness.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { NODE_PORTAL_ATTACH_PATH } from "../shared/node-desktop-stream.js";
 import {
@@ -57,18 +57,20 @@ import {
 } from "../worker/node-workspace-retain-protocol.js";
 import {
   NODE_WORKSPACE_TRANSFER_ERROR_CODE,
+  NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
+  NodeWorkerPublicationConflictError,
   NodeWorkerWorkspaceTransferError,
 } from "../worker/node-workspace-transfer-protocol.js";
 import { decodeWorkerRequest } from "../worker/protocol-record.js";
 import {
-  parseWorkerConnectionEndpoint,
-  type WorkerConnectionEndpoint,
-} from "../worker/worker-connection-endpoint.js";
-import { parseNodeWorkerProcessInput } from "../worker/worker-process-observation.js";
+  parseNodeWorkerProcessInput,
+  type WorkerProcessRequestersResult,
+} from "../worker/worker-process-observation.js";
 import { invokeNodeWorkerDesktopStream } from "./desktop-stream-command.js";
 import { runNodeStreamTransport } from "./node-stream-transport.js";
 import type { NodeWorkerBundleInstallerControl } from "./node-worker-bundle-installer.js";
 import { NodeWorkerCapacityExhaustedError } from "./node-worker-capacity.js";
+import { resolveWorkerConnectionEndpoint } from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerMcpSession } from "./node-worker-mcp.js";
 import {
   projectNodeWorkerSupervisorReceipt,
@@ -83,6 +85,7 @@ const DESKTOP_LAUNCH_TIMEOUT_MS = 30_000;
 type NodeWorkerSupervisorCommandPayload =
   | SessionsProcessesListResult
   | SessionsProcessesStopResult
+  | WorkerProcessRequestersResult
   | NodeWorkerBundleInstallResult
   | NodeWorkerSupervisorReceipt
   | NodeWorkerWorkspaceExecResult
@@ -105,6 +108,7 @@ async function invokeNodeWorkerDesktopLaunch(params: {
   const app = parseNodeWorkerDesktopLaunchInput(params.paramsJSON);
   const signal = params.signal;
   signal?.throwIfAborted();
+  recordUnobservedProcessExecution();
   const child = spawn(app.executablePath, app.args ?? [], {
     shell: false,
     stdio: "ignore",
@@ -169,36 +173,6 @@ function workspaceTransferDiagnostic(error: NodeWorkerWorkspaceTransferError): s
   )}`;
 }
 
-function resolveWorkerConnectionEndpoint(params: {
-  gatewayUrl?: string;
-  gatewayTlsFingerprint?: string;
-  gatewayCloudflareAccess?: CloudflareAccessCredentials;
-}): WorkerConnectionEndpoint {
-  if (!params.gatewayUrl) {
-    throw new Error("node worker gateway connection unavailable");
-  }
-  const endpointUrl = new URL(params.gatewayUrl);
-  if (endpointUrl.protocol !== "ws:" && endpointUrl.protocol !== "wss:") {
-    throw new Error("node worker gateway connection must use WebSocket transport");
-  }
-  const basePath = endpointUrl.pathname.replace(/\/$/u, "");
-  endpointUrl.pathname = `${basePath}${WORKER_PUBLIC_INGRESS_PATH}`;
-  endpointUrl.search = "";
-  endpointUrl.hash = "";
-  const endpoint = parseWorkerConnectionEndpoint({
-    kind: "websocket",
-    url: endpointUrl.toString(),
-    ...(endpointUrl.protocol === "wss:" && params.gatewayTlsFingerprint
-      ? { tlsFingerprint: params.gatewayTlsFingerprint }
-      : {}),
-    ...(params.gatewayCloudflareAccess ? { cloudflareAccess: params.gatewayCloudflareAccess } : {}),
-  });
-  if (!endpoint) {
-    throw new Error("node worker gateway connection could not form a worker endpoint");
-  }
-  return endpoint;
-}
-
 /** Dispatches the non-advertised worker control contract before public node commands. */
 export async function invokeNodeWorkerSupervisorCommand(params: {
   command: string;
@@ -220,7 +194,17 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
     () => Promise<NodeWorkerSupervisorCommandPayload | undefined> | undefined
   > = {
     [NODE_WORKER_WORKSPACE_PREPARE_COMMAND]: () =>
-      workspace?.prepare(parseNodeWorkerPreparedWorkspaceInput(paramsJSON), signal),
+      workspace?.prepare(
+        parseNodeWorkerPreparedWorkspaceInput(paramsJSON),
+        signal,
+        params.gatewayUrl
+          ? {
+              url: params.gatewayUrl,
+              tlsFingerprint: params.gatewayTlsFingerprint,
+              cloudflareAccess: params.gatewayCloudflareAccess,
+            }
+          : undefined,
+      ),
     [NODE_WORKER_BUNDLE_INSTALL_COMMAND]: () => {
       if (!bundleInstaller) {
         return undefined;
@@ -362,9 +346,11 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
         ? NODE_WORKER_BUNDLE_INSTALL_ERROR_CODE
         : capacityFailure
           ? NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE
-          : transferFailure
-            ? NODE_WORKSPACE_TRANSFER_ERROR_CODE
-            : ("UNAVAILABLE" as const);
+          : error instanceof NodeWorkerPublicationConflictError
+            ? NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE
+            : transferFailure
+              ? NODE_WORKSPACE_TRANSFER_ERROR_CODE
+              : ("UNAVAILABLE" as const);
     const message = transferFailure
       ? workspaceTransferDiagnostic(error)
       : workspaceCommand

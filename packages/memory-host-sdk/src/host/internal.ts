@@ -1,9 +1,12 @@
+import { isUtf8 } from "node:buffer";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { detectMime } from "@openclaw/media-core/mime";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { Minimatch, type MinimatchOptions } from "minimatch";
 import { runWithConcurrency } from "./concurrency.js";
 import { MEMORY_HOST_ROOT_FILENAME, normalizeConfiguredMemoryExtraPaths } from "./config-utils.js";
 import { estimateStructuredEmbeddingInputBytes } from "./embedding-input-limits.js";
@@ -97,6 +100,26 @@ function expandHomePath(value: string): string {
 
 type NormalizedExtraMemoryPath = { path: string; pattern?: string; evergreen?: true };
 
+// One glob contract for every configured memory pattern; runtime globbers (Bun.Glob) differ.
+const memoryGlobOptions: MinimatchOptions = {
+  dot: false,
+  nonegate: true,
+  nocomment: true,
+  windowsPathsNoEscape: true,
+  optimizationLevel: 2,
+  // Configured globs use slash-separated relative paths on every host.
+  platform: "linux",
+  nocase: process.platform === "win32" || process.platform === "darwin",
+  nocaseMagicOnly: true,
+};
+
+// Parsed patterns live only as long as their configured scan/read entry.
+const extraMemoryPathMatchers = new WeakMap<
+  NormalizedExtraMemoryPath,
+  { file: Minimatch; directories?: Minimatch[] }
+>();
+const excludePathMatchers = new WeakMap<readonly string[], Minimatch[]>();
+
 export function normalizeExtraMemoryPathEntries(
   workspaceDir: string,
   extraPaths?: MemoryExtraPath[],
@@ -142,27 +165,67 @@ export function matchesExtraMemoryPathEntry(
       return false;
     }
     const normalizedRelativePath = relativePath.replaceAll(path.sep, "/");
-    if (!options?.directory) {
-      return path.posix.matchesGlob(normalizedRelativePath, entry.pattern);
+    let matchers = extraMemoryPathMatchers.get(entry);
+    if (!matchers || matchers.file.pattern !== entry.pattern) {
+      const segments = entry.pattern.split("/");
+      const conservative =
+        /[{[(]/.test(entry.pattern) ||
+        segments.some((segment) => segment === "." || segment === "..");
+      const parentCount = segments.at(-1) === "**" ? segments.length : segments.length - 1;
+      matchers = {
+        file: new Minimatch(entry.pattern, memoryGlobOptions),
+        // Prefix matches preserve dot rules; partial matches can enter hidden directories.
+        directories: conservative
+          ? undefined
+          : Array.from(
+              { length: parentCount },
+              (_, index) =>
+                new Minimatch(segments.slice(0, index + 1).join("/"), memoryGlobOptions),
+            ),
+      };
+      extraMemoryPathMatchers.set(entry, matchers);
     }
-    const segments = entry.pattern.split("/");
-    // Keep complex patterns conservative; the leaf matcher owns their semantics.
-    if (
-      /[{[(]/.test(entry.pattern) ||
-      segments.some((segment) => segment === "." || segment === "..")
-    ) {
-      return true;
-    }
-    const parentCount = segments.at(-1) === "**" ? segments.length : segments.length - 1;
-    for (let length = 1; length <= parentCount; length += 1) {
-      if (path.posix.matchesGlob(normalizedRelativePath, segments.slice(0, length).join("/"))) {
-        return true;
-      }
-    }
-    return false;
+    return options?.directory
+      ? !matchers.directories ||
+          matchers.directories.some((matcher) => matcher.match(normalizedRelativePath))
+      : matchers.file.match(normalizedRelativePath);
   } catch {
     return false;
   }
+}
+
+/**
+ * Workspace paths kept out of memory search: dreaming's generated phase reports, then configured
+ * exclusions. Matches workspace-relative paths only; outside extra roots are not governed here.
+ */
+export function shouldSkipMemorySearchPath(params: {
+  workspaceDir: string;
+  absPath: string;
+  excludePaths?: readonly string[];
+}): boolean {
+  const relative = path.relative(params.workspaceDir, params.absPath);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return false;
+  }
+  const normalized = relative.replaceAll(path.sep, "/");
+  // Dreaming writes these reports from indexed memory; indexing them lets them outrank their sources.
+  if (normalized === "memory/dreaming" || normalized.startsWith("memory/dreaming/")) {
+    return true;
+  }
+  if (!params.excludePaths?.length) {
+    return false;
+  }
+  let matchers = excludePathMatchers.get(params.excludePaths);
+  if (!matchers) {
+    matchers = params.excludePaths.map((pattern) => new Minimatch(pattern, memoryGlobOptions));
+    excludePathMatchers.set(params.excludePaths, matchers);
+  }
+  return matchers.some(
+    (matcher) =>
+      // "dir/**" does not match "dir"; match the directory so scans and watchers prune it.
+      (matcher.pattern.endsWith("/**") && normalized === matcher.pattern.slice(0, -3)) ||
+      matcher.match(normalized),
+  );
 }
 
 export function isMemoryPath(relPath: string): boolean {
@@ -252,7 +315,12 @@ async function collectMemoryFilesFromDir(
   if (operationalFailure) {
     throw new MemorySourceScanError(operationalFailure.path, operationalFailure.error);
   }
-  files.push(...scan.entries.map((entry) => entry.path).toSorted());
+  // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private path array.
+  const paths = scan.entries.map((entry) => entry.path).sort();
+  // One directory can contain more paths than a single function call accepts.
+  for (const file of paths) {
+    files.push(file);
+  }
 }
 
 export async function listMemoryFiles(
@@ -260,16 +328,19 @@ export async function listMemoryFiles(
   extraPaths?: MemoryExtraPath[],
   multimodal?: MemoryMultimodalSettings,
   onSkippedSymlinkRoot?: (root: string) => void,
+  // False disables search-only exclusions for maintenance, not filesystem safeguards.
+  excludePaths?: readonly string[] | false,
 ): Promise<string[]> {
   const result: string[] = [];
   const memoryDir = path.join(workspaceDir, "memory");
 
   const shouldSkipWorkspaceMemoryPath = (absPath: string): boolean =>
-    shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath });
+    shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath }) ||
+    (excludePaths !== false && shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths }));
 
   const addMarkdownFile = async (absPath: string) => {
     const stat = await scanMemorySource(absPath, () => statEnumerableMemoryFile(absPath));
-    if (!stat || !absPath.endsWith(".md")) {
+    if (!stat || !absPath.endsWith(".md") || shouldSkipWorkspaceMemoryPath(absPath)) {
       return;
     }
     result.push(absPath);
@@ -354,15 +425,19 @@ export async function listMemoryFiles(
   return deduped;
 }
 
-async function readIndexingBuffer(
-  read: () => ReturnType<typeof readRegularFile>,
-  label: string,
-): Promise<Buffer | null> {
+async function readIndexingFile(params: Parameters<typeof readRegularFile>[0], label: string) {
   try {
-    return (await retryTransientMemoryRead(read, label)).buffer;
+    return await retryTransientMemoryRead(() => readRegularFile(params), label);
   } catch (error) {
     if (isFileMissingError(error)) {
       return null;
+    }
+    if (error instanceof FsSafeError && error.code === "path-mismatch") {
+      // Deletion after open is also a path mismatch. Existing replacements must still fail.
+      const missing = await fs.lstat(params.filePath).then(() => false, isFileMissingError);
+      if (missing) {
+        return null;
+      }
     }
     throw error;
   }
@@ -373,27 +448,28 @@ export async function buildFileEntry(
   workspaceDir: string,
   multimodal?: MemoryMultimodalSettings,
 ): Promise<MemoryFileEntry | null> {
-  const stat = await statEnumerableMemoryFile(absPath);
-  if (!stat) {
+  const admission = await statEnumerableMemoryFile(absPath);
+  if (!admission) {
     return null;
   }
   const normalizedPath = path.relative(workspaceDir, absPath).replace(/\\/g, "/");
   const multimodalSettings = multimodal ?? DISABLED_MULTIMODAL_SETTINGS;
   const modality = classifyMemoryMultimodalPath(absPath, multimodalSettings);
-  if (modality && stat.size > multimodalSettings.maxFileBytes) {
+  if (modality && admission.size > multimodalSettings.maxFileBytes) {
     return null;
   }
-  const buffer = await readIndexingBuffer(
-    () =>
-      readRegularFile({
-        filePath: absPath,
-        maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
-      }),
+  const read = await readIndexingFile(
+    {
+      filePath: absPath,
+      maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
+    },
     modality ? `read multimodal memory file ${absPath}` : `read memory index file ${absPath}`,
   );
-  if (buffer === null) {
+  if (!read) {
     return null;
   }
+  // An editor can replace the admitted path before the guarded read opens it.
+  const { buffer, stat } = read;
   if (modality) {
     const mimeType = await detectMime({ buffer: buffer.subarray(0, 512), filePath: absPath });
     if (!mimeType || !mimeType.startsWith(`${modality}/`)) {
@@ -427,7 +503,8 @@ export async function buildFileEntry(
     absPath,
     mtimeMs: stat.mtimeMs,
     size: stat.size,
-    hash: sha256Hex(buffer.toString("utf-8")),
+    // Existing indexes hash replacement characters for malformed UTF-8.
+    hash: sha256Hex(isUtf8(buffer) ? buffer : buffer.toString("utf-8")),
     kind: "markdown",
   };
 }
@@ -448,13 +525,14 @@ export async function buildMultimodalChunkForIndexing(
   if (regularFile.stat.size !== entry.size) {
     return null;
   }
-  const buffer = await readIndexingBuffer(
-    () => readRegularFile({ filePath: entry.absPath, maxBytes: entry.size }),
+  const read = await readIndexingFile(
+    { filePath: entry.absPath, maxBytes: entry.size },
     `read multimodal indexing file ${entry.absPath}`,
   );
-  if (buffer === null) {
+  if (!read) {
     return null;
   }
+  const { buffer } = read;
   const dataHash = sha256Hex(buffer);
   if (entry.dataHash && entry.dataHash !== dataHash) {
     return null;

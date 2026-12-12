@@ -76,6 +76,8 @@ it.for(["allow", "deny", "cancel", "always-only"] as const)(
           allowAlwaysOnly: kind === "always-only",
         });
         const attempt = await attemptFor(state, config, "qwen", "full");
+        // Keep the full-access harness, but explicitly require approval for this test.
+        attempt.input.execOverrides = { ask: "always" };
         bindGatewayContextResolver(attempt.input.admittedRunContext, () => context);
         const entered = createDeferred<string>();
         const awaitDecision = manager.awaitDecision.bind(manager);

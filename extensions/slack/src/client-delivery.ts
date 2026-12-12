@@ -10,6 +10,7 @@ import {
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
@@ -236,12 +237,18 @@ function classifySlackCustomIdentityError(err: unknown): "scope" | "argument" | 
   return scopes.includes("chat:write.customize") ? "scope" : undefined;
 }
 
+// Finals are Markdown. Use the source only when Slack accepted its exact rendering.
+export function slackComparisonText(accepted: string, rendered: string, sourceMarkdown?: string) {
+  return accepted === rendered ? (sourceMarkdown ?? accepted) : accepted;
+}
+
 export async function postSlackMessageBestEffort(params: {
   client: WebClient;
   channelId: string;
   text: string;
   threadTs?: string;
   replyBroadcast?: boolean;
+  sourceMarkdown?: string;
   identity?: SlackPostMessageIdentity;
   blocks?: (Block | KnownBlock)[];
   metadata?: MessageMetadata;
@@ -318,8 +325,14 @@ export async function postSlackMessageBestEffort(params: {
     }
   })();
   const timestamp = requireSlackPostMessageTimestamp(posted.response);
+  const acceptedText = posted.response.message?.text ?? basePayload.text;
   return {
     ...posted,
+    comparisonText: slackComparisonText(
+      acceptedText,
+      basePayload.text,
+      params.replyBroadcast ? params.sourceMarkdown : undefined,
+    ),
     response: { ...posted.response, ts: timestamp },
   };
 }
@@ -329,10 +342,7 @@ export async function uploadSlackFile(params: {
   completionClient?: WebClient;
   channelId: string;
   mediaUrl: string;
-  mediaAccess?: {
-    localRoots?: readonly string[];
-    readFile?: (filePath: string) => Promise<Buffer>;
-  };
+  mediaAccess?: OutboundMediaAccess;
   uploadFileName?: string;
   uploadTitle?: string;
   mediaLocalRoots?: readonly string[];

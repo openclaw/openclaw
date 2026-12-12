@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { expect } from "vitest";
 import { createInboundDecisionParams } from "./inbound-decision.test-support.js";
 
@@ -14,6 +15,12 @@ export async function admitIMessageContext(
   }
   return {
     decision,
-    context: () => buildIMessageInboundContext({ ...params, decision, accountService: undefined }),
+    context: () =>
+      buildIMessageInboundContext({
+        buildContext: buildChannelInboundEventContext,
+        ...params,
+        decision,
+        accountService: undefined,
+      }),
   };
 }

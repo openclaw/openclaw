@@ -26,12 +26,14 @@ import {
 let container: HTMLDivElement;
 const query = (selector: string) => container.querySelector(selector);
 const publish = () => container.querySelector<HTMLButtonElement>(".chat-pr__create");
-const waitForPublication = () =>
-  waitForSolid(() => {
+const waitForPublication = async () => {
+  await vi.dynamicImportSettled();
+  return waitForSolid(() => {
     const button = publish();
     expect(button).not.toBeNull();
     return button!;
   });
+};
 let environmentView:
   | {
       update: (work: ChatPullRequestsProps) => void;
@@ -131,15 +133,15 @@ it.each([
   ),
   availability(
     "rate_limited",
-    "Couldn’t verify the GitHub account because of a rate limit. Wait and try publishing again; you don’t need to reconnect.",
+    "GitHub’s rate limit is blocking account verification. Wait, then select Refresh publication instead of reconnecting.",
   ),
   availability(
     "unverified",
-    "Couldn’t verify the GitHub account. Try publishing again or check gh auth status on the computer running OpenClaw.",
+    "Couldn’t verify the shared GitHub account. Select Refresh publication to check again, or ask an admin to check the account.",
   ),
   availability(
     "unsupported_workspace",
-    "Publishing a PR needs a repository workspace owned by this session. Agent gh commands still work; reconnecting GitHub won’t help.",
+    "This session needs its own workspace with a supported GitHub repository to publish a pull request here. Reconnecting GitHub won’t help.",
   ),
   availability(undefined, unknownAvailability),
   availability(undefined, unknownAvailability, {
@@ -239,10 +241,14 @@ it.each(["system-configured", "agent-override", null] as const)(
   },
 );
 
-it.each([false, true])(
-  "offers radio account choices, disambiguating matching logins only: %s",
-  async (sameLogin) => {
-    const shared = { source: "agent-override" as const, accountId: 1, login: "agent-bot" };
+it.each([
+  [false, "agent-override", "Own account"],
+  [true, "agent-override", "Own account"],
+  [true, "system-configured", "Shared agent account"],
+] as const)(
+  "offers radio account choices, disambiguating matching logins only: %s (%s)",
+  async (sameLogin, sharedSource, sourceLabel) => {
+    const shared = { source: sharedSource, accountId: 1, login: "agent-bot" };
     const personal = personalAccount(sameLogin ? shared.login : "alice-tools");
     const onSelect = vi.fn();
     const options = { shared, personal, pendingPersonal: null, latestShared: null };
@@ -266,7 +272,8 @@ it.each([false, true])(
     ]);
     expect(choices[0]?.textContent).toContain("@agent-bot");
     expect(choices[1]?.textContent).toContain(sameLogin ? "@agent-bot" : "@alice-tools");
-    expect(menu?.textContent?.includes("Agent override")).toBe(sameLogin);
+    expect(menu?.textContent?.includes(sourceLabel)).toBe(sameLogin);
+    expect(menu?.textContent).not.toMatch(/System GitHub|Agent override/);
     expect(menu?.textContent?.includes("My GitHub")).toBe(sameLogin);
     expect(menu?.textContent).not.toContain("applies only to this explicit Publish PR action");
     expect(choices[0]?.querySelector(".oc-menu-item__details svg")).not.toBeNull();
