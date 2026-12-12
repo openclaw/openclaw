@@ -186,6 +186,41 @@ it("commits every awaited entry family in call order with stable ids, ancestry, 
   });
 });
 
+it("persists the summary calls' provider accounting on a compaction entry", async () => {
+  await withFixture("compaction-usage", async ({ manager, seed, reopen }) => {
+    const usage = { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, total: 125 };
+    const billed = await manager.appendCompactionAsync(
+      "Summary",
+      seed,
+      120,
+      undefined,
+      false,
+      undefined,
+      20,
+      undefined,
+      { usage, provider: "anthropic", model: "claude-fixture" },
+    );
+    expect(manager.getEntry(billed)).toMatchObject({
+      type: "compaction",
+      usage,
+      provider: "anthropic",
+      model: "claude-fixture",
+    });
+    const plain = await manager.appendCompactionAsync("Plain", billed, 80);
+    const plainEntry = manager.getEntry(plain);
+    expect(plainEntry).toMatchObject({ type: "compaction" });
+    expect(plainEntry).not.toHaveProperty("usage");
+    expect(plainEntry).not.toHaveProperty("provider");
+    expect(plainEntry).not.toHaveProperty("model");
+    const reopened = await reopen();
+    expect(reopened.getEntry(billed)).toMatchObject({
+      usage,
+      provider: "anthropic",
+      model: "claude-fixture",
+    });
+  });
+});
+
 it("awaits leaf, branch, raw persistence, and static transcript operations without host writes", async () => {
   await withFixture("navigation", async ({ target, manager, seed, reopen }) => {
     const tail = await manager.appendCustomEntryAsync("tail", { retained: true });

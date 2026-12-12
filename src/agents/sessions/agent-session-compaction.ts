@@ -39,6 +39,7 @@ import {
   createColdCheckpointRequest,
   readCheckpointReplyText,
   runCheckpointCompaction,
+  type CheckpointCompactionResult,
   type CheckpointRequest,
 } from "./compaction/checkpoint.js";
 import { prepareAgentCompactionWork } from "./compaction/preparation.js";
@@ -432,7 +433,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               ),
         );
     const warmSummary = options.warmSummary && bound(options.warmSummary);
-    let compactionResult: CompactionResult | undefined;
+    let compactionResult: CheckpointCompactionResult | undefined;
     let fromExtension = false;
     if (this.currentExtensionRunner.hasHandlers("session_before_compact")) {
       const extensionResult = await this.currentExtensionRunner.emit({
@@ -646,6 +647,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           { itemId: options.itemId },
           tokensAfter,
           preparedIdle ? options.itemId : undefined,
+          completedCompaction.usage
+            ? {
+                usage: completedCompaction.usage,
+                provider: completedCompaction.provider ?? model.provider,
+                model: completedCompaction.model ?? model.id,
+              }
+            : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {

@@ -108,7 +108,7 @@ export function readLargeUsageCostTranscriptRecord(json: string) {
   root.last.delete("message");
   const event: Record<string, unknown> = readFields(root.last);
   if (message?.kind !== "object") {
-    return { event, usage: null };
+    return { event, usage: parseUsageCostTranscriptRecord(event) };
   }
   const { last: fields } = scanJsonObjectFields(message.text, usageMessageFields);
   const content = fields.get("content");
@@ -154,7 +154,12 @@ export const parseUsageCostTranscriptRecord = (
   entry: Record<string, unknown>,
   visitContent?: (visit: (block: unknown) => void) => void,
 ): ParsedTranscriptEntry | null => {
-  const message = entry.message as Record<string, unknown> | undefined;
+  const rawMessage = entry.message as Record<string, unknown> | undefined;
+  const isCompactionUsageRow =
+    (!rawMessage || typeof rawMessage !== "object") &&
+    entry.type === "compaction" &&
+    asOptionalObjectRecord(entry.usage) !== undefined;
+  const message = isCompactionUsageRow ? {} : rawMessage;
   if (!message || typeof message !== "object") {
     return null;
   }
@@ -172,7 +177,7 @@ export const parseUsageCostTranscriptRecord = (
   }
   const role = roleRaw === "user" || roleRaw === "assistant" ? roleRaw : undefined;
   const isStandaloneToolResult = roleRaw === "tool" || roleRaw === "toolResult";
-  if (!role && !isStandaloneToolResult) {
+  if (!role && !isStandaloneToolResult && !isCompactionUsageRow) {
     return null;
   }
 

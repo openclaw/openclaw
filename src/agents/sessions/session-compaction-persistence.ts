@@ -80,6 +80,12 @@ export function getSessionCompactionPersistenceAsync(
   return current?.active && current.manager === manager ? current.persist : undefined;
 }
 
+export type CompactionUsageAccounting = {
+  usage?: CompactionEntry["usage"];
+  provider?: string;
+  model?: string;
+};
+
 /** Both public manager append and transcript-view commit use this canonical envelope. */
 export function createSessionCompactionEntry(
   parentId: string | null,
@@ -91,6 +97,7 @@ export function createSessionCompactionEntry(
   metadata?: CompactionEntry["__openclaw"],
   tokensAfter?: number,
   id = generateSessionEntryId(),
+  accounting?: CompactionUsageAccounting,
 ): CompactionEntry {
   return {
     type: "compaction",
@@ -104,5 +111,8 @@ export function createSessionCompactionEntry(
     fromHook,
     ...(tokensAfter !== undefined ? { tokensAfter } : {}),
     ...(metadata?.runId || metadata?.itemId ? { __openclaw: metadata } : {}),
+    ...(accounting?.usage ? { usage: accounting.usage } : {}),
+    ...(accounting?.provider ? { provider: accounting.provider } : {}),
+    ...(accounting?.model ? { model: accounting.model } : {}),
   };
 }

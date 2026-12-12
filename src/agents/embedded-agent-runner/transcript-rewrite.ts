@@ -79,6 +79,8 @@ async function appendBranchEntry(params: {
         // An unknown historical run must not inherit the rewriting run's identity.
         { runId: identity?.runId, ...identity },
         entry.tokensAfter,
+        undefined,
+        { usage: entry.usage, provider: entry.provider, model: entry.model },
       );
     }
     case "reset":

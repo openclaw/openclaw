@@ -3,6 +3,7 @@ import type {
   SessionTreeEntry,
 } from "../../../packages/agent-core/src/harness/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { NormalizedUsage } from "../usage.js";
 
 export interface SessionHeader {
   type: "session";
@@ -50,6 +51,9 @@ export interface CompactionEntry<T = unknown> extends Omit<
   __openclaw?: { runId?: string; itemId?: string };
   /** Context estimate after compaction, retained with its ordinary transcript marker. */
   tokensAfter?: number;
+  usage?: NormalizedUsage;
+  provider?: string;
+  model?: string;
   /** Extension-specific data, such as artifact indexes or version markers. */
   details?: T;
 }

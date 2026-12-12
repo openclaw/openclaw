@@ -119,3 +119,79 @@ it.each([
   const total = estimate({ input, output: 20, contextUsage: latestCall }, cost);
   expect(total).toEqual(expected === undefined ? undefined : expect.closeTo(expected, 8));
 });
+
+it("prices a committed compaction's persisted summary usage without a message row", () => {
+  const entry = parseUsageCostTranscriptRecord({
+    type: "compaction",
+    timestamp: "2026-01-01T00:00:00.000Z",
+    provider: "anthropic",
+    model: "claude-fixture",
+    usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, total: 125 },
+  });
+  expect(entry).toMatchObject({
+    role: undefined,
+    provider: "anthropic",
+    model: "claude-fixture",
+    toolNames: [],
+    toolResultCounts: { total: 0, errors: 0 },
+  });
+  expect(entry?.usage).toMatchObject({ input: 100, output: 20, cacheRead: 5, total: 125 });
+});
+
+it("ignores a compaction row that persisted no summary usage", () => {
+  expect(
+    parseUsageCostTranscriptRecord({
+      type: "compaction",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      summary: "Prepared summary.",
+    }),
+  ).toBeNull();
+});
+
+it("counts a large compaction record's persisted usage without a message row", () => {
+  const event = {
+    type: "compaction",
+    timestamp: "2026-01-01T00:00:00.000Z",
+    provider: "anthropic",
+    model: "claude-fixture",
+    summary: "s".repeat(300 * 1024),
+    usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, total: 125 },
+  };
+  const parsed = parseUsageCostTranscriptRecord(event);
+  expect(parsed?.usage).toMatchObject({ input: 100, output: 20, cacheRead: 5, total: 125 });
+  expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toEqual(parsed);
+});
+
+it.each([
+  [
+    "estimates a compaction's cost from the catalog when the provider billed none",
+    { input: 1_000, output: 20, total: 1_020 },
+    flatPricing,
+    0.00104,
+  ],
+  [
+    "keeps a multi-call compaction sum explicitly unpriced across a tier boundary",
+    { input: 1_200, output: 40, total: 1_240, cost: { total: 0, status: "unavailable" } },
+    tieredPricing,
+    0,
+  ],
+  [
+    "keeps an interrupted compaction's retry price unavailable",
+    { input: 600, output: 20, total: 620, cost: { total: 0, status: "unavailable" } },
+    flatPricing,
+    0,
+  ],
+])("%s", (_name, usage, cost, expected) => {
+  const entry = parseUsageCostTranscriptRecord({
+    type: "compaction",
+    provider: "anthropic",
+    model: "claude-fixture",
+    usage,
+  });
+  if (needsUsageCostEstimate(entry)) {
+    expect(applyUsageCostEstimate(entry, () => cost).costTotal).toBeCloseTo(expected, 8);
+  } else {
+    expect(entry?.costBreakdown?.status).toBe("unavailable");
+    expect(entry?.costTotal).toBe(expected);
+  }
+});

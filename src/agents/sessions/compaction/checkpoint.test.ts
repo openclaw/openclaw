@@ -494,6 +494,11 @@ describe("checkpoint compaction", () => {
 
     // One regenerate on the structural failure, then nothing: no cold request exists to try.
     await expect(failure).rejects.toThrow(CheckpointSummaryError);
+    const message = await failure.then(
+      () => "",
+      (error: unknown) => String(error),
+    );
+    expect(message).not.toContain("cold");
     expect(warm).toHaveBeenCalledTimes(2);
   });
 
@@ -660,6 +665,119 @@ describe("checkpoint compaction", () => {
 
     await expect(run({ cold })).rejects.toThrow(/no room for history/u);
     expect(streamFn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a measured warm reply",
+      false,
+      false,
+      { total: 0.005 },
+      { input: 100, output: 20, total: 125 },
+    ],
+    [
+      "an unavailable warm attempt followed by a measured cold reply",
+      true,
+      false,
+      { total: 0, status: "unavailable" },
+      { input: 100, output: 20, total: 125 },
+    ],
+    ["a cost-only warm reply", false, true, { total: 0.005 }, { cost: { total: 0.005 } }],
+  ])(
+    "carries the summary call's provider accounting onto the committed checkpoint after %s",
+    async (_name, warmUnavailable, costOnlyReply, expectedCost, expectedUsage) => {
+      const measured = {
+        ...reply(checkpointText()),
+        usage: {
+          input: 100,
+          output: 20,
+          cacheRead: 5,
+          cacheWrite: 0,
+          totalTokens: 125,
+          cost: { input: 0.004, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.005 },
+        },
+        provider: "anthropic",
+        model: "claude-fixture",
+      };
+      const costOnly = {
+        ...measured,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.005 },
+        },
+      };
+      const warm = vi.fn<CheckpointRequest>(async () =>
+        warmUnavailable
+          ? {
+              ...reply("", "error"),
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                usageReport: { state: "unavailable" as const },
+              },
+            }
+          : costOnlyReply
+            ? costOnly
+            : measured,
+      );
+      const cold = vi.fn<CheckpointRequest>(async () => measured);
+
+      const result = await run({ warm, cold });
+
+      expect(warm).toHaveBeenCalledOnce();
+      expect(cold).toHaveBeenCalledTimes(warmUnavailable ? 1 : 0);
+      if (costOnlyReply) {
+        expect(result.usage?.input).toBeUndefined();
+        expect(result.usage?.total).toBeUndefined();
+      } else {
+        expect(result.usage).toMatchObject(expectedUsage);
+      }
+      expect(result.usage?.cost).toEqual(expectedCost);
+      expect(result.provider).toBe("anthropic");
+      expect(result.model).toBe("claude-fixture");
+    },
+  );
+
+  it("sums every billed summary call, including a regeneration the provider still charged for", async () => {
+    const billed = (text: string) => ({
+      ...reply(text),
+      usage: {
+        input: 100,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 120,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.005 },
+      },
+      provider: "anthropic",
+      model: "claude-fixture",
+    });
+    const warm = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(billed("## Goal\nShip the flag rename."))
+      .mockResolvedValueOnce(billed(checkpointText()));
+
+    const result = await run({ warm });
+
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(result.usage).toMatchObject({ input: 200, output: 40, total: 240 });
+    expect(result.usage?.cost?.total).toBeCloseTo(0.01);
+  });
+
+  it("omits provider accounting when no summary call reported usage", async () => {
+    const result = await run({ warm: async () => reply(checkpointText()) });
+
+    expect(result.usage).toBeUndefined();
+    expect(result.provider).toBeUndefined();
+    expect(result.model).toBeUndefined();
   });
 });
 
