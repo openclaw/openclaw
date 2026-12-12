@@ -208,7 +208,7 @@ Controls inline attachment support for `sessions_spawn`.
 - `maxChildrenPerAgent`: separate admission limit on active children per session. Default: `5`; raising `maxConcurrent` does not raise this limit.
 - `runTimeoutSeconds`: timeout (seconds) for `sessions_spawn` when the caller does not pass its own override. Default: `0` (no timeout); the `900` shown above is a common opt-in value, not the built-in default.
 - `announceTimeoutMs`: per-call timeout (milliseconds) for gateway `agent` announce delivery attempts. Default: `120000`. Transient retries can make the total announce wait longer than one configured timeout.
-- `archiveAfterMinutes`: minutes after a sub-agent session completes before it is auto-archived. Default: `60`; `0` disables auto-archive.
+- `archiveAfterMinutes`: retention in minutes for completed swarm collector results and fallback cleanup for one-shot runs with `cleanup: "delete"`. Default: `60`; `0` disables the deadline. See [Sub-agent auto-archive](/tools/subagents/thread-bound-sessions#auto-archive).
 - Per-subagent tool policy: `tools.subagents.tools.allow` / `tools.subagents.tools.deny`.
 
 ## `tools.swarm`

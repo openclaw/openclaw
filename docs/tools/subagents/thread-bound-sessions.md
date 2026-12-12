@@ -106,11 +106,11 @@ remain spawnable while inheriting defaults.
 
 ### Auto-archive
 
-- Sub-agent sessions are automatically archived after `agents.defaults.subagents.archiveAfterMinutes` (default `60`).
-- Archive uses `sessions.delete` and renames the transcript to `*.deleted.<timestamp>` (same folder).
-- `cleanup: "delete"` archives immediately after announce (still keeps the transcript via rename).
-- Auto-archive is best-effort; pending timers are lost if the gateway restarts.
-- Configured run timeouts do **not** auto-archive; they only stop the run. The session remains until auto-archive.
+- `agents.defaults.subagents.archiveAfterMinutes` sets the retention window for completed swarm collector results and provides a fallback for one-shot runs with `cleanup: "delete"`. The default is `60`; `0` disables the deadline, not immediate cleanup. A collector group is eligible only when all its members are ready for archive.
+- Ordinary runs with `cleanup: "keep"` (the default) and persistent sessions do not get this auto-archive deadline. They remain subject to separate [session maintenance](/concepts/session#session-maintenance).
+- `cleanup: "delete"` normally archives the session after the completion handoff. Archive uses `sessions.delete` and renames the transcript to `*.deleted.<timestamp>` in the same folder.
+- Auto-archive is best-effort. The Gateway restores retention deadlines and sweeps overdue runs after startup, then continues sweeping periodically.
+- A run timeout stops execution; it does not itself archive the session.
 - Auto-archive applies equally at every sub-agent depth.
 - Browser cleanup is separate from archive cleanup: tracked browser tabs/processes are best-effort closed when the run finishes, even if the transcript/session record is kept.
 

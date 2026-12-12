@@ -31,7 +31,6 @@ import {
   listSubagentRunsForRequester,
   resetSubagentRegistryForTests,
   resumeSubagentRun,
-  testing,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -227,7 +226,7 @@ describe("subagent registry persistence", () => {
     },
   );
 
-  it("reloads waitable swarm collector completions after a gateway restart until retention expires", async () => {
+  it("restores waitable collector results and sweeps overdue sessions on startup", async () => {
     setRuntimeConfigSnapshot({
       agents: {
         defaults: { subagents: { archiveAfterMinutes: 1 } },
@@ -319,10 +318,17 @@ describe("subagent registry persistence", () => {
       pending: [],
     });
 
+    await resetSubagentRegistryForTests({ persist: false });
     vi.mocked(callGateway).mockClear();
     const clock = vi.spyOn(Date, "now").mockReturnValue(completedAt + 60_001);
     try {
-      await testing.sweepOnceForTests();
+      await activateSubagentRegistry(gateway.resolveGatewayContext);
+      await vi.waitFor(
+        () => {
+          expect(listSubagentRunsForRequester("agent:main:main")).toEqual([]);
+        },
+        { timeout: 5_000 },
+      );
     } finally {
       clock.mockRestore();
     }
@@ -340,7 +346,6 @@ describe("subagent registry persistence", () => {
       timeoutMs: 10_000,
       assertDispatchCurrent: expect.any(Function),
     });
-    expect(listSubagentRunsForRequester("agent:main:main")).toEqual([]);
     expect(readPersistedRun(run.runId)).toBeUndefined();
   });
 
