@@ -142,9 +142,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   };
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const usesSystemPromptSeries =
-    !input.isRawModelRun &&
-    attempt.operation !== "settled-tool-finalization" &&
-    (!toolBase.toolFree || Boolean(forkPin));
+    !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
+  const toolFree = toolBase.toolFree && !forkPin;
   const toolSurface = codeModeControlsEnabledForRun
     ? "code-mode"
     : toolBase.toolSearchControlsEnabledForRun
@@ -281,7 +280,17 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     readRunOperatorAuthority(attempt)?.participationCeiling,
     attempt.toolBindings,
   );
-  if (usesSystemPromptSeries) {
+  const readPinnedNames = () =>
+    readSessionPinnedToolNames({
+      state: sessionPromptState,
+      routeKey: promptRouteKey,
+      toolPolicy: toolPolicyDigest,
+      entries: sessionManager[sessionManagerReadTranscriptBranch](),
+      historyBoundaryCount: sessionManager.getBoundaryCount(),
+      requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+    });
+  const pinSessionTools = usesSystemPromptSeries && !toolFree;
+  if (pinSessionTools) {
     const changed = await input.toolCatalog.installToolListingPin(
       (tools, refresh) =>
         prepareSessionPublicationToolListing({
@@ -297,14 +306,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       () =>
         attempt.memoryFlushPin
           ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
-          : readSessionPinnedToolNames({
-              state: sessionPromptState,
-              routeKey: promptRouteKey,
-              toolPolicy: toolPolicyDigest,
-              entries: sessionManager[sessionManagerReadTranscriptBranch](),
-              historyBoundaryCount: sessionManager.getBoundaryCount(),
-              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-            }),
+          : readPinnedNames(),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;
@@ -322,7 +324,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const sessionTools: { refresh?: () => void } = {};
   // A session fork sends its source's pinned prompt and tool list unchanged.
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
-    usesSystemPromptSeries
+    usesSystemPromptSeries && (!toolFree || readPinnedNames() !== undefined)
       ? async (nextPrompt: string, freshlyRendered = false) => {
           if (forkPin) {
             return {
@@ -400,9 +402,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   resources.getUserTranscriptContexts =
     preparedSessionManager.userMessageBoundary.getUserTranscriptContexts;
 
-  // Every turn of the session sends the pinned tool definitions, on any route. A tool
-  // policy change starts a new pin, so configured removals leave the provider request.
-  const pinTools = usesSystemPromptSeries
+  const pinTools = pinSessionTools
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);

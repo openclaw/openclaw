@@ -60,9 +60,9 @@ waits for the next series; a pinned tool that a turn did not build stays listed
 and refuses its calls. A tool or plugin configuration change starts a new pin.
 
 A tool-free turn, such as the greeting after a Template import, sends no tool
-definitions and neither reads nor sets the session's tool list. The first turn
-with tools establishes that list. A nonempty run allowlist still limits which
-tools can run, not which tools the model sees.
+definitions. It preserves a matching prompt prefix without replacing the session's
+tool list. The first turn with tools establishes that list. A nonempty run
+allowlist limits which tools can run, not which tools the model sees.
 
 Tool-enabled turns of a session build the same list, whatever the Tool Search settings
 (`tools.toolSearch` on or off, any `mode`, `include` or `exclude` selections) and

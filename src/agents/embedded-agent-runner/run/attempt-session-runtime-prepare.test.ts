@@ -356,6 +356,28 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(promptStarts).toBe(2);
   });
 
+  it("keeps the prompt prefix and tool pin across a tool-free turn", async () => {
+    const fixture = createHistoryFixture();
+    const tool = createMcpStubTool("accounts", "whoami", "Original account");
+    const turn = async (text: string, toolFree: boolean) => {
+      fixture.input.toolBase.toolFree = toolFree;
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(text);
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const tools = toolFree ? [] : [{ ...tool, description: text }];
+      const listed = pinTools?.(tools) ?? tools;
+      await fixture.persist(runtime);
+      return { prefix: prompt.systemPrompt, listed };
+    };
+    await turn("Original", false);
+    expect(await turn("No tools", true)).toEqual({ prefix: "Original", listed: [] });
+    expect(await turn("Changed", false)).toMatchObject({
+      prefix: "Original",
+      listed: [{ description: "Original" }],
+    });
+  });
+
   it.each(["direct", "search", "code-mode"] as const)(
     "keeps a signed-in listing but refuses account calls on a requesterless %s continuation",
     async (surface) => {
