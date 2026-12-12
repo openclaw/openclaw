@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
 import {
   observeWorkerTermination,
   type AcpxProcessSystemFixture,
 } from "./process-reaper.test-support.js";
+import { withProcessRuntime } from "./runtime-process.test-support.js";
 import {
   makeEmptySessionStore,
   makeRuntime,
@@ -162,3 +165,42 @@ it.each([
     await Promise.all([spawning, turn.result]);
   }
 });
+
+it(
+  "drops peer output after a native abort even if the peer reports end_turn",
+  () =>
+    withProcessRuntime(
+      "acpx-aborted-end-turn",
+      async ({ runtime, directory }) => {
+        const controller = new AbortController();
+        const handle = await runtime.ensureSession({
+          sessionKey,
+          agent: "fixture",
+          mode: "persistent",
+          bridgeSession: { agentId: "main", sessionKey, native: true },
+        });
+        const turn = runtime.startTurn({
+          handle,
+          requestId: "late-output",
+          mode: "prompt",
+          text: "hello",
+          signal: controller.signal,
+        });
+        const chunks: string[] = [];
+        for await (const event of turn.events) {
+          if (event.type === "text_delta") {
+            chunks.push(event.text);
+            controller.abort();
+          }
+        }
+        const result = await turn.result;
+        expect(await fs.readFile(path.join(directory, "late-chunk"), "utf8")).toBe("sent");
+        expect({ chunks, status: result.status }).toEqual({
+          chunks: ["First chunk"],
+          status: "cancelled",
+        });
+      },
+      { args: ["--reply-on-cancel"] },
+    ),
+  25_000,
+);

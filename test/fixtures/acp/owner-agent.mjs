@@ -16,6 +16,8 @@ const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const replyOnCancel = process.argv.slice(3).includes("--reply-on-cancel");
+const cancelReceived = Promise.withResolvers();
 const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
@@ -184,7 +186,10 @@ agent()
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text:
+            holdPromptReply || replyOnCancel
+              ? "First chunk"
+              : JSON.stringify({ sessionId, ...state }),
         },
       },
     });
@@ -197,6 +202,17 @@ agent()
         });
         request.once("error", reject);
       });
+    }
+    if (replyOnCancel) {
+      await cancelReceived.promise;
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "\n\nThe request was cancelled by the client." },
+        },
+      });
+      await fs.writeFile(path.join(directory, "late-chunk"), "sent");
     }
     if (holdPromptReply) {
       await holdControl("prompt-reply", sessionId);
@@ -216,6 +232,7 @@ agent()
     return {};
   })
   .onNotification(methods.agent.session.cancel, () => {
+    cancelReceived.resolve();
     if (holdPromptReply) {
       receipts?.sendReceipt(path.join(directory, "cancelled"), "received");
     }
