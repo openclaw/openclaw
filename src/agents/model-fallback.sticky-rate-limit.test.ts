@@ -4,6 +4,8 @@ import {
   createProviderRateLimitRequest,
   withProviderRateLimitRetryDeadline,
 } from "../llm/provider-rate-limit.js";
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
@@ -260,4 +262,42 @@ describe("shared model saturation guards", () => {
     await vi.advanceTimersByTimeAsync(3 * 86_400_000 + 60_001);
     await expect(createProviderRateLimitRequest(model, { apiKey }).wait()).resolves.toBeUndefined();
   });
+  const managed = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "managed-gateway", providers: [provider], managesOwnAvailability: true }],
+  });
+  const asManagedProvider = (run: () => Promise<void>) =>
+    withPluginMetadataSnapshotScope(managed, run, { trustConfigIdentity: true });
+  it("caps a timed 429 hold at one minute for a provider that manages its own availability", async () => {
+    const model = { id: "managed-limit", provider, baseUrl };
+    await asManagedProvider(async () => {
+      createProviderRateLimitRequest(model, { apiKey }).observe?.(
+        buildEmbeddedRunnerAssistant({
+          stopReason: "error",
+          errorMessage: "429 Too Many Requests",
+          errorBody: JSON.stringify({ headers: { "retry-after": "3120" } }),
+        }),
+      );
+    });
+    await expect(
+      createProviderRateLimitRequest(model, { apiKey, maxRetryDelayMs: 100 }).wait(),
+    ).rejects.toMatchObject({ reason: "rate_limit", rateLimitResetAt: Date.now() + minute });
+    await vi.advanceTimersByTimeAsync(minute);
+    const admitted = createProviderRateLimitRequest(model, { apiKey, maxRetryDelayMs: 100 }).wait();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(admitted).resolves.toBeUndefined();
+  });
+  it.each([false, true])(
+    "keeps a short organization TPM hold when managesOwnAvailability is %s",
+    async (declared) => {
+      const id = `tpm-managed-${declared}`;
+      const observe = async () => saturate(id, 30_000);
+      await (declared ? asManagedProvider(observe) : observe());
+      await expect(
+        createProviderRateLimitRequest(
+          { id, provider, baseUrl },
+          { apiKey, maxRetryDelayMs: 100 },
+        ).wait(),
+      ).rejects.toMatchObject({ reason: "rate_limit", rateLimitResetAt: Date.now() + 30_000 });
+    },
+  );
 });
