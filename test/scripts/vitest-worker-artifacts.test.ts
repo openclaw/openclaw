@@ -47,8 +47,8 @@ it.afterAll(() => preparedCompiler.cleanup());
 let receipts: FixtureReceiptChannel;
 it.beforeAll(async () => {
   receipts = await openFixtureReceiptChannel();
+  return () => receipts.close();
 });
-it.afterAll(() => receipts.close());
 
 const compilerModule = "scripts/lib/vitest-worker-run.mts";
 const compilerEntry = "scripts/lib/vitest-worker-compiler.mts";

@@ -38,24 +38,23 @@ import { log } from "../embedded-agent-runner/logger.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
-  withGatewayToolApprovalOwner,
   withGatewayToolCallerIdentity,
 } from "../tools/gateway-caller-context.js";
-import { callGatewayTool } from "../tools/gateway.js";
 import {
   getCoreTtsToolResultMediaUrls,
   transferCoreTtsToolResultProvenance,
 } from "../tools/tts-tool-result-provenance.js";
+import { createGatewayApprovalBroker } from "./gateway-approval-broker.js";
 import { bindHostToolSurface } from "./host-bound-tool.js";
 import type { AgentHarnessHostCapabilityParams } from "./host-capability-internal.types.js";
 import type {
-  AgentHarnessHostApprovalResult,
   AgentHarnessHostCapabilities,
   HostToolSurfaceOptions,
 } from "./host-capability-types.js";
@@ -88,8 +87,8 @@ import {
   bindHarnessNativeSpawnAuthority,
   retainHarnessSource,
 } from "./host-source-authority.js";
+import { openHarnessToolLoopback } from "./host-tool-loopback.js";
 import { bindHarnessTrajectory } from "./host-trajectory.js";
-import { formatHarnessApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
 
 /** Creates a closure-bound capability before plugin invocation. */
@@ -108,6 +107,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
+  const loopbackAttempt = Object.freeze({
+    ...attempt,
+    toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
+  });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -159,16 +163,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       !boundGatewayContext || callerIdentity?.gatewayContextResolver?.() !== undefined,
     inactiveError,
   });
+  const userTurnEntryId = () =>
+    !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
+      ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+      : undefined;
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
     receiptAuthority: assertActive,
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
-    userTurnEntryId:
-      !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
-        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
-        : undefined,
+    userTurnEntryId: userTurnEntryId(),
     runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
@@ -309,6 +314,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         : callerIdentity,
       run,
     );
+  const approvalBroker = createGatewayApprovalBroker({
+    pluginId: params.pluginId,
+    assertActive,
+    withCaller,
+  });
   const hookContextForOperation = (operation?: Readonly<{ cwd?: string }>) => {
     const cwd =
       operation?.cwd !== undefined
@@ -477,6 +487,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return bindHarnessNativeSpawnAuthority(personalToolParticipants, assertActive);
     },
     ...(bindModelExecution ? { bindModelExecution } : {}),
+    cyberAccessPrograms: Object.freeze(
+      resolvePermittedOperatorCyberAccessPrograms(
+        readAdmittedRunOperatorAuthority(attempt.admittedRunContext),
+      ),
+    ),
     retainSourceAuthority: () =>
       retainHarnessSource(attempt.admittedRunContext, assertActive, nativeModelPolicySupported),
     reportOutputTokens: (outputTokens) => {
@@ -559,6 +574,31 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
       return bindCreatedTools(sourceTools, bindingOptions);
     },
+    openToolLoopback: async (requested) => {
+      assertActive();
+      const { hostOwnedTools, excludedTools } = requested ?? {};
+      const options = {
+        hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
+        excludedTools: excludedTools && [...excludedTools],
+      };
+      if (denyToolCalls || requiredWorkspace) {
+        return undefined;
+      }
+      await workspaceReadiness.capability?.waitUntilReady();
+      return await withCaller(() =>
+        openHarnessToolLoopback({
+          attempt: loopbackAttempt,
+          config,
+          assertActive,
+          signal: lifetime.bindAbortSignal(attemptSignal),
+          questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
+          skillsSnapshot,
+          userTurnEntryId: userTurnEntryId(),
+          nativeTools,
+          options,
+        }),
+      );
+    },
     prepareMutableFileApproval: async (request) => {
       assertActive();
       const prepared = await prepareSystemRunMutableFileApproval(request);
@@ -595,68 +635,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
             })
           : undefined;
       try {
-        const result = await withCaller(
-          async () =>
-            await withGatewayToolApprovalOwner(
-              params.pluginId,
-              async () =>
-                await callGatewayTool(
-                  "plugin.approval.request",
-                  { timeoutMs: request.transportTimeoutMs ?? request.timeoutMs },
-                  {
-                    ...formatHarnessApprovalPresentation(request),
-                    ...(request.detail !== undefined ? { detail: request.detail } : {}),
-                    severity: request.severity,
-                    toolName: request.toolName,
-                    toolCallId: request.toolCallId,
-                    ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
-                    timeoutMs: request.timeoutMs,
-                    twoPhase: true,
-                    ...(request.allowedDecisions
-                      ? { allowedDecisions: request.allowedDecisions }
-                      : {}),
-                  },
-                  { expectFinal: false, requireAgentRuntimeIdentity: true, signal: request.signal },
-                ),
-            ),
-          request.signal,
-        );
-        // Gateway approval calls may outlive their owning attempt. A late
-        // request result must not escape after exact authority has closed.
-        assertActive();
-        request.signal?.throwIfAborted();
-        return result;
+        return await approvalBroker.requestApproval(request);
       } finally {
         releaseMcpBinding?.();
       }
     },
-    waitForApproval: async (request) => {
-      assertActive();
-      const result = await withCaller(
-        async () =>
-          await withGatewayToolApprovalOwner(
-            params.pluginId,
-            async () =>
-              await callGatewayTool<{ id?: string } & Partial<AgentHarnessHostApprovalResult>>(
-                "plugin.approval.waitDecision",
-                { timeoutMs: request.transportTimeoutMs ?? request.timeoutMs },
-                { id: request.approvalId },
-                { requireAgentRuntimeIdentity: true, signal: request.signal },
-              ),
-          ),
-        request.signal,
-      );
-      // An allowed decision is useful only while this exact admitted owner is
-      // still live; fail closed if closure raced the awaited Gateway result.
-      assertActive();
-      if (result?.id !== request.approvalId) {
-        return undefined;
-      }
-      return {
-        decision: result.decision,
-        terminalReason: result.terminalReason,
-      };
-    },
+    waitForApproval: approvalBroker.waitForApproval,
   });
   registerAgentHarnessScheduledToolProjectionCapability({
     hostCapabilities: capabilities,

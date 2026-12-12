@@ -29,9 +29,14 @@ import {
 } from "./device-pairing-state.kernel.js";
 import type { DevicePairingStoreState } from "./device-pairing-store.js";
 import { persistDevicePairingStoreState as persistState } from "./device-pairing-store.js";
-import { createDeviceAuthToken, resolveRoleTokenScopes } from "./device-pairing-token-utils.js";
+import {
+  createDeviceAuthToken,
+  getDeviceOperatorPerson,
+  resolveRoleTokenScopes,
+} from "./device-pairing-token-utils.js";
 import type {
   DeviceAuthToken,
+  DeviceOperatorPerson,
   DevicePairingPendingRequest,
   PairedDevice,
   PairedDeviceApprovalKind,
@@ -84,7 +89,7 @@ function buildApprovedPairedDevice(params: {
     params.tokens.node
   ) {
     delete params.tokens.node.approval;
-    delete params.tokens.node.personalOwnerProfileId;
+    delete params.tokens.node.person;
   }
   return {
     deviceId: params.pending.deviceId,
@@ -167,7 +172,7 @@ function resolveApprovedTokenScopes(params: {
       params.existing?.approvedScopes ?? params.existing?.scopes,
     );
     const requestedScopeDelta =
-      liveToken && approvedBaseline.length > 0
+      liveToken && !getDeviceOperatorPerson(liveToken) && approvedBaseline.length > 0
         ? pendingScopes.filter((scope) => !approvedBaseline.includes(scope))
         : pendingScopes;
     if (requestedScopeDelta.length === 0 && liveToken) {
@@ -209,7 +214,7 @@ function withPendingDevicePairingApproval(
 /** Approve an authoritative pending row inside the admitted pairing transaction. */
 export function approveDevicePairingInWorker(
   requestId: string,
-  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent"> | undefined,
+  options: Omit<DevicePairingApprovalOptions, "isApprovalCurrent" | "onTokensRetired"> | undefined,
   nowMs: number,
   // Issuer selection belongs to the worker, not public SDK approval options.
   tokenIssuer?: DeviceAuthToken["issuer"],
@@ -219,7 +224,7 @@ export function approveDevicePairingInWorker(
     const requestedRoles = resolveRequestedDeviceRoles(pendingRecord);
     const personalNode = options?.personalNode;
     if (personalNode) {
-      const previousOwner = existing?.tokens?.node?.personalOwnerProfileId;
+      const previousOwner = existing?.tokens?.node?.person?.profileId;
       const hadNodeRole = Boolean(
         existing && resolveRequestedDeviceRoles(existing).includes("node"),
       );
@@ -311,10 +316,20 @@ export function approveDevicePairingInWorker(
     }
     for (const [roleForToken, nextScopes] of nextTokenScopesByRole) {
       const existingToken = tokens[roleForToken];
+      const operatorPerson: DeviceOperatorPerson | undefined =
+        existing?.publicKey === pending.publicKey
+          ? getDeviceOperatorPerson(existingToken)
+          : undefined;
       const tokenNow = nowMs;
       tokens[roleForToken] = createDeviceAuthToken({
         role: roleForToken,
         scopes: nextScopes,
+        person: operatorPerson
+          ? {
+              ...operatorPerson,
+              deviceScopes: resolveRoleTokenScopes(roleForToken, approvedScopes),
+            }
+          : undefined,
         issuer: tokenIssuer,
         existing: existingToken,
         preserveExistingIssuer: true,
@@ -323,7 +338,7 @@ export function approveDevicePairingInWorker(
       });
     }
     if (personalNode && tokens.node) {
-      tokens.node.personalOwnerProfileId = personalNode.profileId;
+      tokens.node.person = { profileId: personalNode.profileId };
     }
     const device = buildApprovedPairedDevice({
       pending,

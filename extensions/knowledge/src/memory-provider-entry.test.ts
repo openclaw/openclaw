@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
@@ -17,13 +16,22 @@ import {
   useTestTempDirs,
   defaultOrder,
 } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
+
+it("accepts reset-note filenames for checks and checkpoints", () => {
+  const file = { path: "memory/2026-12-07-release-review.md", sha256: "a".repeat(64) };
+  const schema = contract.operations.memory_import_progress;
+  expect(Check(schema.input, { operation: "check", files: [file] })).toBe(true);
+  expect(Check(schema.input, { operation: "complete", file })).toBe(true);
+  expect(Check(schema.output, { completed: [file.path] })).toBe(true);
+});
 
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const { factories, registerTool } = captureToolFactories();
   plugin.register(
     hostApi(base, {
       extra: {
@@ -31,9 +39,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-          factories.set(options.name, factory);
-        },
+        registerTool,
       },
     }).api,
   );
@@ -373,7 +379,14 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   });
   Object.assign(f.tool.tool, {
     workspaceDir: workspace,
-    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+      knowledge_memory_import_progress: ({
+        completion,
+      }: {
+        completion?: { readReceipt?: string };
+      }) => completion?.readReceipt === "read",
+    },
   });
   const check = { operation: "check" } as const;
   expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
@@ -401,13 +414,24 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
   expect(checkpoints.size).toBe(0);
   await expect(
     f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
-  expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
-    1,
-  );
+  ).resolves.toMatchObject({ completed: [] });
+  const facts = async () =>
+    (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
+  expect(await facts()).toHaveLength(0);
   await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+    f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [], saved: 1 });
+  expect(checkpoints.size).toBe(0);
+  const verified = { ...complete, result, readReceipt: "read" };
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+  });
+  expect(await facts()).toHaveLength(1);
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+    unchanged: true,
+  });
+  expect([...checkpoints.values()]).toEqual([file.sha256]);
 });
 
 it("continues a selected directory after the last returned filename", async () => {

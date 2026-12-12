@@ -4,11 +4,14 @@ import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-st
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 // Device token operations preserve the profile-row lifetime through worker commit.
 import type {
+  PairedDeviceTokenIdentity,
   RevokeDeviceTokenResult,
   RotateDeviceTokenResult,
 } from "./device-pairing-core.types.js";
+import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
 import { readCurrentPairedDevice } from "./device-pairing-store-readonly.js";
 import {
+  type DeviceTokenVerification,
   reusablePairedDeviceToken,
   verifyPairedDeviceToken,
 } from "./device-pairing-token-policy.js";
@@ -16,7 +19,7 @@ import {
   DevicePairingAuthorityRefusedError,
   executeDevicePairingMutation,
 } from "./device-pairing-worker.js";
-import type { DeviceAuthToken } from "./device-pairing.types.js";
+import type { DeviceAuthToken, DeviceOperatorPerson } from "./device-pairing.types.js";
 
 export {
   summarizeDeviceTokens,
@@ -34,7 +37,7 @@ export async function verifyDeviceToken(params: {
   scopes: string[];
   requiredSharedGatewaySessionGeneration?: string;
   baseDir?: string;
-}): Promise<{ ok: boolean; reason?: string; issuer?: DeviceAuthToken["issuer"] }> {
+}): Promise<DeviceTokenVerification> {
   const { baseDir, ...input } = params;
   return readCurrentPairedDevice(
     input.deviceId,
@@ -53,23 +56,27 @@ export async function ensureDeviceToken(params: {
   deviceId: string;
   role: string;
   scopes: string[];
+  authenticatedToken?: string;
   issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceOperatorPerson;
   approval?: DeviceAuthToken["approval"];
   isIssuanceCurrent?: () => boolean;
+  onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
 }): Promise<DeviceAuthToken | null> {
-  const { isIssuanceCurrent, ...input } = params;
+  const { isIssuanceCurrent, authenticatedToken, onTokensRetired, ...input } = params;
   return readCurrentPairedDevice(input.deviceId, (device) => {
     if (isIssuanceCurrent?.() === false || !device) {
       return null;
     }
-    const reusable = reusablePairedDeviceToken(device, input);
-    if (reusable) {
+    const reusable = reusablePairedDeviceToken(device, { ...input, authenticatedToken });
+    if (reusable || authenticatedToken !== undefined) {
       return reusable;
     }
     return executeDevicePairingMutation(
       { type: "devicePairing.ensureToken", input: { ...input, nowMs: Date.now() } },
       {
         onAuthorityRefused: () => null,
+        onTokensRetired,
         assertCurrent: () => {
           if (isIssuanceCurrent?.() === false) {
             throw new DevicePairingAuthorityRefusedError(
@@ -99,13 +106,15 @@ export async function rotateDeviceToken(params: {
 export async function revokeDeviceToken(params: {
   deviceId: string;
   role: string;
+  expectedIdentity?: PairedDeviceTokenIdentity;
   callerScopes?: readonly string[];
   baseDir?: string;
+  onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
 }): Promise<RevokeDeviceTokenResult> {
-  const { baseDir, ...input } = params;
+  const { baseDir, onTokensRetired, ...input } = params;
   return await executeDevicePairingMutation(
     { type: "devicePairing.revokeToken", input: { ...input, nowMs: Date.now() } },
-    { baseDir },
+    { baseDir, onTokensRetired },
   );
 }
 

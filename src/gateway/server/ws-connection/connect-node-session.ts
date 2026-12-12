@@ -58,7 +58,7 @@ export async function prepareGatewayNodeConnect(
     device && devicePublicKey ? await getPairedDevice(device.id) : null;
   state.personalNodeOwnerProfileId =
     pairedDeviceForSurface?.publicKey === devicePublicKey
-      ? pairedDeviceForSurface?.tokens?.node?.personalOwnerProfileId
+      ? pairedDeviceForSurface?.tokens?.node?.person?.profileId
       : undefined;
   const deviceApprovedVia =
     pairedDeviceForSurface?.publicKey === devicePublicKey

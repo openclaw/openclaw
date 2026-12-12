@@ -38,7 +38,7 @@ export async function expectSessionStreamFanout({
       }
       const payload = asOptionalRecord(frame.payload);
       if (
-        (frame.event === "agent" || frame.event === "chat") &&
+        (frame.event === "agent" || frame.event === "chat" || frame.event === "session.tool") &&
         typeof payload?.runId === "string"
       ) {
         const events = runs.get(payload.runId) ?? [];
@@ -57,7 +57,7 @@ export async function expectSessionStreamFanout({
   const streamCap = "session-scoped-stream-deltas";
   const streamHello = await connectOk(streamScoped, { scopes, caps: [streamCap] });
   const list = (ws: WebSocket) => rpcReq(ws, "sessions.list", { agentId: "main" }, timeoutMs);
-  for (const ws of [scoped, streamScoped]) {
+  for (const ws of [legacy, scoped, streamScoped]) {
     expect((await list(ws)).ok).toBe(true);
     expect((await rpcReq(ws, "sessions.subscribe")).ok).toBe(true);
   }
@@ -92,6 +92,11 @@ export async function expectSessionStreamFanout({
       emitAgentEvent({ runId, stream: "assistant", data: { text: "Hello", delta: "Hello" } });
       emitAgentEvent({
         runId,
+        stream: "tool",
+        data: { phase: "start", name: "read", toolCallId: `${runId}-tool` },
+      });
+      emitAgentEvent({
+        runId,
         stream: "lifecycle",
         data: { phase: "end", startedAt: 1, endedAt: 2 },
       });
@@ -102,12 +107,20 @@ export async function expectSessionStreamFanout({
       const expected = [
         ["agent", "assistant"],
         ["chat", "delta"],
+        ["session.tool", "tool"],
         ["agent", "lifecycle"],
         ["chat", "final"],
       ];
       expect(all.runs.get(runId)).toEqual(expected);
       expect(selected.runs.get(runId)).toEqual(visible ? expected : undefined);
-      expect(stream.runs.get(runId)).toEqual(visible ? expected : [["chat", "final"]]);
+      expect(stream.runs.get(runId)).toEqual(
+        visible
+          ? expected
+          : [
+              ["session.tool", "tool"],
+              ["chat", "final"],
+            ],
+      );
     } finally {
       clearAgentRunContext(runId);
     }

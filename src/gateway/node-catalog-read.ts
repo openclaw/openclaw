@@ -178,7 +178,7 @@ export async function readKnownNodeCatalog(
     const catalog: NodeListNode[] = [];
     for (const nodeId of nodeIds) {
       const devicePairing = devicePairingById.get(nodeId);
-      if (view !== "nodes" && devicePairing?.tokens?.node?.personalOwnerProfileId) {
+      if (view !== "nodes" && devicePairing?.tokens?.node?.person?.profileId) {
         continue;
       }
       const approved = nodePairingById.get(nodeId);
@@ -304,10 +304,7 @@ export async function readKnownNodeCatalog(
     }
     result = Object.freeze({
       personalOwners: new Map(
-        pairing.paired.map((device) => [
-          device.deviceId,
-          device.tokens?.node?.personalOwnerProfileId,
-        ]),
+        pairing.paired.map((device) => [device.deviceId, device.tokens?.node?.person?.profileId]),
       ),
       nodes: freezeJsonSnapshot(structuredClone(catalog.toSorted(compareKnownNodes))),
       connectedNodes: Object.freeze(prepared.connectedNodes),

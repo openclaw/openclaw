@@ -35,14 +35,20 @@ export type OpenClawIdNodePairingProvenance = {
   authority: { clawId: string; rootPub: string; listedSeq: number };
 };
 
+export type DeviceOperatorPerson = {
+  profileId: string;
+  authPolicy: import("../gateway/auth-policy.types.js").GatewayCredentialAuthPolicy;
+  deviceScopes: string[];
+};
+
 /** Bearer token issued to one paired device role. */
 export type DeviceAuthToken = {
   token: string;
   /** Node-role provenance survives token rotation, but ends with role removal. */
   approval?: OpenClawIdNodePairingProvenance;
-  personalOwnerProfileId?: string;
   role: string;
   scopes: string[];
+  person?: DeviceOperatorPerson | { profileId: string; authPolicy?: never; deviceScopes?: never };
   issuer?: {
     kind: "shared-gateway-auth";
     generation: string;

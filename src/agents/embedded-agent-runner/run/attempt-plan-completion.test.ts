@@ -462,6 +462,77 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
+it("skips a complete empty source and still checkpoints the readable source", () => {
+  const empty = "agent:main:empty";
+  const readable = "agent:main:readable";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", {
+    sessions: [
+      { key: empty, updatedAt: 2000 },
+      { key: readable, updatedAt: 3000 },
+    ],
+    hasMore: false,
+  });
+  observe("knowledge_plan_conversations", {
+    pending: [empty, readable],
+    covered: [],
+    previousCursors: [{ sessionKey: empty, through: 500 }],
+  });
+  observe("sessions_history", {
+    sessionKey: empty,
+    messages: [],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 1,
+  });
+  observe("sessions_history", { sessionKey: empty, messages: [], offset: 1, hasMore: false });
+  observe("sessions_history", {
+    sessionKey: readable,
+    messages: [{ timestamp: 1234 }],
+    offset: 0,
+    hasMore: false,
+  });
+  expect(() => work.publicationWindow(empty, 500)).toThrow("No complete read");
+  expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
+  expect(work.check()).toContain(readable);
+  expect(work.publicationWindow(readable, 1234)).toBe(3000);
+  observe("knowledge_finish_conversation", {
+    state: "published",
+    sessionKey: readable,
+    through: 1234,
+    items: [{ key: "checkpoint" }],
+  });
+  expect(work.check()).toBeUndefined();
+  expect(work.failure).toBeUndefined();
+});
+
+it("does not skip a terminal empty page after readable messages", () => {
+  const key = "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
+  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  observe("sessions_history", {
+    sessionKey: key,
+    messages: [{ timestamp: 1000 }],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 1,
+  });
+  observe("sessions_history", { sessionKey: key, messages: [], offset: 1, hasMore: false });
+  expect(work.publicationWindow(key, 1000)).toBe(2000);
+  expect(work.check()).toContain("knowledge_finish_conversation");
+});
+
 it("rejects repeated Scribe success with an unread planned source", async () => {
   const key = "agent:main:unfinished";
   const work = ConversationScribeWork.fromPrompt(
