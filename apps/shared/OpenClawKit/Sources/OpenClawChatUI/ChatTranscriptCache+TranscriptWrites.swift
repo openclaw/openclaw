@@ -184,11 +184,20 @@ extension OpenClawChatSQLiteTranscriptCache {
         if let index = rollingInsertion {
             // Older caches can have consecutive sort keys. Rewrite the shorter side of the insertion.
             shift = previous.count - index < index + 1 ? 1 : 0
-        } else if previous.count == self.maxCachedMessagesPerSession, previous.count == bounded.count,
-                  let first = payloads.firstIndex(of: bounded[0].json), first > 0,
-                  zip(payloads[first...], bounded).allSatisfy({ $0 == $1.json })
-        {
-            shift = first
+        } else if previous.count == self.maxCachedMessagesPerSession, previous.count == bounded.count {
+            let last = payloads.count - 1
+            let offset = payloads.firstIndex(of: bounded[0].json) ??
+                bounded.lastIndex(where: { $0.json == payloads[last] }).map { last - $0 }
+            if let offset, offset > 0 {
+                func retainedBytes(shifting by: Int) -> Int {
+                    zip(payloads.dropFirst(by), bounded).reduce(0) { total, pair in
+                        total + (pair.0 == pair.1.json ? pair.0.count : 0)
+                    }
+                }
+                if retainedBytes(shifting: offset) > retainedBytes(shifting: 0) {
+                    shift = offset
+                }
+            }
         }
         for (index, message) in bounded.enumerated() {
             let offset = index + shift
