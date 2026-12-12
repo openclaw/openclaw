@@ -527,7 +527,12 @@ function observeProviderRateLimit(
     message.retryAfterMs ??
     resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody) ??
     1_000;
-  if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
+  // A self-managed provider stores no cooldown, so this gate is its only floor for a
+  // short explicit shared limit.
+  if (
+    !Number.isFinite(delay) ||
+    (!sharedTpm && delay <= 60_000 && !(sharedScope && providerManagesOwnAvailability(provider)))
+  ) {
     return;
   }
   // Upstream gateways that route across accounts own capacity recovery, so one account's
