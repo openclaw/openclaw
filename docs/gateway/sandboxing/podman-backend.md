@@ -121,6 +121,8 @@ On Debian or Ubuntu, minimal installs using `--no-install-recommends` can omit t
 sudo apt-get install podman catatonit
 ```
 
+On openSUSE, use `sudo zypper install podman catatonit`.
+
 If sandbox creation reports `lookup init binary` or `container-init binary not found on the host`, install the helper or repair Podman's configured `init_path`/`helper_binaries_dir` in `containers.conf`, then retry. Podman can resolve helpers outside `PATH`; a successful `podman info` does not prove that `--init` works. Keep sandboxing and `--init` enabled rather than bypassing this prerequisite.
 
 Podman notes:

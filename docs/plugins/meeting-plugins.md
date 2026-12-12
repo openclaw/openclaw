@@ -175,6 +175,8 @@ On a Linux desktop with PipeWire-Pulse, install the PulseAudio command-line tool
 ```bash
 # Debian/Ubuntu
 sudo apt install pipewire-audio pulseaudio-utils
+# openSUSE
+sudo zypper install pipewire-pulseaudio pulseaudio-utils
 systemctl --user --now enable pipewire pipewire-pulse wireplumber
 pactl info
 command -v pactl pacat parec
