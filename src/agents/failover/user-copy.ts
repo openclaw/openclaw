@@ -15,7 +15,6 @@ import {
   parseApiErrorInfo,
   parseApiErrorPayload,
 } from "../../shared/assistant-error-format.js";
-import type { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
@@ -54,29 +53,11 @@ export const AUTH_INVALID_TOKEN_USER_TEXT =
   "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
 export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
-export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
-  "Another sign-in is still in progress. Wait a moment, then try again.";
-export const RUNTIME_FAILURE_COPY: ReadonlyMap<unknown, string> = new Map(
-  Object.entries({
-    auth_unavailable: "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
-    auth_refresh: AUTH_INVALID_TOKEN_USER_TEXT,
-    refresh_contention: OAUTH_REFRESH_CONTENTION_USER_TEXT,
-    refresh_timeout:
-      "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the OpenClaw app.",
-    callback_timeout:
-      "Sign-in wasn't completed. Try signing in again. If asked for a link, paste the full link from your browser.",
-    auth_scope:
-      "This login doesn't have the access OpenClaw needs. Sign in again under Models in the OpenClaw app.",
-    auth_html: AUTH_INVALID_TOKEN_USER_TEXT,
-    auth_invalid_token: AUTH_INVALID_TOKEN_USER_TEXT,
-    upstream_html:
-      "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-    proxy:
-      "Couldn't connect to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-    tls_certificate: TLS_CERTIFICATE_ERROR_USER_TEXT,
-    model_not_found: "This model was not found. Choose another model in the OpenClaw app.",
-  } satisfies Partial<Record<ReturnType<typeof classifyProviderRuntimeFailureKind>, string>>),
-);
+const RETRY_SIGN_IN_CHECK = "Wait a moment, then try again.";
+export const TEMPORARY_AUTHORIZATION_COPY = {
+  auth_unavailable: `OpenClaw couldn't check your sign-in. ${RETRY_SIGN_IN_CHECK}`,
+  refresh_contention: `Another sign-in is still in progress. ${RETRY_SIGN_IN_CHECK}`,
+};
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
@@ -92,7 +73,7 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
           ? (reason && renderAssistantRequestFailureCopy({ reason })) ||
             RATE_LIMIT_ERROR_USER_MESSAGE
           : code === "refresh_contention"
-            ? OAUTH_REFRESH_CONTENTION_USER_TEXT
+            ? TEMPORARY_AUTHORIZATION_COPY.refresh_contention
             : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
               ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
               : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
