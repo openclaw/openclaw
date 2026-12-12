@@ -498,6 +498,10 @@ describe("auditGatewayServiceConfig systemd", () => {
       expect(issue?.message).toContain(`missing: ${missing}`);
       if (host) {
         expect(issue?.message).toContain("user@1234.service lacks io");
+        expect(issue?.message).toContain("/etc/systemd/system/user@1234.service.d/override.conf");
+        expect(issue?.message).toContain("Delegate=pids memory cpu io");
+        expect(issue?.message).toContain("daemon-reload");
+        expect(issue?.message).toContain("reboot");
         expect(issue?.message).not.toContain("doctor --fix");
         expect(issue?.repair).toBe("host");
       } else {
@@ -506,6 +510,62 @@ describe("auditGatewayServiceConfig systemd", () => {
       }
     },
   );
+
+  it("names the user-manager restart when the manager already lists the controller", async () => {
+    await drainingUnit();
+    const user = "/user.slice/user-1234.slice/user@1234.service";
+    const group = `${user}/app.slice/openclaw-audit.service`;
+    manager([
+      "LoadState=loaded",
+      "ActiveState=active",
+      `ControlGroup=${group}`,
+      "Delegate=yes",
+      "DelegateSubgroup=gateway",
+    ]);
+    const read = fs.readFile.bind(fs);
+    using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+        return "cpu memory pids";
+      }
+      if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+        return "cpu io memory";
+      }
+      return read(...args);
+    });
+    const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+    expect(issue?.message).toContain("missing: io");
+    expect(issue?.message).toContain("user@1234.service lists io");
+    expect(issue?.message).toContain("daemon-reexec");
+    expect(issue?.message).toContain("restart the Gateway");
+    expect(issue?.repair).toBe("host");
+  });
+
+  it("keeps the generic delegation advice when the user-manager controllers are unreadable", async () => {
+    await drainingUnit();
+    const user = "/user.slice/user-1234.slice/user@1234.service";
+    const group = `${user}/app.slice/openclaw-audit.service`;
+    manager([
+      "LoadState=loaded",
+      "ActiveState=active",
+      `ControlGroup=${group}`,
+      "Delegate=yes",
+      "DelegateSubgroup=gateway",
+    ]);
+    const read = fs.readFile.bind(fs);
+    using _ = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      if (args[0] === path.join("/sys/fs/cgroup", group, "cgroup.controllers")) {
+        return "cpu memory pids";
+      }
+      if (args[0] === path.join("/sys/fs/cgroup", user, "cgroup.controllers")) {
+        throw new Error("unreadable");
+      }
+      return read(...args);
+    });
+    const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
+    expect(issue?.message).toContain("Inspect controller delegation");
+    expect(issue?.message).not.toContain("lists io");
+    expect(issue?.repair).toBe("host");
+  });
 
   it("reports an older manager's missing subgroup support as a host repair", async () => {
     await drainingUnit();
