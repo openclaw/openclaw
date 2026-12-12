@@ -14629,6 +14629,25 @@ struct ChatViewModelSessionManagementTests {
         #expect(await MainActor.run { vm.errorText } == "Couldn’t update this chat.")
     }
 
+    @Test @MainActor func `a failed chat rename keeps newer run activity`() async {
+        let transport = TestChatTransport(
+            historyResponses: [],
+            renameSessionHook: { _, _ in throw OpenClawChatTransportSendError.notDispatched })
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:topic", transport: transport)
+        defer { model.detachTransport() }
+        let key = model.sessionKey
+        model.sessions = [sessionEntry(
+            key: key, updatedAt: 1, displayName: "Original", hasActiveRun: true, activeRunIds: ["run"])]
+        model.renameSession(key: key, label: "Proposed")
+        model.handleTransportEvent(.sessionObserver(.init(
+            sessionkey: key, runid: "run", revision: 1, updatedat: 2, headline: "Checking", health: .onTrack)))
+        #expect(model.activeSessionEntry()?.observerDigest?.revision == 1)
+
+        await waitForObservedState { model.errorText != nil }
+        #expect(model.activeSessionEntry()?.displayName == "Original")
+        #expect(model.activeSessionEntry()?.observerDigest?.revision == 1)
+    }
+
     @Test func `archive removes the session from the active list`() async {
         let archivedSession = sessionEntry(
             key: "agent:main:topic-b",
