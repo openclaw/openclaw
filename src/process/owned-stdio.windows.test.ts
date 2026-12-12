@@ -241,11 +241,12 @@ it.each<[JobPhase, boolean]>([
   }
 });
 
-it.each(["owned", "scheduled"])("does not resubmit a refused %s Windows command", async (mode) => {
-  const cause = Object.assign(new Error("command not found"), {
-    code: "ENOENT",
-    syscall: "spawn missing-command",
-  });
+it.each([
+  ["owned", "ENOENT", "spawn missing-command"],
+  ["scheduled", "ENOENT", "spawn missing-command"],
+  ["scheduled", "EINVAL", "spawn"],
+])("does not resubmit a refused %s Windows command (%s)", async (mode, code, syscall) => {
+  const cause = Object.assign(new Error(`${syscall} ${code}`), { code, syscall });
   native.spawn.mockImplementationOnce(stubLauncher(cause));
   const submitted = vi.fn();
   const argv = ["missing-command", "prompt"];

@@ -273,7 +273,8 @@ export function spawnWindowsJobChild(
           new WindowsJobSetupError("job-admission-failed", new Error(control.error)),
         );
       } else if (control.type === "error") {
-        spawnRefused = control.syscall?.startsWith("spawn ") === true;
+        spawnRefused =
+          control.syscall === "spawn" || control.syscall?.startsWith("spawn ") === true;
         launched.emit(
           "error",
           Object.assign(new Error(control.error), {
