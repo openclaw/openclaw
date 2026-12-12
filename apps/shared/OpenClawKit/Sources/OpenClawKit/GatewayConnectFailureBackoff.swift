@@ -80,6 +80,13 @@ struct GatewayConnectFailureBackoff {
         self = Self()
     }
 
+    /// A readiness wake restarts the delay. It does not end recovery from the same keepalive loss.
+    mutating func resetDelay() {
+        let recoveringFromKeepalive = self.recoveringFromKeepalive
+        self = Self()
+        self.recoveringFromKeepalive = recoveringFromKeepalive
+    }
+
     private static func isTransportLoss(_ error: NSError) -> Bool {
         if error.domain == NSPOSIXErrorDomain {
             return error.code == Int(POSIXErrorCode.ECONNRESET.rawValue)

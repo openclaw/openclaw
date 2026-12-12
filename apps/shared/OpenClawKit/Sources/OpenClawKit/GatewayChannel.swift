@@ -325,7 +325,7 @@ public actor GatewayChannelActor {
         // The deadline covers both the late nonce and its hello. An ordinary, on-time
         // handshake has not borrowed the cooldown and must not be interrupted by a wake.
         if self.connectFailureBackoff.isBorrowingCooldown() { self.recoveryHandshakeDeadline?.cancel() }
-        self.connectFailureBackoff.reset()
+        self.connectFailureBackoff.resetDelay()
         self.connectFailureBackoffWaitTask?.cancel()
     }
 

@@ -144,6 +144,30 @@ extension GatewayChannelActor {
         self.connectFailureBackoff.deadline != nil
     }
 
+    /// Keepalive recovery at the full 30-second rung, ready to connect now.
+    fileprivate func seedKeepaliveRecoveryAtFullCooldown() {
+        self.connectFailureBackoff.recoveringFromKeepalive = true
+        self.seedPathRecoveryConnectBackoff(nil)
+        if let deadline = self.connectFailureBackoff.deadline {
+            self.connectFailureBackoff.clear(deadline: deadline)
+        }
+    }
+
+    fileprivate func recordConnectFailures(_ count: Int) {
+        for _ in 0..<count {
+            self.connectFailureBackoff.record(
+                error: URLError(.cannotConnectToHost),
+                pendingDeviceTokenRetry: false,
+                supportedProtocols: 3...4)
+        }
+    }
+
+    /// Seconds the next challenge may wait: 6 normally, 30 when it borrows the cooldown.
+    fileprivate func nextChallengeSeconds() -> Double {
+        var probe = self.connectFailureBackoff
+        return probe.beginChallenge(timeoutSeconds: 6, handshakeTimeoutSeconds: 30)
+    }
+
     fileprivate func setKeepaliveSleep(_ sleep: PathRecoverySleep) {
         self.testKeepaliveSleep = { try await sleep.sleep($0) }
     }
@@ -519,6 +543,28 @@ struct GatewayNetworkPathRecoveryTests {
         #expect(backoff.deadline == start.advanced(by: .seconds(36)))
         backoff.reset()
         #expect(backoff.beginChallenge(timeoutSeconds: 6, handshakeTimeoutSeconds: 30, now: start) == 6)
+    }
+
+    @Test
+    func `a readiness wake resets the delay but keeps keepalive recovery for later failures`() async throws {
+        try await withPathRecoveryFixture { fixture in
+            await fixture.channel.seedKeepaliveRecoveryAtFullCooldown()
+            #expect(await fixture.channel.nextChallengeSeconds() == 30)
+
+            await fixture.channel.clearConnectFailureBackoff()
+            // The wake restarts the delay, so the next short rung cannot borrow the cooldown.
+            #expect(await fixture.channel.hasPathRecoveryConnectBackoff() == false)
+            #expect(await fixture.channel.nextChallengeSeconds() == 6)
+
+            // Later failures of the same recovery climb back to the borrowed slot.
+            await fixture.channel.recordConnectFailures(6)
+            #expect(await fixture.channel.nextChallengeSeconds() == 30)
+
+            // An accepted hello ends the recovery.
+            try await fixture.channel.connect()
+            await fixture.channel.recordConnectFailures(7)
+            #expect(await fixture.channel.nextChallengeSeconds() == 6)
+        }
     }
 
     @Test
