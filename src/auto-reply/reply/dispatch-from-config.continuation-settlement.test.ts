@@ -140,6 +140,16 @@ describe("accepted continuation status delivery", () => {
   });
   const dispatchStatus = (payload = statusReply()) =>
     dispatchSettled({ dispatcher, replyResolver: statusResolver(settle, payload) });
+  it("notifies the channel of a pending reply without transferring settlement", async () => {
+    const onReplyPending = vi.fn();
+    await dispatchSettled({
+      dispatcher,
+      replyOptions: { onReplyPending },
+      replyResolver: statusResolver(settle, statusReply()),
+    });
+    expect(onReplyPending).toHaveBeenCalledExactlyOnceWith();
+    expect(settle).toHaveBeenCalledExactlyOnceWith(true);
+  });
   it.each([
     { outcome: "ambiguous", initial: "prepared", expected: "unknown" },
     { outcome: "recovery-owned", initial: "prepared", expected: undefined },

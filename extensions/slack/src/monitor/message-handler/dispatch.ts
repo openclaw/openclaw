@@ -2,6 +2,7 @@ import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
   dispatchChannelInboundTurn,
   readAgentRunTerminalOutcome,
+  hasFinalInboundReplyDispatch,
   hasVisibleInboundReplyDispatch,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -468,6 +469,7 @@ async function dispatchSlackMessageWithSetup(
           await progress.onDraftBoundary?.();
           return false;
         },
+        onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
         onReasoningStream: async (payload) => {
@@ -541,7 +543,11 @@ async function dispatchSlackMessageWithSetup(
   await progress.drainNativeProgressBeforeClose();
   const agentRunFailed = agentRunOutcome === "failed";
   const completionChunks = progress.useNativeProgressStreaming
-    ? progress.terminalChunks(dispatchError ? "failed" : agentRunOutcome)
+    ? progress.terminalChunks(
+        dispatchError ? "failed" : agentRunOutcome,
+        hasFinalInboundReplyDispatch(settledDispatchResult) ||
+          settledDispatchResult?.observedReplyDelivery === true,
+      )
     : undefined;
   const closedSession = delivery.streamSession;
   const closeout = await delivery.finishStream(completionChunks);

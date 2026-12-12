@@ -210,7 +210,14 @@ function resolveLineTaskIdentity(
  * rows like `complete`, since Slack has no stopped row state, but never marks
  * failed rows recovered and titles the card "Stopped".
  */
-export type SlackProgressFinalStatus = "complete" | "error" | "stopped";
+const finalStates = {
+  complete: { title: "Completed", status: "complete" },
+  error: { title: "Failed", status: "error" },
+  stopped: { title: "Stopped", status: "complete" },
+  waiting: { title: "Waiting for results", status: "pending" },
+  silent: { title: "No final reply", status: "complete" },
+} as const;
+export type SlackProgressFinalStatus = keyof typeof finalStates;
 
 function formatProgressAttentionTitle(
   line: ChannelProgressDraftLine,
@@ -359,17 +366,12 @@ export function buildSlackProgressStreamChunks(params: {
       });
     }
   }
-  const headline = params.title?.trim();
-  const summaryTitle =
-    params.finalInProgressStatus === "error"
-      ? "Failed"
-      : params.finalInProgressStatus === "stopped"
-        ? "Stopped"
-        : params.finalInProgressStatus === "complete" || !params.summaryRow
-          ? "Completed"
-          : "Working";
-  const closedTaskStatus =
-    params.finalInProgressStatus === "stopped" ? "complete" : params.finalInProgressStatus;
+  const status = params.finalInProgressStatus;
+  const final = status && finalStates[status];
+  const summaryTitle = final?.title ?? (params.summaryRow ? "Working" : "Completed");
+  const closedTaskStatus = final?.status;
+  const headline =
+    status === "waiting" || status === "silent" ? summaryTitle : params.title?.trim();
   // A finished quiet card says how the turn ended, whatever row came last.
   const newest =
     params.summaryRow && params.finalInProgressStatus

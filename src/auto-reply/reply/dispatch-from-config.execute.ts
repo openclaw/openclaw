@@ -202,6 +202,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               onPendingContinuation: (settlement) => {
                 pendingContinuation = true;
                 pendingContinuationSettlement ??= settlement;
+                params.replyOptions?.onReplyPending?.();
               },
               ...(resolveDiagnosticModelContentCapturePolicy(cfg).outputMessages
                 ? {

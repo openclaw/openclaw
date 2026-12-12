@@ -141,6 +141,41 @@ it("opens a new stream when Slack ends the current one mid-turn and ends it Comp
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });
 
+it.each([
+  { pending: true, ack: false, title: "Waiting for results" },
+  { pending: true, ack: true, title: "Waiting for results" },
+  { pending: false, ack: false, title: "No final reply" },
+])("closes the card as $title (ack=$ack)", async ({ pending, ack, title }) => {
+  vi.useFakeTimers();
+  trackStreamSessions();
+  harness.agentRunOutcome = "completed";
+  await dispatchNativeProgressScenario({
+    progress: QUIET_PROGRESS,
+    finalPayload: ack ? { text: "I’ll report back." } : undefined,
+    events: [
+      sleepStart,
+      settle,
+      {
+        kind: "checkpoint",
+        run: async () => {
+          if (pending) {
+            harness.capturedReplyOptions?.onReplyPending?.();
+          }
+        },
+      },
+    ],
+  });
+  const messages = expectStreamMessages();
+  expect(messages).toHaveLength(1);
+  expect(planTitlesOf(messages[0] ?? []).at(-1)).toBe(title);
+  expect(summaryRowTitles(messages).at(-1)).toBe(title);
+  const summary = messages.flat().flatMap((call) => chunksOf(call.params));
+  expect(summary.findLast((chunk) => chunk.id === "openclaw_summary")?.status).toBe(
+    pending ? "pending" : "complete",
+  );
+  expect(deliverRepliesMock).not.toHaveBeenCalled();
+});
+
 it("ends a quiet card Stopped, not Completed or Failed, when the user stops the run mid-tool", async () => {
   vi.useFakeTimers();
   trackStreamSessions();
