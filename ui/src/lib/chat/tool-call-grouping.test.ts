@@ -153,6 +153,12 @@ describe("summarizeToolGroup", () => {
     ]) {
       expect(group({ name: "exec", args: { command } })).toBe("Ran commands");
     }
+    const request = (action: string) => ({
+      name: "openclaw",
+      args: { action },
+      details: { needsApproval: true },
+    });
+    expect(group(request("config_set"), request("create_agent"))).toBe("Requested changes");
     expect(group(script, { name: "workboard_create" }, read)).toBe("Created workboard card");
     expect(group({ name: "get_goal" }, { name: "update_goal", args: { status: "complete" } })).toBe(
       "Marked goal complete",

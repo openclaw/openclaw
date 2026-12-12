@@ -148,6 +148,7 @@ export function summarizeOperations(
   const messages: GroupOperation[] = [];
   const results = new Map<string, ActivityTitle>();
   const checks = new Map<string, ActivityTitle>();
+  const requests = new Map<string, ActivityTitle>();
   const issues = new Map<string, ActivityTitle>();
   let tooling: ActivityTitle | undefined;
   let incomplete: ActivityTitle | undefined;
@@ -207,6 +208,8 @@ export function summarizeOperations(
       issues.set(id, title(label + " · " + t("chat.toolCards.failed"), name));
     } else if (outcome !== "succeeded") {
       incomplete = current;
+    } else if (action?.requested) {
+      requests.set(id, current);
     } else if (action?.changed || name === "ask_user") {
       if (name === "knowledge_save_page") {
         pages++;
@@ -252,6 +255,9 @@ export function summarizeOperations(
   }
   if (changes) {
     return changes;
+  }
+  if (requests.size) {
+    return unique(requests) ?? title(groupLabel("requests"));
   }
   if (unchanged) {
     return title(groupLabel("knowledgeUnchanged"), "knowledge_remember");

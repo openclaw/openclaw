@@ -186,6 +186,34 @@ describe.runIf(browserMode)("chat disclosure activation", () => {
     }
   });
 
+  it("keeps the disclosure reachable when several activity outcomes share a narrow row", () => {
+    container = document.body.appendChild(document.createElement("div"));
+    container.style.width = "240px";
+    const view = mountView(
+      () => (
+        <button class="chat-inline-disclosure chat-activity-group__summary">
+          <ChatActivityHeadline
+            activity={undefined}
+            summary={{ label: "File changes" }}
+            outcomes={["Blocked", "Outcome unknown", "Interrupted actions"]}
+          />
+          <span class="chat-tool-row__chevron">›</span>
+        </button>
+      ),
+      { container },
+    );
+    try {
+      const button = container.querySelector("button")!;
+      expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+      expect(
+        button.querySelector(".chat-activity-group__label")!.getBoundingClientRect().width,
+      ).toBeGreaterThan(0);
+      expect(button.textContent).toContain("Blocked");
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("dims live operation text until hover or keyboard focus without a tooltip", async () => {
     container = document.body.appendChild(document.createElement("div"));
     const view = mountView(

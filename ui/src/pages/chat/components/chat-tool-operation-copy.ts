@@ -212,6 +212,7 @@ export function catalogToolOperation(
       publication?: "published" | "unchanged" | ReturnType<typeof knowledgePublicationQualifier>;
       operation?: string;
       changed?: boolean;
+      requested?: boolean;
       attemptedChange?: boolean;
     }
   | undefined {
@@ -508,10 +509,16 @@ export function catalogToolOperation(
     (remember ||
       knowledgePublicationTools.has(name) ||
       identifier.split("_").some((part) => changeActions.has(part)));
+  // The host applies system-agent proposals after this turn, even when already approved.
+  const requested =
+    phase === "requested" ||
+    (phase === "done" &&
+      attemptedChange &&
+      (name === "openclaw" || (name === "gateway" && operation === "update_run")));
   const changed =
     phase === "reused" ||
     phase === "linked" ||
-    (phase === "done" && attemptedChange && publication !== "unchanged");
+    (phase === "done" && attemptedChange && !requested && publication !== "unchanged");
   // A publication receipt qualifies a completed call; the row's outcome slot covers the rest.
   return qualifier
     ? {
@@ -526,6 +533,7 @@ export function catalogToolOperation(
         operation,
         publication,
         changed,
+        requested,
         attemptedChange,
       };
 }

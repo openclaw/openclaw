@@ -598,13 +598,17 @@ it.each([
     candidates: [{ text: reply }],
     requesterOrigin: { endpoint: "private endpoint" },
   };
-  const result = toolResult(name, {
+  const result = {
+    type: "toolResult",
+    ...(name === "sessions_send" && "status" in receipt && receipt.status === "ok"
+      ? { tool_name: name }
+      : { toolName: name }),
     content: [text(JSON.stringify(details))],
     details:
       name === "dispatch_action"
         ? { tool: { name: "sessions_send" }, result: { details } }
         : details,
-  });
+  };
   const projected = projectStable(toolRows(result), { maxChars: 32 });
   const expected =
     name === "dispatch_action"

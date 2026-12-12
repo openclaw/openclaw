@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, useContext } from "solid-js";
+import { createMemo, createSignal, Show, useContext } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { ActivityTitle } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolDisplayIcon } from "../../../lib/chat/tool-display-icon.ts";
@@ -179,6 +179,9 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
             )}
           </Show>
         </Show>
+        <Show when={props.outcomes?.length}>
+          <span class="chat-tool-msg-summary__label muted">· {props.outcomes?.join(" · ")}</span>
+        </Show>
       </span>
       <Show
         when={shown()?.title && (shown()?.status === "failed" || shown()?.status === "skipped")}
@@ -187,9 +190,6 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
           {t(shown()?.status === "failed" ? "chat.toolCards.failed" : "chat.toolCards.skipped")}
         </span>
       </Show>
-      <For each={props.outcomes}>
-        {(label) => <span class="chat-activity-group__outcome muted">{label}</span>}
-      </For>
     </>
   );
 }

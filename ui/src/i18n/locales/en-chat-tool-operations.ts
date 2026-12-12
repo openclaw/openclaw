@@ -115,6 +115,7 @@ const enChatToolOperations = {
         timedOut: "Reply timed out",
         messageOutcomes: "Check message delivery",
         changes: "Made changes",
+        requests: "Requested changes",
         multipleIssues: "Some actions need review",
       },
       operationLabels: {

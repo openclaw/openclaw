@@ -176,8 +176,7 @@
   outline-offset: -2px;
 }
 
-.chat-tool-row--file > :not(.chat-tool-row__toggle),
-.chat-tool-row--subagent > :not(.chat-tool-row__toggle) {
+:is(.chat-tool-row--file, .chat-tool-row--subagent) > :not(.chat-tool-row__toggle) {
   position: relative;
   pointer-events: none;
 }
@@ -189,13 +188,9 @@
 
 .chat-tool-row__file-link,
 .chat-tool-row__subagent-link {
-  min-width: 0;
-  overflow: hidden;
   padding: 0;
   border: 0;
   background: transparent;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   cursor: var(--cursor-action);
 }
 
@@ -226,12 +221,8 @@
   color: color-mix(in oklab, var(--text) 80%, transparent);
 }
 
-/* The state stays whole; a long name gives way instead. */
-.chat-tool-row__subagent-state {
-  flex: none;
-  color: var(--chat-tool-secondary-color);
-}
-
+.chat-activity-group__outcome,
+.chat-tool-skipped,
 .chat-tool-failure,
 .chat-activity-group__review-status[data-outcome="denied"] {
   color: var(--muted);
@@ -314,31 +305,24 @@
 }
 
 /* Long tool names yield to outcomes and the reserved disclosure control. */
+.chat-tool-row__file-link,
+.chat-tool-row__subagent-link,
 .chat-activity-group__label,
 .chat-tool-msg-summary__label,
+.chat-tool-msg-summary__names,
+.chat-tool-msg-summary__preview,
+.chat-progress-card-receipt__text,
 .chat-tool-row__title,
 .chat-tool-row__cmd,
 .chat-tool-row__target {
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.chat-tool-row--command,
-.chat-tool-row--command:focus-within,
-.chat-tool-row--command:hover {
+.chat-tool-msg-summary.chat-tool-row--command {
   color: var(--chat-tool-activity-color);
-}
-
-.chat-tool-msg-summary__names,
-.chat-tool-msg-summary__preview,
-.chat-progress-card-receipt__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat-tool-row__prompt,
@@ -349,7 +333,6 @@
 }
 
 .chat-tool-row__detail {
-  flex: 0 1 auto;
   min-width: 24px;
   overflow: hidden;
   white-space: nowrap;
@@ -1260,11 +1243,6 @@
 .chat-tool-skipped {
   flex: none;
   white-space: nowrap;
-}
-
-.chat-activity-group__outcome,
-.chat-tool-skipped {
-  color: var(--muted);
 }
 
 openclaw-chat-tool-output {

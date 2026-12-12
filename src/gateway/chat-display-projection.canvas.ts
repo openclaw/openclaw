@@ -124,7 +124,7 @@ export function projectToolResultDetails(
     return { details: undefined, truncated: false };
   }
   const projected: Record<string, unknown> = {};
-  const name = invocation.toolName ?? invocation.name;
+  const name = invocation.toolName ?? invocation.tool_name ?? invocation.name;
   projectOperationReceipt(name, record, projected);
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     // Keep the outcome without exposing the local download path in chat history.
