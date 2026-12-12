@@ -436,10 +436,9 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
   return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
-    const descriptor = await admitDatabasePortDescriptor(
-      { engine: "postgres", db: client, namespace: anchor.namespace },
-      baseDescriptor,
-    );
+    const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
+    const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
+    const rebuildable = await descriptor.postgresRebuildableRelations?.(source);
     const { namespace } = await clonePostgresSchema({
       ...params,
       client,
@@ -448,7 +447,7 @@ export async function clonePostgresUpgradeInWorker(params: {
         ...descriptor,
         postgresPostData: (destinationNamespace) =>
           `${descriptor.postgresPostData?.(destinationNamespace) ?? ""}\n;\n` +
-          postgresCopyAclSql(client, anchor.namespace, destinationNamespace),
+          postgresCopyAclSql(client, anchor.namespace, destinationNamespace, rebuildable),
       },
     });
     try {

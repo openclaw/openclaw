@@ -1185,4 +1185,89 @@ describe.skipIf(!connection)("agent database port", () => {
       ).rows,
     ).toEqual([{ reader_can_read: true }]);
   }, 120_000);
+  it("refuses a protected agent clone when the source has a standalone sequence the descriptor does not name", async () => {
+    const directory = tempDirs.make("postgres-upgrade-agent-");
+    const sourcePath = path.join(directory, "source.sqlite");
+    const shadowPath = path.join(directory, "shadow.sqlite");
+    const storeId = randomUUID();
+    const namespace = `upgrade_agent_${storeId.replaceAll("-", "")}`;
+    namespaces.add(namespace);
+    const descriptor = await agentPortProvider.loadDescriptor();
+    {
+      using source = openNodeSqliteDatabase(path.join(directory, "data.sqlite"));
+      source.exec(descriptor.sqlite);
+      for (const fragment of descriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
+          INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);`);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      });
+    }
+    const config = {
+      database: { engine: "postgres" as const, postgres: { connection: connection! } },
+    };
+    writePortAnchor(sourcePath, storeId, namespace);
+    await descriptor.admit!(sourcePath, { connection: connection!, schemaPrefix: "test" });
+    withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines(config),
+        postgres: { connection: connection!, schemaPrefix: "test" },
+      },
+      () =>
+        withEngineStoreAdmission(() => {
+          using anchor = openNodeSqliteDatabase(sourcePath);
+          const db = openAgentEngineStore(anchor, "main", sourcePath, true);
+          try {
+            if (!isPostgresSqlConnection(db)) {
+              throw new Error("Expected PostgreSQL");
+            }
+            admitStoreSearch(db, memoryVectorSearchSchema(3), { extension: "memory.vector" });
+          } finally {
+            db.close();
+          }
+        }),
+    );
+    await client.query(`CREATE SEQUENCE "${namespace}".operator_counter START 61`);
+    await client.query(`SELECT nextval('"${namespace}".operator_counter')`);
+    const restoreBefore = new Set(
+      (
+        await client.query<{ nspname: string }>(
+          `SELECT nspname FROM pg_namespace WHERE nspname LIKE 'restore\\_%' ESCAPE '\\'`,
+        )
+      ).rows.map((row) => row.nspname),
+    );
+    await preflightPostgresUpgrade([sourcePath], config);
+    fs.copyFileSync(sourcePath, shadowPath);
+    await expect(clonePostgresUpgrade(sourcePath, shadowPath, config)).rejects.toThrow(
+      /relation ".*\.operator_counter" does not exist/,
+    );
+    expect(
+      (
+        await client.query<{ present: boolean }>(
+          `SELECT to_regclass('"${namespace}".operator_counter') IS NOT NULL AS present`,
+        )
+      ).rows,
+    ).toEqual([{ present: true }]);
+    expect(
+      (
+        await client.query<{ last_value: string; is_called: boolean }>(
+          `SELECT last_value::text AS last_value, is_called FROM "${namespace}".operator_counter`,
+        )
+      ).rows,
+    ).toEqual([{ last_value: "61", is_called: true }]);
+    const restoreAfter = new Set(
+      (
+        await client.query<{ nspname: string }>(
+          `SELECT nspname FROM pg_namespace WHERE nspname LIKE 'restore\\_%' ESCAPE '\\'`,
+        )
+      ).rows.map((row) => row.nspname),
+    );
+    expect([...restoreAfter]).toEqual([...restoreBefore]);
+  }, 120_000);
 });
