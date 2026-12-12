@@ -4,6 +4,7 @@ import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { resolveSubagentCompletionResultText } from "./completion/subagent-completion-result.js";
 import { resolveRecordedRequester } from "./registry/subagent-child-owner-match.js";
+import { isSubagentDeliveryWithheld } from "./registry/subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
 
@@ -103,7 +104,7 @@ export function collectSubagentCompletionInboxRows(
       entry.expectsCompletionMessage === true &&
       entry.execution.status === "terminal" &&
       entry.pauseReason === undefined &&
-      entry.suppressCompletionDelivery !== true &&
+      !isSubagentDeliveryWithheld(entry) &&
       entry.requesterSettleWake?.requesterYieldBatch === true &&
       !entry.requesterSettleWake.pauseNotice &&
       !isCronRunSessionKey(entry.requesterSessionKey),

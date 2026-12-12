@@ -44,6 +44,7 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "./completion/subagent-completion-instructions.js";
+import { isSubagentDeliveryWithheld } from "./registry/subagent-delivery-state.js";
 import { withSubagentProgressDraft } from "./registry/subagent-progress-draft.js";
 import { subagentRuns } from "./registry/subagent-registry-memory.js";
 import {
@@ -154,7 +155,8 @@ export async function deliverSubagentCompletions(
       row.state === "appended" ||
       entry === undefined ||
       (payload.pausedAcknowledgment === undefined
-        ? !owesSubagentCompletion(entry) && !entry.requesterSettleWake?.requesterYieldBatch
+        ? !owesSubagentCompletion(entry) &&
+          (!entry.requesterSettleWake?.requesterYieldBatch || isSubagentDeliveryWithheld(entry))
         : entry.pauseReason !== "sessions_yield" || Boolean(entry.killIntent))
     );
   });
