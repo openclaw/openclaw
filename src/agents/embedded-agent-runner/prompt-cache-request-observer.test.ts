@@ -272,6 +272,28 @@ describe("prompt cache request observer", () => {
     expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 6_000 });
   });
 
+  it("keeps the baseline unknown when a response's final context is unavailable", async () => {
+    const observer = createObserver(scopedKey("context-unavailable"));
+    const observe = async (usage: Parameters<Observer["onModelUsage"]>[0]) => {
+      await requestContext(observer);
+      observer.onModelUsage(usage);
+      return observer.getObservation();
+    };
+    await observe({ input: 50, cacheRead: 9_000, cacheWrite: 0 });
+    // A malformed final iteration keeps cumulative billing totals beside unavailable context.
+    await observe({
+      input: 50,
+      cacheRead: 6_000,
+      cacheWrite: 6_000,
+      contextUsage: { state: "unavailable" },
+    });
+    expect((await observe({ input: 50, cacheRead: 6_000, cacheWrite: 0 }))?.broke).toBe(false);
+    expect(await observe({ input: 6_050, cacheRead: 0, cacheWrite: 0 })).toMatchObject({
+      broke: true,
+      previousReusable: 6_000,
+    });
+  });
+
   it("attributes a drop after a declared compaction to compaction", async () => {
     const sessionId = scopedKey("compaction");
     const observer = createObserver(sessionId);

@@ -587,13 +587,14 @@ export function completePromptCacheObservation(
   tracker.lastCacheRead = cacheRead;
   tracker.lastCacheWrite = params.usage?.cacheWrite ?? 0;
   // A cold write is reusable by the next request even though its own read was zero.
-  // Multi-iteration responses report cumulative cache totals, larger than their final prompt;
-  // those totals do not say which prefix the next request can reuse.
+  // Multi-iteration responses report cumulative cache totals, larger than their final prompt or
+  // beside an unreadable final iteration; they do not say which prefix the next request can reuse.
   const contextUsage = params.usage?.contextUsage;
   const reusable = cacheRead + tracker.lastCacheWrite;
   tracker.lastReusable =
-    contextUsage?.state === "available" &&
-    contextUsage.promptTokens < (params.usage?.input ?? 0) + reusable
+    contextUsage?.state === "unavailable" ||
+    (contextUsage?.state === "available" &&
+      contextUsage.promptTokens < (params.usage?.input ?? 0) + reusable)
       ? null
       : reusable;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
