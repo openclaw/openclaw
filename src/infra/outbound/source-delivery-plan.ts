@@ -102,12 +102,15 @@ export function sourceDeliveryTargetsMatch(
 export function shouldSkipReplyPart(
   delivery: FinalDelivery | undefined,
   target: SourceDeliveryTarget,
-  index = 0,
+  index?: number,
 ): boolean {
   if (!delivery || delivery.status === "rejected") {
     return delivery?.status === "rejected";
   }
-  const route = "mediaRoutes" in delivery ? delivery.mediaRoutes[index] : delivery.route;
+  if (index !== undefined && "route" in delivery && delivery.textOnly) {
+    return false;
+  }
+  const route = "mediaRoutes" in delivery ? delivery.mediaRoutes[index ?? 0] : delivery.route;
   return (
     route === "rejected" ||
     Boolean(

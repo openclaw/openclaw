@@ -27,6 +27,6 @@ export type DeliveryContext = Pick<
 export type FinalDelivery =
   | { status: "rejected" }
   | ({ status: "confirmed" | "pending" } & (
-      | { route: DeliveryContext }
+      | { route: DeliveryContext; textOnly?: true }
       | { mediaRoutes: readonly (DeliveryContext | "rejected" | undefined)[] }
     ));

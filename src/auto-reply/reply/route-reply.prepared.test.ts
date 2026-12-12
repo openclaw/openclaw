@@ -93,56 +93,95 @@ describe("prepared reply routing", () => {
     },
   );
 
-  it.each(["decline", "throw", "other room", "permanent"])(
-    "recovers only the unsent attachments after a partial send (%s)",
-    async (mode) => {
-      const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
-      if (mode === "throw" || mode === "permanent") {
-        mediaUrls.push("https://example.invalid/three.png");
-      }
-      fixtures.register({
-        deliveryMode: "direct",
-        sendText: vi.fn(),
-        sendMedia: async ({ mediaUrl }) => {
-          if (mediaUrl === mediaUrls[0]) {
-            return {
-              channel: "matrix",
-              messageId: "first",
-              target: { kind: "room", id: destination.to },
-            };
-          }
-          if (mode === "other room") {
-            return {
-              channel: "matrix",
-              messageId: "second",
-              target: { kind: "room", id: "!other:example.invalid" },
-            };
-          }
-          if (mode === "throw" || mode === "permanent") {
-            throw new PlatformMessageNotDispatchedError("declined", {
-              cause: new Error("offline"),
-              retryable: mode !== "permanent",
-            });
-          }
-          return { channel: "matrix", messageId: "", outcome: "not_sent" };
-        },
-      });
-      let delivery: FinalDelivery | undefined;
-      const result = await routePreparedReply({
-        ...destination,
-        plan: prepare({ text: "Results", mediaUrls }),
-        onFinalDelivery: (outcome) => {
-          delivery = outcome;
-        },
-      });
-      if (mode === "permanent") {
-        expect(result.error).toContain("declined");
-      }
-      expect(
-        mediaUrls.filter((_, index) => !shouldSkipReplyPart(delivery, destination, index)),
-      ).toEqual(mediaUrls.slice(mode === "permanent" ? 2 : 1));
-    },
-  );
+  it.each([
+    "decline",
+    "throw",
+    "other room",
+    "permanent",
+    "held",
+    "connect",
+    "progress",
+    "caption",
+  ])("recovers only the unsent attachments after a partial send (%s)", async (mode) => {
+    const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
+    if (mode === "throw" || mode === "permanent") {
+      mediaUrls.push("https://example.invalid/three.png");
+    }
+    fixtures.register({
+      deliveryMode: "direct",
+      sendText: async () => ({ channel: "matrix", messageId: "caption" }),
+      sendMedia:
+        mode === "caption"
+          ? undefined
+          : async ({ mediaUrl, onDeliveryResult }) => {
+              if (mode === "held") {
+                throw new PlatformMessageNotDispatchedError("retry later", {
+                  cause: new Error("offline"),
+                });
+              }
+              if (mediaUrl === mediaUrls[0]) {
+                return {
+                  channel: "matrix",
+                  messageId: "first",
+                  target: { kind: "room", id: destination.to },
+                };
+              }
+              if (mode === "connect") {
+                throw Object.assign(new Error("connection refused"), {
+                  code: "ECONNREFUSED",
+                  syscall: "connect",
+                });
+              }
+              if (mode === "progress") {
+                const result = { channel: "matrix", messageId: "second" };
+                const progress = { ...result, raw: [{ roomId: "!other:example.invalid" }] };
+                await onDeliveryResult?.(progress);
+                return result;
+              }
+              if (mode === "other room") {
+                return {
+                  channel: "matrix",
+                  messageId: "second",
+                  target: { kind: "room", id: "!other:example.invalid" },
+                };
+              }
+              if (mode === "throw" || mode === "permanent") {
+                throw new PlatformMessageNotDispatchedError("declined", {
+                  cause: new Error("offline"),
+                  retryable: mode !== "permanent",
+                });
+              }
+              return { channel: "matrix", messageId: "", outcome: "not_sent" };
+            },
+    });
+    let delivery: FinalDelivery | undefined;
+    const result = await routePreparedReply({
+      ...destination,
+      plan: prepare({ text: "Results", mediaUrls }),
+      onFinalDelivery: (outcome) => {
+        delivery = outcome;
+      },
+    });
+    if (mode === "permanent") {
+      expect(result.error).toContain("declined");
+    }
+    if (mode === "held") {
+      expect(result.queueCustody).toBe("held");
+    }
+    if (mode === "caption") {
+      expect(shouldSkipReplyPart(delivery, destination)).toBe(true);
+    }
+    const missing = mediaUrls.filter(
+      (_, index) => !shouldSkipReplyPart(delivery, destination, index),
+    );
+    expect(missing).toEqual(
+      mode === "held"
+        ? []
+        : mode === "caption"
+          ? mediaUrls
+          : mediaUrls.slice(mode === "permanent" ? 2 : 1),
+    );
+  });
 
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
