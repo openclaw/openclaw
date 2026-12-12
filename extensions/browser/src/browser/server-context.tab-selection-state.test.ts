@@ -867,6 +867,18 @@ async function signInRequest(targetId: string) {
   return { state, sessionKey, tab, enqueueSessionEvent };
 }
 
+it("retires a cancelled sign-in only when its tab disappears", async () => {
+  const { openclaw, closed } = await labeled();
+  const { state, sessionKey, tab, enqueueSessionEvent } = await signInRequest("ABC999");
+  await finishBrowserLogin(sessionKey, "request", true);
+  await openclaw.listTabs({ includeOperatorPages: true });
+  expect(state.loginRequests?.has(tab.targetId)).toBe(true);
+  closed.add(tab.targetId);
+  await openclaw.listTabs({ includeOperatorPages: true });
+  expect(state.loginRequests?.size).toBe(0);
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+});
+
 it("keeps a sign-in tab open during idle cleanup", async () => {
   await signInRequest("held");
   seedVolatileTabActivity([
