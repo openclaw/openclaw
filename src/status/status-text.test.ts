@@ -1234,11 +1234,13 @@ describe("prepared status", () => {
       render({
         provider: "anthropic",
         model: "claude-opus-5-5",
+        resolvedHarness: "claude-cli",
         sessionEntry: entry({
           fastMode: true,
           fastModeDeclined: {
             provider: "anthropic",
             model: "claude-opus-5-5",
+            runtime: "claude-cli",
             reason: "extra_usage_disabled",
           },
         }),
