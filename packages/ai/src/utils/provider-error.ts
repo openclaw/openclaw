@@ -111,11 +111,15 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
   if (rawMetadata && !errorMessage.includes(rawMetadata)) {
     errorMessage += `\n${rawMetadata}`;
   }
+  // Gateways may use a top-level string error rather than a provider error object.
+  // Preserve only a machine label before the diagnostic body is clipped.
+  const bodyErrorLabel = readTransportDiagnosticLabel(asOptionalRecord(bodyValue)?.error);
   const errorCode =
     readProviderErrorField(error, "errorCode") ??
     readProviderErrorField(error, "code") ??
     readProviderErrorField(nestedError, "code") ??
     (error ? readCauseCode(error) : undefined) ??
+    (typeof bodyErrorLabel === "string" ? bodyErrorLabel : undefined) ??
     (status === undefined ? undefined : String(status));
   const errorType =
     readProviderErrorField(error, "errorType") ??

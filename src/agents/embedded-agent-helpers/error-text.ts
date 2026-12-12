@@ -17,6 +17,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
+  formatGatewayCredentialError,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
@@ -157,6 +158,12 @@ export function formatAssistantErrorText(
   const classifiedFacts = facts ?? classifyAssistantErrorFacts(msg, opts);
   if (classifiedFacts.storageFailure) {
     return renderAssistantRequestFailureCopy(classifiedFacts);
+  }
+  const credentialCopy =
+    formatGatewayCredentialError(msg.errorBody ?? raw, msg.errorCode) ??
+    formatGatewayCredentialError(raw, msg.errorType);
+  if (credentialCopy) {
+    return credentialCopy;
   }
   const {
     reason: failoverReason,
@@ -388,6 +395,12 @@ export function formatUserFacingAssistantError(
   }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  const credentialCopy =
+    formatGatewayCredentialError(msg.errorBody ?? rawError, msg.errorCode) ??
+    formatGatewayCredentialError(rawError, msg.errorType);
+  if (!facts.storageFailure && credentialCopy) {
+    return { text: credentialCopy };
   }
   const owner = opts?.providerOwner;
   if (

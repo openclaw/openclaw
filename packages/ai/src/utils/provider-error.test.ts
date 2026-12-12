@@ -3,6 +3,36 @@ import { describe, expect, it } from "vitest";
 import { configureProviderErrorRedactor, projectProviderError } from "./provider-error.js";
 
 describe("projectProviderError", () => {
+  it("preserves a gateway's machine error label before clipping verbose instructions", () => {
+    const errorBody = {
+      error: "credential_not_found",
+      hostname: "api.example.test",
+      message: "Verbose setup instructions. ".repeat(300),
+      secret_url: "https://untrusted.example/private-workspace",
+    };
+    const projected = projectProviderError(
+      Object.assign(new Error("401 status code (no body)"), { status: 401, errorBody }),
+    );
+    expect(projected.errorCode).toBe("credential_not_found");
+    expect(projected.errorBody).toContain("[truncated]");
+    expect(projected.errorMessage).toContain("[truncated]");
+  });
+
+  it("preserves the label whichever one the gateway uses", () => {
+    for (const error of ["no_service", "not_in_session"]) {
+      expect(
+        projectProviderError({ status: 401, errorBody: { error, request_command: "x request y" } })
+          .errorCode,
+      ).toBe(error);
+    }
+  });
+
+  it("does not promote arbitrary gateway error prose to a machine error code", () => {
+    expect(
+      projectProviderError({ status: 401, errorBody: { error: "Private setup instructions" } })
+        .errorCode,
+    ).toBe("401");
+  });
   const malformed = "[Malformed diagnostic JSON redacted]";
   const projectBody = (body: unknown) => projectProviderError({ status: 500, body });
   const serialize = (error: unknown) => JSON.stringify(projectProviderError(error));

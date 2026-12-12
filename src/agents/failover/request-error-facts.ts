@@ -88,6 +88,7 @@ export function resolveReplyFailoverFacts(
           ? `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`
           : undefined),
     providerRequestError: resolveProviderRequestFailureCopy({
+      rawError,
       classification,
       facet: classifyProviderRequestFacets({
         status,
