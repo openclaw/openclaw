@@ -250,8 +250,61 @@ export async function runAcpHarnessAttempt(params: {
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);
     assertActive();
-    if (await runtime.advertisesHttpMcp({ handle })) {
+    const advertisesHttpMcp = await runtime.advertisesHttpMcp({ handle });
+    assertActive();
+    const status = await runtime.getStatus({ handle });
+    assertActive();
+    if (contained) {
+      await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
+    }
+    const modelChanged = status.models?.currentModelId !== input.modelId;
+    if (modelChanged) {
+      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
+    }
+    assertActive();
+    const compat = asOptionalRecord(input.model.compat);
+    const catalogDefault = compat?.defaultThinkingLevel;
+    const inheritedEffort =
+      typeof catalogDefault === "string" &&
+      Array.isArray(compat?.thinkingLevels) &&
+      compat.thinkingLevels.includes(catalogDefault)
+        ? catalogDefault
+        : undefined;
+    const effort = input.requestedThinkLevel ?? inheritedEffort;
+    if (effort !== undefined) {
+      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
+      const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
+      if (
+        (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) &&
+        (option || inheritedEffort !== undefined)
+      ) {
+        const choices =
+          selected.models?.currentModelId === input.modelId && option?.values.length
+            ? ` Choose one of: ${option.values.join(", ")}.`
+            : " Choose a supported effort.";
+        throw new Error(
+          `${params.label} does not offer thinking level ${effort} for this model.${choices} Then retry your message.`,
+        );
+      }
+      if (option && option.currentValue !== effort) {
+        const accepted = await runtime.setConfigOption({
+          handle,
+          key: option.id,
+          value: effort,
+          signal,
+          assertActive,
+        });
+        assertActive();
+        const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
+        if (applied?.id !== option.id || applied.currentValue !== effort) {
+          throw new Error(
+            `${params.label} did not apply thinking level ${effort}. Choose another supported effort and retry your message.`,
+          );
+        }
+      }
+    }
+    if (advertisesHttpMcp) {
       loopback = await input.hostCapabilities.openToolLoopback?.({
         ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
         excludedTools: ["sessions_yield"],
@@ -284,57 +337,6 @@ export async function runAcpHarnessAttempt(params: {
       };
       handle = await runtime.ensureSession(attached);
       assertActive();
-    }
-    const status = await runtime.getStatus({ handle });
-    assertActive();
-    if (contained) {
-      await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
-    }
-    const modelChanged = status.models?.currentModelId !== input.modelId;
-    if (modelChanged) {
-      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
-    }
-    assertActive();
-    const compat = asOptionalRecord(input.model.compat);
-    const catalogDefault = compat?.defaultThinkingLevel;
-    const inheritedEffort =
-      typeof catalogDefault === "string" &&
-      Array.isArray(compat?.thinkingLevels) &&
-      compat.thinkingLevels.includes(catalogDefault)
-        ? catalogDefault
-        : undefined;
-    const effort = input.requestedThinkLevel ?? inheritedEffort;
-    if (effort !== undefined) {
-      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
-      const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
-      if (
-        (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) &&
-        (option || inheritedEffort !== undefined)
-      ) {
-        const choices =
-          selected.models?.currentModelId === input.modelId && option?.values.length
-            ? ` Choose one of: ${option.values.join(", ")}.`
-            : " Choose a supported effort.";
-        throw new Error(
-          `${params.label} does not offer thinking level ${effort} for this model.${choices} Then retry your message.`,
-        );
-      }
-      if (option && option.currentValue !== effort) {
-        const accepted = await runtime.setConfigOption({
-          handle,
-          key: option.id,
-          value: effort,
-          signal,
-          assertActive,
-        });
-        assertActive();
-        const applied = readAcpSelectOption(accepted?.configOptions, "thought_level");
-        if (applied?.id !== option.id || applied.currentValue !== effort) {
-          throw new Error(
-            `${params.label} did not apply thinking level ${effort}. Choose another supported effort and retry your message.`,
-          );
-        }
-      }
     }
     const lastRequestId = lastRecordedRequestId(status.lastRequestId);
     const previousAssistantIndex = lastRequestId

@@ -347,6 +347,132 @@ it("re-attaches the session with each turn's own bearer before the prompt", asyn
   expect(toolsMock.open).toHaveBeenCalledWith({ excludedTools: ["sessions_yield"] });
 });
 
+it("applies model and thinking controls before re-attaching with the turn's tool bearer", async () => {
+  const order: string[] = [];
+  let currentModelId = "old-model";
+  const thoughtOption = (value: string) => ({
+    id: "thought_level",
+    name: "Thought level",
+    category: "thought_level",
+    type: "select",
+    currentValue: value,
+    options: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+  });
+  const runtime = Object.assign(toolsRuntime(), {
+    advertisesHttpMcp: vi.fn(async () => {
+      order.push("advertisesHttpMcp");
+      return true;
+    }),
+    getStatus: vi.fn(async () => ({
+      models: { currentModelId, availableModelIds: ["old-model", "test-model"] },
+      details: { configOptions: [thoughtOption("low")] },
+    })),
+    setModel: vi.fn(async ({ model }: { model: string }) => {
+      order.push(`setModel:${model}`);
+      currentModelId = model;
+    }),
+    setConfigOption: vi.fn(async ({ key, value }: { key: string; value: string }) => {
+      order.push(`setConfigOption:${key}=${value}`);
+      return { configOptions: [thoughtOption(value)] };
+    }),
+  });
+  vi.mocked(runtime.ensureSession).mockImplementation(async (input) => {
+    const target: typeof input & {
+      bridgeSession?: { mcpServers?: Array<{ headers: unknown }> };
+    } = input;
+    const servers = target.bridgeSession?.mcpServers;
+    order.push(servers ? `ensure ${JSON.stringify(servers[0]?.headers)}` : "ensure");
+    return { sessionKey: "native-session-1" } as never;
+  });
+  toolsMock.open.mockImplementationOnce(async () => {
+    order.push("open");
+    return loopback("b1");
+  });
+  runtime.close.mockImplementation(async () => {
+    order.push("close");
+  });
+  streamMock.consume.mockImplementation(async () => {
+    order.push("prompt");
+    return { sawOutput: true, terminalStatus: "completed" };
+  });
+
+  const result = await runToolsTurn(makeInput({ requestedThinkLevel: "high" }), runtime);
+  expect(result.terminal).toEqual({ kind: "ok" });
+  expect(order).toEqual([
+    "ensure",
+    "advertisesHttpMcp",
+    "setModel:test-model",
+    "setConfigOption:thought_level=high",
+    "open",
+    "close",
+    `ensure ${JSON.stringify([{ name: "Authorization", value: "Bearer b1" }])}`,
+    "prompt",
+  ]);
+  expect(runtime.close).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reason: "native-tools-reattach",
+      discardPersistentState: false,
+    }),
+  );
+});
+
+it("does not open the tool loopback or close the session when a control fails", async () => {
+  const runtime = Object.assign(toolsRuntime(), {
+    getStatus: vi.fn(async () => ({
+      models: { currentModelId: "old-model", availableModelIds: ["old-model", "test-model"] },
+    })),
+    setModel: vi.fn(async () => {
+      throw new Error("model unsupported");
+    }),
+  });
+  const result = await runToolsTurn(makeInput(), runtime);
+  expect(result.terminal).toMatchObject({
+    kind: "failed",
+    error: expect.objectContaining({ message: "model unsupported" }),
+  });
+  expect(runtime.advertisesHttpMcp).toHaveBeenCalledTimes(1);
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(runtime.close).not.toHaveBeenCalled();
+});
+
+it("does not open the tool loopback when Stop lands during the post-switch status lookup", async () => {
+  const controller = new AbortController();
+  let lookups = 0;
+  const thoughtHigh = {
+    id: "thought_level",
+    name: "Thought level",
+    category: "thought_level",
+    type: "select",
+    currentValue: "high",
+    options: [{ value: "high", name: "High" }],
+  };
+  const runtime = Object.assign(toolsRuntime(), {
+    getStatus: vi.fn(async () => {
+      if (++lookups === 1) {
+        return {
+          models: { currentModelId: "old-model", availableModelIds: ["old-model", "test-model"] },
+        };
+      }
+      controller.abort();
+      return {
+        models: { currentModelId: "test-model", availableModelIds: ["old-model", "test-model"] },
+        details: { configOptions: [thoughtHigh] },
+      };
+    }),
+    setModel: vi.fn(async () => {}),
+  });
+  const result = await runToolsTurn(
+    makeInput({ abortSignal: controller.signal, requestedThinkLevel: "high" }),
+    runtime,
+  );
+  expect(result.terminal.kind).toBe("aborted");
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(runtime.close).not.toHaveBeenCalled();
+});
+
 it("allows OpenClaw tool permission requests and keeps native ones behind approval", async () => {
   const outcomes: unknown[] = [];
   streamMock.consume.mockImplementation(
