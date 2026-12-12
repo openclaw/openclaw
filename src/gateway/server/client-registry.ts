@@ -76,6 +76,7 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
     if (!this.has(client)) {
       this.#byConnectionId.set(client.connId, { client, order: this.#nextOrder++ });
       if (
+        (client.connect.role ?? "operator") === "operator" &&
         normalizeGatewayClientName(client.connect.client?.id) !==
           GATEWAY_CLIENT_IDS.BROWSER_COPILOT &&
         !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS)

@@ -59,6 +59,46 @@ it.each(["recall", "edit", "cancel", "unavailable"])(
   },
 );
 
+it("passes uncached prompts offline without losing the draft or connected recall", async () => {
+  const full = "Saved field notes.".repeat(800);
+  const request = vi.fn(async () => ({
+    ok: true,
+    message: { role: "user", content: [{ type: "text", text: full }] },
+  }));
+  const { state } = createNativeShowEarlierPane(request);
+  state.currentSessionId = "saved-session";
+  state.connected = false;
+  state.chatMessage = "Unsent draft";
+  state.chatMessages = [
+    { role: "user", timestamp: 1, content: [{ type: "text", text: "Older prompt" }] },
+    {
+      role: "user",
+      timestamp: 2,
+      content: [{ type: "text", text: full.slice(0, 8_000) }],
+      __openclaw: { id: "long-prompt", truncated: true },
+    },
+    { role: "user", timestamp: 3, content: [{ type: "text", text: "Recent prompt" }] },
+  ];
+  const press = (key: ChatInputHistoryKeyInput["key"]) =>
+    state.handleChatInputHistoryKey(
+      keyInput(key, key === "ArrowUp" ? 0 : state.chatMessage.length),
+    );
+  for (const [key, text] of [
+    ["ArrowUp", "Recent prompt"],
+    ["ArrowUp", "Older prompt"],
+    ["ArrowDown", "Recent prompt"],
+    ["ArrowDown", "Unsent draft"],
+  ] as const) {
+    expect(await press(key)).toBe(true);
+    expect(state.chatMessage).toBe(text);
+  }
+  expect(request).not.toHaveBeenCalled();
+  state.connected = true;
+  await press("ArrowUp");
+  await press("ArrowUp");
+  expect(state.chatMessage).toBe(full);
+});
+
 it("bounds recall by users and refreshes only after leaving a round", async () => {
   const seqs = Array.from({ length: 204 }, (_, i) => i + 1);
   const request = vi.fn(async () => ({
@@ -131,7 +171,7 @@ it.each(["original", "replacement", "unavailable"])(
   },
 );
 
-it("keeps drafts across refreshes, not transcript replacements", async () => {
+it("keeps drafts across refreshes and reconnects, not transcript replacements", async () => {
   const earlier = nativeHistoryMessage(1);
   const incoming = nativeHistoryMessage(3);
   const page = (sessionId: string, messages: (typeof earlier)[]) => ({
@@ -151,17 +191,23 @@ it("keeps drafts across refreshes, not transcript replacements", async () => {
   const press = (key: ChatInputHistoryKeyInput["key"]) =>
     handleChatInputHistoryKey(state, keyInput(key));
   await refresh();
-  state.chatMessage = "Keep my unsent draft";
+  const draft = "Ask @Sam tomorrow";
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  state.handleChatDraftChange(draft, mentions);
   await press("ArrowUp");
   expect(state.chatMessage).toBe("message 1");
+  expect(state.chatMentions).toEqual([]);
+  state.connectionEpoch += 1;
   await refresh();
+  expect(state.chatMessage).toBe("message 1");
   await press("ArrowDown");
-  expect(state.chatMessage).toBe("Keep my unsent draft");
+  expect(state.chatMessage).toBe(draft);
+  expect(state.chatMentions).toEqual(mentions);
   await press("ArrowUp");
   expect(state.chatMessage).toBe("message 3");
   await refresh();
   await press("ArrowDown");
-  expect(state.chatMessage).toBe("Keep my unsent draft");
+  expect(state.chatMessage).toBe(draft);
   await press("ArrowUp");
   await refresh();
   expect(press("ArrowDown")).toBe(false);

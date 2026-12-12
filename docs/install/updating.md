@@ -49,9 +49,10 @@ The new release checks its own configuration and plugin surfaces with
 Before those checks, the new release compares its bundled dependencies with
 the hashes in `dist/bundled-content-inventory.json`. Updaters through 2026.12.2
 let npm replace those packages with registry copies. The release then restores
-the changed files from its own package archive (`npm pack --prefer-offline`,
-usually served from npm's cache) within half of the check budget. If it cannot,
-the update is refused and the current version keeps running.
+the changed files from `dist/bundled-content-repair.json.gz` in the staged package,
+verifying their original hashes before replacing them. This does not fetch the
+release again or require it to be published. If restoration fails, the update is
+refused and the current version keeps running.
 Release checks share the remaining overall update budget set by `--timeout`.
 Standalone `update check-release` uses a three-minute budget unless the parent
 `update --timeout <seconds>` option is supplied before `check-release`.
@@ -155,7 +156,9 @@ another update. Run `openclaw update status` to check the result.
 
 **Update never finishes, or rolls back after 20 minutes:** on affected builds,
 `OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
-starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+starting the prepared release. Current builds refuse such an update before
+downloading it and record `restart-unavailable` in `openclaw update status`.
+An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
@@ -195,8 +198,8 @@ installation still maintains plugins and restarts only when needed and requested
 Older installed updaters still perform their first hop with their shipped update
 flow. The compatibility and recovery details below also cover those older
 updaters; they do not describe in-place replacement by the release updater.
-If a Windows login item already points to the updated package, a terminal update
-can finish with the Gateway stopped. Run `openclaw gateway start` when prompted.
+If a Windows login item already points to the updated package, the update starts
+it again. If that start fails, run `openclaw gateway start` when prompted.
 
 Failed-update recovery on Linux restarts an installed Gateway through systemd.
 If a foreground OpenClaw process owns that service's state directory, recovery
@@ -474,7 +477,9 @@ keep these invariants. Implementation details and rationale are
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.
   Do no update work in the stopped-Gateway window: work needing the new build
-  runs in that release. Owners: `src/update/run.ts`,
+  runs in that release. If an older updater replaced bundled files during staging,
+  the new release restores them from its own package without fetching that
+  release from a registry again. Owners: `src/update/run.ts`,
   `src/update/check-release.ts`, `src/update/check-release.test.ts`.
 - **Keep service ownership.** Revalidate the selected installation and native
   service before activation, keep a resident-launcher-owned service on that
@@ -1220,6 +1225,13 @@ shadows, and record a `plugin-operator-managed` warning in the outcome and updat
 history. Verify that copy against the updated OpenClaw version, or remove its
 path from `plugins.load.paths` to use the managed installation again. This does
 not grant the local copy trusted plugin privileges.
+An official plugin whose install record still points at `extensions/<id>` in an
+OpenClaw git checkout that the running install does not bundle (for example, after
+moving from a git install to npm) is replaced once no `plugins.load.paths` entry
+selects it: `openclaw update repair`, `openclaw doctor --fix`, and post-update
+convergence install the official package beside the old copy and leave the checkout
+untouched. If that install fails, the record keeps the checkout copy and Doctor warns
+with the `openclaw plugins install <package> --force` command to retry.
 An explicit package artifact (for example, a tarball path or URL) is validated
 and installed even when its version matches; matching versions do not prove
 that two artifacts contain the same code.

@@ -279,7 +279,7 @@ suite.define(() => {
         expect(await composer.inputValue()).toBe(draft);
         if (method === "chat.startup") {
           const errorText = await page.locator(".chat-history-error").textContent();
-          expect(errorText).toContain("Couldn’t load the conversation in time. Try again.");
+          expect(errorText).toContain("The request didn’t finish in time. Try again.");
           expect(await retry.isEnabled()).toBe(true);
           expect(
             await page.getByRole("button", { name: "Loading conversation…", exact: true }).count(),

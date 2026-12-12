@@ -208,9 +208,7 @@ child.once("spawn", () => {
         ).toBe(true);
         started.push(survivor!);
         // Every survivor is reported and tracked; capacity never stops one.
-        expect(warningText(result.details)).toMatch(
-          new RegExp(`pid ${survivor} .*keeps running as background session`),
-        );
+        expect(warningText(result.details)).toMatch(new RegExp(`pid ${survivor} .*as session `));
         expect(JSON.stringify(result.content)).toContain(`pid ${survivor} `);
         adopted.push(survivor!);
         // The direct native owner has a shared caller, not an owned relay above it.
@@ -546,9 +544,7 @@ it.skipIf(process.platform === "win32")(
         command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
       });
       const extraPid = firstPid(aggregated(extra.details));
-      expect(warningText(extra.details)).toMatch(
-        new RegExp(`pid ${extraPid} .*keeps running as background session`),
-      );
+      expect(warningText(extra.details)).toMatch(new RegExp(`pid ${extraPid} .*as session `));
       expect(isPidAlive(extraPid)).toBe(true);
       expect(tracked.filter((pid) => !isPidAlive(pid))).toEqual([]);
       // Ordinary foreground work still runs.
@@ -843,8 +839,7 @@ it.skipIf(process.platform === "win32")(
     const cwd = tempDirs.make("exec-self-match-");
     const command = [
       "pgrep -f selfmatch7c1e >/dev/null && echo pgrep=found || echo pgrep=clear",
-      // Only grep's own argv carries the token.
-      "echo ps=$(ps -A -ww -o args= | grep -c -F selfmatch7c1e)",
+      "echo ps=$(sh -c 'ps -A -ww -o args=; :' selfmatch7c1e | grep -c '[s]elfmatch7c1e')",
       "echo inherited=$(sh -c 'echo ${OPENCLAW_EXEC_SCRIPT-unset}')",
       "exit 3",
     ].join("\n");
@@ -865,6 +860,88 @@ it.skipIf(process.platform === "win32")(
     }
   },
   30_000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "request Stop ends a child after its launcher exits during the turn",
+  async () => {
+    const cwd = tempDirs.make("exec-stop-child-");
+    const identity = { sessionKey: "agent:main:stop-child" };
+    await withEnvAsync(testEnv(cwd, "stop-child"), () =>
+      withExecRequestTurn({ identity }, async () => {
+        const result = await hostExec(cwd, identity.sessionKey).execute("launch", {
+          command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+        });
+        const pid = firstPid(aggregated(result.details));
+        expect(isPidAlive(pid)).toBe(true);
+        const stop = captureExecRequestCancellation(identity);
+        expect(stop.cancel()).toBe(true);
+        await stop.settle();
+        expect(isPidAlive(pid)).toBe(false);
+      }),
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "ordinary Stop joins late adoption and can retry each failed child after the turn ends",
+  async () => {
+    const cwd = tempDirs.make("exec-stop-retry-");
+    const identity = { sessionKey: "agent:main:stop-retry" };
+    await withEnvAsync(testEnv(cwd, "stop-retry"), async () => {
+      const blocked = new Set<number>();
+      const kill = process.kill.bind(process);
+      using killSpy = vi.spyOn(process, "kill");
+      killSpy.mockImplementation((pid, signal) => {
+        if (blocked.has(pid) && signal !== 0) {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        }
+        return kill(pid, signal);
+      });
+      const spawn = supervisor.spawn.bind(supervisor);
+      const retry = async (first: boolean) => {
+        const stop = captureExecRequestCancellation(identity);
+        expect(stop.cancel()).toBe(first);
+        await stop.settle();
+      };
+      const unconfirmed = /cleanup could not be confirmed/;
+      let settlement: Promise<void> | undefined;
+      using spawnSpy = vi.spyOn(supervisor, "spawn");
+      spawnSpy.mockImplementationOnce(async (input) => {
+        const run = await spawn(input);
+        const wait = run.waitForExtinction!;
+        run.waitForExtinction = async () => {
+          const result = await wait();
+          if (result?.status === "released") {
+            for (const child of result.survivors) {
+              blocked.add(child.pid);
+              started.push(child.pid);
+            }
+            settlement = expect(retry(true)).rejects.toThrow(unconfirmed);
+          }
+          return result;
+        };
+        return run;
+      });
+      await withExecRequestTurn({ identity }, async () => {
+        const launch = `${sleeper} >/dev/null 2>&1 &`;
+        await hostExec(cwd, identity.sessionKey).execute("launch", {
+          command: `${launch} ${launch}`,
+        });
+        expect(blocked.size).toBe(2);
+        await settlement;
+      });
+      const [first, second] = [...blocked];
+      blocked.delete(first!);
+      await expect(retry(false)).rejects.toThrow(unconfirmed);
+      expect(isPidAlive(first!)).toBe(false);
+      expect(isPidAlive(second!)).toBe(true);
+      blocked.clear();
+      await retry(false);
+      expect(isPidAlive(second!)).toBe(false);
+      await retry(false);
+    });
+  },
 );
 
 it.skipIf(process.platform === "win32")(

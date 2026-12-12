@@ -513,6 +513,7 @@ vi.mock("../../format.js", () => ({
 // mock-isolation: Fixed limits keep split and rotation scenarios independent of runtime config.
 vi.mock("../../limits.js", () => ({ SLACK_TEXT_LIMIT: 4000, SLACK_EDIT_TEXT_MAX_BYTES: 4000 }));
 
+// mock-isolation: Thread participation and failure-notice state must stay per-test; no real cache or persistence.
 vi.mock("../../sent-thread-cache.js", () => ({
   clearSlackThreadFailureNotice: () => {},
   hasSlackThreadParticipation: () => false,
@@ -581,7 +582,9 @@ vi.mock("../replies.js", async (importOriginal) => ({
       mockedReplyThreadTsSequence ? mockedReplyThreadTsSequence[0] : mockedReplyThreadTs,
     nextThreadTs: () =>
       mockedReplyThreadTsSequence ? mockedReplyThreadTsSequence.shift() : mockedReplyThreadTs,
-    markSent: () => {},
+    markSent: () => {
+      mockedReplyThreadTsSequence?.shift();
+    },
   }),
   deliverReplies: (params: Parameters<typeof import("../replies.js").deliverReplies>[0]) =>
     deliverRepliesMock({ ...params, replies: params.replies.map((prepared) => prepared.payload) }),
@@ -2276,8 +2279,6 @@ it.each(["interrupted", "already-visible", "chart"] as const)(
       draftStream.flush.mockImplementation(async () => {
         messageId = undefined;
       });
-    } else {
-      mockedReplyThreadTsSequence = [undefined];
     }
     if (scenario === "chart") {
       mockedSlackReplyBlocks = [
@@ -2348,7 +2349,7 @@ it("defers hooks and suppresses duplicate TTS finals when flush creates the prev
   draftStream.messageId = () => (flushed ? "171234.567" : undefined);
   finalizeSlackPreviewEditMock.mockResolvedValueOnce(undefined);
   mockedSlackIsThreadReply = false;
-  mockedReplyThreadTsSequence = [undefined, undefined];
+  mockedReplyThreadTsSequence = [THREAD_TS, undefined];
   const payload = { ...ttsPayload(), text: "Spoken answer" };
   mockedDispatchSequence = [finalReply(payload), finalReply(payload)];
 

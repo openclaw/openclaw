@@ -11,8 +11,8 @@ A preview request alone does not authorize publication.
 
 ## Prepare Locally
 
-The helper reads local Codex, Claude, Pi, and OpenClaw logs; no network is used
-for discovery/rendering. Never upload raw logs.
+The helper searches local JSONL logs, not conversations stored only in SQLite.
+Discovery and rendering stay offline. Never upload raw logs.
 
 ```bash
 .agents/skills/agent-transcript/scripts/agent-transcript find \
@@ -41,14 +41,8 @@ the local preview from that trimmed content. The helper's `preview`, `html`, and
 Markdown file and can reintroduce removed turns. Do not use their untrimmed
 output as the approved artifact.
 
-Insert only the inspected, scoped text when the user's authorization specifically
-covers publishing that transcript to the named PR/issue. Generating or previewing
-a transcript does not authorize publication, even when ordinary PR creation or
-editing is already approved. If that scope is missing, show the trimmed result
-and obtain publication authorization before insertion. Existing explicit
-authorization covering transcript publication needs no repeat confirmation.
-Keep the collapsed `<details>` section and replace existing transcript markers
-instead of duplicating them. No safe match means continue the PR work without
-transcript or placeholder; explain the omission when it prevents the explicitly
-requested transcript. Do not promote transcript inclusion as a review priority
-requirement.
+Publish only the inspected text, with explicit authorization for that transcript
+and target. Ordinary PR approval does not cover transcripts. If publication was
+requested but scope is unclear, show the trimmed result and ask once. Keep the
+collapsed `<details>` section and replace existing transcript markers. If no
+safe match exists, omit it without a placeholder and explain the gap.

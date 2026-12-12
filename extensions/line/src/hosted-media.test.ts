@@ -16,6 +16,7 @@ import {
   useAutoCleanupTempDirTracker,
   withServer,
 } from "openclaw/plugin-sdk/test-env";
+import { encodePngRgba } from "openclaw/plugin-sdk/test-media-generation";
 import { Value } from "typebox/value";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { deliverLineAutoReply } from "./auto-reply-delivery.js";
@@ -44,17 +45,31 @@ afterEach(() => {
 });
 
 it.each([
-  { name: "bare origin", publicOrigin: "https://example.com" },
-  { name: "trailing-slash origin", publicOrigin: "https://example.com/" },
-])("delivers authorized local images on push and reply with $name", async ({ publicOrigin }) => {
+  { name: "bare origin", publicOrigin: "https://example.com", oversized: false },
+  { name: "trailing-slash origin", publicOrigin: "https://example.com/", oversized: false },
+  { name: "oversized preview", publicOrigin: "https://example.com", oversized: true },
+])("delivers authorized local images on push and reply with $name", async (fixture) => {
+  const { publicOrigin, oversized } = fixture;
   const root = dirs.make("line-hosted-media-");
   const workspace = path.join(root, "workspace");
   await fs.mkdir(workspace);
   const image = path.join(workspace, "image.png");
-  const bytes = Buffer.from(
+  let bytes: Buffer = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV8sAAAAASUVORK5CYII=",
     "base64",
   );
+  if (oversized) {
+    const pixels = Buffer.alloc(600 * 600 * 4);
+    let seed = 84010;
+    for (let i = 0; i < pixels.length; i++) {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      pixels[i] = i % 4 === 3 ? 255 : seed & 255;
+    }
+    bytes = encodePngRgba(pixels, 600, 600);
+    expect(bytes.length).toBeGreaterThan(1_000_000);
+  }
   await fs.writeFile(image, bytes);
   const cfg = {
     gateway: { publicOrigin },
@@ -138,7 +153,16 @@ it.each([
         expect(messages).toHaveLength(1);
         const message = messages[0]!;
         expect(message.type).toBe("image");
-        expect(message.previewImageUrl).toBe(message.originalContentUrl);
+        if (!oversized) {
+          expect(message.previewImageUrl).toBe(message.originalContentUrl);
+        }
+        const preview = new URL(message.previewImageUrl);
+        const previewResponse = await nativeFetch(origin + preview.pathname + preview.search);
+        expect(previewResponse.status).toBe(200);
+        expect(previewResponse.headers.get("content-type")).toMatch(/^image\/(jpeg|png)$/);
+        const previewBytes = Buffer.from(await previewResponse.arrayBuffer());
+        expect(previewBytes.length).toBeGreaterThan(0);
+        expect(previewBytes.length).toBeLessThanOrEqual(1_000_000);
         const hosted = new URL(message.originalContentUrl);
         expect(hosted.origin).toBe("https://example.com");
         const url = new URL(origin + hosted.pathname + hosted.search);
@@ -177,7 +201,12 @@ it.each([
       const preview = new URL(video.previewImageUrl);
       const response = await nativeFetch(new URL(origin + preview.pathname + preview.search));
       expect(response.status).toBe(200);
-      expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+      const previewBytes = Buffer.from(await response.arrayBuffer());
+      expect(previewBytes.length).toBeGreaterThan(0);
+      expect(previewBytes.length).toBeLessThanOrEqual(1_000_000);
+      if (!oversized) {
+        expect(previewBytes).toEqual(bytes);
+      }
       const hosted = new URL(requests[0]!.messages[0]!.originalContentUrl);
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000 + 1);
       expect((await nativeFetch(new URL(origin + hosted.pathname + hosted.search))).status).toBe(
