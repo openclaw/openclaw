@@ -53,3 +53,16 @@ Choose **Kilo Gateway API key**, pass `--kilocode-api-key`, or set
   Kilo (`https://uts.kiloapps.io/revoke`).
 - You can also review and withdraw consent for connected apps at
   <https://uts.kiloapps.io/signin/apps>.
+
+## Host compatibility
+
+- **OpenClaw `>=2026.12.10`:** API-key setup and inference do not load the OAuth
+  module and continue working unchanged. OAuth browser sign-in displays the
+  authorize URL and invokes the host's `openUrl` hook; remote, SSH, and channel
+  sessions use device-code sign-in.
+- **Automatic browser-opener fallback & cold-start Gateway Disconnect:**
+  Detecting a failed local host browser launch (`tryOpenUrl`) and exposing
+  Gateway Disconnect before Kilo inference loads the provider require a host
+  build that supports those capabilities. On older `2026.12.10` hosts, use
+  device-code sign-in on headless/non-browser setups and withdraw consent at
+  <https://uts.kiloapps.io/signin/apps> if Gateway Disconnect is unavailable.
