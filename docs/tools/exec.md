@@ -274,7 +274,13 @@ Codex app-server command approvals that are not already decided by explicit runt
 
 `tools.exec.strictInlineEval` is a separate opt-in setting and defaults to `false`. When ordinary host approval evaluation runs, enabling it requires reviewer or explicit approval for recognized inline interpreter-eval forms, even when exec and host policies allow `full`/`off`. Examples include `python -c`, `node -e`, `ruby -e`, `perl -e`, `php -r`, `lua -e`, `osascript -e`, and similar forms across other supported interpreters and command carriers (`awk`, `find -exec`, `git`, `make`, `sed`, `xargs`, and more). In `mode=auto`, the normal exec approval path may let the native auto reviewer allow a low- or medium-risk one-off command. Direct node-host `system.run` calls still require an explicit approval because they cannot hand the command to a human approval route. A reviewer denial returns to the agent with a reason. `ask` goes to a human. `allow-always` can still persist benign interpreter/script invocations, but inline-eval forms do not become durable allow rules.
 
-Recognized Git forms include `-c` shell aliases (values starting with `!`), command-bearing settings such as `core.pager`, `core.sshCommand`, `core.editor`, `core.fsmonitor`, and `core.hooksPath`, and `--upload-pack`, `--receive-pack`, and `--exec`. `--config-env` uses the same sensitive keys; alias values supplied through environment variables are treated conservatively because their contents are not present in argv. Ordinary settings such as `git -c user.name=x commit` do not trigger this check.
+For Git, strict mode recognizes several ways to supply commands.
+
+- Command options such as `--upload-pack`, `--receive-pack`, `--exec`, `clone -u`, `rebase -x`, and `difftool -x` or `--extcmd`.
+- Commands supplied to `submodule foreach`, `bisect run`, and command filters such as `filter-branch --tree-filter`.
+- Settings passed with `-c` or `--config-env`, including `core.pager`, `core.sshCommand`, `core.editor`, `core.fsmonitor`, `core.hooksPath`, `core.askPass`, `core.gitProxy`, `sequence.editor`, `diff.external`, and `gpg.program`. For aliases and `credential.helper`, strict mode checks for values starting with `!` and treats environment-supplied values conservatively because it cannot see them in the arguments.
+
+Ordinary uses such as `git status -u` and `git -c user.name=x commit` do not trigger this check. Strict mode covers recognized forms only. If every Git invocation needs review, avoid a path-only Git allowlist entry.
 
 Configured `tools.exec.mode: "full"` alone does not skip this check. Gateway execution skips the host approval path in either of these cases:
 

@@ -250,6 +250,18 @@ describe("exec inline eval detection", () => {
     [["git", "push", "--receive-pack", "sh -c id", "origin"], "git --receive-pack"],
     [["git", "rebase", "--exec=sh -c id", "HEAD~1"], "git --exec"],
     [["git", "rebase", "--exec", "sh -c id", "HEAD~1"], "git --exec"],
+    [["git", "-c", "sequence.editor=placeholder", "rebase"], "git -c"],
+    [["git", "-ccredential.helper=!placeholder", "fetch"], "git -c"],
+    [["git", "--config-env=credential.helper=HELPER", "fetch"], "git --config-env"],
+    [["git", "-c", "gpg.program=placeholder", "commit"], "git -c"],
+    [["git", "-c", "core.askPass=placeholder", "fetch"], "git -c"],
+    [["git", "-c", "core.gitProxy=placeholder", "fetch"], "git -c"],
+    [["git", "-C", "repo", "-c", "user.name=x", "clone", "-u", "placeholder", "src"], "git -u"],
+    [["git", "rebase", "-xplaceholder", "HEAD"], "git -x"],
+    [["git", "difftool", "-x", "placeholder"], "git -x"],
+    [["git", "difftool", "--extcmd=placeholder"], "git --extcmd"],
+    [["git", "submodule", "--quiet", "foreach", "placeholder"], "git inline command"],
+    [["git", "filter-branch", "--tree-filter", "placeholder"], "git --tree-filter"],
   ] as const)("detects Git command carriers for %j", (argv, expected) => {
     expectInlineEvalDescription(detectInterpreterInlineEvalArgv([...argv]), expected);
   });
@@ -265,6 +277,15 @@ describe("exec inline eval detection", () => {
     ["git", "-C", "core.pager=project", "status"],
     ["git", "-Ccore.pager=project", "status"],
     ["git", "log", "--", "--exec=id"],
+    ["git", "push", "-u", "origin", "main"],
+    ["git", "clean", "-x"],
+    ["git", "rebase", "-X", "ours", "main"],
+    ["git", "difftool", "--", "-x"],
+    ["git", "submodule", "status", "foreach"],
+    ["git", "bisect", "start", "run"],
+    ["git", "filter-branch", "--subdirectory-filter", "src"],
+    ["git", "-c", "credential.helper=cache", "fetch"],
+    ["git", "-c", "custom.program=example", "status"],
     ["git", "--exec-path=/usr/lib/git-core", "status"],
   ])("ignores Git arguments without inline execution: %j", (...argv) => {
     expectNoInlineEval(argv);
