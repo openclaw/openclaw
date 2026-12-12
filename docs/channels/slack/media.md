@@ -29,7 +29,9 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
 
     Downloads use bounded idle and total timeouts. If Slack file retrieval stalls or fails, OpenClaw keeps processing the message and falls back to the file placeholder.
 
-    Runtime inbound size cap defaults to `20MB` unless overridden by `channels.slack.mediaMaxMb`.
+    Inbound files stream to disk. The per-file cap is `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then Slack's own 1 GB file limit. A changed cap applies to the next message or `downloadFile` call without restarting the Slack channel.
+
+    SSH sandboxes copy files over their remote connection up to the largest of 50 MiB, `agents.defaults.mediaMaxMb` and the Slack account's or channel's `mediaMaxMb` (account first). Remote workspaces on another host copy up to 50 MiB, or `agents.defaults.mediaMaxMb` when that is higher. A file already over its limit is not copied: the agent gets a note naming the file, its size and the limit, and the turn still runs.
 
   </Accordion>
 
@@ -66,7 +68,8 @@ The `message` tool's `download-file` action requires a Slack `fileId` from a
 message or file placeholder. It uses the current Slack channel unless you provide
 an explicit `channelId`. An explicit `threadId` additionally requires the file to
 be shared in that thread; an ambient conversation thread does not narrow a
-channel-only download.
+channel-only download. Images up to 20 MB come back as image content; larger
+images come back as a saved file path, like other files.
 
 OpenClaw checks the channel's existing access policy and fresh `files.info` share
 evidence before downloading. It repeats the file-share check if Slack refreshes
@@ -85,7 +88,7 @@ its own newly created file while preserving preexisting or replaced files.
 | Media type                     | Source               | Current behavior                                                                  | Notes                                                                     |
 | ------------------------------ | -------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Slack audio clips              | Slack file URL       | Downloaded and routed through shared audio transcription                          | Requires `files:read` and a working `tools.media.audio` model or CLI      |
-| JPEG / PNG / GIF / WebP images | Slack file URL       | Downloaded and attached to the turn for vision-capable handling                   | Per-file cap: `channels.slack.mediaMaxMb` (default 20 MB)                 |
+| JPEG / PNG / GIF / WebP images | Slack file URL       | Downloaded and attached to the turn for vision-capable handling                   | Per-file cap: `channels.slack.mediaMaxMb` (default 1 GB, Slack's limit)   |
 | PDF files                      | Slack file URL       | Downloaded and exposed as file context for tools such as `download-file` or `pdf` | Slack inbound does not convert PDFs into image-vision input automatically |
 | Other files                    | Slack file URL       | Downloaded when possible and exposed as file context                              | Binary files are not treated as image input                               |
 | Thread replies                 | Thread starter files | Root-message files can be hydrated as context when the reply has no direct media  | File-only starters use an attachment placeholder                          |
@@ -123,7 +126,7 @@ When a single Slack message contains multiple file attachments:
 
 ### Size, download, and model limits
 
-- **Size cap**: Default 20 MB per file. Configurable via `channels.slack.mediaMaxMb`.
+- **Size cap**: Default 1 GB per file, Slack's own file limit. Configurable via `channels.slack.mediaMaxMb`; a file over the cap is listed as unavailable with the cap, a request for a smaller file, and the setting an operator can raise.
 - **Audio transcription cap**: the selected audio-capable `tools.media.models[]` entry's `maxBytes` also applies when the downloaded file is sent to a transcription provider or CLI.
 - **Download failures**: Files that Slack cannot serve, expired URLs, inaccessible files, oversize files, and Slack auth/login HTML responses are skipped instead of being reported as unsupported formats.
 - **Vision model**: Image analysis uses the active reply model when it supports vision, or the image model configured at `agents.defaults.imageModel`.
@@ -136,7 +139,7 @@ When a single Slack message contains multiple file attachments:
 | Audio transcription unavailable               | Clip remains attached but no transcript is produced                                | Configure `tools.media.audio` or install a supported local transcription CLI  |
 | Captionless clip does not pass a mention gate | Dropped after private speculative transcription; transcript and download discarded | Configure a spoken-name mention pattern, add a typed bot mention, or use a DM |
 | Vision model not configured                   | Image attachments are stored as media references, but not analyzed as images       | Configure `agents.defaults.imageModel` or use a vision-capable reply model    |
-| Very large images (> 20 MB by default)        | Skipped per size cap                                                               | Increase `channels.slack.mediaMaxMb` if Slack allows                          |
+| Files over a configured `mediaMaxMb`          | Skipped per size cap; the reason names the cap and the key                         | Increase `channels.slack.mediaMaxMb` (no restart needed)                      |
 | Forwarded/shared attachments                  | Text and Slack-hosted image/file media are best-effort                             | Re-share directly in the OpenClaw thread                                      |
 | PDF attachments                               | Stored as file/media context, not automatically routed through image vision        | Use `download-file` for file metadata or the `pdf` tool for PDF analysis      |
 
