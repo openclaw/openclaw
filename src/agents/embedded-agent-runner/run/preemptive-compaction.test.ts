@@ -271,6 +271,43 @@ describe("preemptive-compaction", () => {
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
 
+  it("prices a model-switch request locally instead of another model's measured request", () => {
+    const model = makeProviderModelFixture({
+      id: "gpt-5.5",
+      provider: "openai",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 272_000,
+    });
+    // The view replays the previous model's last reply, measured over its full 257k request.
+    const measured = (provider: string, id: string): AgentMessage =>
+      Object.assign(makeProviderAssistant({ promptTokens: 257_000, totalTokens: 257_100 }), {
+        provider,
+        model: id,
+      });
+    const decide = (reply: AgentMessage) =>
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: [
+          { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+          reply,
+          { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+        ],
+        model,
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      });
+
+    const switched = decide(measured("anthropic", "claude-opus-5-5"));
+    expect(switched).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+    expect(switched.estimatedPromptTokens).toBeLessThan(5_000);
+    expect(decide(measured("openai", "gpt-5.5"))).toMatchObject({
+      pressureSource: "provider_context_usage",
+      route: "compact_only",
+    });
+  });
+
   it("counts the current system prompt after a provider usage boundary", () => {
     const result = shouldPreemptivelyCompactBeforePrompt({
       messages: [
