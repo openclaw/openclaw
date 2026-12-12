@@ -121,6 +121,24 @@ export async function runAgentLoop(
   );
 }
 
+/**
+ * Background results are assistant messages. Appending them after a freshly admitted user
+ * prompt makes the provider request end with an assistant turn, which providers without
+ * assistant prefill (e.g. Qwen thinking models on Model Studio) reject with HTTP 400.
+ * Keep them ahead of the trailing user-side messages so the request still ends with the user.
+ */
+function insertBeforeTrailingUserTurn(messages: AgentMessage[], placed: AgentMessage[]): void {
+  let insertAt = messages.length;
+  while (insertAt > 0) {
+    const role = (messages[insertAt - 1] as { role?: unknown }).role;
+    if (role === "assistant" || role === "toolResult") {
+      break;
+    }
+    insertAt--;
+  }
+  messages.splice(insertAt, 0, ...placed);
+}
+
 /** Continue an existing loop context and emit only newly produced messages. */
 export async function runAgentLoopContinue(
   context: AgentContext,
@@ -248,7 +266,7 @@ async function runLoop(
       if (beforeRequest) {
         const requestMessages = await beforeRequest(signal);
         if (requestMessages?.length) {
-          state.context.messages.push(...requestMessages);
+          insertBeforeTrailingUserTurn(state.context.messages, requestMessages);
           newMessages.push(...requestMessages);
         }
         if (await stopIfAborted()) {
