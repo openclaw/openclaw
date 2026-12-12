@@ -10,7 +10,9 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 
 - Check `git status -sb`. Preserve other edits, installs, branches and processes. Isolate work rather than switching a shared checkout. Serialize Git writes.
 - Run `git ls-files '*AGENTS.md'` from the root. Read the guides for affected paths, including callers. `docs/reference/templates/` is product content. Check relevant docs before behavior changes (`pnpm docs:list`).
-- The request sets scope. Explicit instructions override workflow defaults, not host limits or required approvals. Resolve reversible choices yourself. Group open questions and continue authorized work. After interruption or an uncertain write, check what happened before retrying. Verify remote outcomes before cleanup.
+- The request sets scope. Explicit instructions override workflow defaults, not host limits or required approvals. Follow actionable requests, including “can you,” through to the authorized result. A plan or progress report is a checkpoint, not completion. Resolve reversible choices yourself and keep working on unblocked parts.
+- If a skill blocks work or changes scope, link and quote the exact rule. Distinguish what it requires from your interpretation. Check existing authority before asking again. Group remaining questions.
+- After two identical tooling failures without new evidence or ten minutes without progress, switch to a supported, authorized alternative or report the blocker. Keep the reviewed commit pinned. Reconcile uncertain writes before retrying, including after a restart. Verify remote outcomes before cleanup.
 
 ## Authority and safety
 

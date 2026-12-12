@@ -12,7 +12,7 @@ description: "Review, triage, repair, or land OpenClaw issues and pull requests 
 
 - Push proven red-`main` fixes directly within repair scope. Never make unrelated repair or reruns a landing prerequisite. Use the [inherited-failure exception](references/landing.md#authorized-pre-existing-failures) only within its authorized scope. Check land authority, attribution and writer capability separately.
 - Repair-and-land authority covers internal scheduling, database admission, lifecycle design, risk, verification. In-task bug fixes (including compatible SDK fixes) and backed-up repairs removing only invalid or unreachable data need no renewed approval.
-- Every close/reopen needs task authority. Above 5 items, require explicit scope; above 50, require an explicit count as well.
+- Every close/reopen needs task authority. Above 50 items, require an explicit count and scope.
 - Advisory workflows need explicit security request.
 - Peter-instructed Team updates use the [release deployer](https://github.com/openclaw/maintainers/blob/main/.agents/skills/update-team-server/SKILL.md); never edit live state outside its owner. Notify Night Watch of every deploy/restart; it coordinates restart timing, not update approval.
 

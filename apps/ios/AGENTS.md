@@ -15,7 +15,7 @@
 ## Concurrency
 
 - Unless the API guarantees the main queue, pass `@Sendable` callbacks to Apple and third parties. Use `{ @Sendable ... in }` or a `nonisolated` builder, then `Task { @MainActor in ... }`. Swift 6 traps on inherited actor isolation off queue.
-- Use `PermissionRequestBridge` for OS prompts. Check currency immediately before prompting and resume once, even on cancel.
+- Use `PermissionRequestBridge` for OS prompts. Check the request is still current and start the callback API synchronously on the main actor. Apple’s async APIs can leave the actor between the check and the prompt. Resume once, even on cancellation.
 
 ## Secrets
 

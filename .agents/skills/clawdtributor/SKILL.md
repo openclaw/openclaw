@@ -63,5 +63,6 @@ fields. Show merged/closed refs only when requested; distinguish partial source
 coverage from a complete scan with no open candidates.
 
 Research is read-only. For authorized writes, follow [maintainer scope and bulk rules](../openclaw-pr-maintainer/SKILL.md#maintainer-authority).
+Clawdtributor also requires explicit scope to close or reopen more than five items.
 Prove a duplicate or current-main fix and comment with evidence
 before closing.

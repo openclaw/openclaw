@@ -1,6 +1,6 @@
 # Control UI Guide
 
-Keep the main action visible and secondary controls on demand. Check narrow and wide layouts through loading, failure and retry. Actions stay put and cannot submit twice.
+Make the primary action easy to identify. Check that controls stay reachable without overlap at narrow and wide widths. When several items can fail, give each Retry button an accessible name that identifies its target.
 
 ## Solid
 
