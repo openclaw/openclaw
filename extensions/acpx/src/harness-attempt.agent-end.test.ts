@@ -788,7 +788,7 @@ it("allows OpenClaw tool permission requests and keeps native ones behind approv
   );
   const input = makeInput();
   await runToolsTurn(input);
-  expect(outcomes).toEqual([{ outcome: "allow_once" }, { outcome: "reject_once" }]);
+  expect(outcomes).toEqual([{ outcome: "allow_once" }, { outcome: "cancel" }]);
   expect(input.hostCapabilities.requestApproval).toHaveBeenCalledTimes(1);
   expect(input.hostCapabilities.requestApproval).toHaveBeenCalledWith(
     expect.objectContaining({ toolCallId: "bash" }),
@@ -1301,7 +1301,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
   ])("asks for approval under %s", async (_label, overrides) => {
     const { decision, requestApproval } = await answerPermission(overrides);
     expect(requestApproval).toHaveBeenCalledTimes(1);
-    expect(decision).toEqual({ outcome: "allow_once" });
+    expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 
   it("fails the turn when a denied request leaves no answer", async () => {
@@ -1456,7 +1456,10 @@ describe("runAcpHarnessAttempt contained turns", () => {
       hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
       excludedTools: ["sessions_yield"],
     });
-    expect(decisions).toEqual([{ outcome: "reject_once" }, { outcome: "allow_once" }]);
+    expect(decisions).toEqual([
+      { outcome: "selected", optionId: "reject" },
+      { outcome: "allow_once" },
+    ]);
     expect(requestApproval).not.toHaveBeenCalled();
   });
 
