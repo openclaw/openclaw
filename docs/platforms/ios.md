@@ -64,6 +64,10 @@ still edits web preferences, not the app’s device appearance.
 
 ## Chat text size
 
+To change chat text size for OpenClaw only, open iOS **Settings → Accessibility
+→ Per-App Settings**, add OpenClaw, and adjust **Larger Text**. The percentage
+picker in the standalone web Dashboard changes browser text size only.
+
 Chat text follows the system text styles, like Messages: message text is 17
 points at the default text size and follows your system or per-app Dynamic Type
 setting in both directions, including accessibility text sizes. Chat keeps its
