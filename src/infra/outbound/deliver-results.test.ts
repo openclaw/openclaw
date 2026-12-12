@@ -284,7 +284,8 @@ it.each([
         target: { kind: "chat", id: target },
         ...(meta ? { meta } : {}),
         receipt: createMessageReceiptFromOutboundResults({
-          results: [{ messageId: "confirmed", threadId }],
+          results: [{ messageId: "confirmed" }],
+          threadId,
         }),
       };
       let confirmed: boolean | undefined;

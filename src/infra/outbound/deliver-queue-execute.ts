@@ -165,6 +165,20 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     await runOutboundDeliveryCommitHooks(deliveredResults);
   };
   const auditBatch = () => ({ payloadCount, results: deliveredResults, payloadOutcomes });
+  let confirmedBatch: ReturnType<typeof resolveConfirmedDeliveryEvidence> = undefined;
+  let batchDecided = false;
+  const decideDeliveryBatch = (settled = false): void => {
+    if (
+      batchDecided ||
+      (params.onDeliveryBatch === undefined && !(queueOwner && params.cronRunReceipt)) ||
+      (!settled && payloadOutcomes.length < payloadCount)
+    ) {
+      return;
+    }
+    batchDecided = true;
+    confirmedBatch = resolveConfirmedDeliveryEvidence(auditBatch(), params);
+    params.onDeliveryBatch?.(Boolean(confirmedBatch));
+  };
   const failedTerminals = (failureStage: AuditMessageFailureStage) =>
     failedOutboundAuditTerminals({ ...auditBatch(), failureStage });
   const emitFailedTerminals = (failureStage: AuditMessageFailureStage) =>
@@ -305,6 +319,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       payloadOutcomes.push(
         outcome.status === "sent" ? { ...outcome, results: [...outcome.results] } : { ...outcome },
       );
+      decideDeliveryBatch();
       params.onPayloadDeliveryOutcome?.(outcome);
     },
     onDeliveryResult: async (result) => {
@@ -359,15 +374,11 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       throwIfProducerLeaseLost();
     }
     let results: OutboundDeliveryResult[];
-    let confirmedBatch: ReturnType<typeof resolveConfirmedDeliveryEvidence> = undefined;
     try {
       results = await deliverOutboundPayloadsCore(wrappedParams);
       deliveredResults = results;
     } finally {
-      if (params.onDeliveryBatch !== undefined || (queueOwner && params.cronRunReceipt)) {
-        confirmedBatch = resolveConfirmedDeliveryEvidence(auditBatch(), params);
-        params.onDeliveryBatch?.(Boolean(confirmedBatch));
-      }
+      decideDeliveryBatch(true);
     }
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     allPayloadsSuppressed =
