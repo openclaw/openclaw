@@ -1,6 +1,6 @@
 import type { ApiClientOptions } from "grammy";
 import { captureEffectAuthority, responseWithRelease } from "openclaw/plugin-sdk/fetch-runtime";
-import { extractTelegramApiMethod } from "./api-root.js";
+import { extractTelegramApiMethod, isSelfHostedTelegramApiRequest } from "./api-root.js";
 import type { TelegramTransport } from "./fetch.js";
 import {
   isTelegramMisdirectedRequestError,
@@ -72,6 +72,7 @@ export function createTelegramClientFetch(params: {
       method,
       params.timeoutSeconds,
       getTelegramUploadBytes(),
+      { selfHostedBotApi: isSelfHostedTelegramApiRequest(input) },
     );
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal

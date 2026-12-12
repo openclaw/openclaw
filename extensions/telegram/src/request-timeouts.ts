@@ -6,6 +6,20 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 
 export const TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS = 45_000;
+// A self-hosted Bot API server in the documented `--local` mode answers getFile
+// only after it has copied the file onto its own disk, so the call costs as much
+// as the attachment is large; the public API answers in milliseconds. Aborting
+// that healthy request at the table guard made the client retry and then skip the
+// attachment. Give a self-hosted server the same bounded deadline the download
+// path already tolerates (see TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS).
+// Trade-off, accepted deliberately: this bound equals the 2 min media batch
+// budget (TELEGRAM_MEDIA_BATCH_BUDGET_MS), so one stalled attempt now uses the
+// whole budget and the retries the 30 s guard used to leave room for cannot run.
+// A request that answers between 30 s and the budget is delivered; one that
+// never answers still fails, 90 s later than before, and a half-open connection
+// whose retry would answer at once is no longer recovered.
+export const TELEGRAM_SELF_HOSTED_GET_FILE_TIMEOUT_MS = 120_000;
+
 const TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const TELEGRAM_DEFAULT_LONG_POLL_TIMEOUT_SECONDS = 30;
 const TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS = 5;
@@ -73,6 +87,7 @@ export function resolveTelegramRequestTimeoutMs(
   method: string | null,
   timeoutSeconds?: unknown,
   uploadBytes?: number,
+  options?: { selfHostedBotApi?: boolean },
 ): number | undefined {
   if (!method) {
     return undefined;
@@ -80,9 +95,13 @@ export function resolveTelegramRequestTimeoutMs(
   if (method === "getupdates") {
     return TELEGRAM_REQUEST_TIMEOUTS_MS.getupdates;
   }
-  const baseTimeoutMs =
+  const tableTimeoutMs =
     TELEGRAM_REQUEST_TIMEOUTS_MS[method as keyof typeof TELEGRAM_REQUEST_TIMEOUTS_MS] ??
     TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS;
+  const baseTimeoutMs =
+    method === "getfile" && options?.selfHostedBotApi
+      ? Math.max(tableTimeoutMs, TELEGRAM_SELF_HOSTED_GET_FILE_TIMEOUT_MS)
+      : tableTimeoutMs;
   return resolveConfiguredTimeoutMs(
     timeoutSeconds,
     Math.max(baseTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes)),
