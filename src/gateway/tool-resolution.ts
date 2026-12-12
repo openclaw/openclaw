@@ -453,6 +453,7 @@ export async function resolveGatewayScopedTools(
     sourceReplyOnly: params.sourceReplyOnly,
     agentTo: params.agentTo,
     agentThreadId: params.agentThreadId,
+    loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,
     currentChannelId: params.currentChannelId ?? params.agentTo,
     nativeChannelId: surface === "loopback" ? params.nativeChannelId : undefined,
     currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
