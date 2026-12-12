@@ -6,12 +6,17 @@ import {
   withSqliteWriteAdmissionService,
 } from "../../infra/sqlite-transaction.js";
 
-const COMMIT_DECISION_TIMEOUT_MS = 5_000;
+const COMMIT_DECISION_TIMEOUT_NS = 5_000_000_000n;
+const DEADLINE_OFFSET = BigInt64Array.BYTES_PER_ELEMENT;
 const WAITING = 0;
 const REJECTED = 2;
 const COMMITTING = 3;
 const SETTLED = 4;
 const REQUESTED = 5;
+
+export function createSqliteReclamationCommitGate(): SharedArrayBuffer {
+  return new SharedArrayBuffer(DEADLINE_OFFSET + BigInt64Array.BYTES_PER_ELEMENT);
+}
 
 /** A refused request may reuse its connection only after native rollback is confirmed. */
 export class SqliteReclamationRequestRefusedError extends Error {}
@@ -38,6 +43,10 @@ export async function withSqliteReclamationAuthorization<T>(
     try {
       inOwnerContext(() => {
         assertCurrent();
+        const deadline = Atomics.load(new BigInt64Array(buffer, DEADLINE_OFFSET, 1), 0);
+        if (deadline <= process.hrtime.bigint()) {
+          throw new Error("SQLite session reclamation commit checkpoint expired");
+        }
         // Acceptance is the commit edge. Pending revocation wins this race;
         // accepted work keeps its writer permit and lifetime through native settlement.
         if (Atomics.compareExchange(shared, 0, REQUESTED, COMMITTING) !== REQUESTED) {
@@ -91,11 +100,19 @@ export function waitForSqliteReclamationCommit(
   request: () => void,
 ): void {
   const shared = new Int32Array(buffer);
+  const clock = new BigInt64Array(buffer, DEADLINE_OFFSET, 1);
+  const deadline = process.hrtime.bigint() + COMMIT_DECISION_TIMEOUT_NS;
+  Atomics.store(clock, 0, deadline);
   if (Atomics.compareExchange(shared, 0, WAITING, REQUESTED) !== WAITING) {
     throw new SqliteReclamationRequestRefusedError("SQLite session reclamation commit was revoked");
   }
   request();
-  Atomics.wait(shared, 0, REQUESTED, COMMIT_DECISION_TIMEOUT_MS);
+  Atomics.wait(
+    shared,
+    0,
+    REQUESTED,
+    Math.max(0, Number(deadline - process.hrtime.bigint()) / 1_000_000),
+  );
   if (Atomics.load(shared, 0) !== COMMITTING) {
     rejectCommit(shared);
     throw new SqliteReclamationRequestRefusedError(
