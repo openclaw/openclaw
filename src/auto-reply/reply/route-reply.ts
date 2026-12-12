@@ -20,8 +20,12 @@ import {
 } from "../../infra/outbound/deliver-types.js";
 import {
   mediaResultsByOutcome,
-  type MediaSendResult,
+  type RoutedDeliveryEvidence,
 } from "../../infra/outbound/delivery-media-results.js";
+import {
+  resolveDeliveryPlacementEvidence,
+  type DeliveryPlacementEvidence,
+} from "../../infra/outbound/delivery-placement-evidence.js";
 import {
   createStructuredOutboundPayloadPlan,
   resolveOutboundPayloadMirrorText,
@@ -30,6 +34,7 @@ import {
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -352,8 +357,10 @@ async function routeReplyOperation(
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
-  let mediaResults: readonly MediaSendResult[] | undefined;
-  let textOnly = false;
+  let evidence: RoutedDeliveryEvidence | undefined;
+  const intended = { channel: channelId, to, accountId, threadId: resolvedThreadId ?? undefined };
+  const placed = (placement: DeliveryPlacementEvidence) =>
+    resolveDeliveryPlacementEvidence(placement, intended) ? intended : undefined;
   const receiptRoute = (receipt?: MessageReceipt) => {
     const recipients = listMessageReceiptSourceTargets(receipt);
     const thread = receipt?.threadId ?? resolvedThreadId ?? undefined;
@@ -371,32 +378,30 @@ async function routeReplyOperation(
     if (!params.onFinalDelivery) {
       return;
     }
-    if (mediaResults?.length) {
-      const mediaRoutes = mediaResults.map((placement) => {
-        if (!placement || placement === "rejected") {
-          return placement;
+    if (evidence?.media?.length && evidence.files) {
+      const physical = evidence.media.map((part) =>
+        part && part !== "rejected" ? placed(part) : part,
+      );
+      const files = evidence.files.map(normalizeMediaReferenceForComparison);
+      const original = operation.kind === "prepared" ? operation.plan.parts.mediaUrls : mediaUrls;
+      const mediaRoutes = original.map((url) => {
+        const index = files.indexOf(normalizeMediaReferenceForComparison(url));
+        if (index < 0) {
+          return "rejected" as const;
         }
-        if (
-          placement.invalid ||
-          placement.targets.length > 1 ||
-          placement.threads.length > 1 ||
-          placement.channels.some((reported) => reported !== channelId)
-        ) {
-          return undefined;
-        }
-        return {
-          channel: channelId,
-          to: placement.targets[0] ?? to,
-          accountId,
-          threadId: placement.threads[0] ?? resolvedThreadId ?? undefined,
-        };
+        files[index] = "";
+        return physical[index];
       });
-      params.onFinalDelivery({ status, mediaRoutes });
+      params.onFinalDelivery({
+        status,
+        route: evidence.captionMissing ? undefined : physical[0],
+        mediaRoutes,
+      });
       return;
     }
-    const route = receiptRoute(receipt);
+    const route = evidence ? placed(evidence.placement) : receiptRoute(receipt);
     if (route) {
-      params.onFinalDelivery({ status, route, ...(textOnly ? { textOnly: true as const } : {}) });
+      params.onFinalDelivery({ status, route, ...(evidence?.textOnly ? { mediaRoutes: [] } : {}) });
     }
   };
 
@@ -467,16 +472,15 @@ async function routeReplyOperation(
         : {}),
       onPayloadDeliveryOutcome: params.onFinalDelivery
         ? (outcome) => {
-            mediaResults = mediaResultsByOutcome.get(outcome);
+            evidence = mediaResultsByOutcome.get(outcome);
+            if (!evidence && outcome.status === "sent" && outcome.reportedPlacement) {
+              evidence = { placement: outcome.reportedPlacement };
+            }
           }
         : undefined,
-      onDeliveredPayload:
-        deliveredPayloads || params.onFinalDelivery
-          ? (delivered: NormalizedOutboundPayload) => {
-              deliveredPayloads?.push(delivered);
-              textOnly = mediaUrls.length > 0 && delivered.mediaUrls.length === 0;
-            }
-          : undefined,
+      onDeliveredPayload: deliveredPayloads
+        ? (delivered: NormalizedOutboundPayload) => deliveredPayloads.push(delivered)
+        : undefined,
     } satisfies Omit<Parameters<typeof sendDurableMessageBatchCore>[0], "payloads">;
     const send =
       operation.kind === "prepared"
@@ -519,12 +523,12 @@ async function routeReplyOperation(
       const queueCustody = isOutboundDeliveryError(send.error)
         ? send.error.queueCustody
         : undefined;
-      if (queueCustody === "held" && !ambiguous && !mediaResults?.includes("rejected")) {
-        mediaResults = undefined;
+      if (queueCustody === "held" && !ambiguous && !evidence?.media?.includes("rejected")) {
+        evidence = undefined;
       }
-      if (findPlatformMessageRejectedError(send.error) && !mediaResults) {
+      if (findPlatformMessageRejectedError(send.error) && !evidence?.media) {
         params.onFinalDelivery?.({ status: "rejected" });
-      } else if (ambiguous || queueCustody === "held" || mediaResults?.includes("rejected")) {
+      } else if (ambiguous || queueCustody === "held" || evidence?.media?.includes("rejected")) {
         reportFinalDelivery("pending", send.status === "partial_failed" ? send.receipt : undefined);
       }
       return {

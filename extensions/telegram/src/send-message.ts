@@ -66,6 +66,8 @@ export async function sendMessageTelegram(
       });
     const botUserId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
     const {
+      requestedTo,
+      requestedThreadId,
       chatId,
       threadSpec,
       threadParams: preparedThreadParams,
@@ -89,6 +91,9 @@ export async function sendMessageTelegram(
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
         ...params,
+        fallbackChatId: chatId,
+        requestedTo,
+        requestedThreadId,
         successfulSendThread: threadSpec,
         onPrepared: (delivery) => {
           deliveryResults.push({
@@ -189,6 +194,8 @@ export async function sendMessageTelegram(
             message: part.result,
             messageId,
             fallbackChatId: chatId,
+            requestedTo,
+            requestedThreadId,
             successfulSendThread: threadSpec,
             kind: "media",
           });
@@ -491,7 +498,11 @@ export async function sendMessageTelegram(
             return { ...finalMediaResult, meta };
           }
           await recordMediaPromptContext(false);
-          return sender.fail(error);
+          return sender.fail(
+            error,
+            0,
+            isChannelPartialDeliveryError(error) ? undefined : { content: "" },
+          );
         }
         const mediaReplyToId = resolveAcceptedReplyToMessageId(acceptedMediaParams)?.toString();
         const receipt = createMessageReceiptFromOutboundResults({

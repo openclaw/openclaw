@@ -3,7 +3,15 @@ import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.ty
 
 export type MediaSendResult = DeliveryPlacementEvidence | "rejected" | undefined;
 
+export type RoutedDeliveryEvidence = {
+  placement: DeliveryPlacementEvidence;
+  media?: readonly MediaSendResult[];
+  files?: readonly string[];
+  textOnly?: boolean;
+  captionMissing?: boolean;
+};
+
 export const mediaResultsByOutcome = new WeakMap<
   OutboundPayloadDeliveryOutcome,
-  readonly MediaSendResult[]
+  RoutedDeliveryEvidence
 >();
