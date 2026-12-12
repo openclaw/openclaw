@@ -144,6 +144,7 @@ describe("registered workspace outbound media", () => {
         },
         agentId: "writer",
         mediaSources: [generated],
+        readOnlyRoots: denied ? [path.dirname(generated)] : undefined,
         workspaceOnly,
         messageProvider: "requestchat",
         requesterSenderId: "blocked",

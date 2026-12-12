@@ -40,6 +40,8 @@ it.each([
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     const workspace = path.join(root, "canonical");
     const sessionRoot = path.join(root, "session");
+    const inputs = path.join(root, "state", "attachments", "subagents");
+    const granted = path.join(inputs, "child");
     const outside = path.join(root, "project");
     await Promise.all([workspace, sessionRoot, outside].map((dir) => fs.mkdir(dir)));
     for (const dir of [workspace, sessionRoot, outside]) {
@@ -85,7 +87,9 @@ it.each([
       agentId: "main",
       workspaceDir: workspace,
       conversationReadOrigin: "direct-operator" as const,
-      ...(workspaceOnly === undefined ? {} : { fsPolicy: { workspaceOnly, root: sessionRoot } }),
+      ...(workspaceOnly === undefined
+        ? {}
+        : { fsPolicy: { workspaceOnly, root: sessionRoot, readOnlyRoots: [granted] } }),
     };
     const tool = factory
       ? createOpenClawTools({
@@ -117,6 +121,15 @@ it.each([
       expect(delivered).toEqual(["generated project report"]);
       await expect(send(workspace)).rejects.toThrow(/not under an allowed directory/i);
       expect(delivered).toHaveLength(1);
+
+      const sibling = path.join(inputs, "other-child");
+      for (const dir of [granted, sibling]) {
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, "report.txt"), "child input");
+      }
+      await expect(send(sibling)).rejects.toThrow(/not under an allowed directory/i);
+      await send(granted);
+      expect(delivered).toEqual(["generated project report", "child input"]);
     }
   });
 });
