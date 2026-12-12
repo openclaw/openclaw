@@ -147,16 +147,18 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       const mediaUrl = "https://example.org/result.png";
       const route = { channel: "telegram", to: "-100123", threadId: 554 };
       const delivery = { status: "confirmed" as const, route };
-      const streamedParts = ["Command ", "finished"].map((sourceText, index) => ({
-        sourceText,
-        assistantMessageIndex: index * 2,
-        assistantMessageStartIndex: index === 0 ? 0 : start,
-        mediaUrls: [],
-        delivery: {
-          status: index === 0 ? ("confirmed" as const) : ("pending" as const),
-          route: { ...route, threadId: topics[index] },
-        },
-      }));
+      const streamedParts = [sentMedia ? "Command" : "Command ", "finished"].map(
+        (sourceText, index) => ({
+          sourceText,
+          assistantMessageIndex: index * 2,
+          assistantMessageStartIndex: index === 0 ? 0 : start,
+          mediaUrls: [],
+          delivery: {
+            status: index === 0 ? ("confirmed" as const) : ("pending" as const),
+            route: { ...route, threadId: topics[index] },
+          },
+        }),
+      );
       await runFlow({
         ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
         reply: {

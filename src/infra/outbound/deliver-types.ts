@@ -127,7 +127,11 @@ export function isPlatformMessageRejectedError(
 }
 
 /** Per-payload delivery status emitted to callers and channel send summaries. */
-export type OutboundPayloadDeliveryOutcome =
+export type OutboundPayloadDeliveryOutcome = PayloadOutcome & {
+  unsentMediaIndices?: readonly number[];
+};
+
+type PayloadOutcome =
   | {
       index: number;
       status: "sent";

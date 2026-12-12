@@ -1,10 +1,12 @@
 import path from "node:path";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { runSessionsSendA2AFlow } from "../../agents/tools/sessions-send-tool.a2a.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
@@ -87,6 +89,84 @@ describe("prepared reply routing", () => {
           replyToId: "routed-target",
         },
       ]);
+    },
+  );
+
+  it.each(["decline", "throw"])(
+    "recovers only the unsent attachments after a partial send (%s)",
+    async (mode) => {
+      const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
+      if (mode === "throw") {
+        mediaUrls.push("https://example.invalid/three.png");
+      }
+      fixtures.register({
+        deliveryMode: "direct",
+        sendText: vi.fn(),
+        sendMedia: async ({ mediaUrl }) => {
+          if (mediaUrl === mediaUrls[0]) {
+            return { channel: "matrix", messageId: "first" };
+          }
+          if (mode === "throw") {
+            throw new PlatformMessageNotDispatchedError("declined", {
+              cause: new Error("offline"),
+            });
+          }
+          return { channel: "matrix", messageId: "", outcome: "not_sent" };
+        },
+      });
+      const scope = { agentId: "main", sessionKey: "agent:main:retained" };
+      const route = { channel: destination.channel, to: destination.to };
+      setRuntimeConfigSnapshot({});
+      try {
+        const delivery = createSessionEventReplyDelivery({
+          ...scope,
+          options: {
+            ...scope,
+            source: "exec",
+            followupWake: { ready: Promise.resolve(), start: vi.fn(), release: vi.fn() },
+          },
+          signal: new AbortController().signal,
+          target: () => undefined,
+          route: () => route,
+          prepareCurrent: async () => {},
+          assertCurrent: () => {},
+          assertEffectCurrent: () => {},
+          sourceReplyDelivered: () => false,
+        });
+        const text = "Two results";
+        const send = delivery.deliver({ text, mediaUrls }, "final");
+        if (mode === "throw") {
+          await expect(send).rejects.toThrow("declined");
+        } else {
+          await send;
+        }
+        const callGateway = vi.fn().mockResolvedValue({});
+        await runSessionsSendA2AFlow({
+          callGateway,
+          targetAgentId: scope.agentId,
+          targetSessionKey: scope.sessionKey,
+          requesterSessionKey: scope.sessionKey,
+          requesterOrigin: route,
+          requesterDeliveryGeneration: chatRef({
+            ...scope,
+            storePath: path.join(fixtures.tmpDir(), "sessions.json"),
+          }),
+          runId: "wake",
+          displayKey: scope.sessionKey,
+          replyTimeoutMs: 1000,
+          reply: {
+            status: "ok",
+            terminalReply: { disposition: "visible", text },
+            replyText: text,
+            finalParts: delivery.finalParts,
+          },
+        });
+        expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
+          { method: "send", params: { message: "", mediaUrls: mediaUrls.slice(1) } },
+        ]);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
     },
   );
 

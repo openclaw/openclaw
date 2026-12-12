@@ -521,11 +521,11 @@ and input preparation. If admission rejects the turn, the send returns an error
 For native-child followups with in-process one-way result delivery, yielding to
 accepted children keeps the same logical result obligation. Its exact admitted continuation returns
 one final result; an empty yielded predecessor is not a completed `no_reply`.
-If a follow-up starts a background command and yields to wait for it, the original
-request stays pending. When the command finishes, the agent resumes in the same
-chat and its answer completes the request. This also works after a subagent has
-already resumed the follow-up. If only another request's commands are running,
-the follow-up stays active and can use `process` to check a command it needs.
+A follow-up can wait for a background command in the same chat, even if a
+previous request started it or a subagent has already resumed the follow-up.
+The request stays pending until a command wakes the agent and it answers.
+If another follow-up is already waiting for every running command, the new
+turn stays active and can check the result with `process`.
 A positive wait can transfer to asynchronous delivery without a second consumer.
 This custody is process-local: it does not restore caller authority after a
 Gateway restart, and it closes when that authority or either conversation changes.

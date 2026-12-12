@@ -347,6 +347,7 @@ async function routeReplyOperation(
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
+  let unsentMediaIndices: readonly number[] | undefined;
   const reportFinalDelivery = (status: FinalDelivery["status"], receipt?: MessageReceipt) => {
     if (!params.onFinalDelivery) {
       return;
@@ -361,6 +362,7 @@ async function routeReplyOperation(
     ) {
       params.onFinalDelivery({
         status,
+        ...(unsentMediaIndices?.length ? { unsentMediaIndices } : {}),
         route: { channel: channelId, to: recipients[0] ?? to, accountId, threadId: thread },
       });
     }
@@ -450,6 +452,9 @@ async function routeReplyOperation(
             undefined,
             params.sessionGeneration,
           );
+    if (send.status !== "failed" && send.payloadOutcomes?.length === 1) {
+      unsentMediaIndices = send.payloadOutcomes[0]?.unsentMediaIndices;
+    }
     if (params.sessionKey && deliveredPayloads && deliveredPayloads.length > 0) {
       const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
       await mirrorDeliveredReplyToTranscript({

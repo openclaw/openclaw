@@ -39,10 +39,11 @@ const log = createSubsystemLogger("agents/sessions-send");
 
 type SourceTarget = Parameters<typeof sourceDeliveryTargetsMatch>[1];
 
-function coversDestination(delivery: FinalDelivery | undefined, target: SourceTarget): boolean {
+function coversPart(delivery: FinalDelivery | undefined, target: SourceTarget, index = 0): boolean {
   const route = delivery?.route;
   return Boolean(
     route &&
+    !delivery.unsentMediaIndices?.includes(index) &&
     route.accountId === target.accountId &&
     sourceDeliveryTargetsMatch(
       { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
@@ -72,13 +73,16 @@ function resolveSelfReplyParts(
     const group = messages.get(block.assistantMessageIndex) ?? [];
     group.push(block);
     messages.set(block.assistantMessageIndex, group);
-    if (coversDestination(block.delivery, target)) {
-      for (const url of block.mediaUrls) {
+    for (const [index, url] of block.mediaUrls.entries()) {
+      if (coversPart(block.delivery, target, index)) {
         coveredMedia.add(normalizeMediaReferenceForComparison(url));
       }
-      if (blockReplySourceTextKey(block.sourceText) === sourceText) {
-        textOwed = "";
-      }
+    }
+    if (
+      coversPart(block.delivery, target) &&
+      blockReplySourceTextKey(block.sourceText) === sourceText
+    ) {
+      textOwed = "";
     }
   }
   for (const group of blockReplyMessageRuns(messages, blocks.at(-1)?.assistantMessageIndex)) {
@@ -90,11 +94,12 @@ function resolveSelfReplyParts(
       continue;
     }
     matchedStream = true;
-    const outstanding = group.filter((block) => !coversDestination(block.delivery, target));
-    if (!outstanding.length) {
-      textOwed = "";
-    } else if (joined === reply.text) {
-      textOwed = outstanding.map((block) => block.sourceText).join("");
+    const outstanding = group.filter((block) => !coversPart(block.delivery, target));
+    if (outstanding.length !== group.length) {
+      textOwed = outstanding
+        .map((block) => block.sourceText)
+        .join("")
+        .trim();
     }
   }
   const preparedText = blockReplySourceTextKey(finals.map((part) => part.text).join(""));
@@ -236,10 +241,11 @@ export async function runSessionsSendA2AFlow(params: {
           deliveryTarget,
         );
         for (const [index, part] of parts.entries()) {
-          if (coversDestination(part.delivery, deliveryTarget)) {
-            continue;
-          }
-          if (!part.text && !part.mediaUrls?.length) {
+          const message = coversPart(part.delivery, deliveryTarget) ? "" : part.text;
+          const mediaUrls = part.mediaUrls?.filter(
+            (_, i) => !coversPart(part.delivery, deliveryTarget, i),
+          );
+          if (!message && !mediaUrls?.length) {
             continue;
           }
           if (!params.requesterDeliveryGeneration) {
@@ -255,8 +261,8 @@ export async function runSessionsSendA2AFlow(params: {
               params: bindInProcessSessionDeliveryGeneration(
                 {
                   to: deliveryTarget.to,
-                  message: part.text,
-                  ...(part.mediaUrls?.length ? { mediaUrls: part.mediaUrls } : {}),
+                  message,
+                  ...(mediaUrls?.length ? { mediaUrls } : {}),
                   agentId: params.targetAgentId,
                   ...(part.audioAsVoice ? { asVoice: true } : {}),
                   channel: deliveryTarget.channel,

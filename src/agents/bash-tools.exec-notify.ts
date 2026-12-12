@@ -92,7 +92,6 @@ export function prepareExecExitNotification(
         session.exitWakeAfterYield = true;
       }
       session.notifySessionTarget = target;
-      SessionFollowupCompletion.trackCommand(session);
     },
     (error: unknown) => {
       // A hidden subagent keeps its passive completion notice without a wake destination.

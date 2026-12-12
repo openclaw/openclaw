@@ -24,4 +24,8 @@ export type DeliveryContext = Pick<
   };
 };
 
-export type FinalDelivery = { status: "confirmed" | "pending"; route: DeliveryContext };
+export type FinalDelivery = {
+  status: "confirmed" | "pending";
+  route: DeliveryContext;
+  unsentMediaIndices?: readonly number[];
+};

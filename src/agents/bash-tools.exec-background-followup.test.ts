@@ -976,7 +976,7 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
 
-test.for(["rejected", "suppressed", "confirmed", "pending", "streamed"] as const)(
+test.for(["rejected", "suppressed", "confirmed", "pending", "streamed", "prior command"] as const)(
   "returns the command wake's answer to the follow-up that yielded when channel delivery is %s",
   async (mode, { signal }) => {
     const key = "agent:main:retained-command";
@@ -1071,17 +1071,19 @@ test.for(["rejected", "suppressed", "confirmed", "pending", "streamed"] as const
       });
       await backgroundExec(key, {
         agentId: "main",
-        runId,
+        runId: mode === "prior command" ? "prior-request" : runId,
         messageProvider: "telegram",
         currentChannelId: "123",
       })("retained", waitForRelease(release));
-      const later = SessionFollowupCompletion.bind({ ...owner.request, runId: "later-followup" });
-      onTestFinished(() => later.close());
-      later.markAccepted(later.request.runId);
-      expect(await claimYield(later.request.runId)).toMatchObject({
-        error: expect.stringContaining("process"),
-      });
-      await claimYield(runId);
+      expect(await claimYield(runId)).toEqual({ execWakeArmed: true });
+      if (mode === "prior command") {
+        const later = SessionFollowupCompletion.bind({ ...owner.request, runId: "later-followup" });
+        onTestFinished(() => later.close());
+        later.markAccepted(later.request.runId);
+        expect(await claimYield(later.request.runId)).toMatchObject({
+          error: expect.stringContaining("already waiting"),
+        });
+      }
       await owner.settle(runId, { status: "ok", yielded: true });
       owner.finishExecution(runId);
       await fs.writeFile(release, "release");

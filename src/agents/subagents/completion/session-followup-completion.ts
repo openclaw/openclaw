@@ -29,12 +29,14 @@ import type {
   FollowupSuccessor,
 } from "./session-followup-completion.types.js";
 
+type CommandWake = FollowupExecWake & { readonly active: boolean };
+
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompletion"), () => ({
   requests: new AsyncLocalStorage<FollowupRequest>(),
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
   // Logical obligations are indexed by their current physical execution only.
   executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
-  commandWakes: new WeakMap<ProcessSession, WeakRef<FollowupExecWake>>(),
+  commandWakes: new WeakMap<ProcessSession, WeakRef<CommandWake>>(),
 }));
 export function readFollowupReply(
   runId: string,
@@ -115,7 +117,6 @@ export class SessionFollowupCompletion<
     execWake?: FollowupExecWake;
   };
   private cohort?: Cohort;
-  private commands?: WeakSet<ProcessSession>;
   private readonly result = createDeferredCore<FollowupReply>();
   private terminal?: FollowupReply;
   private acceptedExecution = false;
@@ -165,21 +166,11 @@ export class SessionFollowupCompletion<
     }
   }
 
-  static trackCommand(session: ProcessSession) {
-    const owner = session.startedByRunId ? state.executions.get(session.startedByRunId) : undefined;
-    if (
-      owner?.request.targetAgentId &&
-      owner.request.targetAgentId === session.agentId &&
-      owner.request.targetSessionKey === session.notifySessionTarget?.sessionKey
-    ) {
-      (owner.commands ??= new WeakSet()).add(session);
-    }
-  }
-
   static takeCommandWake(command: ProcessSession) {
     const wake = state.commandWakes.get(command);
     state.commandWakes.delete(command);
-    return wake?.deref();
+    const current = wake?.deref();
+    return current?.active ? current : undefined;
   }
 
   static armCommandWake(runId: string, commands: readonly ProcessSession[]) {
@@ -187,23 +178,30 @@ export class SessionFollowupCompletion<
     if (!owner?.request.targetAgentId || owner.cohort) {
       return commands;
     }
-    const owned = commands.filter((command) => owner.commands?.has(command));
-    if (!owned.length) {
-      return owned;
+    const available = commands.filter(
+      (command) =>
+        command.agentId === owner.request.targetAgentId &&
+        command.notifySessionTarget?.sessionKey === owner.request.targetSessionKey &&
+        !state.commandWakes.get(command)?.deref()?.active,
+    );
+    if (!available.length) {
+      return available;
     }
     const predecessor = owner.execution;
-    let remaining = owned.length;
-    const wake: FollowupExecWake = {
+    let remaining = available.length;
+    const wake: CommandWake = {
       ready: predecessor.settled.promise,
+      get active() {
+        return (
+          owner.execution === predecessor &&
+          predecessor.execWake === wake &&
+          !owner.cohort &&
+          !owner.signal.aborted &&
+          !owner.terminal
+        );
+      },
       start(nextRunId) {
-        if (
-          owner.execution !== predecessor ||
-          predecessor.execWake !== wake ||
-          !predecessor.yielded ||
-          owner.cohort ||
-          owner.signal.aborted ||
-          owner.terminal
-        ) {
+        if (!wake.active || !predecessor.yielded) {
           return undefined;
         }
         try {
@@ -233,10 +231,10 @@ export class SessionFollowupCompletion<
     };
     predecessor.execWake = wake;
     const ref = new WeakRef(wake);
-    for (const command of owned) {
+    for (const command of available) {
       state.commandWakes.set(command, ref);
     }
-    return owned;
+    return available;
   }
 
   private async settleFinishedExecution(runId: string, reply: FollowupReply) {

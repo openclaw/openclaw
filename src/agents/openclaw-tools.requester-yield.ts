@@ -184,7 +184,7 @@ export function createRequesterYieldCallback(params: {
       if (execs.length > 0) {
         return {
           error:
-            "The running commands belong to other requests. This request is still active. Use process to check a command if you need its result.",
+            "Another follow-up is already waiting for each running command. This turn is still active. Use process to check the result.",
         };
       }
     }
