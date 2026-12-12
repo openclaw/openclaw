@@ -304,7 +304,10 @@ it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] 
           expect(ack).toHaveBeenCalledOnce();
           expectDeliveryWarning(result, expect.stringContaining(warning));
           expect(result.deliveryState.status).toBe("delivered");
-          await expectReport(execution, "ACK report");
+          const [report] = await readConversationMessages(execution);
+          expect(readTranscriptEventMessage(report)?.content).toEqual([
+            { type: "text", text: "ACK report" },
+          ]);
         } else {
           expect(result.delivered).not.toBe(true);
           expect(result.deliveryState.status).toBe("unknown");
