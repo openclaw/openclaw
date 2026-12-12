@@ -125,20 +125,14 @@ const fastModeLog = createSubsystemLogger("fast-mode");
 
 /** Turns a CLI-reported Fast refusal into the session record, logging it once per turn. */
 export function recordFastModeDeclined(params: {
-  agentMeta:
-    | { fastModeDeclined?: { runtime: string; reason: string }; requestedFastMode?: FastMode }
-    | undefined;
+  agentMeta: { fastModeDeclined?: { runtime: string; reason: string } } | undefined;
   provider: string | undefined;
   model: string | undefined;
   session: string | undefined;
 }): NonNullable<SessionEntry["fastModeDeclined"]> | undefined {
+  // The CLI run reports a refusal only when it launched with Fast.
   const declined = params.agentMeta?.fastModeDeclined;
-  const requested = params.agentMeta?.requestedFastMode;
-  // Only a turn that asked for Fast can have it refused.
-  if (!declined || requested === undefined || requested === false) {
-    return undefined;
-  }
-  if (!params.provider || !params.model) {
+  if (!declined || !params.provider || !params.model) {
     return undefined;
   }
   const { reason, runtime } = declined;

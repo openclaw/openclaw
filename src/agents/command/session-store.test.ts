@@ -602,23 +602,13 @@ describe("updateSessionStoreAfterAgentRun", () => {
     }
   });
 
-  it("records a Fast refusal from a direct agent turn that asked for Fast", async ({ s }) => {
+  it("records the Fast refusal a direct agent turn reports", async ({ s }) => {
     await s.seed({ fastMode: true });
     const declined = { runtime: "claude-cli", reason: "extra_usage_disabled" };
     await s.update({
       result: runResult({
         provider: "anthropic",
         model: "claude-opus-5-5",
-        requestedFastMode: false,
-        fastModeDeclined: declined,
-      }),
-    });
-    expect(s.read()?.fastModeDeclined).toBeUndefined();
-    await s.update({
-      result: runResult({
-        provider: "anthropic",
-        model: "claude-opus-5-5",
-        requestedFastMode: true,
         fastModeDeclined: declined,
       }),
     });
