@@ -377,9 +377,7 @@ export function* assembleOpenClawCodingTools(
     ownerOnlyCoreToolDenylist,
   );
   // Populate the spawn-captured array after final filtering.
-  const inheritedToolAllowlist = delegatedToolDenyFloor?.allow
-    ? []
-    : (options?.inheritedToolAllowlistRef ?? []);
+  const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
   const gatewayCaller = resolveScheduledToolCallerContext({
     scheduledToolPolicy: options?.scheduledToolPolicy,

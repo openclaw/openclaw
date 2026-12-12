@@ -36,7 +36,7 @@ export function registerWorkerDelegationPolicyTests(
         const first = await execute(request);
         const replay = await execute(request);
         expect(replay.resultJson).toBe(first.resultJson);
-        expect(first.resultJson).toContain("requires a host-prepared deny-only policy");
+        expect(first.resultJson).toContain("can’t pass on its tool limits");
         expect(mocks.gatewayCreate).not.toHaveBeenCalled();
         expect(mocks.dispatchChild).not.toHaveBeenCalled();
         expect(mocks.gatewayRequest).not.toHaveBeenCalled();

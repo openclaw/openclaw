@@ -109,14 +109,23 @@ export function selectDelegatedToolPolicy(params: {
   ) {
     return undefined;
   }
+  if (params.floor === null) {
+    throw new Error(
+      "This agent has no local tool list to delegate. Start a separate conversation with the worker.",
+    );
+  }
   if (
-    !params.floor ||
-    (!continuation &&
-      params.floor.allow === undefined &&
-      hasRestrictiveAllowPolicy({ allow: [...(params.inheritedToolAllowlist ?? [])] }))
+    !continuation &&
+    params.floor?.allow === undefined &&
+    hasRestrictiveAllowPolicy({ allow: [...(params.inheritedToolAllowlist ?? [])] })
   ) {
     throw new Error(
-      "Delegated tool target requires a host-prepared deny-only policy for independent tool limits. A restrictive profile or another allowlist prevents this handoff. Remove the target from delegateToolsTo to use ordinary inheritance.",
+      "A profile or another tool restriction prevents this handoff. Start a separate conversation with the worker.",
+    );
+  }
+  if (!params.floor) {
+    throw new Error(
+      "This session can’t pass on its tool limits. Start a separate conversation with the worker.",
     );
   }
   if (params.floor.policyAgentId !== params.requesterAgentId) {
