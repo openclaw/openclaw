@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { linkPluginGenerationDependency } from "./plugin-generation-file-capture.js";
 import {
   capturePluginDependencies,
   createPluginDependencyResolver,
@@ -481,10 +480,10 @@ export function capturePluginNativeNamespace(params: {
           isPluginSourceEntry(path.basename(relative)) &&
           source === path.join(packageParent, path.basename(relative))
         ) {
-          linkPluginGenerationDependency(
-            path.join(capturedRoot, path.basename(relative)),
-            path.join(directory, relative),
-          );
+          const sibling = path.join(capturedRoot, path.basename(relative));
+          if (!fs.existsSync(sibling)) {
+            fs.symlinkSync(path.join(directory, relative), sibling, "junction");
+          }
         }
         return [
           relative,
