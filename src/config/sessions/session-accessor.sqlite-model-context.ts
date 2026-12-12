@@ -423,7 +423,7 @@ function withTranscriptContextSnapshot<T>(
           } = readModelContextNavigationPages({
             database: database.db,
             sessionId: resolved.sessionId,
-            generation: version.generation,
+            version,
             anchorId: through?.entryId,
             maxEvents: limits?.maxEvents,
             through: Math.min(
