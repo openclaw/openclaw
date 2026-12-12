@@ -135,6 +135,7 @@ export async function withOpenShellCreationSource<T>(params: {
     }
   };
   await assertOutsideWorkspaces(configDir);
+  await fs.mkdir(configDir, { recursive: true, mode: 0o700 });
   const configuredFrom = params.pluginConfig.from;
   const localFrom = configuredPath(configuredFrom);
   const rootfsArchive = /\.(?:tar|tar\.gz|tgz)$/iu.test(configuredFrom);
