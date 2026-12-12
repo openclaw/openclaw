@@ -106,6 +106,41 @@ it("gives each warm payload invocation fresh authority and releases it after com
   );
 });
 
+it("passes the current occurrence assertion to tool construction", async () => {
+  const guards: Array<() => void> = [];
+  const config = {};
+  const runtime = createCronScriptRuntime({
+    config,
+    prepareRuntime: async () => ({
+      createTools: async (_admitted, _signal, _capability, assertCurrent) => {
+        assertCurrent();
+        guards.push(assertCurrent);
+        return [
+          {
+            name: "probe",
+            label: "Probe",
+            description: "Require a current invocation",
+            parameters: { type: "object", properties: {} },
+            execute: async () => {
+              assertCurrent();
+              return jsonResult({ current: true });
+            },
+          },
+        ];
+      },
+      context: { config, agentId: "main", sessionKey: "agent:main:cron:probe" },
+      scheduledToolPolicy: undefined,
+    }),
+    runHeadless: async ({ ctx }) =>
+      completed({ state: await toolRuntime(ctx).callValue("probe", {}) }),
+  });
+  await expect(
+    runtime.executePayload({ jobId: "probe", script: "return result", state: null }),
+  ).resolves.toMatchObject({ kind: "completed", state: { current: true } });
+  expect(guards).toHaveLength(1);
+  expect(guards[0]).toThrow();
+});
+
 it.each(["admission", "gateway", "abort"] as const)(
   "fences %s revocation during preparation before any source effect",
   async (revocation) => {
