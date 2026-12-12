@@ -18,7 +18,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
 
-const MAX_SESSION_LINEAGE_DEPTH = 16;
+export const MAX_SESSION_LINEAGE_DEPTH = 16;
 
 type SessionLineageObservation =
   | { source: "observed"; row: GatewaySessionRow }

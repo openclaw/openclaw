@@ -80,6 +80,7 @@ export function canApplySessionListSnapshot(
       ...options,
       archivedFilter: "active",
       excludeSubagents: false,
+      excludeSubagentKeys: false,
       includeDerivedTitles: true,
       includeLastMessage: true,
       includeGlobal: true,
@@ -160,7 +161,9 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
+    const subagentExcluded =
+      (options.excludeSubagents === true || options.excludeSubagentKeys === true) &&
+      isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
@@ -571,8 +574,7 @@ export type ObservedSessionList = {
 };
 
 export type ManagedSessionList = ObservedSessionList & {
-  /** Managed refreshes retain their snapshot until a subscriber or warm lease retires it. */
-  retainSnapshot: boolean;
+  retention: "snapshot" | "depth" | null;
   /** A live primary window may be reused for selection until its next invalidation. */
   warmPrimary?: boolean;
   key: string;
@@ -587,6 +589,8 @@ export type ManagedSessionList = ObservedSessionList & {
   readRevision: number;
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
   pending: Promise<void> | null;
+  nextPage?: Promise<void>;
+  failedReplacement?: boolean;
   /** Admitted reads may serve primary presentation and observed membership independently. */
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
@@ -680,6 +684,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     query.involvingMe !== true &&
     query.includeOwnerSessionCounts !== true &&
     query.excludeSubagents !== true &&
+    query.excludeSubagentKeys !== true &&
     query.excludeCron !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&
@@ -766,13 +771,16 @@ export function retainSessionPaginationWindow(
   result: SessionsListResult | null,
   nextResult: SessionsListResult,
   snapshot: SessionGateway["snapshot"],
-): SessionListOptions {
+): SessionListOptions & { limit: number } {
   const ownerFirstPage =
     Boolean(snapshot.selfUser?.id.trim()) && isPrimarySessionListQuery(options);
   const retainedListLimit =
-    ownerFirstPage && result && offset !== undefined
-      ? offset + result.sessions.length
-      : nextResult.sessions.length;
+    result?.nextOffset ??
+    (result?.limitApplied !== undefined
+      ? (offset ?? result.offset ?? 0) + Math.min(result.count, result.limitApplied)
+      : ownerFirstPage && result && offset !== undefined
+        ? offset + result.sessions.length
+        : nextResult.sessions.length);
   // Retain the shared pagination window, excluding owner rows merged ahead of it.
   return {
     ...options,

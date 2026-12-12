@@ -1,4 +1,5 @@
 import { it, expect } from "vitest";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
@@ -70,6 +71,7 @@ suite.define(() => {
             ],
           });
           const gateway = await installMockGateway(page, {
+            featureCapabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
             sessions: [...mainRows, ...researchInventory],
             sessionKey: original.key,
             sessionArchiveFiltering: true,
@@ -195,6 +197,7 @@ suite.define(() => {
           const filteredMatch = { agentId: "research", archived: "all" };
           const refreshMatch = {
             ...filteredMatch,
+            excludeSubagentKeys: true,
             includeDerivedTitles: true,
             includeLastMessage: true,
           };
@@ -253,13 +256,17 @@ suite.define(() => {
             agentId: "research",
             reason: "create",
           });
-          const readsBeforeReturn = await countLists(researchMatch);
+          const returnMatch = {
+            ...researchMatch,
+            ...(filter === "Active" ? { excludeSubagentKeys: true } : {}),
+          };
+          const readsBeforeReturn = await countLists(returnMatch);
           await selectResearchAgent();
-          const returnedList = await waitForList(researchMatch, readsBeforeReturn);
+          await ui.visible(rowFor(newRow.key));
+          const returnedList = await waitForList(returnMatch, readsBeforeReturn);
           expect(returnedList.params).toMatchObject({
             limit: filter === "All" ? pageSize : retainedLimit,
           });
-          await ui.visible(rowFor(newRow.key));
           await ui.expectCount(rowFor(olderRow.key), 0);
           await loadMore.click();
           if (filter === "All" && operation === "rename") {

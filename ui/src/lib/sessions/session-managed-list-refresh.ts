@@ -1,4 +1,5 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { monotonicNow } from "../../../../src/shared/monotonic-time.ts";
 import type { SessionsListResult } from "../../api/types.ts";
@@ -9,6 +10,7 @@ import {
   resolveGatewayReadRetryDelayMs,
 } from "../gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../gateway-errors.ts";
+import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
@@ -18,6 +20,7 @@ import {
   isSameSessionListQuery,
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
+  retainSessionPaginationWindow,
   sessionListReadNeedsEventRefresh,
   type ManagedSessionList,
   type ManagedSessionListRefresh,
@@ -66,7 +69,7 @@ export function getManagedSessionList(
     readRevision: 0,
     connectionEpoch: null,
     snapshot: { result: null, agentId: null, loading: false, error: null },
-    retainSnapshot: false,
+    retention: null,
     listeners: new Set(),
     coordinator: createSessionEventRefreshCoordinator({
       active: false,
@@ -138,6 +141,7 @@ export function createSessionManagedListRefresh(
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
   const managedIsCurrent = (read: SessionListRead) =>
     readIsCurrent(read) &&
+    read.revision === read.entry.readRevision &&
     (!read.params.pageSize ||
       (read.generation === read.entry.readGeneration &&
         isPageActive() &&
@@ -187,7 +191,9 @@ export function createSessionManagedListRefresh(
     const totalCount =
       response.totalCount ?? (appending ? entry.snapshot.pagination?.totalCount : undefined);
     const pageEnd = (response.offset ?? requestParams.offset ?? 0) + response.sessions.length;
-    const hasMore = response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount);
+    const hasMore =
+      response.nextOffset !== null &&
+      (response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount));
     const pagination = {
       prefixSampledAt: !requestParams.offset ? response.ts : undefined,
       count: receivedKeys.size,
@@ -197,7 +203,13 @@ export function createSessionManagedListRefresh(
     };
     const decorated = host.decorate(nextResult, entry);
     if (decorated) {
-      entry.retainedLimit = Math.max(entry.retainedLimit, decorated.sessions.length);
+      entry.retainedLimit = retainSessionPaginationWindow(
+        { ...entry.scope, limit: entry.retainedLimit },
+        requestParams.offset,
+        response,
+        decorated,
+        host.snapshot(),
+      ).limit;
     }
     const notifyObserved = observations.stageObservedRows(
       observed?.sessions ?? [],
@@ -206,6 +218,9 @@ export function createSessionManagedListRefresh(
       undefined,
       false,
     );
+    if (!next.append) {
+      entry.failedReplacement = false;
+    }
     entry.receivedKeys = receivedKeys;
     entry.connectionEpoch = read.scope.epoch;
     entry.startupRetryAttempt = 0;
@@ -270,7 +285,10 @@ export function createSessionManagedListRefresh(
       }
     } catch (error) {
       failure = { error };
-      if (readIsCurrent(read) && read.managed) {
+      if (read.managed && managedIsCurrent(read)) {
+        if (!read.managed.refresh.append) {
+          entry.failedReplacement = true;
+        }
         if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
           entry.deniedConnectionEpoch = read.scope.epoch;
         }
@@ -376,6 +394,12 @@ export function createSessionManagedListRefresh(
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
+    if (
+      params.excludeSubagentKeys !== undefined &&
+      !isGatewayCapabilityAdvertised(host.snapshot(), SESSION_LIST_EXCLUDE_SUBAGENT_KEYS)
+    ) {
+      delete params.excludeSubagentKeys;
+    }
     // Join only the same shape and freshness interval: a later mutation cannot
     // reconcile its membership or caller outcome from a pre-invalidation read.
     const key = sessionListRequestKey(params);
@@ -577,7 +601,7 @@ export function createSessionManagedListRefresh(
       refresh: ManagedSessionListRefresh,
       isCurrent: () => boolean = () => true,
     ): Promise<void> {
-      entry.retainSnapshot = true;
+      entry.retention = "snapshot";
       if (!refresh.background || entry.pending) {
         return refreshManaged(entry, refresh);
       }
@@ -595,6 +619,45 @@ export function createSessionManagedListRefresh(
           await refreshManaged(entry, queued);
         }
       });
+    },
+    loadMore(entry: ManagedSessionList): Promise<void> {
+      if (entry.nextPage) {
+        return entry.nextPage;
+      }
+      const scope = host.connection.capture();
+      if (!scope) {
+        return Promise.resolve();
+      }
+      entry.retention = "snapshot";
+      const appending = [...entry.reads].some((read) => read.managed?.refresh.append);
+      const nextPage = Promise.resolve(entry.pending)
+        .then(async () => {
+          if (
+            appending ||
+            !host.connection.isCurrent(scope) ||
+            managedLists.get(entry.key) !== entry
+          ) {
+            return;
+          }
+          const { pagination, result } = entry.snapshot;
+          // An omitted cursor falls back to accumulated rows; an explicit null is terminal.
+          const page = pagination ?? result;
+          if (!page || entry.failedReplacement) {
+            await refreshManaged(entry, { append: false });
+          } else if (page.hasMore && page.nextOffset !== null) {
+            await refreshManaged(entry, {
+              append: true,
+              offset: page.nextOffset ?? result?.sessions.length,
+            });
+          }
+        })
+        .finally(() => {
+          if (entry.nextPage === nextPage) {
+            entry.nextPage = undefined;
+          }
+        });
+      entry.nextPage = nextPage;
+      return nextPage;
     },
     refreshPrimary,
     get primaryPending() {

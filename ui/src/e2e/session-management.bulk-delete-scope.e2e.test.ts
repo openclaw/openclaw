@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
@@ -38,6 +39,7 @@ suite.define(() => {
         );
         const lastResearch = research[pageSize]!;
         const gateway = await installMockGateway(page, {
+          featureCapabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
           sessions: [main, ...targets, ...research],
           sessionKey: main.key,
           sessionArchiveFiltering: true,
@@ -75,6 +77,7 @@ suite.define(() => {
         const researchListQuery = {
           source: "sidebar",
           excludeDock: true,
+          excludeSubagentKeys: true,
           agentId: "research",
           archivedFilter: "archived",
           limit: pageSize,
