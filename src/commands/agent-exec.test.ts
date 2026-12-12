@@ -9,6 +9,7 @@ import { cleanupTempDirs, useAutoCleanupTempDirTracker } from "../../test/helper
 import { AgentRunTerminalOutcomeError } from "../agents/agent-run-terminal-error.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -135,6 +136,28 @@ describe("agent exec strict result classification", () => {
 });
 
 describe("agent exec command composition", () => {
+  it("keeps reusable sandbox skills outside temporary run state", async () => {
+    const root = tempDirs.make("openclaw-exec-skills-");
+    const retained = tempDirs.make("openclaw-exec-retained-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+      for (const stateDir of [undefined, retained]) {
+        await runSuccessfulExec({ stateDir, cwd: root }, () => {
+          const runState = expectDefined(process.env.OPENCLAW_STATE_DIR, "exec run state");
+          expect(runState).not.toBe(root);
+          for (const scope of ["agent", "shared", "session"] as const) {
+            const { skillsWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
+              cfg: { scope, workspaceAccess: "rw", workspaceRoot: root },
+              rawSessionKey: "agent:main:exec",
+              workspaceDir: root,
+            });
+            const owner = scope === "session" ? runState : (stateDir ?? root);
+            expect(skillsWorkspaceDir).toContain(path.join(owner, "sandbox", "skills-workspaces"));
+          }
+        });
+      }
+    });
+  });
+
   it.each(["ambient", "pinned", "temporary", "isolated"])(
     "selects run storage before agent execution (%s)",
     async (mode) => {

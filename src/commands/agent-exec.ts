@@ -228,7 +228,9 @@ export async function agentExecCommand(
     delete process.env.OPENCLAW_CONFIG_PATH;
     process.env.OPENCLAW_WORKSPACE_DIR = cwd;
     restoreEnvironment = () => applyProcessEnvKeys(Object.keys(previous), previous);
-    runtimePaths.pinRuntimePaths();
+    runtimePaths.pinRuntimePaths(process.env, {
+      reusableSandboxStateDir: temporaryStateDir ? pluginInstallRoots?.stateDir : undefined,
+    });
     if (temporaryStateDir) {
       const { createOpenClawDatabaseMaintenanceScope } =
         await import("../state/openclaw-state-db-async-lifecycle.js");

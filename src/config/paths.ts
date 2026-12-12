@@ -207,6 +207,7 @@ export function resolveIncludeRoots(
 }
 
 export let STATE_DIR = resolveStateDir();
+export let REUSABLE_SANDBOX_STATE_DIR = STATE_DIR;
 
 /**
  * Config file path (JSON or JSON5).
@@ -253,13 +254,17 @@ export let CONFIG_PATH = resolveConfigPathCandidate();
  * Gateway startup must call this before importing runtime modules that derive their own constants
  * from these live bindings, otherwise one process can split reads and writes across two targets.
  */
-export function pinRuntimePaths(env: NodeJS.ProcessEnv = process.env): {
+export function pinRuntimePaths(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: { reusableSandboxStateDir?: string },
+): {
   configPath: string;
   stateDir: string;
 } {
   normalizeStateDirEnv(env);
   isNixMode = resolveIsNixMode(env);
   STATE_DIR = resolveStateDir(env);
+  REUSABLE_SANDBOX_STATE_DIR = options?.reusableSandboxStateDir ?? STATE_DIR;
   CONFIG_PATH = resolveConfigPathCandidate(env);
   return { configPath: CONFIG_PATH, stateDir: STATE_DIR };
 }
