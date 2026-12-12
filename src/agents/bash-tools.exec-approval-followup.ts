@@ -80,7 +80,6 @@ async function callExecApprovalFollowupGateway(
               agentToolCaller: {
                 agentId: caller.agentId,
                 sessionKey: caller.sessionKey,
-                runtimePolicySessionKey: caller.runtimePolicySessionKey,
                 requesterOrigin: selection.requesterOrigin,
               },
             }

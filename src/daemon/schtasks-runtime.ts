@@ -525,7 +525,7 @@ export async function waitForFallbackTakeoverRuntime(
   return runtime;
 }
 
-async function resolveControllableFallbackRuntime(
+export async function resolveControllableFallbackRuntime(
   env: GatewayServiceEnv,
 ): Promise<GatewayServiceRuntime> {
   const runtime = await resolveFallbackRuntime(env, undefined, "terminate");

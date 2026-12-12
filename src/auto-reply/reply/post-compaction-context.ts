@@ -73,7 +73,7 @@ export async function readPostCompactionContext(
         return null;
       }
       try {
-        content = await readWorkspaceBootstrapFile(opened.fd);
+        content = await readWorkspaceBootstrapFile(opened.fd, "AGENTS.md");
       } catch (err) {
         if (err instanceof RangeError) {
           log.warn(

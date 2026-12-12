@@ -99,6 +99,10 @@ export function applyUpdateRunStep(
     ].includes(step.step)
   ) {
     upsertStep(record, step);
+    return;
+  }
+  if (record.status === "running") {
+    upsertStep(record, step);
     if (step.step === "plugins" && step.status === "failed" && updateRunOwesSteps(record)) {
       const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
       upsertStep(
@@ -106,10 +110,6 @@ export function applyUpdateRunStep(
         updateOwedStepRow("plugin-convergence", cause.filter(Boolean).join(" ") || "failed"),
       );
     }
-    return;
-  }
-  if (record.status === "running") {
-    upsertStep(record, step);
     if (reason !== undefined) {
       record.reason = reason;
     }

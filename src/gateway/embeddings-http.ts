@@ -206,7 +206,7 @@ export async function handleOpenAiEmbeddingsHttpRequest(
     throw err;
   }
   const agentAuth = authorizeGatewaySessionCreation(
-    { cfg, agentId, profileId: handled.requestAuth.personProfileId },
+    { cfg, agentId, profileId: handled.requestAuth.authenticatedUserProfile?.profileId },
     { policy: handled.requestAuth.operatorRolePolicy },
   );
   if (agentAuth) {

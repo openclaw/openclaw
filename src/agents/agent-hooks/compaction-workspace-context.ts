@@ -38,7 +38,7 @@ export async function readWorkspaceContextForSummary(
 
     let content: string;
     try {
-      content = await readWorkspaceBootstrapFile(opened.fd);
+      content = await readWorkspaceBootstrapFile(opened.fd, "AGENTS.md");
     } finally {
       fs.closeSync(opened.fd);
     }

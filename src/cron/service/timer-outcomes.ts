@@ -427,7 +427,7 @@ export function applyJobResult(
         result.status === "ok" &&
         previousConsecutiveErrors > 0 &&
         isJobEnabled(job) &&
-        isRecurringTimeSchedule(job.schedule) &&
+        (job.schedule.kind === "cron" || job.schedule.kind === "every") &&
         job.pacing === undefined &&
         !job.trigger
           ? computeNaturalNext(true, result.endedAt)
