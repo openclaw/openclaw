@@ -277,6 +277,11 @@ function createResponsesTransportExecutor(config: {
                 "Persistent requires direct GPT-6.3 Astra with stored foreground Responses. Select another thinking level.",
               );
             }
+            if (
+              params.input.some((item) => item.type === "configuration_update" && item.reasoning)
+            ) {
+              throw new ResponsesPersistentChainError();
+            }
             Object.assign(params, {
               reasoning: { experimental: { persistent: { deadline: "24h" } } },
               tools: [...(params.tools ?? []), { type: "clock" }],
@@ -302,6 +307,12 @@ function createResponsesTransportExecutor(config: {
           params.model === "gpt-6-astra" &&
           params.multi_agent?.enabled !== true;
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
+        if (
+          persistent &&
+          (persistent.started ? !providerState : context.messages.at(-1)?.role === "toolResult")
+        ) {
+          throw new ResponsesPersistentChainError();
+        }
         // Custom routes require an explicit capability; native routes retain
         // their existing eligibility and final request storage checks below.
         const httpContinuationEligible =
@@ -324,6 +335,7 @@ function createResponsesTransportExecutor(config: {
             continuationClaim = claimOpenAIResponsesHttpContinuation({
               ...identity,
               scope: providerState,
+              persistentTask: persistent,
               request,
               restoreRequest,
             });
@@ -339,8 +351,7 @@ function createResponsesTransportExecutor(config: {
             params = (chained ?? params) as typeof params;
           }
         }
-        const needsPersistentChain =
-          persistent && (persistent.started || context.messages.at(-1)?.role === "toolResult");
+        const needsPersistentChain = persistent?.started;
         if (
           persistent &&
           (continuationClaim

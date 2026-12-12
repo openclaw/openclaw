@@ -368,6 +368,13 @@ describe("native OpenAI Responses SSE continuation", () => {
       requestModel,
     );
     expect(fork.stopReason, fork.errorMessage).toBe("stop");
+    const retry = await run(
+      { messages: [user, first, userMessage("read prefix", 2)] },
+      reader,
+      requestModel,
+    );
+    expect(retry.errorCode).toBe("persistent_response_chain_lost");
+    expect(sseState.requests).toHaveLength(2);
     const missing = await run(
       { messages: [userMessage("different prefix")] },
       { ...reader, persistentReasoning: { started: false } },
@@ -385,6 +392,38 @@ describe("native OpenAI Responses SSE continuation", () => {
       "resp_origin",
       "resp_origin",
     ]);
+  });
+
+  it("does not borrow a completed Persistent task for automatic recovery in a different run", async () => {
+    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: true });
+    const messages: Context["messages"] = [userMessage("question")];
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_old", "finished"),
+      sdkUncitedCompletion("resp_new", "new task"),
+    );
+    const first = await run(
+      { messages },
+      { onPayload, persistentReasoning: { started: false } },
+      requestModel,
+    );
+    expect(first.stopReason).toBe("stop");
+    messages.push(first, userMessage("continue", 2));
+    const recovered = await run(
+      { messages },
+      { onPayload, persistentReasoning: { started: true } },
+      requestModel,
+    );
+    expect(recovered.errorCode).toBe("persistent_response_chain_lost");
+    expect(sseState.requests).toHaveLength(1);
+    const fresh = await run(
+      { messages },
+      { onPayload, persistentReasoning: { started: false } },
+      requestModel,
+    );
+    expect(fresh.stopReason).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
   });
 
   it("rejects Persistent on a Code Mode surface before sending but allows fixed effort", async () => {
@@ -548,6 +587,42 @@ describe("native OpenAI Responses SSE continuation", () => {
       isError: false,
       timestamp: 2,
     });
+    if (reopened) {
+      const orphaned = await run(
+        { messages, tools },
+        { ...options, persistentReasoning: { started: false } },
+        persistentModel,
+      );
+      expect(orphaned.errorCode).toBe("persistent_response_chain_lost");
+      expect(sseState.requests).toHaveLength(1);
+      const stale = await run(
+        { messages, tools },
+        { ...options, persistentReasoning: { started: true } },
+        persistentModel,
+      );
+      expect(stale.errorCode).toBe("persistent_response_chain_lost");
+      expect(sseState.requests).toHaveLength(1);
+    } else {
+      const renewed = await run(
+        { messages, tools },
+        {
+          ...options,
+          onPayload: (payload) => ({
+            ...onPayload(payload),
+            input: [
+              ...(Array.isArray(payload.input) ? payload.input : []),
+              {
+                type: "configuration_update",
+                reasoning: { experimental: { persistent: { deadline: "24h" } } },
+              },
+            ],
+          }),
+        },
+        persistentModel,
+      );
+      expect(renewed.errorCode).toBe("persistent_response_chain_lost");
+      expect(sseState.requests).toHaveLength(1);
+    }
     fast = false;
     const answer = await run({ messages, tools }, options, persistentModel);
     expect(answer.stopReason, answer.errorMessage).toBe("stop");

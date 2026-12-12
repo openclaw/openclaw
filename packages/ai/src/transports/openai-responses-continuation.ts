@@ -11,7 +11,10 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
-import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
+import type {
+  OpenAIResponsesOptions,
+  OpenAIResponsesRequestParams,
+} from "./openai-responses-contracts.js";
 import {
   hasSameResponsesInputPrefix,
   jsonValuesEqual,
@@ -637,6 +640,7 @@ type HttpContinuationEntry =
   | {
       kind: "ready";
       sessionId: string;
+      persistentTask?: OpenAIResponsesOptions["persistentReasoning"];
       owner: SessionResourceOwner;
       state: ResponsesContinuationState;
       idleTimer: ReturnType<typeof setTimeout>;
@@ -754,6 +758,7 @@ export function claimOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & {
     scope: ProviderStateScope;
     request: ResponsesContinuationRequest;
+    persistentTask?: OpenAIResponsesOptions["persistentReasoning"];
     restoreRequest?: () => ResponsesContinuationRequest;
   },
 ) {
@@ -761,7 +766,10 @@ export function claimOpenAIResponsesHttpContinuation(
   const owner = getAiTransportHost();
   const key = continuationKey(sessionId, params);
   const previous = httpContinuationEntries.get(key);
-  if (previous?.kind === "claimed") {
+  if (
+    previous?.kind === "claimed" ||
+    (params.persistentTask?.started && previous?.persistentTask !== params.persistentTask)
+  ) {
     return undefined;
   }
   if (previous) {
@@ -803,6 +811,7 @@ export function claimOpenAIResponsesHttpContinuation(
       const ready = {
         ...claimed,
         kind: "ready",
+        persistentTask: params.persistentTask,
         state,
         idleTimer: owner.runInDetachedAsyncContext(() => createHttpContinuationTimer(key)),
         retainedBytes,
