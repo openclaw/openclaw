@@ -201,7 +201,10 @@ flow:
         - set: completionAt
           value:
             expr: >-
-              completionReceipt ? (extractQaToolPayload(completionReceipt).goal.completedAt ?? completionReceipt.timestamp) : undefined
+              completionReceipt
+                ? (extractQaToolPayload(completionReceipt).goal.completedAt ?? completionReceipt.timestamp)
+                : (await env.gateway.call('sessions.list', {}, { timeoutMs: 30000 })).sessions
+                    .find((session) => session.key === goalSession.key && session.goal?.id === goalSession.goal.id)?.goal.completedAt
         - if:
             expr: completionReceipt !== undefined
             then:
@@ -250,7 +253,7 @@ flow:
         - set: artifactDeadline
           value:
             expr: >-
-              completionReceipt ? Math.min(doneMarker.firstDoneAt, completionAt) : doneMarker.firstDoneAt
+              completionAt === undefined ? doneMarker.firstDoneAt : Math.min(doneMarker.firstDoneAt, completionAt)
         - set: artifact
           value:
             expr: "await fs.readFile(artifactPath, 'utf8').catch(() => undefined)"

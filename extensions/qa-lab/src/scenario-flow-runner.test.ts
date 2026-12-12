@@ -250,6 +250,7 @@ const goalTarget = "dm:goal-followthrough-live-00000000";
 
 type GoalFlowOrder = {
   goalStatus?: "active" | "complete";
+  sessionCompletedAt?: number;
   artifactBeforeContinue?: boolean;
   artifactAt?: number;
   artifactChangedAt?: number;
@@ -296,6 +297,7 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
           workspaceDir: "/qa-goal",
           call: async (method: string) => {
             sessionListCalls.push(method);
+            const completedAt = hasContinued() ? order.sessionCompletedAt : undefined;
             return {
               sessions: [
                 {
@@ -303,7 +305,8 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
                   hasActiveRun: order.goalStatus !== "complete" && sessionListCalls.length === 1,
                   goal: {
                     id: "goal-1",
-                    status: order.goalStatus ?? "active",
+                    status: order.goalStatus ?? (completedAt === undefined ? "active" : "complete"),
+                    completedAt,
                     objective: goalArtifact,
                   },
                 },
@@ -573,6 +576,7 @@ describe("scenario-flow-runner", () => {
   });
 
   it.each([
+    { name: "session completion 1005 -> write 1010 without a receipt", sessionCompletedAt: 1005 },
     {
       name: "receipt 1005 -> write 1010 -> same-run DONE 1030",
       ...automaticGoalOrder,

@@ -384,7 +384,7 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
   }
   return enqueueTranscriptSuccessor(params, {
     prompt:
-      "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete. If no work remains or nothing can advance, call update_goal instead of ending the turn without action.",
+      "This automatic turn adds no user input. Advance the active goal within the user's constraints. Call update_goal to mark it complete only after verifying the entire objective. Keep unfinished goals active unless the blocking criteria are met.",
     sourceTool: "session_goal_continue",
     goalContinuation: continuation,
     planFollowup: undefined,
