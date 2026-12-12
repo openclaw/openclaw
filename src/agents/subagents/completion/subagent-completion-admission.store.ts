@@ -5,10 +5,12 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   appendSessionTranscriptReport,
   readLatestSessionTranscriptReport,
+  type SessionAccessScope,
   type SessionTranscriptWriteScope,
 } from "../../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
+import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
@@ -161,6 +163,17 @@ function childStatusId(shown: readonly SubagentRunRecord[]) {
 
 type ChildStatusTarget = SessionTranscriptWriteScope & { sessionId: string };
 
+export function childStatusTarget(
+  requester: SessionAccessScope,
+  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision">,
+): ChildStatusTarget {
+  return {
+    ...requester,
+    sessionId: entry.sessionId,
+    expectedLifecycleRevision: entry.lifecycleRevision,
+  };
+}
+
 async function prepareChildStatus(shown: readonly SubagentRunRecord[]) {
   const runId = childStatusId(shown);
   const budget = Math.min(
@@ -183,7 +196,7 @@ function matchesChildStatus(
     latest.details.runId === runId &&
     typeof latest.content === "string" &&
     (latest.customType === CHILD_STATUS_NOTICE_CUSTOM_TYPE
-      ? latest.content.startsWith(content)
+      ? latest.content.startsWith(content) || /^Child(?:ren)? "/u.test(latest.content)
       : latest.content === content)
   );
 }
@@ -213,11 +226,7 @@ async function appendChildStatusToRequester(
   if (!current?.sessionId) {
     return;
   }
-  const target = {
-    ...requester,
-    sessionId: current.sessionId,
-    expectedLifecycleRevision: current.lifecycleRevision,
-  };
+  const target = childStatusTarget(requester, current);
   const status = await prepareChildStatus(shown);
   const { runId, content } = status;
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>

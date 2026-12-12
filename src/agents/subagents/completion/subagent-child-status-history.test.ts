@@ -99,6 +99,24 @@ async function customRows(scope: RequesterScope, customType: string) {
   );
 }
 
+async function appendPriorReport(scope: RequesterScope, content: string, display: boolean) {
+  const runId = "announce:subagent-status:child-run:1";
+  const customType = display ? "subagent-completion-notice" : "subagent-completion";
+  expect(
+    await sessionAccessor.appendSessionTranscriptReport(scope, {
+      kind: "custom",
+      customTypes: [customType],
+      selectReport: () => ({
+        customType,
+        content,
+        display,
+        ...(display ? { excludeFromContext: true } : {}),
+        details: display ? { runId } : { runId, childRunIds: ["child-run"] },
+      }),
+    }),
+  ).toMatchObject({ ok: true });
+}
+
 const refusal =
   "This Daybreak program is not advertised for the current account, model, and runtime.";
 
@@ -146,7 +164,7 @@ it("gives the announce give-up's provider failure as a plain reason, never the r
     await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
   }));
 
-it.for(["notice", "settlement"])("recovers once if stopped before %s", (cut) =>
+it.for(["missing", "current", "stable"])("recovers once with a %s notice", (notice) =>
   withOpenClawTestState({ label: "child-status-restart" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
@@ -155,7 +173,7 @@ it.for(["notice", "settlement"])("recovers once if stopped before %s", (cut) =>
     seedSubagentCompletionOwner({ subagent: child });
     const append = sessionAccessor.appendSessionTranscriptReport;
     using writer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
-    if (cut === "notice") {
+    if (notice !== "current") {
       writer.mockImplementationOnce(append).mockRejectedValueOnce(new Error("Gateway stopped"));
     }
     await expect(
@@ -167,14 +185,25 @@ it.for(["notice", "settlement"])("recovers once if stopped before %s", (cut) =>
       }),
     ).rejects.toThrow("Gateway stopped");
     expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    const stable =
+      'Child "Fix the parser" finished, but its result couldn\'t reach this chat. Send a message to continue.';
+    if (notice === "stable") {
+      await appendPriorReport(scope, stable, true);
+    }
     expect(await customRows(scope, "subagent-completion-notice")).toHaveLength(
-      cut === "notice" ? 0 : 1,
+      notice === "missing" ? 0 : 1,
     );
     seedSubagentCompletionOwner({ subagent: { ...child, runId: "unsaved" } });
     await restartRegistry(scope);
     expect(subagentRuns.get("unsaved")?.delivery?.status).toBe("pending");
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
-    await expectIdleParentNotice(scope);
+    if (notice === "stable") {
+      expect(await customRows(scope, "subagent-completion-notice")).toMatchObject([
+        { content: stable },
+      ]);
+    } else {
+      await expectIdleParentNotice(scope);
+    }
     expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
   }),
 );
@@ -239,32 +268,16 @@ it("keeps a refused pause without losing the final status after a beta.1 upgrade
     expect(current.delivery?.status).toBe("pending");
     expect(current.requesterSettleWake?.pauseNotice).toBeUndefined();
 
-    const runId = "announce:subagent-status:child-run:1";
-    for (const report of [
-      {
-        customType: "subagent-completion",
-        content:
-          'Child "Fix the parser" (session agent:main:subagent:parser, run child-run): waiting for instructions\n\nWhich grammar should I use?\n\nReply to the child with sessions_send to continue its task.',
-        display: false,
-        details: { runId, childRunIds: [child.runId] },
-      },
-      {
-        customType: "subagent-completion-notice",
-        content:
-          'Task "Fix the parser" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
-        display: true,
-        excludeFromContext: true,
-        details: { runId },
-      },
-    ]) {
-      expect(
-        await sessionAccessor.appendSessionTranscriptReport(scope, {
-          kind: "custom",
-          customTypes: [report.customType],
-          selectReport: () => report,
-        }),
-      ).toMatchObject({ ok: true });
-    }
+    await appendPriorReport(
+      scope,
+      'Child "Fix the parser" (session agent:main:subagent:parser, run child-run): waiting for instructions\n\nWhich grammar should I use?\n\nReply to the child with sessions_send to continue its task.',
+      false,
+    );
+    await appendPriorReport(
+      scope,
+      'Task "Fix the parser" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+      true,
+    );
     const stopped = subagentTerminalTransition.terminate(current, {
       now: Date.now(),
       reason: "Stopped",

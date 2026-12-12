@@ -1,7 +1,10 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { restoreSavedChildStatuses } from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import {
+  childStatusTarget,
+  restoreSavedChildStatuses,
+} from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import {
   getCurrentSubagentRunOwner,
   getSubagentRunsForRequesterSession,
@@ -240,14 +243,7 @@ async function recoverRequesterCompletionCustody(params: {
     );
     const requester = target;
     await restoreSavedChildStatuses(
-      {
-        agentId,
-        sessionKey,
-        storePath,
-        sessionId: entry.sessionId,
-        expectedLifecycleRevision: entry.lifecycleRevision,
-        env: params.env,
-      },
+      childStatusTarget({ agentId, sessionKey, storePath, env: params.env }, entry),
       pending,
       () => {
         assertCurrent();
