@@ -166,6 +166,7 @@ export function prepareChatModelPickerPanel(
   },
   favorites?: {
     keys: readonly string[];
+    savedKeys: readonly string[];
     opening: { keys: readonly string[]; selected: string; favoritesTab?: boolean };
   },
   modelOrder?: ReadonlyMap<string, readonly string[]>,
@@ -244,7 +245,7 @@ export function prepareChatModelPickerPanel(
   const activeProvider = activeModelOption && groupProvider(activeModelOption);
   let openingProvider = activeProvider;
 
-  if (favoriteOptions.length && orderedProviderGroups.length > 1) {
+  if (orderedProviderGroups.length > 1 && favorites?.savedKeys.some((key) => byModel.has(key))) {
     orderedProviderGroups.unshift([FAVORITES_GROUP, { lead: favoriteOptions, more: [] }]);
     if (favorites?.opening.favoritesTab) {
       openingProvider = FAVORITES_GROUP;

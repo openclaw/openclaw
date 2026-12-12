@@ -5,10 +5,13 @@ const catalog = {
   chat: {
     modelFavorites: {
       label: "Favorites",
+      saving: "Saving favorites…",
       add: "Add {model} to favorites",
       remove: "Remove {model} from favorites",
-      unavailable: "Could not load favorites. Retry.",
-      changed: "Favorites changed or could not be saved. Refresh and try again.",
+      unavailable: "Couldn’t load favorites.",
+      notRefreshed: "Couldn’t refresh favorites.",
+      savedNotRefreshed: "Saved. Couldn’t refresh favorites.",
+      saveFailed: "Couldn’t save favorites.",
     },
   },
 } satisfies TranslationMap;

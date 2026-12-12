@@ -584,11 +584,9 @@ suite.define(() => {
           });
         }
         await expect.poll(() => star.isEnabled()).toBe(true);
-        await expect
-          .poll(() => picker.locator('[role="alert"]').textContent())
-          .toContain(
-            outcome === "conflict" ? "Favorites changed" : "Synthetic favorite save rejected",
-          );
+        const notice = page.locator("openclaw-toast-host").getByRole("alert");
+        await expect.poll(() => notice.textContent()).toContain("Couldn’t save favorites.");
+        expect(await picker.getByRole("alert").count()).toBe(0);
         const settledActiveTag = await page.evaluate(() => document.activeElement?.tagName);
         expect({ pendingActiveTag, settledActiveTag }).toEqual({
           pendingActiveTag: "INPUT",

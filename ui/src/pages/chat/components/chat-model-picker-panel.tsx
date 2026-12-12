@@ -1,10 +1,11 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Errored, For, onSettled, Show, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
 import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
+import { showToast } from "../../../lib/toast.ts";
 import {
   ChatModelAccountOptions,
   ChatModelAccountSectionView,
@@ -78,6 +79,21 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   const owner = createChatModelFavoritesScope(() => panel.params.sessionKey);
   const favorites = createChatModelFavorites(owner);
   const search = useContext(ChatModelSearchContext);
+  const favoriteFailure = createMemo(() =>
+    (search?.open() ?? true) ? favorites.error() : undefined,
+  );
+  createEffect(favoriteFailure, (failure) => {
+    if (failure) {
+      const notice = new AbortController();
+      showToast({
+        message: t(`chat.modelFavorites.${failure.kind}`),
+        severity: failure.kind === "savedNotRefreshed" ? "warning" : "error",
+        signal: notice.signal,
+      });
+      return () => notice.abort();
+    }
+    return undefined;
+  });
   // Restart CSS without remounting the list or disturbing a focused model row.
   const [providerTransition, setProviderTransition] = createSignal(false);
   // Parent controls also publish effort and copy changes; retain unchanged model facts.
@@ -130,7 +146,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
         selectedModelValue: selectedModelValue(),
         selectedAgentRuntime: selectedAgentRuntime(),
       },
-      { keys: favorites.keys(), opening: opening() },
+      { keys: favorites.keys(), savedKeys: favorites.snapshot().keys, opening: opening() },
       modelOrder(),
     ),
   );
@@ -573,21 +589,30 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                 }
                 onKeyDown={handleModelSearchKeydown}
               />
+              <Show when={favorites.snapshot().error}>
+                <button
+                  type="button"
+                  class="chat-controls__model-catalog-action"
+                  onClick={(event) => {
+                    chatModelSearchState(event.currentTarget)?.input?.focus({
+                      preventScroll: true,
+                    });
+                    favorites.retry();
+                  }}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
+              <small
+                class={["muted", { "sr-only": !favorites.saving() }]}
+                role="status"
+                style={{ "white-space": "nowrap" }}
+              >
+                {favorites.saving() ? t("chat.modelFavorites.saving") : ""}
+              </small>
             </div>
           ) : undefined}
-          <Show when={favorites.snapshot().error}>
-            <div role="alert">
-              {favorites.snapshot().error}
-              <button type="button" onClick={() => favorites.retry()}>
-                {t("common.retry")}
-              </button>
-            </div>
-          </Show>
-          <Show when={!favorites.saving()}>
-            <Errored fallback={(error) => <div role="alert">{String(error())}</div>}>
-              {favorites.outcome()}
-            </Errored>
-          </Show>
+
           {!showBrowser() ? <CatalogStatus /> : undefined}
           {showBrowser() ? (
             <>
