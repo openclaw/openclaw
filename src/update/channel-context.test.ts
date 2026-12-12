@@ -7,8 +7,14 @@ vi.mock("../infra/update-check.js", async (original) => ({
   ...(await original<typeof import("../infra/update-check.js")>()),
   resolveUpdateInstallKind: kind,
 }));
-vi.mock("./installation-identity.js", () => ({ readGitUpdateInstallation: observe }));
-vi.mock("../version.js", () => ({ VERSION: "2026.12.1" }));
+vi.mock("./installation-identity.js", async (original) => ({
+  ...(await original<typeof import("./installation-identity.js")>()),
+  readGitUpdateInstallation: observe,
+}));
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.12.1",
+}));
 beforeEach(() => {
   kind.mockReset().mockResolvedValue("git");
   observe.mockReset().mockResolvedValue(undefined);
@@ -93,10 +99,10 @@ it("shares the check budget between classification and serving observation", asy
 
 it.each(["package", "unknown", "host", "immutable", "missing Git"] as const)(
   "keeps a captured Git context unavailable after fresh %s identity",
-  (kind) => {
+  (freshKind) => {
     const result = reconcileUpdateChannelIdentity(
       { installKind: "git" },
-      { installKind: kind === "missing Git" ? "git" : kind },
+      { installKind: freshKind === "missing Git" ? "git" : freshKind },
     );
     expect(result.error).toBeTruthy();
     expect(result.identity).toMatchObject({
@@ -123,7 +129,12 @@ it("aborts in-flight serving probes at the shared absolute check deadline", asyn
   observe.mockImplementationOnce(async (_root, _env, _remainingMs, signal: AbortSignal) => {
     entered.resolve();
     return new Promise((_resolve, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      signal.addEventListener(
+        "abort",
+        () =>
+          reject(new Error("Update installation inspection timed out.", { cause: signal.reason })),
+        { once: true },
+      );
     });
   });
   try {

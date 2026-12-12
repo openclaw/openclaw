@@ -5,7 +5,11 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import {
   hasCommandProcessCleanupError,
   ignoreNonCleanupCommandError,
+  readCommandProcessFailure,
 } from "../process/exec-result.js";
+import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
+import { filterOwnedForwardingMarker } from "../update/forwarding-marker.js";
+import { isAbortError } from "./abort-signal.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
   executeGitCommand,
@@ -427,7 +431,7 @@ export async function readGitReleaseSource(params: {
   }
   const preferred = await runGitMetadataStep(
     step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
-    (result, stdout) => (isFailedUpdateStep(result) ? null : stdout.trim()),
+    (inspection, stdout) => (isFailedUpdateStep(inspection) ? null : stdout.trim()),
   );
   if (preferred === null) {
     return null;
@@ -597,7 +601,9 @@ export async function fetchGitUpdateTarget(params: {
           return stdout;
         });
       }, remote);
-      if (interrupted || !advertised?.length) return { interrupted, available: false };
+      if (interrupted || !advertised?.length) {
+        return { interrupted, available: false };
+      }
       return fetchRefs(remote, advertised);
     };
     // Preserve connectivity for newer pins before deepening a missing older pin.
@@ -605,18 +611,30 @@ export async function fetchGitUpdateTarget(params: {
     if (shallow) {
       for (const remote of remotes) {
         const fetched = await fetchAdvertised(remote);
-        if (fetched.interrupted) return result(false);
-        if (fetched.available) return { ...result(true), releaseRoot: source!.root };
+        if (fetched.interrupted) {
+          return result(false);
+        }
+        if (fetched.available) {
+          return { ...result(true), releaseRoot: source!.root };
+        }
       }
     }
     for (const remote of remotes) {
       let fetched = await fetchRefs(remote, [devTarget.ref], shallow);
-      if (fetched.interrupted) return result(false);
-      if (fetched.available) return { ...result(true), releaseRoot: source!.root };
+      if (fetched.interrupted) {
+        return result(false);
+      }
+      if (fetched.available) {
+        return { ...result(true), releaseRoot: source!.root };
+      }
       if (!shallow) {
         fetched = await fetchAdvertised(remote);
-        if (fetched.interrupted) return result(false);
-        if (fetched.available) return { ...result(true), releaseRoot: source!.root };
+        if (fetched.interrupted) {
+          return result(false);
+        }
+        if (fetched.available) {
+          return { ...result(true), releaseRoot: source!.root };
+        }
       }
     }
     throw new UpdatePreMutationError(
@@ -679,8 +697,8 @@ export async function fetchGitUpdateTarget(params: {
   const negatives = devSource
     ? await runGitMetadataStep(
         step("git-config-update-upstream", "config", "--get-all", fetchConfigKey),
-        (result, stdout) =>
-          isFailedUpdateStep(result)
+        (inspection, stdout) =>
+          isFailedUpdateStep(inspection)
             ? null
             : stdout.split("\n").filter((ref) => ref.startsWith("^")),
       )
@@ -730,7 +748,7 @@ export async function fetchGitUpdateTarget(params: {
     if (devSource && devSource.remote !== ".") {
       const revision = await runGitMetadataStep(
         step("git-resolve-target", "rev-parse", "--verify", "FETCH_HEAD^{commit}"),
-        (result, stdout) => (isFailedUpdateStep(result) ? null : stdout.trim()),
+        (inspection, stdout) => (isFailedUpdateStep(inspection) ? null : stdout.trim()),
       );
       if (!revision) {
         return result(false);
@@ -814,27 +832,62 @@ export function getImplicitGitDowngrade(params: {
   );
 }
 
+function preserveGitInspectionFailure(error: unknown, signal?: AbortSignal): never {
+  if (
+    hasCommandProcessCleanupError(error) ||
+    isAbortError(error) ||
+    readCommandProcessFailure(error)?.termination === "signal"
+  ) {
+    throw error;
+  }
+  signal?.throwIfAborted();
+  if (error instanceof UpdatePreMutationError) {
+    throw error;
+  }
+  throw new UpdatePreMutationError(
+    "git-target-lookup-failed",
+    "Git target inspection could not be completed. Check repository access and retry the update.",
+    { cause: error },
+  );
+}
+
 /** Resolve pins and advertised tags to one commit identity before reading their manifests. */
 export async function readGitTargetCommit(params: {
   root: string;
   sha: string;
   runCommand: CommandRunner;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<string> {
+  params.signal?.throwIfAborted();
   const result = await params
     .runCommand(
       ["git", "-C", params.root, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-      { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true, input: `${params.sha}^{}\n` },
+      {
+        timeoutMs: params.timeoutMs,
+        terminateOnOutputLimit: true,
+        input: `${params.sha}^{}\n`,
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
     )
-    .catch(ignoreNonCleanupCommandError);
-  if (result) assertCompleteGitMetadata(result);
+    .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
+  params.signal?.throwIfAborted();
+  if (result) {
+    assertCompleteGitMetadata(result);
+  }
   const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)\r?\n?$/u.exec(
     result?.stdout ?? "",
   );
-  if (!result || result.code !== 0 || !object) {
+  if (result.code === 0 && result.stdout.trim() === `${params.sha}^{} missing`) {
     throw new UpdatePreMutationError(
       "target-git-cache-stale",
       "The selected Git target could not be read from the checkout. Check Git remote access and retry openclaw update; a dry-run does not fetch missing objects.",
+    );
+  }
+  if (result.code !== 0 || !object) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git could not inspect the selected commit. Check repository access and retry the update.",
     );
   }
   if (object[2] !== "commit") {
@@ -850,14 +903,23 @@ export async function readGitRemoteChannelTarget(params: {
   channel: PreferredGitChannelTarget["channel"];
   runCommand: CommandRunner;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<PreferredGitChannelTarget | undefined> {
+  params.signal?.throwIfAborted();
   const result = await params
     .runCommand(
       ["git", "-C", params.root, "ls-remote", "--tags", "--", params.remote, "refs/tags/v*"],
-      { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true },
+      {
+        timeoutMs: params.timeoutMs,
+        terminateOnOutputLimit: true,
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
     )
-    .catch(ignoreNonCleanupCommandError);
-  if (result) assertCompleteGitMetadata(result);
+    .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
+  params.signal?.throwIfAborted();
+  if (result) {
+    assertCompleteGitMetadata(result);
+  }
   const revisions = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
   if (!revisions) {
     throw new UpdatePreMutationError(
@@ -943,19 +1005,25 @@ export async function readPreferredGitChannelTarget(params: {
         steps: [],
       });
       if (!fetched.ok || !fetched.releaseRemote) {
-        return undefined;
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The Git release source could not be fetched. Check repository access and retry update status.",
+        );
       }
-      const target = await readGitRemoteChannelTarget({
+      const candidate = await readGitRemoteChannelTarget({
         root,
         remote: fetched.releaseRemote,
         channel: params.channel,
         runCommand,
         timeoutMs: params.timeoutMs,
+        signal: params.signal,
       });
-      if (!target) return undefined;
+      if (!candidate) {
+        return undefined;
+      }
       const metadata = await readGitTargetSchemaVersions({
         root,
-        revision: target.sha,
+        revision: candidate.sha,
         runCommand,
         timeoutMs: params.timeoutMs,
         signal: params.signal,
@@ -967,13 +1035,13 @@ export async function readPreferredGitChannelTarget(params: {
         );
       }
       return {
-        ...target,
+        ...candidate,
         eligible: !getImplicitGitDowngrade({
           channel: params.channel,
           explicit: false,
           currentVersion: params.currentVersion,
           selectedVersion: params.selectedVersion,
-          target: { ...target, version: metadata.version },
+          target: { ...candidate, version: metadata.version },
         }),
       };
     },
@@ -981,16 +1049,25 @@ export async function readPreferredGitChannelTarget(params: {
   if (!target || cleanupFailed) {
     return undefined;
   }
-  const [head, dirty] = await Promise.all([
+  const [head, dirty] = await settleCurrentReadPreparations([
     runGit(["git", "-C", params.root, "rev-parse", "HEAD"], { timeoutMs: params.timeoutMs }).catch(
-      () => null,
+      (error: unknown) => preserveGitInspectionFailure(error, params.signal),
     ),
-    runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(() => null),
+    runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(
+      (error: unknown) => preserveGitInspectionFailure(error, params.signal),
+    ),
   ]);
+  const changes =
+    dirty?.code === 0
+      ? await filterOwnedForwardingMarker(
+          dirty.stdout.trim().split("\n").filter(Boolean),
+          params.root,
+        )
+      : undefined;
   return head?.code === 0 &&
     head.stdout.trim() === params.sha &&
     dirty?.code === 0 &&
-    !dirty.stdout.trim()
+    changes?.length === 0
     ? target
     : undefined;
 }

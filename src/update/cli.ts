@@ -723,7 +723,7 @@ async function requestGatewayUpdate(
       }
       if (
         response.runId === null &&
-        response.ok === false &&
+        !response.ok &&
         (response.code === "git-target-lookup-failed" || response.code === "installation-mismatch")
       ) {
         throw new UpdatePreMutationError(

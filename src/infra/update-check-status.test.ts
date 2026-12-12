@@ -557,7 +557,9 @@ it("preserves completed identity and registry policy after later Git metadata fa
 
 it("records completed untagged and detached identity explicitly", async ({ repo }) => {
   for (const detached of [false, true]) {
-    if (detached) await runGit(repo, "checkout", "--detach");
+    if (detached) {
+      await runGit(repo, "checkout", "--detach");
+    }
     const result = await resolveUpdateInstallIdentity({ root: repo });
     expect(result.git).toMatchObject({
       identityKnown: true,
@@ -591,8 +593,9 @@ it.for([
   async ({ known, ...result }, { repo }) => {
     const actual = processExec.runCommandWithTimeout;
     vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
-      if (argv.includes("describe"))
+      if (argv.includes("describe")) {
         return Promise.resolve(createCommandResult({ code: 128, stderr: "describe failed" }));
+      }
       if (argv.includes("for-each-ref")) {
         expect(argv).toContain("--count=1");
         return Promise.resolve(createCommandResult(result));

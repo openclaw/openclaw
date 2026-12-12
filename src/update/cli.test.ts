@@ -70,7 +70,12 @@ vi.mock("../infra/update-check.js", async (original) => {
   const actual = await original<typeof import("../infra/update-check.js")>();
   return {
     ...actual,
-    resolveUpdateInstallKind: async () => install.kind,
+    resolveUpdateInstallKind: async (
+      ...args: Parameters<typeof actual.resolveUpdateInstallKind>
+    ) =>
+      args[0] === root || args[0] === "/tmp/openclaw-package"
+        ? install.kind
+        : actual.resolveUpdateInstallKind(...args),
     resolveUpdateInstallIdentity: async (
       params: Parameters<typeof actual.resolveUpdateInstallIdentity>[0],
     ) =>
@@ -531,6 +536,7 @@ it.each([
       root,
       undefined,
       expect.any(Function),
+      expect.any(AbortSignal),
     );
     expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ before: { version } }));
   },

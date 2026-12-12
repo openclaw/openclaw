@@ -61,7 +61,7 @@ export async function abortGitPreflightRebase(
       name: "preflight-rebase-state",
       argv: ["git", "-C", options.cwd, "rev-parse", "--absolute-git-dir"],
     },
-    (state, stdout) => ({ state, stdout }),
+    (result, output) => ({ state: result, stdout: output }),
   );
   const gitDir = stdout.trim();
   if (isFailedUpdateStep(state) || !gitDir) {

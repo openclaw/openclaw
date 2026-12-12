@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import * as installationIdentity from "../update/installation-identity.js";
 import { VERSION } from "../version.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import {
@@ -33,6 +34,11 @@ describe("update-cli", () => {
     async ({ installKind, installedVersion }) => {
       await f.mockPackageInstallAtCaseDir("openclaw-preview-version");
       vi.mocked(update.resolveUpdateInstallKind).mockResolvedValue(installKind);
+      if (installKind === "git") {
+        // This row models missing package metadata with no observed Gateway owner,
+        // not a live owner whose explicitly unknown version must remain null.
+        vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue(undefined);
+      }
       mocks.readPackageVersion.mockResolvedValue(installedVersion);
       vi.mocked(update.readConfigFileSnapshot).mockResolvedValue({
         ...f.baseSnapshot,

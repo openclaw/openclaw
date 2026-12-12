@@ -70,7 +70,9 @@ export async function resolveGitReleaseCheckout(
     );
   const read = async (root: string, args: string[]) => {
     const remaining = Math.ceil(deadline - performance.now());
-    if (remaining <= 0) throw unavailable();
+    if (remaining <= 0) {
+      throw unavailable();
+    }
     const result = await runCommand(["git", "-C", root, ...args], {
       timeoutMs: remaining,
       terminateOnOutputLimit: true,
@@ -80,19 +82,26 @@ export async function resolveGitReleaseCheckout(
         hasCommandProcessCleanupError(error) ||
         isAbortError(error) ||
         readCommandProcessFailure(error)?.termination === "signal"
-      )
+      ) {
         throw error;
+      }
       throw unavailable(error);
     });
     assertCompleteGitMetadata(result);
-    if (result.code !== 0) throw unavailable();
+    if (result.code !== 0) {
+      throw unavailable();
+    }
     return result.stdout;
   };
   const commonDir = (
     await read(release, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
   ).replace(/\r?\n$/u, "");
-  if (!commonDir || !path.isAbsolute(commonDir)) throw unavailable();
-  if (path.basename(commonDir) !== ".git") return fallback;
+  if (!commonDir || !path.isAbsolute(commonDir)) {
+    throw unavailable();
+  }
+  if (path.basename(commonDir) !== ".git") {
+    return fallback;
+  }
   const candidate = path.dirname(commonDir);
   // A bare repository can itself be named .git. Only Git's positive worktree facts
   // make its parent an update source; otherwise keep the admitted checkout.
@@ -112,8 +121,9 @@ export async function resolveGitReleaseCheckout(
     !path.isAbsolute(lines[0]!) ||
     !["true", "false"].includes(lines[1]!) ||
     !["true", "false"].includes(lines[2]!)
-  )
+  ) {
     throw unavailable();
+  }
   return updateInstallRootsMatch(lines[0]!, commonDir) &&
     lines[1] === "false" &&
     lines[2] === "true" &&

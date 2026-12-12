@@ -89,7 +89,9 @@ export function reconcileUpdateChannelIdentity(
   try {
     git = requireGitUpdateIdentity(identity);
   } catch (error) {
-    if (!(error instanceof UpdatePreMutationError)) throw error;
+    if (!(error instanceof UpdatePreMutationError)) {
+      throw error;
+    }
     git = { branch: null, tag: null, error: error.message };
   }
   return { identity: { installKind: "git", git }, error: git.error };

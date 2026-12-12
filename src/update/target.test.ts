@@ -4,17 +4,102 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createAbortError } from "../infra/abort-signal.js";
 import {
   readGitTargetCommit,
   readGitRemoteChannelTarget,
   selectChannelTag,
 } from "../infra/update-runner-git-target.js";
+import { CommandProcessCleanupError, recordCommandProcessFailure } from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import { resolveTarget } from "./target.js";
 
 const exec = promisify(execFile);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.each([
+  new CommandProcessCleanupError(),
+  createAbortError("target inspection cancelled"),
+  recordCommandProcessFailure(new Error("target inspection signalled"), {
+    code: null,
+    cleanup: "normal",
+    termination: "signal",
+    killIssuedByAbort: false,
+    outputLimitExceeded: false,
+  }),
+])("preserves target inspection control failures (%s)", async (failure) => {
+  const runCommand = async () => {
+    throw failure;
+  };
+  const params = { root: "/checkout", sha: "a".repeat(40), runCommand, timeoutMs: 1000 };
+  await expect(readGitTargetCommit(params)).rejects.toBe(failure);
+  await expect(
+    readGitRemoteChannelTarget({ ...params, remote: "origin", channel: "stable" }),
+  ).rejects.toBe(failure);
+});
+
+it.each([false, true])("preserves an in-flight signal rejection (cleanup=%s)", async (cleanup) => {
+  const controller = new AbortController();
+  const reason = new Error("target inspection cancelled by owner");
+  const failure = cleanup ? new CommandProcessCleanupError() : reason;
+  const runCommand = async () => {
+    controller.abort(reason);
+    throw failure;
+  };
+  const params = {
+    root: "/checkout",
+    sha: "a".repeat(40),
+    runCommand,
+    timeoutMs: 1000,
+    signal: controller.signal,
+  };
+  await expect(readGitTargetCommit(params)).rejects.toBe(failure);
+  // A second reader needs a live signal to exercise its command rejection too.
+  const remoteController = new AbortController();
+  await expect(
+    readGitRemoteChannelTarget({
+      ...params,
+      signal: remoteController.signal,
+      remote: "origin",
+      channel: "stable",
+      runCommand: async () => {
+        remoteController.abort(reason);
+        throw failure;
+      },
+    }),
+  ).rejects.toBe(failure);
+});
+
+it("distinguishes unavailable inspection from an observed missing object", async () => {
+  const params = { root: "/checkout", sha: "a".repeat(40), timeoutMs: 1000 };
+  const cause = new Error("Git launch failed");
+  await expect(
+    readGitTargetCommit({
+      ...params,
+      runCommand: async () => {
+        throw cause;
+      },
+    }),
+  ).rejects.toMatchObject({ reason: "git-target-lookup-failed", cause });
+  await expect(
+    readGitTargetCommit({
+      ...params,
+      runCommand: async () => createCommandResult({ stdout: `${params.sha}^{} missing\n` }),
+    }),
+  ).rejects.toMatchObject({ reason: "target-git-cache-stale" });
+  const controller = new AbortController();
+  await expect(
+    readGitTargetCommit({
+      ...params,
+      signal: controller.signal,
+      runCommand: async () => {
+        controller.abort(cause);
+        return createCommandResult({ stdout: `${params.sha} commit\n` });
+      },
+    }),
+  ).rejects.toBe(cause);
+});
 
 it.each([
   ["stable", ["v2026.6.32-1", "v2026.6.33", "v2026.7.1-alpha.1"], "v2026.6.32-1"],

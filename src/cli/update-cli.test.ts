@@ -32,8 +32,13 @@ describe("update-cli", () => {
   const inspectionWorkers = createSqliteReadOnlyWorkerScope();
   aroundEach((runTest) => inspectionWorkers.run(runTest));
   afterAll(() => inspectionWorkers.close());
-  const { createCaseDir, mockPackageInstallAtCaseDir, setTty, setupNonInteractiveDowngrade } =
-    createUpdateCliFixture();
+  const {
+    createCaseDir,
+    mockPackageInstallAtCaseDir,
+    setTty,
+    setupNonInteractiveDowngrade,
+    configSnapshot,
+  } = createUpdateCliFixture();
 
   it("disarms legacy launchd updater jobs before refusing mutating updates in Nix mode", async () => {
     await withEnvAsync({ OPENCLAW_NIX_MODE: "1" }, async () => {
@@ -87,7 +92,9 @@ describe("update-cli", () => {
         update: { channel: "dev" as const },
         meta: { lastTouchedVersion: "2026.7.35", lastTouchedAt: "2026-07-31T12:00:00.000Z" },
       };
-      vi.mocked(cli.readSourceConfigBestEffort).mockResolvedValue(sourceConfig);
+      vi.mocked(cli.readConfigFileSnapshot).mockResolvedValue(
+        configSnapshot(sourceConfig, { valid: false }),
+      );
 
       await cli.updateStatusCommand({ json });
 
@@ -112,8 +119,8 @@ describe("update-cli", () => {
       expect(cli.checkUpdateStatus).toHaveBeenCalledWith(
         expect.objectContaining({ useDetachedDevUpstream: true }),
       );
-      expect(cli.readSourceConfigBestEffort).toHaveBeenCalledOnce();
-      expect(cli.readConfigFileSnapshot).not.toHaveBeenCalled();
+      expect(cli.readSourceConfigBestEffort).not.toHaveBeenCalled();
+      expect(cli.readConfigFileSnapshot).toHaveBeenCalledOnce();
       expect(sourceConfig.meta.lastTouchedAt).toBe("2026-07-31T12:00:00.000Z");
     },
   );
@@ -262,14 +269,16 @@ describe("update-cli", () => {
       });
       setTty(true);
       mocks.select.mockResolvedValue(CANCEL_SYMBOL);
+      const command = await import("./update-cli/update-command.js");
+      const updateCommand = vi.spyOn(command, "updateCommand");
       await cli.updateWizardCommand();
       const options = mocks.select.mock.lastCall?.[0].options;
       expect(options).toBeDefined();
-      expect(options?.some(({ value }) => value === "keep")).toBe(false);
+      expect(options?.some(({ value }: { value: unknown }) => value === "keep")).toBe(false);
       expect(runtime.log).toHaveBeenCalledWith(
         expect.stringContaining("Choose a channel explicitly"),
       );
-      expect(runUpdate).not.toHaveBeenCalled();
+      expect(updateCommand).not.toHaveBeenCalled();
     },
   );
 

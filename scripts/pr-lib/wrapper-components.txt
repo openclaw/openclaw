@@ -17,6 +17,7 @@ runtime-process-bootstrap.generated.mjs
 runtime-process-scripts.generated.mjs
 standalone-runtime-profile.mjs
 package.json
+release-launcher-forward.mjs
 packages/acp-core/package.json
 packages/acp-core/src/structured-auth-redaction.ts
 packages/agent-core/package.json
@@ -589,6 +590,7 @@ src/templates/add-state-worker-contract.ts
 src/templates/provenance-secondary-references.ts
 src/cli/command-format.ts
 src/cli/daemon-cli/restart-health.types.ts
+src/cli/daemon-cli/restart-wait-outcomes.ts
 src/cli/parse-bytes.ts
 src/cli/parse-duration.ts
 src/cli/profile-utils.ts
@@ -1529,6 +1531,7 @@ src/infra/update-plugin-cohort-context.ts
 src/infra/update-plugin-cohort-records.ts
 src/infra/update-plugin-cohort-schema.ts
 src/infra/update-preflight-details.ts
+src/infra/update-pre-mutation-error.ts
 src/infra/update-recovery-receipt-schema.ts
 src/infra/update-recovery.ts
 src/infra/update-rehearsal-paths.ts
@@ -3210,3 +3213,4 @@ src/infra/sqlite-worker-backend-loader.ts
 packages/worker-runtime/src/worker-task-pool-memory.ts
 src/infra/worker-memory-budget-ledger.ts
 src/infra/worker-memory-budget.ts
+src/update/forwarding-marker.ts

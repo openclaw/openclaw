@@ -2,6 +2,7 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { formatCliCommand } from "../cli/command-format.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.js";
+import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { formatInstallOwnerMessage } from "../infra/install-owner.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -133,7 +134,7 @@ export function resolveUpdateAvailability(
       update.installKind === "git" &&
       update.git?.dirty === false &&
       Boolean(update.git.builtSha ?? update.git.sha) &&
-      (update.git.builtSha ?? update.git.sha) !== release.target.sha &&
+      !gitCommitPrefixesMatch(update.git.builtSha ?? update.git.sha ?? "", release.target.sha) &&
       release.eligible
     : (gitSource === undefined || gitSource === "dev") && gitBehind != null && gitBehind > 0;
 
@@ -239,7 +240,11 @@ export function formatUpdateOneLiner(
       parts.push(
         `runtime artifacts missing or unverified; run ${formatCliCommand("openclaw update")}`,
       );
-    } else if (update.git.builtSha && update.git.sha && update.git.builtSha !== update.git.sha) {
+    } else if (
+      update.git.builtSha &&
+      update.git.sha &&
+      !gitCommitPrefixesMatch(update.git.builtSha, update.git.sha)
+    ) {
       parts.push(`stale build (running ${update.git.builtSha.slice(0, 8)}, run pnpm build)`);
     }
   } else {

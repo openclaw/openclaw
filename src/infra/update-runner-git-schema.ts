@@ -46,8 +46,9 @@ export async function readGitTargetSchemaVersions(params: {
       hasCommandProcessCleanupError(error) ||
       isAbortError(error) ||
       readCommandProcessFailure(error)?.termination === "signal"
-    )
+    ) {
       throw error;
+    }
     params.signal?.throwIfAborted();
     return { status: "unreadable", reason: String(error) };
   }

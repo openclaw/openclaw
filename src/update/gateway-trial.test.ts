@@ -201,6 +201,7 @@ it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
     const original = `#!/usr/bin/env bash\nset -euo pipefail\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(checkout, "dist", "entry.js"))} "$@"\n`;
     await fs.writeFile(wrapper, original, { mode: 0o755 });
     let previousRoot = checkout;
+    const gitInspections: string[][] = [];
     if (previous === "release") {
       const git = (...args: string[]) =>
         spawnSync("git", ["-C", checkout, ...args], { encoding: "utf8" });
@@ -224,7 +225,17 @@ it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
       previousRoot = path.join(state, "old-release");
       expect(git("worktree", "add", "-q", "--detach", previousRoot).status).toBe(0);
       const actual = await vi.importActual<typeof ProcessExec>("../process/exec.js");
-      vi.mocked(runCommandWithTimeout).mockImplementationOnce(actual.runCommandWithTimeout);
+      const run = vi.mocked(runCommandWithTimeout).getMockImplementation();
+      vi.mocked(runCommandWithTimeout).mockImplementation((argv, options) => {
+        if (argv[0] === "git") {
+          gitInspections.push(argv);
+          return actual.runCommandWithTimeout(argv, options);
+        }
+        if (!run) {
+          throw new Error("Missing plugin command fixture");
+        }
+        return run(argv, options);
+      });
     }
     const servicePath = [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter);
     vi.stubEnv("HOME", home);
@@ -245,6 +256,12 @@ it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
     await announceReady(null);
 
     const contents = await fs.readFile(wrapper, "utf8");
+    if (previous === "release") {
+      expect(gitInspections).toEqual([
+        expect.arrayContaining(["--git-common-dir"]),
+        expect.arrayContaining(["--git-common-dir", "--is-bare-repository", "--show-prefix"]),
+      ]);
+    }
     expect(contents).toContain(path.join(prefix, "openclaw-launcher.mjs"));
     const child = spawn("/bin/bash", [wrapper, "--version"], {
       env: { ...process.env, PATH: servicePath },

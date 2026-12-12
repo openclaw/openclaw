@@ -61,7 +61,9 @@ it("joins sibling metadata reads before propagating an incomplete read", async (
   const failure = new Error("incomplete metadata");
   let settled = false;
   const read = readGitUpdateFetchTarget(async (...args) => {
-    if (args.at(-1) === "branch.main.remote") throw failure;
+    if (args.at(-1) === "branch.main.remote") {
+      throw failure;
+    }
     return sibling.promise;
   }, "main").then(
     () => {
@@ -111,7 +113,9 @@ it.each([false, true])(
     const failure = new Error("classifier failed");
     const reporting = new Error("completion failed");
     const complete = vi.fn(async () => {
-      if (reportFailure) throw reporting;
+      if (reportFailure) {
+        throw reporting;
+      }
     });
     const outcome = runClassifiedGitStep(
       {

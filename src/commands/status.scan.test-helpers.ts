@@ -137,9 +137,12 @@ function createStatusPluginStatusModuleMock(
 
 function createStatusUpdateModuleMock(mocks: Pick<StatusScanSharedMocks, "getUpdateCheckResult">): {
   getUpdateCheckResult: StatusScanSharedMocks["getUpdateCheckResult"];
+  toPublicUpdateCheckResult: typeof import("./status.update.js").toPublicUpdateCheckResult;
 } {
   return {
     getUpdateCheckResult: mocks.getUpdateCheckResult,
+    // Scan fixtures have no internal Git authority; projection has separate owner coverage.
+    toPublicUpdateCheckResult: (update) => update,
   };
 }
 

@@ -7,6 +7,7 @@ import {
 } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
+import { filterOwnedForwardingMarker } from "../update/forwarding-marker.js";
 import { isAbortError } from "./abort-signal.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
@@ -379,7 +380,9 @@ async function readGitUpdateIdentity(
         ["for-each-ref", "--format=%(refname)", "--count=1", "--points-at", "HEAD", "refs/tags"],
         { ...options, timeoutMs: options.timeoutMs ?? 6000 },
       );
-      if (refs) assertCompleteGitMetadata(refs);
+      if (refs) {
+        assertCompleteGitMetadata(refs);
+      }
       if (!refs || refs.code !== 0 || refs.stdout.trim() || refs.stderr.trim()) {
         throw new UpdatePreMutationError(
           "git-target-lookup-failed",
@@ -464,7 +467,15 @@ async function checkGitUpdateStatus(params: {
     }
     const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
     const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
-    const dirty = dirtyRes && dirtyRes.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
+    const dirty =
+      dirtyRes && dirtyRes.code === 0
+        ? (
+            await filterOwnedForwardingMarker(
+              dirtyRes.stdout.trim().split("\n").filter(Boolean),
+              root,
+            )
+          ).length > 0
+        : null;
     // These are serving-worktree facts even when selecting the source checkout fails.
     Object.assign(base, { sha, commitAtMs, dirty });
     const selectedChannel = params.sourceChannel ? await params.sourceChannel : undefined;
@@ -489,7 +500,9 @@ async function checkGitUpdateStatus(params: {
           : runGitAt(sourceRoot, args);
       const readGit = async (...args: string[]) => {
         const result = await runSourceGit(...args);
-        if (result) assertCompleteGitMetadata(result);
+        if (result) {
+          assertCompleteGitMetadata(result);
+        }
         return result?.code === 0 ? result.stdout.trim() : null;
       };
       const trackingBranch = preparationSource
@@ -503,8 +516,7 @@ async function checkGitUpdateStatus(params: {
         ? await readGitUpdateFetchTarget(
             readGit,
             trackingBranch,
-            Boolean(preparationSource) ||
-              (branch === "HEAD" && Boolean(params.useDetachedDevUpstream)),
+            preparationSource || (branch === "HEAD" && Boolean(params.useDetachedDevUpstream)),
             {
               root: sourceRoot,
               sha,
@@ -538,7 +550,9 @@ async function checkGitUpdateStatus(params: {
             fetchTarget.mergeRef,
             ...exclusions,
           );
-          if (preparationSource && fetched) assertCompleteGitMetadata(fetched);
+          if (preparationSource && fetched) {
+            assertCompleteGitMetadata(fetched);
+          }
           fetchedCommit =
             fetched?.code === 0
               ? await readGit("rev-parse", "--verify", "FETCH_HEAD^{commit}")
@@ -613,7 +627,7 @@ async function checkGitUpdateStatus(params: {
         sha,
         tag,
         branch,
-        ...(identity.identityKnown ? { identityKnown: true as const } : {}),
+        ...(observedIdentity.identityKnown ? { identityKnown: true as const } : {}),
         upstream,
         ...(fetchTarget ? { upstreamSource: fetchTarget.upstreamSource } : {}),
         upstreamSha: upstreamCommit,
@@ -627,17 +641,21 @@ async function checkGitUpdateStatus(params: {
         artifacts: await readGitRuntimeArtifactStatus({ root, sha }),
       };
     };
-    if (!preparationSource) return await inspectSource(root);
+    if (!preparationSource) {
+      return await inspectSource(root);
+    }
     const sourceCommand: GitCommandRunner = (argv, options) => {
       const remaining = Math.ceil(deadline - performance.now());
-      if (remaining <= 0)
+      if (remaining <= 0) {
         throw new UpdatePreMutationError(
           "git-target-lookup-failed",
           "Git source inspection timed out. Retry update status.",
         );
+      }
       const cwd = argv[2];
-      if (argv[0] !== "git" || argv[1] !== "-C" || !cwd)
+      if (argv[0] !== "git" || argv[1] !== "-C" || !cwd) {
         throw new Error("Expected a Git source inspection command");
+      }
       return executeGitCommand(cwd, argv.slice(3), {
         ...options,
         timeoutMs: Math.min(options.timeoutMs ?? timeoutMs, remaining),
@@ -664,19 +682,22 @@ async function checkGitUpdateStatus(params: {
         },
       },
       inspectSource,
-    ).catch((error: unknown) => {
-      if (hasCommandProcessCleanupError(error)) throw error;
+    ).catch((inspectionError: unknown) => {
+      if (hasCommandProcessCleanupError(inspectionError)) {
+        throw inspectionError;
+      }
       params.signal?.throwIfAborted();
       if (
-        error instanceof UpdatePreMutationError ||
-        isAbortError(error) ||
-        readCommandProcessFailure(error)?.termination === "signal"
-      )
-        throw error;
+        inspectionError instanceof UpdatePreMutationError ||
+        isAbortError(inspectionError) ||
+        readCommandProcessFailure(inspectionError)?.termination === "signal"
+      ) {
+        throw inspectionError;
+      }
       throw new UpdatePreMutationError(
         "git-target-lookup-failed",
         "Git source inspection could not be completed. Check repository access and retry update status.",
-        { cause: error },
+        { cause: inspectionError },
       );
     });
     return cleanupFailed

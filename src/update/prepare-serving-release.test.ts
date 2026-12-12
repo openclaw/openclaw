@@ -21,7 +21,9 @@ import * as gatewayCall from "../gateway/call.js";
 import * as fsSafe from "../infra/fs-safe.js";
 import * as gitCommit from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import * as gitMetadata from "../infra/update-git-metadata.js";
 import * as macosGit from "../infra/update-macos-git.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -738,7 +740,9 @@ it.each(["stable", "beta"] as const)(
     });
     const actualDetect = installationIdentity.detectUpdateInstall;
     vi.spyOn(installationIdentity, "detectUpdateInstall").mockImplementation(async (...args) => {
-      if (!observed) return { kind: "package" };
+      if (!observed) {
+        return { kind: "package" };
+      }
       return actualDetect(...args);
     });
     const build = vi.spyOn(prepareGitModule, "prepareGit");
@@ -771,18 +775,19 @@ it.each([false, true])(
   async (missingGit) => {
     const fixture = await selectedRelease();
     const missingMessage = "Fixture Git requires developer tools; run xcode-select --install.";
-    if (missingGit)
+    if (missingGit) {
       vi.spyOn(macosGit, "describeUnavailableMacosSystemGit").mockResolvedValue(missingMessage);
+    }
     vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
       root: fixture.serving,
       version: targetVersion,
     });
-    const run = processExec.runCommandWithTimeout;
-    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-      if (argv.includes("--git-common-dir") && argv.includes(fixture.serving))
-        return createCommandResult({ code: 1, stderr: "common checkout unavailable" });
-      return run(argv, options);
-    });
+    const source = vi.spyOn(gitMetadata, "resolveGitReleaseCheckout");
+    if (!missingGit) {
+      source.mockRejectedValue(
+        new UpdatePreMutationError("git-target-lookup-failed", "common checkout unavailable"),
+      );
+    }
     const target = vi.spyOn(targets, "resolveTarget");
     const allocate = vi.spyOn(updateStore, "allocateStaging");
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
@@ -798,7 +803,17 @@ it.each([false, true])(
       status: "failed",
       reason: missingGit ? "git-version-unsupported" : "git-target-lookup-failed",
     });
-    if (missingGit) expect(outcome).toMatchObject({ message: missingMessage });
+    if (missingGit) {
+      expect(outcome).toMatchObject({ message: missingMessage });
+      expect(macosGit.describeUnavailableMacosSystemGit).toHaveBeenCalled();
+      expect(source).not.toHaveBeenCalled();
+    } else {
+      expect(source).toHaveBeenCalledExactlyOnceWith(
+        fixture.serving,
+        fixture.updater,
+        expect.any(Number),
+      );
+    }
     expect(target).not.toHaveBeenCalled();
     expect(allocate).not.toHaveBeenCalled();
     expect(await readTrial()).toBeNull();
@@ -820,7 +835,9 @@ it.each([false, true])(
         try {
           remainingMs();
         } catch (error) {
-          if (cleanupUncertain) throw new CommandProcessCleanupError({ cause: error });
+          if (cleanupUncertain) {
+            throw new CommandProcessCleanupError({ cause: error });
+          }
           throw error;
         }
         throw new Error("Expired owner read continued");

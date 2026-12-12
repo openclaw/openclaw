@@ -25,7 +25,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
-import { matchesForwardingMarker } from "./forwarding-marker.js";
+import { filterOwnedForwardingMarker } from "./forwarding-marker.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -142,19 +142,11 @@ export async function preflight(params: {
         timeoutMs: 30_000,
         killProcessTree: true,
       });
-      let changes = status.stdout.trim().split("\n").filter(Boolean);
-      if (changes.includes("?? .openclaw-launcher")) {
-        // A rolled-back linked source keeps the forwarding marker written by this owner.
-        // Never exempt a tracked edit or a marker naming another installation.
-        if (
-          await matchesForwardingMarker(
-            path.join(checkout, ".openclaw-launcher"),
-            path.join(params.prefix, "openclaw-launcher.mjs"),
-          )
-        ) {
-          changes = changes.filter((line) => line !== "?? .openclaw-launcher");
-        }
-      }
+      const changes = await filterOwnedForwardingMarker(
+        status.stdout.trim().split("\n").filter(Boolean),
+        checkout,
+        path.join(params.prefix, "openclaw-launcher.mjs"),
+      );
       if (status.code !== 0 || changes.length > 0) {
         return refuse(
           reason,

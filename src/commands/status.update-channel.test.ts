@@ -94,13 +94,23 @@ it("compares update-specific availability with the observed serving version", ()
   expect(formatUpdateOneLiner(update, null)).not.toContain("local newer");
 });
 
+const currentSha = "a".repeat(40);
+const targetSha = "b".repeat(40);
+
 it.each([
-  { sha: "current", builtSha: undefined, eligible: true, dirty: false, available: true },
-  { sha: "target", builtSha: undefined, eligible: true, dirty: false, available: false },
-  { sha: "target", builtSha: "current", eligible: true, dirty: false, available: true },
-  { sha: "current", builtSha: "target", eligible: true, dirty: false, available: false },
-  { sha: "current", builtSha: undefined, eligible: false, dirty: false, available: false },
-  { sha: "current", builtSha: undefined, eligible: true, dirty: true, available: false },
+  { sha: currentSha, builtSha: undefined, eligible: true, dirty: false, available: true },
+  { sha: targetSha, builtSha: undefined, eligible: true, dirty: false, available: false },
+  { sha: targetSha, builtSha: currentSha, eligible: true, dirty: false, available: true },
+  { sha: currentSha, builtSha: targetSha, eligible: true, dirty: false, available: false },
+  {
+    sha: targetSha,
+    builtSha: targetSha.slice(0, 7).toUpperCase(),
+    eligible: true,
+    dirty: false,
+    available: false,
+  },
+  { sha: currentSha, builtSha: undefined, eligible: false, dirty: false, available: false },
+  { sha: currentSha, builtSha: undefined, eligible: true, dirty: true, available: false },
   { sha: null, builtSha: undefined, eligible: true, dirty: false, available: false },
 ])("uses the verified preferred release and serving build for availability (%j)", (scenario) => {
   const update = {
@@ -122,7 +132,7 @@ it.each([
     registry: { latestVersion: "2099.1.1" },
   };
   const preference = {
-    target: { channel: "stable" as const, tag: "v2026.9.2", sha: "target" },
+    target: { channel: "stable" as const, tag: "v2026.9.2", sha: targetSha },
     eligible: scenario.eligible,
   };
   expect(resolveUpdateAvailability(update, "2026.9.1", preference)).toMatchObject({

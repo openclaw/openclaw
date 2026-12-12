@@ -109,11 +109,15 @@ it("retains preferred release availability while independent history reaches its
     currentVersion: "2026.9.1",
     installation: undefined,
   });
-  mocks.check.mockResolvedValue({
+  const update = {
     root: "/fixture/serving",
     installKind: "git",
     packageManager: "pnpm",
     git: { root: "/fixture/serving", sha: "a".repeat(40), dirty: false, branch: "main", tag: null },
+  };
+  mocks.check.mockImplementation(async ({ resolveRegistryChannel }) => {
+    resolveRegistryChannel({ installKind: update.installKind, git: update.git });
+    return update;
   });
   mocks.run.mockImplementation(() => new Promise<never>(() => {}));
   const target = { channel: "stable", tag: "v2026.9.2", sha: "b".repeat(40) };
@@ -346,7 +350,7 @@ it.each(["package", "unknown", "missing Git"] as const)(
 it("caps serving discovery by the requested check timeout while history has its own allowance", async () => {
   mocks.context.mockImplementationOnce(async ({ timeoutMs }) => {
     expect(timeoutMs).toBe(1000);
-    await delayed(undefined, timeoutMs);
+    await delayed(undefined, 1000);
     throw new Error("Update installation inspection timed out.");
   });
   mocks.run.mockImplementationOnce(() => delayed({ lastRun }, 2000));

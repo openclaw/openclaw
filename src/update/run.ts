@@ -287,7 +287,9 @@ export async function prepareUpdate(params: {
         const expired = new Error("Update installation inspection timed out.");
         const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort(expired));
         const remainingInspectionMs = () => {
-          if (Date.now() >= deadline) controller.abort(expired);
+          if (Date.now() >= deadline) {
+            controller.abort(expired);
+          }
           controller.signal.throwIfAborted();
           return remainingMs();
         };
@@ -299,8 +301,9 @@ export async function prepareUpdate(params: {
             controller.signal,
           );
         } catch (error) {
-          if (controller.signal.aborted && !hasCommandProcessCleanupError(error))
+          if (controller.signal.aborted && !hasCommandProcessCleanupError(error)) {
             return await timedOut();
+          }
           throw error;
         } finally {
           cancelDeadline();

@@ -151,8 +151,9 @@ it.each([false, true])(
         "+refs/heads/other:refs/remotes/origin/other",
       );
       await git(receiver, "update-ref", "-d", "refs/remotes/origin/main");
-      if (excluded)
+      if (excluded) {
         await git(receiver, "config", "--add", "remote.origin.fetch", "^refs/heads/main");
+      }
       await commit(source, "new main commit");
       const target = await git(source, "rev-parse", "HEAD");
       const fetchHead = path.join(receiver, ".git", "FETCH_HEAD");
@@ -185,7 +186,9 @@ it.each(["stdoutTruncatedBytes", "stderrTruncatedBytes"] as const)(
       const execute = gitExecution.executeGitCommand;
       let fetches = 0;
       vi.spyOn(gitExecution, "executeGitCommand").mockImplementation(async (...args) => {
-        if (args[1][0] === "fetch") fetches++;
+        if (args[1][0] === "fetch") {
+          fetches++;
+        }
         const result = await execute(...args);
         return args[1].includes("branch.main.remote") ? { ...result, [field]: 1 } : result;
       });

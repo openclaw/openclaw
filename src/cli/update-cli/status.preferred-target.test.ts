@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -8,6 +9,8 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import * as processExec from "../../process/exec.js";
 import { createCommandResult } from "../../test-utils/process-result.js";
 import * as installationIdentity from "../../update/installation-identity.js";
+import { writeLauncher } from "../../update/launcher.js";
+import { resolvePrefix } from "../../update/store.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand } from "./status.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
@@ -22,7 +25,10 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
   defaultRuntime: runtime,
 }));
-vi.mock("../../version.js", () => ({ VERSION: "2026.9.1" }));
+vi.mock("../../version.js", async (original) => ({
+  ...(await original<typeof import("../../version.js")>()),
+  VERSION: "2026.9.1",
+}));
 vi.mock("../../gateway/call.js", () => ({
   callGateway: async () => {
     throw new Error("Gateway unavailable");
@@ -38,8 +44,12 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 it.each(["checkout", "linked", "bare"] as const)(
   "reports fresh native release preferences from a %s without changing it",
   async (kind) => {
-    const base = tempDirs.make("openclaw-status-channel-target-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-status-state-"));
+    const account = os.userInfo();
+    const base = tempDirs.make(
+      "openclaw-status-channel-target-",
+      account.uid === 0 ? account.homedir : undefined,
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
     const checkout = path.join(base, "installed");
     let root = checkout;
     const source = path.join(base, "source");
@@ -98,12 +108,14 @@ it.each(["checkout", "linked", "bare"] as const)(
       serving = path.join(base, "release");
       await git(checkout, "worktree", "add", "--detach", serving, sha);
       await git(serving, "config", "--worktree", "branch.main.remote", "alternate");
-      if (kind === "linked") root = serving;
-      else
+      if (kind === "linked") {
+        root = serving;
+      } else {
         vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
           root: serving,
           version: "2026.9.1",
         });
+      }
     }
     await git(serving, "checkout", "-b", "serving-attached", sha);
     await git(
@@ -207,6 +219,21 @@ it.each(["checkout", "linked", "bare"] as const)(
     for (const channel of ["stable", "beta"] as const) {
       await expectTarget(channel, "v2026.9.2", nextSha);
     }
+    const launcher = await writeLauncher(resolvePrefix());
+    const marker = path.join(serving, ".openclaw-launcher");
+    await fs.writeFile(marker, `${launcher}\n`);
+    const markerBefore = await fs.readFile(marker);
+    await expectTarget("stable", "v2026.9.2", nextSha);
+    expect(await fs.readFile(marker)).toEqual(markerBefore);
+    await fs.writeFile(marker, `${launcher}.foreign\n`);
+    const foreign = await read({ update: { channel: "stable" } });
+    expect(foreign).toMatchObject({ availability: { available: false } });
+    expect(foreign).not.toHaveProperty("update.git.preferredTarget");
+    await fs.writeFile(marker, `${launcher}\n`);
+    await git(serving, "add", ".openclaw-launcher");
+    await expectNoTarget();
+    await git(serving, "reset", "HEAD", "--", ".openclaw-launcher");
+    await fs.rm(marker);
     for (const [tag, channel] of [
       ["v2026.9.1-1", "stable"],
       ["v2026.9.1-beta.1", "beta"],
@@ -284,8 +311,9 @@ it.each(["checkout", "linked", "bare"] as const)(
         expect(status).toMatchObject({
           update: { git: { upstream: "upstream/main", upstreamSha: nextSha } },
         });
-        if (kind === "linked")
+        if (kind === "linked") {
           expect(await git(root, "show-ref")).not.toContain("refs/remotes/alternate/main");
+        }
       }
     }
     let attempts = 0;
@@ -295,9 +323,13 @@ it.each(["checkout", "linked", "bare"] as const)(
       .mockImplementation(async (argv, options) => {
         if (argv.includes("fetch") && argv.some((arg) => arg.startsWith("--git-dir="))) {
           attempts += 1;
+          if (typeof options === "number") {
+            throw new Error("Expected command options for the private fetch");
+          }
           expect(options.killProcessTree).toBe(true);
-          if (attempts === 1)
+          if (attempts === 1) {
             return createCommandResult({ code: 128, stderr: "connection reset by peer" });
+          }
         }
         return actual(argv, options);
       });
@@ -309,7 +341,14 @@ it.each(["checkout", "linked", "bare"] as const)(
       retry.mockRestore();
     }
     await git(root, "remote", "set-url", "upstream", path.join(base, "missing-remote"));
-    await expectNoTarget();
+    const failedRelease = await read({ update: { channel: "stable" } });
+    expect(failedRelease).toMatchObject({
+      availability: { available: false },
+      inspectionErrors: expect.arrayContaining([
+        { section: "Git target", message: expect.stringContaining("could not be fetched") },
+      ]),
+    });
+    expect(failedRelease).not.toHaveProperty("update.git.preferredTarget");
     const failedDev = await read({ update: { channel: "dev" } });
     expect(failedDev).toMatchObject({
       update: { git: { root: serving, sha, fetchOk: false }, error: { status: "failed" } },

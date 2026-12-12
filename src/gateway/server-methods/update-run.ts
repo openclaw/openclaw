@@ -15,7 +15,6 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
 import type { UpdateInstallKind } from "../../infra/update-install-kind.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
-import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
 import {
@@ -120,7 +119,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       channel = resolveChannel(params.target?.upstreamSha);
     }
   } catch (error) {
-    if (!(error instanceof UpdatePreMutationError)) throw error;
+    if (!(error instanceof UpdatePreMutationError)) {
+      throw error;
+    }
     // An admitted request with no run uses the normal refusal payload so the CLI can
     // restore its provisional channel write without treating dispatch as uncertain.
     respond(true, {
