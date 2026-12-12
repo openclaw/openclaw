@@ -10,7 +10,9 @@ import {
 import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/types";
 import { logVerbose } from "../../globals.js";
 import {
+  ACP_METADATA_PERSIST_FAILED,
   AcpRuntimeError,
+  isAcpMetadataPersistError,
   toAcpRuntimeError,
   withAcpRuntimeErrorBoundary,
 } from "../runtime/errors.js";
@@ -311,6 +313,12 @@ export async function ensureManagerRuntimeHandle(
     previousMeta.cwd !== nextMeta.cwd ||
     !runtimeOptionsEqual(previousMeta.runtimeOptions, nextMeta.runtimeOptions) ||
     hasLegacyAcpIdentityProjection(previousMeta);
+  const persistError = (cause?: unknown) =>
+    new AcpRuntimeError(
+      "ACP_SESSION_INIT_FAILED",
+      `Could not persist ACP metadata for ${params.sessionKey}.`,
+      { ...(cause !== undefined ? { cause } : {}), detailCode: ACP_METADATA_PERSIST_FAILED },
+    );
   let persistingIdentity = false;
   let acpControl: ReturnType<NonNullable<typeof params.readAcpControl>>;
   let assertPublicationCurrent: (() => void) | undefined;
@@ -363,10 +371,7 @@ export async function ensureManagerRuntimeHandle(
       }
       if (identityChanged && !persisted?.acp) {
         assertPublicationCurrent();
-        throw new AcpRuntimeError(
-          "ACP_SESSION_INIT_FAILED",
-          `Could not persist ACP metadata for ${params.sessionKey}.`,
-        );
+        throw persistError();
       }
       persistingIdentity = false;
     }
@@ -387,37 +392,34 @@ export async function ensureManagerRuntimeHandle(
     };
   } catch (error) {
     // Ensure can reopen backend-owned state; task/binding loss grants no right to discard it.
+    const metadataPersistFailed =
+      persistingIdentity &&
+      isCurrentActor() &&
+      !publication.refusal &&
+      !expectedControlBinding &&
+      !acpControl &&
+      !params.readAcpControl?.() &&
+      !isSupersededActorError(error);
     if (!isCurrentActor()) {
       await closeSupersededRuntimeHandle({
         runtime,
         handle: nextHandle,
         sessionKey: params.sessionKey,
       });
-    } else if (
-      persistingIdentity &&
-      !publication.refusal &&
-      !expectedControlBinding &&
-      !acpControl &&
-      !params.readAcpControl?.()
-    ) {
-      let closeAllowed = true;
+    } else if (metadataPersistFailed) {
       try {
         assertPublicationCurrent?.();
-      } catch {
-        closeAllowed = false;
+        await runtime.close({ handle: nextHandle, reason: "ensure-meta-failed" });
+      } catch (closeError) {
+        if (!publication.refusal) {
+          logVerbose(
+            `acp-manager: failed closing runtime handle after metadata persistence failure (${params.sessionKey}): ${String(closeError)}`,
+          );
+        }
       }
-      if (closeAllowed) {
-        await runtime
-          .close({
-            handle: nextHandle,
-            reason: "ensure-meta-failed",
-          })
-          .catch((closeError: unknown) => {
-            logVerbose(
-              `acp-manager: failed closing runtime handle after metadata persistence failure (${params.sessionKey}): ${String(closeError)}`,
-            );
-          });
-      }
+    }
+    if (metadataPersistFailed && !publication.refusal && !isAcpMetadataPersistError(error)) {
+      throw persistError(error);
     }
     throw error;
   }

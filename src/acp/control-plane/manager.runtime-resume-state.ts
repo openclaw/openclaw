@@ -8,6 +8,7 @@ import { logVerbose } from "../../globals.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import {
   hasRuntimeDetailCode,
+  isAcpMetadataPersistError,
   isStaleRuntimeHandle,
   type AcpRuntimeError,
 } from "../runtime/errors.js";
@@ -48,6 +49,7 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
     params.signal.aborted ||
     !params.isCurrentActor() ||
     isAcpOwnerRepairRequired(params.error) ||
+    isAcpMetadataPersistError(params.error) ||
     params.attempt > 0 ||
     params.promptStarted ||
     params.sawTurnOutput

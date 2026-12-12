@@ -18,6 +18,7 @@ import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-st
 import {
   AcpRuntimeError,
   formatAcpErrorChain,
+  isAcpMetadataPersistError,
   isStaleRuntimeHandle,
   toAcpRuntimeError,
 } from "../runtime/errors.js";
@@ -671,6 +672,7 @@ export async function runManagerTurn(params: {
                 signal.aborted ||
                 (displaced && !activeTurnStarted) ||
                 isAcpOwnerRepairRequired(acpError) ||
+                isAcpMetadataPersistError(acpError) ||
                 !isFailoverWorthyBackendError(backendAttempt) ||
                 backendIdx >= candidateBackends.length - 1
               ) {

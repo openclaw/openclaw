@@ -3,7 +3,7 @@ import {
   resolveSessionIdentityFromMeta,
 } from "@openclaw/acp-core/runtime/session-identity";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { toAcpRuntimeError } from "../runtime/errors.js";
+import { isAcpMetadataPersistError, toAcpRuntimeError } from "../runtime/errors.js";
 import { matchesAcpSessionControlBinding } from "../runtime/session-control-owner.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
@@ -137,6 +137,7 @@ export async function runManagerCloseSession(params: {
       input.assertActive?.();
       if (
         !isAcpOwnerRepairRequired(acpError) &&
+        !isAcpMetadataPersistError(acpError) &&
         input.allowBackendUnavailable &&
         (acpError.code === "ACP_BACKEND_MISSING" ||
           acpError.code === "ACP_BACKEND_UNAVAILABLE" ||

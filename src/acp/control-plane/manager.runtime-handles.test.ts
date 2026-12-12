@@ -365,41 +365,6 @@ describe("AcpSessionManager runtime handles", () => {
     expect(f.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-fresh");
     expect(f.persisted.currentMeta.identity?.agentSessionId).toBeUndefined();
   });
-
-  it.each(["rejected", "null"] as const)(
-    "fails closed and closes uncached handle when identity persistence returns %s",
-    async (failureMode) => {
-      const f = fixture({
-        identity: resolvedIdentity({ acpxSessionId: "acpx-sid-stale" }),
-      });
-      f.ensureSession.mockImplementation(async (input) => {
-        if (input.resumeSessionId) {
-          throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume");
-        }
-        return {
-          ...runtimeHandle(input.sessionKey, "fresh-runtime"),
-          backendSessionId: "acpx-sid-fresh",
-        };
-      });
-      if (failureMode === "rejected") {
-        hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(new Error("disk full"));
-      } else {
-        hoisted.upsertAcpSessionMetaMock.mockResolvedValueOnce(null);
-      }
-      await expect(f.run()).rejects.toMatchObject({
-        code: "ACP_SESSION_INIT_FAILED",
-      });
-      expect(f.runTurn).not.toHaveBeenCalled();
-      expect(f.close).toHaveBeenCalledOnce();
-      expect(f.close).toHaveBeenCalledWith({
-        handle: expect.objectContaining({ backendSessionId: "acpx-sid-fresh" }),
-        reason: "ensure-meta-failed",
-      });
-      expect(f.close.mock.calls[0]?.[0]).not.toHaveProperty("discardPersistentState");
-      expect(f.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
-      expect(f.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-stale");
-    },
-  );
 });
 
 function failoverFixture(primaryUnavailableError?: Error) {
@@ -517,4 +482,41 @@ describe("AcpSessionManager backend failover", () => {
     expect(lifecycleEvents).toEqual(["prompt_submitted"]);
     expect(f.fallback.runTurn).toHaveBeenCalledOnce();
   });
+
+  it.each(["rejected", "null"] as const)(
+    "fails closed without failover when identity persistence returns %s",
+    async (failureMode) => {
+      const f = failoverFixture();
+      const cause = new Error("Canonical ACP session is unavailable before source consumption");
+      f.primary.persisted.currentMeta.identity = resolvedIdentity({
+        acpxSessionId: "acpx-sid-stale",
+      });
+      f.primary.ensureSession
+        .mockRejectedValueOnce(new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume"))
+        .mockResolvedValueOnce({
+          ...runtimeHandle(f.primary.target.sessionKey, "fresh-runtime", { backend: "primary" }),
+          backendSessionId: "acpx-sid-fresh",
+        });
+      const upsert = hoisted.upsertAcpSessionMetaMock;
+      if (failureMode === "rejected") {
+        upsert.mockRejectedValueOnce(cause);
+      } else {
+        upsert.mockResolvedValueOnce(null);
+      }
+      await expect(f.turn(`persist-${failureMode}`)).rejects.toMatchObject({
+        code: "ACP_SESSION_INIT_FAILED",
+        ...(failureMode === "rejected" ? { cause } : {}),
+      });
+      expect(f.primary.close).toHaveBeenCalledOnce();
+      expect(f.primary.close.mock.calls[0]?.[0]).toEqual({
+        handle: expect.objectContaining({ backendSessionId: "acpx-sid-fresh" }),
+        reason: "ensure-meta-failed",
+      });
+      expect(f.primary.runTurn).not.toHaveBeenCalled();
+      expect(f.fallback.ensureSession).not.toHaveBeenCalled();
+      expect(f.fallback.runTurn).not.toHaveBeenCalled();
+      expect(f.primary.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+      expect(f.primary.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-stale");
+    },
+  );
 });
