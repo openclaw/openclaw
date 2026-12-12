@@ -683,6 +683,11 @@ describe("scenario-flow-runner", () => {
   });
 
   it.each([
+    {
+      name: "DONE before continue -> write -> second DONE",
+      deliveries: [{ at: 950, text: goalDone }],
+      receipt: { at: 1020, runId: "continue-run" },
+    },
     { name: "session completion 1005 -> write 1010 without a receipt", sessionCompletedAt: 1005 },
     {
       name: "receipt 1005 -> write 1010 -> same-run DONE 1030",
