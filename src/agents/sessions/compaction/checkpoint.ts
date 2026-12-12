@@ -25,7 +25,10 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
+import {
+  omitRecordedModelPrompt,
+  projectRecordedModelPrompt,
+} from "../../../sessions/user-turn-transcript.message.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -543,14 +546,17 @@ export function createColdCheckpointRequest(params: {
   const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
       const message = projectSessionContextMessage(selected);
-      return message && message.role !== "compactionSummary"
-        ? [
-            {
-              id: selected.entry.id,
-              message: withoutImages(projectRecordedModelPrompt(message), selected.entry.id),
-            },
-          ]
-        : [];
+      if (!message || message.role === "compactionSummary") {
+        return [];
+      }
+      const id = selected.entry.id;
+      const projected = projectRecordedModelPrompt(message);
+      // Expand before replacing images: a leading image stub must not become the caption.
+      const fallback =
+        projected !== message && message.role === "user"
+          ? withoutImages(omitRecordedModelPrompt(message), id)
+          : undefined;
+      return [{ id, message: withoutImages(projected, id), fallback }];
     },
   );
   return async (instruction, signal, onProgress) => {
@@ -559,10 +565,17 @@ export function createColdCheckpointRequest(params: {
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const { messages, dropped } = fitColdHistory(
-      history,
-      params.promptTokens - estimateMessageTokenPressure(request),
-    );
+    const available = params.promptTokens - estimateMessageTokenPressure(request);
+    let omittedProjection = false;
+    const projected = history.map((entry) => {
+      // Never let conversion re-expand an oversized document after fitting its caption.
+      if (entry.fallback && estimateMessageTokenPressure(entry.message) > available) {
+        omittedProjection = true;
+        return { id: entry.id, message: entry.fallback };
+      }
+      return entry;
+    });
+    const { messages, dropped } = fitColdHistory(projected, available);
     // A checkpoint written from no history would replace the conversation with nothing.
     if (messages.length === 0 && history.length > 0) {
       throw new Error(
@@ -585,7 +598,7 @@ export function createColdCheckpointRequest(params: {
       onProgress,
     );
     params.onResponse?.(response);
-    return dropped ? { ...response, historyDropped: true } : response;
+    return dropped || omittedProjection ? { ...response, historyDropped: true } : response;
   };
 }
 

@@ -33,8 +33,9 @@ export function preflightManualSessionCompaction(
         pathEntries,
         selectedSettings,
         undefined,
-        { estimateMessageTokens: estimateCompactionInputTokens },
+        undefined,
         onMessageProjection,
+        estimateCompactionInputTokens,
       ),
   );
 }

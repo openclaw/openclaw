@@ -58,7 +58,7 @@ When the session has been compacted before, the previous checkpoint is **updated
 
 **Your own messages are kept word for word.** The checkpoint cites messages by number instead of paraphrasing them, and OpenClaw places the exact text of each cited message after the line that cites it. Every other message you sent in the compacted part of the conversation follows under **Recent messages (verbatim)**, newest first. Messages from other sessions are cited the same way. A very long message (over about 2,000 tokens, such as a pasted document) keeps its opening and a pointer to the full text in the session history, so one paste cannot fill the compacted context again.
 
-When a message includes a document, OpenClaw counts its saved model-facing text when budgeting history. A cold checkpoint request uses that text for the messages that fit. The transcript and verbatim quotes keep your original caption.
+When a message includes a document, OpenClaw counts its saved model-facing text when budgeting history. A cold checkpoint request uses that text for the messages that fit. If the document alone exceeds the available history budget, the checkpoint uses its caption so earlier turns can still fit. The transcript and verbatim quotes keep your original caption.
 
 The most recent part of the conversation is not summarized at all. It stays after the checkpoint as it was, at least `keepRecentTokens` worth (20,000 tokens by default). Tool calls stay together with their results.
 

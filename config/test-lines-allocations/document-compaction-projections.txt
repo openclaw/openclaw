@@ -1,2 +1,2 @@
-# Cover frozen document costs, pending overlap and caption-preserving cold checkpoints.
-84
+# Cold checkpoint fallback, document costs and SDK estimator receiver regression.
+106

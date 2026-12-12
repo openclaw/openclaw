@@ -92,7 +92,6 @@ export function prepareAgentCompactionWork(
           constraints
             ? {
                 ...constraints,
-                estimateMessageTokens: estimateCompactionInputTokens,
                 budget:
                   constraints.budget && budget
                     ? {
@@ -102,8 +101,9 @@ export function prepareAgentCompactionWork(
                       }
                     : undefined,
               }
-            : { estimateMessageTokens: estimateCompactionInputTokens },
+            : undefined,
           onMessageProjection,
+          estimateCompactionInputTokens,
         ),
       emptyReplacementTokens: (preparation, budget) =>
         estimateCompactedRequestTokens(projectReplacement(preparation, ""), budget),
