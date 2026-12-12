@@ -71,8 +71,14 @@ async function runPlacementInspection<T extends Operation>(params: {
   return parseWorkspaceInspectionResult(operation, result.stdout);
 }
 
-const DEVICE_FOLDER_OFFLINE =
-  "The device for this folder is offline or no longer runs this session; reconnect it and retry.";
+/** The folder's device is disconnected or no longer runs this session. */
+export class DeviceFolderOfflineError extends Error {
+  constructor() {
+    super(
+      "The device for this folder is offline or no longer runs this session; reconnect it and retry.",
+    );
+  }
+}
 
 /**
  * An existing folder on a paired device is read only on that device, through the session's
@@ -122,7 +128,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
       environment.attachedSessionIds.length !== 1 ||
       !environment.attachedSessionIds.includes(sessionId)
     ) {
-      throw new Error(DEVICE_FOLDER_OFFLINE);
+      throw new DeviceFolderOfflineError();
     }
   };
   assertCurrent();
@@ -133,7 +139,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
     };
     assertOperation();
     if (!placement || !environments) {
-      throw new Error(DEVICE_FOLDER_OFFLINE);
+      throw new DeviceFolderOfflineError();
     }
     return runPlacementInspection({
       environments,

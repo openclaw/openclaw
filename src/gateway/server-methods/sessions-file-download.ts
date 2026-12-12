@@ -16,6 +16,38 @@ import type { SessionWorkspaceAccess } from "./session-repository-workspace-acce
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import type { LoadedSessionFiles } from "./workspace-files.js";
 
+/** Streams one file identity's checked windows; reused by device-folder assistant media. */
+export async function* streamSessionFileWindows(params: {
+  read: (
+    offset: number,
+    identity: string,
+  ) => Promise<{ status: "ok"; identity: string; data: string } | { status: "missing" }>;
+  identity: string;
+  size: number;
+  start: number;
+  end: number;
+  signal: AbortSignal;
+  assertCurrent: () => void;
+}) {
+  const { identity, size, end, signal, assertCurrent } = params;
+  for (let offset = params.start; offset < end;) {
+    signal.throwIfAborted();
+    assertCurrent();
+    const window = await params.read(offset, identity);
+    signal.throwIfAborted();
+    assertCurrent();
+    if (window.status !== "ok" || window.identity !== identity) {
+      throw new Error("Session file became unavailable during download.");
+    }
+    const bytes = Buffer.from(window.data, "base64");
+    if (bytes.length !== Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, size - offset)) {
+      throw new Error("Session file download returned an incomplete byte window.");
+    }
+    yield bytes.subarray(0, end - offset);
+    offset += bytes.length;
+  }
+}
+
 /** Byte transport borrows the file-route owner's exact session, repository and host grants. */
 export async function respondSessionFileDownload(params: {
   options: GatewayRequestHandlerOptions;
@@ -131,22 +163,15 @@ export async function respondSessionFileDownload(params: {
                     yield* streamRepositoryArtifact(repository, identity, start, end, signal);
                     return;
                   }
-                  for (let offset = start; offset < end;) {
-                    signal.throwIfAborted();
-                    assertCurrent();
-                    const window = await read(offset, identity);
-                    signal.throwIfAborted();
-                    assertCurrent();
-                    if (window.status !== "ok" || window.identity !== identity) {
-                      throw new Error("Session file became unavailable during download.");
-                    }
-                    const bytes = Buffer.from(window.data, "base64");
-                    if (bytes.length !== Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, size - offset)) {
-                      throw new Error("Session file download returned an incomplete byte window.");
-                    }
-                    yield bytes.subarray(0, end - offset);
-                    offset += bytes.length;
-                  }
+                  yield* streamSessionFileWindows({
+                    read,
+                    identity,
+                    size,
+                    start,
+                    end,
+                    signal,
+                    assertCurrent,
+                  });
                 },
               }),
         });

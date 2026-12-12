@@ -4,6 +4,7 @@ import type { IncomingMessage } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { finished } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { mockStoppedWorkspaceContainer } from "../agents/sandbox/mount-plan.test-helpers.js";
 import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
@@ -396,14 +397,14 @@ it("does not interpret execNode session paths as Gateway-local image paths", asy
   const source = await image();
   await expectMetadata(source, { available: false, code: "blocked-local-file" });
 });
-function deviceContext(deviceRoot: string, online = { value: true }) {
+function deviceContext(deviceRoot: string, online = { value: true }, folder = project) {
   const placement = {
     sessionId: entry.sessionId,
     state: "active",
     generation: 1,
     environmentId: "device-environment",
     activeOwnerEpoch: 1,
-    remoteWorkspaceDir: project,
+    remoteWorkspaceDir: folder,
   } as const;
   const commands: string[] = [];
   return {
@@ -476,10 +477,62 @@ it("reads device-folder media through the session's device, never the Gateway co
   online.value = false;
   await expectMetadata(
     "docs/mobile.png",
-    { available: false, code: "device-offline", retryable: true },
+    { available: false, code: "attachment-unavailable", reason: "Device offline", retryable: true },
     { context },
   );
   await expectWithheld("docs/mobile.png", { bytes: true, context });
+});
+
+it.each([
+  ["a non-normalized absolute path", (root: string) => `${root}/./docs/mobile.png`, undefined],
+  [
+    "a Windows drive path with forward slashes",
+    () => "C:/work/project/docs/mobile.png",
+    "C:\\work\\project",
+  ],
+] as const)("redeems device-folder media tickets for %s", async (_name, reference, folder) => {
+  entry.permissionMode = "full";
+  const devicePath = folder ?? project;
+  entry.deviceFolder = { deviceId: "paired-device", path: devicePath };
+  const deviceRoot = path.join(temp, "device");
+  await image("docs/mobile.png", deviceRoot);
+  const context = deviceContext(deviceRoot, undefined, devicePath);
+  const source = reference(project);
+  const ticket = await mediaTicket(source, { context });
+  // The Control UI requests bytes with the original reference and the returned ticket.
+  await expectBytes(source, { ticket, context }, PNG, "image/png");
+});
+
+it("releases a backpressured device-folder response when the client disconnects", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("docs/large.bin", deviceRoot, Buffer.alloc(4 * 512 * 1024, 7));
+  const context = deviceContext(deviceRoot);
+  const ticket = await mediaTicket("docs/large.bin", { context });
+  // Nothing reads the response, so the first window fills its buffer.
+  const response = makeMockHttpResponse({ highWaterMark: 1024 });
+  const handled = handleControlUiAssistantMediaRequest(
+    {
+      url: `/__openclaw__/assistant-media?${new URLSearchParams({
+        source: "docs/large.bin",
+        sessionKey,
+        agentId: "main",
+        mediaTicket: ticket,
+      })}`,
+      method: "GET",
+      headers: {},
+      headersDistinct: {},
+    } as IncomingMessage,
+    response.res,
+    { config: cfg, agentId: "main", getGatewayRequestContext: () => context },
+  );
+  await vi.waitFor(() => expect(response.res.writableNeedDrain).toBe(true));
+  const reads = context.commands.length;
+  response.res.destroy();
+  await expect(handled).resolves.toBe(true);
+  await delay(20);
+  expect(context.commands.length).toBe(reads);
 });
 
 it("keeps device-folder Full Access off Gateway-local bytes without a device", async () => {

@@ -1,6 +1,6 @@
-import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { detectMime, kindFromMime } from "@openclaw/media-core/mime";
 import { startsWithSvgRootElement } from "../../packages/gateway-protocol/src/svg-image.js";
 import { buildAssistantMediaContentDisposition } from "./assistant-media-content-disposition.js";
@@ -11,9 +11,12 @@ import {
 import { respondNotFound } from "./control-ui-http-utils.js";
 import { resolveByteResponse, writeByteHeaders } from "./http-byte-range.js";
 import { applyHttpImageContentSecurityPolicy } from "./http-image-response.js";
-import { resolveDeviceFolderWorkspaceAccess } from "./server-methods/session-repository-workspace-access.js";
+import {
+  DeviceFolderOfflineError,
+  resolveDeviceFolderWorkspaceAccess,
+} from "./server-methods/session-repository-workspace-access.js";
+import { streamSessionFileWindows } from "./server-methods/sessions-file-download.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "./workspace-file-limits.js";
 
 type MediaPolicy = NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>;
 type DeviceFolder = { deviceId: string; path: string };
@@ -38,7 +41,10 @@ export function deviceFolderRelativePath(source: string, folder: DeviceFolder): 
     return undefined;
   }
   const relative = paths.relative(folder.path, paths.resolve(source));
-  return relative && !relative.startsWith("..") && !paths.isAbsolute(relative)
+  return relative &&
+    relative !== ".." &&
+    !relative.startsWith(`..${paths.sep}`) &&
+    !paths.isAbsolute(relative)
     ? relative.split(paths.sep).join("/")
     : undefined;
 }
@@ -53,12 +59,17 @@ class DeviceFolderMediaError extends Error {
   }
 }
 
+const offline = () => new DeviceFolderMediaError("attachment-unavailable", "Device offline", true);
+const unavailable = () =>
+  new DeviceFolderMediaError("attachment-unavailable", "Attachment unavailable", true);
+
 async function openDeviceFolderMedia(
   source: string,
   policy: MediaPolicy,
   folder: DeviceFolder,
   context: WorkerContext | undefined,
   assertCurrent: () => void,
+  signal: AbortSignal,
 ) {
   const relative = deviceFolderRelativePath(source, folder);
   const loaded = policy.readSession();
@@ -73,58 +84,54 @@ async function openDeviceFolderMedia(
       context,
       assertCurrent,
     );
-  } catch {
-    throw new DeviceFolderMediaError("device-offline", "Device offline", true);
+  } catch (error) {
+    throw error instanceof DeviceFolderOfflineError ? offline() : unavailable();
   }
   if (!access) {
     throw new DeviceFolderMediaError("blocked-local-file", "Blocked local file");
   }
   const session = access;
-  try {
-    const read = async (offset?: number, identity?: string) => {
+  const read = async (offset?: number, identity?: string) => {
+    try {
+      return await session.inspect("download", { path: relative, files: [], offset, identity });
+    } catch (error) {
+      // A failed read reports offline only when the device fence says so.
       try {
-        return await session.inspect("download", { path: relative, files: [], offset, identity });
-      } catch {
-        throw new DeviceFolderMediaError("device-offline", "Device offline", true);
+        if (!(error instanceof DeviceFolderOfflineError)) {
+          session.assertCurrent();
+        }
+      } catch (fence) {
+        throw fence instanceof DeviceFolderOfflineError ? offline() : unavailable();
       }
-    };
+      throw error instanceof DeviceFolderOfflineError ? offline() : unavailable();
+    }
+  };
+  try {
     const first = await read();
     if (first.status !== "ok") {
       throw new DeviceFolderMediaError("file-not-found", "File not found");
     }
-    const readWindow = async (offset: number) => {
-      const current = await read(offset, first.identity);
-      if (current.status !== "ok" || current.identity !== first.identity) {
-        throw new DeviceFolderMediaError("file-not-found", "File not found");
-      }
-      const window = Buffer.from(current.data, "base64");
-      if (window.length !== Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, first.size - offset)) {
-        throw new Error("The device returned an incomplete file window.");
-      }
-      return window;
-    };
-    // The first call returns identity only; bytes come from identity-bound windows.
-    const head = first.size > 0 ? await readWindow(0) : Buffer.alloc(0);
-    const sniff = head.subarray(0, 8192);
+    const { identity, size, filename } = first;
+    const bytes = (start: number, end: number, abort: AbortSignal) =>
+      streamSessionFileWindows({
+        read: (offset, expected) => read(offset, expected),
+        identity,
+        size,
+        start,
+        end,
+        signal: abort,
+        assertCurrent,
+      });
+    const sniff: Buffer[] = [];
+    for await (const chunk of bytes(0, Math.min(size, 8192), signal)) {
+      sniff.push(chunk);
+    }
+    const head = Buffer.concat(sniff);
     const mimeType =
-      (startsWithSvgRootElement(sniff.toString("utf8"))
+      (startsWithSvgRootElement(head.toString("utf8"))
         ? "image/svg+xml"
-        : await detectMime({ buffer: sniff, filePath: first.filename })) ??
-      "application/octet-stream";
-    return {
-      filename: first.filename,
-      size: first.size,
-      mimeType,
-      async *bytes(start: number, end: number, signal: AbortSignal) {
-        for (let offset = start - (start % WORKSPACE_DOWNLOAD_CHUNK_BYTES); offset < end;) {
-          signal.throwIfAborted();
-          const window = offset === 0 ? head : await readWindow(offset);
-          yield window.subarray(Math.max(0, start - offset), Math.min(window.length, end - offset));
-          offset += window.length;
-        }
-      },
-      release: () => session[Symbol.dispose](),
-    };
+        : await detectMime({ buffer: head, filePath: filename })) ?? "application/octet-stream";
+    return { filename, size, mimeType, bytes, release: () => session[Symbol.dispose]() };
   } catch (error) {
     session[Symbol.dispose]();
     throw error;
@@ -155,6 +162,7 @@ export async function respondDeviceFolderAssistantMedia(params: {
       params.folder,
       params.context,
       params.assertCurrent,
+      params.signal,
     );
   } catch (error) {
     if (!params.isMetaRequest) {
@@ -221,15 +229,18 @@ export async function respondDeviceFolderAssistantMedia(params: {
       res.setHeader("Cache-Control", "no-cache");
       writeByteHeaders(res, byteResponse);
     });
-    if (body) {
-      for await (const chunk of media.bytes(body.start, body.end, params.signal)) {
-        params.assertCurrent();
-        if (!res.write(chunk)) {
-          await once(res, "drain");
-        }
-      }
+    if (!body) {
+      res.end();
+      return;
     }
-    res.end();
+    // The pipeline settles when the client disconnects, including while backpressured.
+    await pipeline(
+      async function* (options?: { signal?: AbortSignal }) {
+        yield* media.bytes(body.start, body.end, options?.signal ?? params.signal);
+      },
+      res,
+      { signal: params.signal },
+    );
   } catch {
     if (!res.headersSent) {
       respondNotFound(res);
