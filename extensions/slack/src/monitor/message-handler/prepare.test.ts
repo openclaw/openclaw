@@ -1365,7 +1365,8 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             },
       );
       const rootText = mpim ? "starter from mpim" : "starter topic";
-      const followUpText = mpim ? "mpim follow-up" : "user follow-up";
+      const richReply = !mpim && historyKind === "unseen" ? `  ${"x".repeat(198)}STOP!` : undefined;
+      const followUpText = richReply?.trim() ?? (mpim ? "mpim follow-up" : "user follow-up");
       const second =
         historyKind === "answered-window"
           ? { text: "  indented reply", user: "U1", ts: `${threadNumber}.900` }
@@ -1414,7 +1415,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             { text: "assistant reply", bot_id: "B1", ts: `${threadNumber}.500` },
             ...(historyKind === "no-usable-history"
               ? [{ text: "assistant status", bot_id: "B1", ts: firstId }]
-              : [{ text: followUpText, user: sender, ts: firstId }]),
+              : [
+                  {
+                    text: richReply ? `${richReply.slice(0, 200)}...` : followUpText,
+                    blocks: richReply ? richText([{ type: "text", text: richReply }]) : undefined,
+                    user: sender,
+                    ts: firstId,
+                  },
+                ]),
             historyKind === "unseen" || historyKind === "unchanged-window"
               ? { text: "unseen discussion", user: sender, ts: `${threadNumber}.900` }
               : (second ?? { text: "assistant answer", bot_id: "B1", ts: `${threadNumber}.900` }),

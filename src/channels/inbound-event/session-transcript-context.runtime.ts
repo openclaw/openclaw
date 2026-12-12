@@ -1,6 +1,7 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
+import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import {
   readRecentUserAssistantTextForSession,
@@ -73,7 +74,9 @@ export async function filterAnsweredChannelHistory(params: {
   if (candidates.length === 0) {
     return history;
   }
-  const bodies = new Map(candidates.map((entry) => [entry.messageId!, entry.body]));
+  const bodies = new Map(
+    candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
+  );
   const timestamps = candidates.map((entry) => entry.timestamp);
   // Internal runtime activity is not a channel candidate; follow the selected identities.
   // A session row is never older than its platform message, give or take clock skew,
@@ -131,7 +134,7 @@ export async function filterAnsweredChannelHistory(params: {
       (entry) =>
         !entry.messageId ||
         Boolean(entry.media?.length) ||
-        answered.get(entry.messageId) !== entry.body.trim(),
+        answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
     );
   }
   return history;

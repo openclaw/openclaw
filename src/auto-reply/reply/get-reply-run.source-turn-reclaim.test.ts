@@ -69,12 +69,12 @@ it("omits an answered Slack DM batch only when the original messages still match
   const scope = createSqliteTranscriptTarget({ dir: sessionDirs.make() });
   const sessionEntry = { sessionId: scope.sessionId, updatedAt: Date.now() };
   await replaceSessionEntry(scope, sessionEntry);
-  const first = { sender: "Alice", messageId: "1", body: "first\nline" };
-  const second = { sender: "Alice", messageId: "2", body: "second" };
+  const first = { sender: "Alice", messageId: "1", body: "first\r\nline" };
+  const second = { sender: "Alice", messageId: "2", body: "  second" };
   const history = [first, second];
   await runPreparedReply(
     baseParams(
-      createPreparedReplyTurn("first\nline\nsecond", {
+      createPreparedReplyTurn("first\nline\n  second", {
         ...createProviderSurface("slack"),
         ChatType: "direct",
         MessageSid: "2",
