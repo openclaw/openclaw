@@ -142,7 +142,7 @@ function isAllowedRemoteMediaUrl(candidate: string): boolean {
   }
 }
 
-function isValidMedia(
+export function isValidMedia(
   source: string,
   opts?: { allowSpaces?: boolean; allowBareFilename?: boolean },
 ) {

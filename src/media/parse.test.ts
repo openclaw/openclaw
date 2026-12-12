@@ -935,13 +935,26 @@ describe("splitMediaFromOutput", () => {
 });
 
 describe("explicit Markdown file attachments", () => {
-  it("lifts a linked ZIP into the same attachment path as MEDIA", () => {
-    expect(
-      splitMediaFromOutput("Download:\n\n[**Download ZIP**](file:///workspace/output/final.zip)"),
-    ).toMatchObject({
-      text: "Download:",
-      mediaUrls: ["file:///workspace/output/final.zip"],
+  it("lifts a linked file into the same attachment path as MEDIA and keeps its label", () => {
+    const url = "file:///tmp/ws/e2e-out.txt";
+    expect(splitMediaFromOutput(`Wrote \`hello\` to [e2e-out.txt](${url}).\n\nDone.`)).toEqual({
+      text: "Wrote `hello` to e2e-out.txt.\n\nDone.",
+      mediaUrls: [url],
+      segments: [
+        { type: "text", text: "Wrote `hello` to e2e-out.txt" },
+        { type: "media", url },
+        { type: "text", text: ".\n\nDone." },
+      ],
     });
+  });
+
+  it.each([
+    ["[    report](file:///workspace/report.zip)\n\nMEDIA:/tmp/a.png", "report"],
+    ["[```report](file:///workspace/report.zip)\n\nMEDIA:/tmp/a.png", ""],
+  ])("keeps code block detection of a moved label: %s", (raw, text) => {
+    const parsed = splitMediaFromOutput(raw);
+    expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip", "/tmp/a.png"]);
+    expect(parsed.text).toBe(text);
   });
 
   it.each([
@@ -956,14 +969,24 @@ describe("explicit Markdown file attachments", () => {
     expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();
   });
 
-  it("removes emphasis belonging only to a linked attachment", () => {
+  it("keeps emphasis around a linked attachment's label", () => {
     const url = "file:///workspace/report.zip";
     const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
     expect(parsed.segments).toEqual([
-      { type: "text", text: "See" },
+      { type: "text", text: "See **Download ZIP**" },
       { type: "media", url },
       { type: "text", text: "for the **full report**." },
     ]);
+  });
+
+  it("keeps attachment order when a file link precedes an image on the same line", () => {
+    const report = "file:///workspace/report.zip";
+    const chart = "https://example.com/chart.png";
+    const parsed = splitMediaFromOutput(`[report](${report}) ![chart](${chart})`, {
+      extractMarkdownImages: true,
+    });
+    expect(parsed.mediaUrls).toEqual([report, chart]);
+    expect(parsed.text).toBe("report");
   });
 
   it("does not extract links while selecting tool-owned images", () => {
@@ -972,11 +995,11 @@ describe("explicit Markdown file attachments", () => {
   });
 });
 
-it("lets a Markdown file link own its nested image without overlapping extraction", () => {
-  const parsed = splitMediaFromOutput(
-    "[![preview](https://example.com/preview.png)](file:///workspace/report.zip)",
-    { extractMarkdownImages: true },
-  );
+it.each([
+  "[![preview](https://example.com/preview.png)](file:///workspace/report.zip)",
+  "[**![preview](https://example.com/preview.png)**](file:///workspace/report.zip)",
+])("lets a Markdown file link own its nested image without overlapping extraction: %s", (raw) => {
+  const parsed = splitMediaFromOutput(raw, { extractMarkdownImages: true });
   expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
   expect(parsed.text).toBe("");
 });
