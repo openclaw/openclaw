@@ -582,6 +582,16 @@ describe("cron trigger evaluation", () => {
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
 
+  it("disarms after a cron expression edit during the run", async () => {
+    const pending = await pendingWatcher({});
+    const schedule = { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 } as const;
+    await pending.h.cron.update(pending.jobId, { schedule });
+    await finishWatcherRun({ ...pending, recover: false });
+    const job = pending.h.cron.getJob(pending.jobId);
+    expect(job).toMatchObject({ schedule, enabled: false });
+    expect(job?.state.nextRunAtMs).toBeUndefined();
+  });
+
   it.each([
     { once: false, recover: false },
     { once: true, recover: false },
