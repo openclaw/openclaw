@@ -81,7 +81,7 @@ describe("checkpoint compaction", () => {
 
     expect(warm).toHaveBeenCalledTimes(2);
     for (const checkpoint of [first, second]) {
-      expect(checkpoint.details.modifiedFiles).toEqual([path]);
+      expect((checkpoint.details as { modifiedFiles?: string[] }).modifiedFiles).toEqual([path]);
       expect(checkpoint.summary.split(path)).toHaveLength(2);
       expect(
         estimateMessageTokenPressure({ role: "user", content: checkpoint.summary, timestamp: 0 }),
