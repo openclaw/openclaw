@@ -210,7 +210,7 @@ function parseScribeResult(
     if (run && until !== undefined && (until < run.start || until > (run.end ?? Infinity))) {
       continue;
     }
-    if (run && (run.shared || sent)) {
+    if (run?.shared) {
       if (
         !isRunMessage(messageText(sent)) ||
         since === undefined ||
@@ -460,7 +460,7 @@ export async function loadScribes(
       const skipped = (latest?.status ?? job?.state.lastRunStatus) === "skipped";
       const duration = job?.state.lastDurationMs;
       const fallback =
-        !loaded &&
+        !latest &&
         !skipped &&
         job?.sessionTarget?.startsWith(SESSION_TARGET) &&
         settledAt !== undefined

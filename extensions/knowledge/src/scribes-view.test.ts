@@ -677,10 +677,13 @@ function reviewHistory(runs: unknown[], history?: Record<string, unknown[]>) {
   return { job, ...page };
 }
 
-it("keeps a transcript failure in the tally and row when a new run succeeds", async () => {
+it("keeps an edited automation’s transcript failure in the tally and row after a success", async () => {
   const runs = [{ ...childRun(), summary: "Scribe status: no_change" }];
   const { job, render, calls, invoke } = reviewHistory(runs, {
-    [reviewAt]: [statusLine("failed", "could not read")],
+    [reviewAt]: [
+      { ...userText("Check the source and end with a Scribe status line."), timestamp: reviewAt },
+      { ...statusLine("failed", "could not read"), timestamp: reviewAt + 50 },
+    ],
   });
   const view = await render();
   expect(statusText(view)).toContain("Failing · Recent runs: 1 of 1 failed");
@@ -1028,10 +1031,13 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   job.state.lastRunAtMs = reviewAt;
   job.state.lastRunStatus = "skipped";
   expect(statusText(await render())).not.toContain("claim saved");
+  job.state.lastRunStatus = "ok";
   request.mockImplementation(original);
-  expect((await render()).querySelector(".scribe-history")?.textContent).toContain(
+  const reopened = await render();
+  expect(reopened.querySelector(".scribe-history")?.textContent).toContain(
     "9 filed · 2 pages created",
   );
+  expect(statusText(reopened)).toContain("1 claim saved");
   expect(calls.some(([method]) => method === "cron.run")).toBe(false);
 });
 
