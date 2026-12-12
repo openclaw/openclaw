@@ -47,6 +47,11 @@ import type { AwaitedStdoutConsumer, ProcessAdapterStartup, ReleasedProcess } fr
 
 type CommandTreeSignal = "SIGTERM" | "SIGKILL";
 type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
+type RetainedTargetStop = {
+  target: ReleasedProcess;
+  completion: ReturnType<typeof createDeferredCore<StopOutcome>>;
+  outcome?: StopOutcome;
+};
 type CommandRelayStartup = ProcessAdapterStartup<ServiceChildRelayAdapter> & {
   stdout: Readable | null;
   stderr: Readable | null;
@@ -156,24 +161,21 @@ export async function createServiceChildRelayAdapter(
       ? createDeferredCore<StopOutcome>()
       : undefined;
   let stopUncertain = false;
-  let targetStops:
-    | Map<
-        number,
-        {
-          target: ReleasedProcess;
-          completion: ReturnType<typeof createDeferredCore<StopOutcome>>;
-          uncertain: boolean;
-        }
-      >
-    | undefined;
+  let targetStops: Map<number, RetainedTargetStop> | undefined;
+  const settleTargetStop = (pending: RetainedTargetStop | undefined, outcome: StopOutcome) => {
+    if (pending && !pending.outcome) {
+      pending.outcome = outcome;
+      pending.completion.resolve(outcome);
+    }
+  };
   const settleStop = (outcome: StopOutcome) => {
     if (stopAttempt && stopUncertain && outcome.status === "stopped") {
       stopAttempt = createDeferredCore<StopOutcome>();
     }
     stopUncertain = outcome.status === "uncertain";
     stopAttempt?.resolve(outcome);
-    for (const { completion } of targetStops?.values() ?? []) {
-      completion.resolve(outcome);
+    for (const pending of targetStops?.values() ?? []) {
+      settleTargetStop(pending, outcome);
     }
   };
   const survivors = stopAttempt ? createDeferredCore<ReleasedProcess[] | undefined>() : undefined;
@@ -591,7 +593,7 @@ export async function createServiceChildRelayAdapter(
       state = "active";
       startup.resolve();
     } else if (message.type === "target-stop-result") {
-      targetStops?.get(message.requestSequence)?.completion.resolve(message.outcome);
+      settleTargetStop(targetStops?.get(message.requestSequence), message.outcome);
     } else if (message.type === "stop-result") {
       settleStop(message.outcome);
     } else if (message.type === "root-result") {
@@ -904,8 +906,21 @@ export async function createServiceChildRelayAdapter(
           waitForSurvivors: () => survivors!.promise,
           waitForStop: () => stopAttempt!.promise,
           stopTarget: (target: ReleasedProcess) => {
+            const existing = [...(targetStops?.entries() ?? [])].find(
+              ([, pending]) =>
+                pending.target.pid === target.pid && pending.target.startTime === target.startTime,
+            );
             if (requestedSignal) {
-              return stopAttempt!.promise;
+              if (existing && !existing[1].outcome) {
+                return existing[1].completion.promise;
+              }
+              if (
+                requestedSignal !== "SIGTERM" ||
+                !stopUncertain ||
+                existing?.[1].outcome?.status !== "uncertain"
+              ) {
+                return stopAttempt!.promise;
+              }
             }
             if (
               !retainedOwner ||
@@ -919,28 +934,19 @@ export async function createServiceChildRelayAdapter(
               });
             }
             targetStops ??= new Map();
-            for (const [sequence, pending] of targetStops) {
-              if (
-                pending.target.pid === target.pid &&
-                pending.target.startTime === target.startTime
-              ) {
-                if (!pending.uncertain) {
-                  return pending.completion.promise;
-                }
-                targetStops.delete(sequence);
-                break;
+            if (existing) {
+              if (existing[1].outcome?.status !== "uncertain") {
+                return existing[1].completion.promise;
               }
+              targetStops.delete(existing[0]);
             }
             const completion = createDeferredCore<StopOutcome>();
             const requestSequence = outboundSequence + 1;
-            const pending = { target, completion, uncertain: false };
+            const pending: RetainedTargetStop = { target, completion };
             targetStops.set(requestSequence, pending);
-            void completion.promise.then((outcome) => {
-              pending.uncertain = outcome.status === "uncertain";
-            });
             void sendControlMessage({ type: "target-stop", target }).catch((error: unknown) => {
               recordAuthorityError(error, "target cancellation failed");
-              completion.resolve({ status: "uncertain", reason: String(error) });
+              settleTargetStop(pending, { status: "uncertain", reason: String(error) });
             });
             return completion.promise;
           },
