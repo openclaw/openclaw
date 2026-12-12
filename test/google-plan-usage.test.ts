@@ -8,9 +8,9 @@ it("discovers Google plan allowance through the bundled manifest without an expl
   await withOpenClawTestState({ label: "google-plan-usage-discovery" }, async (state) => {
     const fetchFn = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       Response.json({
-        quotaItems: [
-          { type: "TOKENS", remainingPercentage: 73.5, resetTime: "2027-01-01T00:00:00Z" },
-        ],
+        remainingPercentage: 73.5,
+        resetTime: "2027-01-01T08:00:00Z",
+        modelUsages: [{ modelId: "gemini-4-neon", usedPercentage: 100 }],
       }),
     );
     const summary = await loadProviderUsageSummary({
@@ -37,11 +37,14 @@ it("discovers Google plan allowance through the bundled manifest without an expl
       expect.objectContaining({
         provider: "google",
         authProfileId: "google:plan",
-        windows: [{ label: "Monthly allowance", usedPercent: 26.5, resetAt: Date.UTC(2027, 0, 1) }],
+        windows: [
+          { label: "Monthly allowance", usedPercent: 26.5, resetAt: Date.UTC(2027, 0, 1, 8) },
+        ],
+        summary: "Share of usage so far: gemini-4-neon 100%.",
       }),
     ]);
     expect(fetchFn).toHaveBeenCalledExactlyOnceWith(
-      "https://generativelanguage.googleapis.com/v1alpha/models/gemini-4-hydrogen:getUsagePerUserQuota",
+      "https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota",
       expect.objectContaining({ headers: { Authorization: "Bearer synthetic-plan-access" } }),
     );
   });

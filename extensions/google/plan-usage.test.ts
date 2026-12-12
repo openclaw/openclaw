@@ -39,21 +39,49 @@ describe("Google plan allowance", () => {
   it.each([
     {
       name: "remaining allowance",
-      body: { quotaItems: [{ type: "TOKENS", resetTime, remainingPercentage: 73.5 }] },
+      body: {
+        remainingPercentage: 73.5,
+        resetTime,
+        modelUsages: [
+          { modelId: "gemini-4-neon", usedPercentage: 90.9 },
+          { modelId: "gemini-4-hydrogen", usedPercentage: 8.9 },
+          { modelId: "gemini-3.5-flash-lite", usedPercentage: 0.2 },
+          { modelId: "gemini-4-carbon" },
+        ],
+      },
       usedPercent: 26.5,
+      summary:
+        "Share of usage so far: gemini-4-neon 90.9%, gemini-4-hydrogen 8.9%, gemini-3.5-flash-lite 0.2%, gemini-4-carbon 0%.",
     },
     {
-      name: "omitted proto3 zero",
-      body: { quotaItems: [{ type: "TOKENS", resetTime }] },
+      name: "omitted proto3 zero with reset time",
+      body: { resetTime },
       usedPercent: 100,
     },
     {
+      name: "omitted proto3 zero with model usage",
+      body: { modelUsages: [{ modelId: "gemini-4-neon", usedPercentage: 100 }] },
+      usedPercent: 100,
+      hasReset: false,
+      summary: "Share of usage so far: gemini-4-neon 100%.",
+    },
+    {
+      name: "one model accounting for all usage, not an exhausted model limit",
+      body: {
+        remainingPercentage: 75,
+        resetTime,
+        modelUsages: [{ modelId: "gemini-4-neon", usedPercentage: 100 }],
+      },
+      usedPercent: 25,
+      summary: "Share of usage so far: gemini-4-neon 100%.",
+    },
+    {
       name: "full allowance",
-      body: { quotaItems: [{ type: "TOKENS", resetTime, remainingPercentage: 100 }] },
+      body: { remainingPercentage: 100, resetTime },
       usedPercent: 0,
     },
-    { name: "missing quotaItems", body: {}, usedPercent: undefined },
-  ])("reads $name in one request", async ({ body, usedPercent }) => {
+    { name: "empty response", body: {}, usedPercent: undefined },
+  ])("reads $name in one request", async ({ body, usedPercent, summary, hasReset = true }) => {
     const requests: Array<{ url: string | undefined; authorization: string | undefined }> = [];
     await withServer(
       (req, res) => {
@@ -75,6 +103,7 @@ describe("Google plan allowance", () => {
         expect(snapshot).toEqual({
           provider: "google",
           displayName: "Google",
+          ...(summary ? { summary } : {}),
           windows:
             usedPercent === undefined
               ? []
@@ -82,7 +111,7 @@ describe("Google plan allowance", () => {
                   {
                     label: "Monthly allowance",
                     usedPercent,
-                    resetAt: Date.parse(resetTime),
+                    resetAt: hasReset ? Date.parse(resetTime) : undefined,
                   },
                 ],
         });
@@ -90,7 +119,7 @@ describe("Google plan allowance", () => {
     );
     expect(requests).toEqual([
       {
-        url: "/v1alpha/models/gemini-4-hydrogen:getUsagePerUserQuota",
+        url: "/v1alpha:getUsagePerUserQuota",
         authorization: "Bearer plan-access-token",
       },
     ]);
@@ -109,7 +138,8 @@ describe("Google plan allowance", () => {
             requestCount === 1
               ? { error: "unavailable" }
               : {
-                  quotaItems: [{ type: "TOKENS", resetTime, remainingPercentage: 42 }],
+                  remainingPercentage: 42,
+                  resetTime,
                 },
           ),
         );

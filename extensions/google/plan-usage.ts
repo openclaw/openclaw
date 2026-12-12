@@ -11,8 +11,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseGoogleOauthApiKey } from "./oauth-token-shared.js";
 
 const log = createSubsystemLogger("google/plan-usage");
-const USAGE_URL =
-  "https://generativelanguage.googleapis.com/v1alpha/models/gemini-4-hydrogen:getUsagePerUserQuota";
+const USAGE_URL = "https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota";
 
 export async function fetchGooglePlanUsage(
   ctx: Parameters<NonNullable<ProviderPlugin["fetchUsageSnapshot"]>>[0],
@@ -36,23 +35,39 @@ export async function fetchGooglePlanUsage(
       return snapshot;
     }
     const data = await readProviderJsonResponse<unknown>(response, "google-plan-usage");
-    if (!isRecord(data) || !Array.isArray(data.quotaItems)) {
-      log.debug("Allowance check returned no quota items");
+    if (
+      !isRecord(data) ||
+      (data.remainingPercentage === undefined &&
+        typeof data.resetTime !== "string" &&
+        !Array.isArray(data.modelUsages))
+    ) {
+      log.debug("Allowance check returned no usage data");
       return snapshot;
     }
-    for (const item of data.quotaItems) {
-      if (!isRecord(item) || item.type !== "TOKENS") {
-        continue;
+    const remaining = data.remainingPercentage === undefined ? 0 : data.remainingPercentage;
+    if (typeof remaining !== "number" || !Number.isFinite(remaining)) {
+      log.debug("Allowance check returned an invalid percentage");
+      return snapshot;
+    }
+    snapshot.windows.push({
+      label: "Monthly allowance",
+      usedPercent: clampPercent(100 - remaining),
+      resetAt: parseDateStringTimestampMs(data.resetTime),
+    });
+    if (remaining < 100 && Array.isArray(data.modelUsages)) {
+      const shares: string[] = [];
+      for (const item of data.modelUsages) {
+        if (!isRecord(item) || typeof item.modelId !== "string" || !item.modelId) {
+          continue;
+        }
+        const used = item.usedPercentage === undefined ? 0 : item.usedPercentage;
+        if (typeof used === "number" && Number.isFinite(used)) {
+          shares.push(`${item.modelId} ${clampPercent(used)}%`);
+        }
       }
-      const remaining = item.remainingPercentage === undefined ? 0 : item.remainingPercentage;
-      if (typeof remaining !== "number" || !Number.isFinite(remaining)) {
-        continue;
+      if (shares.length > 0) {
+        snapshot.summary = `Share of usage so far: ${shares.join(", ")}.`;
       }
-      snapshot.windows.push({
-        label: "Monthly allowance",
-        usedPercent: clampPercent(100 - remaining),
-        resetAt: parseDateStringTimestampMs(item.resetTime),
-      });
     }
   } catch {
     log.debug("Allowance check unavailable");

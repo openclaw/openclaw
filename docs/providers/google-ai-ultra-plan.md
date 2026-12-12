@@ -153,6 +153,9 @@ You can also run `openclaw models status` or send `/status` in chat.
 All plan models share this allowance. A missing readout means Google did not return usage data, not that your allowance is zero.
 Chat keeps working when the usage check fails.
 
+The model breakdown shows each model's share of your usage so far, not a separate allowance or limit.
+For example, a model with a 100% share has handled all your usage, not exhausted your monthly allowance.
+
 ## Limits and errors
 
 ### Monthly plan allowance
