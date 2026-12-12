@@ -48,12 +48,19 @@ import { bindSandboxInputStager, createSandboxInputStager } from "./input-stagin
 import { resolveSandboxContainerOnlyMounts } from "./mount-plan.js";
 import {
   bindSandboxPersistentExecCapability,
+  type DockerPersistentExecTarget,
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
 import type { SandboxRegistryEntry } from "./registry.js";
+import type { PreparedTemporarySkills } from "./workspace-layout.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
+
+export type PreparedDockerSandbox = {
+  target?: DockerPersistentExecTarget;
+  temporarySkills?: PreparedTemporarySkills;
+};
 
 const dockerSandboxReadiness = new WeakMap<
   SandboxBackendHandle,
@@ -70,6 +77,7 @@ async function createContainerSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   stateGuard?: WorkspaceStateGuard,
+  preparedDocker?: PreparedDockerSandbox,
 ): Promise<SandboxBackendHandle> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.target");
   const assertCurrent = () => params.assertRuntimeCurrent?.();
@@ -79,7 +87,10 @@ async function createContainerSandboxBackend(
       "Podman sandboxing does not support browser sandboxes. Install Docker and select the docker backend, or disable sandbox.browser.enabled.",
     );
   }
-  const dockerTarget = engine.id === "docker" ? await captureDockerPersistentTarget() : undefined;
+  const dockerTarget =
+    engine.id === "docker" && !preparedDocker
+      ? await captureDockerPersistentTarget()
+      : preparedDocker?.target;
   assertCurrent();
   const configuredEngine = {
     ...(dockerTarget ? bindDockerPersistentTarget(dockerTarget) : engine),
@@ -90,6 +101,7 @@ async function createContainerSandboxBackend(
     {
       engine: configuredEngine,
       ...(dockerTarget ? { dockerTarget } : {}),
+      temporarySkills: preparedDocker?.temporarySkills,
       scopeKey: params.scopeKey,
       workspaceDir: params.workspaceDir,
       workspaceSource: params.workspaceSource,
@@ -474,6 +486,7 @@ export async function createDockerSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   stateGuard?: WorkspaceStateGuard,
+  preparedDocker?: PreparedDockerSandbox,
 ): Promise<SandboxBackendHandle> {
   return await createContainerSandboxBackend(
     DOCKER_SANDBOX_ENGINE,
@@ -481,6 +494,7 @@ export async function createDockerSandboxBackend(
     operatorAuthority,
     githubIdentity,
     stateGuard,
+    preparedDocker,
   );
 }
 

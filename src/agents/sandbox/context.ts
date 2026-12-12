@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { TEMPORARY_EXEC_SANDBOX } from "../../config/paths.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AGENT_GIT_SANDBOX_BIN } from "../../infra/agent-git-shim.js";
@@ -34,12 +35,22 @@ import {
   timeWorktreePreparationPhase,
   withWorktreePreparationTiming,
 } from "../worktrees/preparation-timing.js";
-import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
+import {
+  createSandboxBackend,
+  getSandboxBackendFactory,
+  getSandboxBackendWorkdirResolver,
+} from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxDependencyStore } from "./config-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
+import { createDockerSandboxBackend } from "./docker-backend.js";
+import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
+import {
+  bindDockerPersistentTarget,
+  captureDockerPersistentTarget,
+} from "./docker-persistent-target.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
@@ -255,45 +266,8 @@ async function resolveSandboxContextWithAuthority(
                 };
               })()
             : undefined;
-          phases.mark("attempt.setup.sandbox.layout");
-          const {
-            agentWorkspaceDir,
-            scopeKey,
-            skillsEligibility,
-            skillUsagePaths,
-            skillsWorkspaceDir,
-            workspaceDir,
-          } = await timeWorktreePreparationPhase("workspaceLayout", () =>
-            ensureSandboxWorkspaceLayout(ownedParams, selected, guard, lifetime),
-          );
-          localWorkspace?.assertCurrent();
-          if (cfg.backend === "docker" || cfg.backend === "podman") {
-            lifetime.defer(retainSandboxContainerUsage(scopeKey));
-          }
-
-          phases.mark("attempt.setup.sandbox.mounts");
-          const docker = await resolveSandboxDockerUser({
-            backend: cfg.backend,
-            docker: cfg.docker,
-            workspaceDir,
-          });
-          const resolvedCfg = docker === cfg.docker ? cfg : { ...cfg, docker };
-          const executionCfg = githubIdentity
-            ? {
-                ...resolvedCfg,
-                docker: {
-                  ...docker,
-                  env: {
-                    ...docker.env,
-                    ...githubIdentity.credentialScrubEnv,
-                    ...githubIdentity.localIdentityEnv,
-                    GH_CONFIG_DIR: SANDBOX_GITHUB_CONFIG_DIR,
-                  },
-                },
-              }
-            : resolvedCfg;
           let readOnlyResourceMounts =
-            resolvedCfg.scope === "shared"
+            cfg.scope === "shared"
               ? undefined
               : await (async () => {
                   const hostPath = resolveSubagentSessionAttachmentRootDir({
@@ -324,6 +298,60 @@ async function resolveSandboxContextWithAuthority(
               containerPath: AGENT_GIT_SANDBOX_BIN,
             });
           }
+          phases.mark("attempt.setup.sandbox.layout");
+          const preparedDocker =
+            TEMPORARY_EXEC_SANDBOX &&
+            cfg.workspaceAccess === "rw" &&
+            cfg.scope !== "session" &&
+            !cfg.browser.enabled &&
+            runtime.isolationSubject?.kind !== "session" &&
+            getSandboxBackendFactory(cfg.backend) === createDockerSandboxBackend
+              ? { target: await captureDockerPersistentTarget() }
+              : undefined;
+          const dockerNamespace = preparedDocker?.target
+            ? await resolveDockerSourceNamespace(bindDockerPersistentTarget(preparedDocker.target))
+            : undefined;
+          ownedParams.assertCurrent?.();
+          const layout = await timeWorktreePreparationPhase("workspaceLayout", () =>
+            ensureSandboxWorkspaceLayout(
+              {
+                ...ownedParams,
+                dockerDaemonId: preparedDocker?.target?.daemonId,
+                dockerNamespace,
+                readOnlyResourceMounts,
+              },
+              selected,
+              guard,
+              lifetime,
+            ),
+          );
+          const { agentWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } = layout;
+          localWorkspace?.assertCurrent();
+          if (cfg.backend === "docker" || cfg.backend === "podman") {
+            lifetime.defer(retainSandboxContainerUsage(scopeKey));
+          }
+
+          phases.mark("attempt.setup.sandbox.mounts");
+          const docker = await resolveSandboxDockerUser({
+            backend: cfg.backend,
+            docker: cfg.docker,
+            workspaceDir,
+          });
+          const resolvedCfg = docker === cfg.docker ? cfg : { ...cfg, docker };
+          const executionCfg = githubIdentity
+            ? {
+                ...resolvedCfg,
+                docker: {
+                  ...docker,
+                  env: {
+                    ...docker.env,
+                    ...githubIdentity.credentialScrubEnv,
+                    ...githubIdentity.localIdentityEnv,
+                    GH_CONFIG_DIR: SANDBOX_GITHUB_CONFIG_DIR,
+                  },
+                },
+              }
+            : resolvedCfg;
 
           const provisionBackend = () => {
             ownedParams.assertCurrent?.();
@@ -352,6 +380,7 @@ async function resolveSandboxContextWithAuthority(
               operatorAuthority,
               githubIdentity,
               guard,
+              preparedDocker && { ...preparedDocker, temporarySkills: layout.temporarySkills },
             );
           };
 
@@ -411,6 +440,7 @@ async function resolveSandboxContextWithAuthority(
               : null;
 
           phases.mark("attempt.setup.sandbox.finalize");
+          const { skillsEligibility, skillUsagePaths } = layout;
           const sandboxContext: SandboxContext & { backend: typeof backend } = {
             [Symbol.dispose]: () => lifetime.dispose(),
             enabled: true,

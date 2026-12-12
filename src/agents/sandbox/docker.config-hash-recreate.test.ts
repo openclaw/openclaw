@@ -649,6 +649,54 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       "/tmp/podman-machine-default",
     ]);
   });
+
+  async function prepareTemporarySkills(sync: () => Promise<void>) {
+    const { prepareSandboxMountPlanFilesystem } = await import("./mount-plan.prepare.js");
+    const mountPlan = await prepareSandboxMountPlanFilesystem({
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      workdir: cfg.docker.workdir,
+      workspaceAccess: cfg.workspaceAccess,
+      tmpfs: cfg.docker.tmpfs,
+    });
+    return { mountPlan, sync };
+  }
+
+  it("leaves temporary skills intact when Docker cannot inspect the existing container", async () => {
+    const marker = path.join(workspaceDir, "marker");
+    fs.writeFileSync(marker, "previous");
+    const syncSkills = vi.fn(async () => fs.promises.unlink(marker));
+    spawnState.inspectError = "permission denied";
+    const temporarySkills = await prepareTemporarySkills(syncSkills);
+    await expect(ensure({ temporarySkills })).rejects.toThrow("Unable to inspect Docker sandbox");
+    expect(syncSkills).not.toHaveBeenCalled();
+    expect(fs.readFileSync(marker, "utf8")).toBe("previous");
+    expectNoMutation();
+  });
+
+  it("refreshes temporary skills only after accepting the actual Docker mounts", async () => {
+    const syncSkills = vi.fn(async () => {});
+    prepareCreation(true);
+    cfg.docker.tmpfs = ["/tmp:size=32m"];
+    const temporarySkills = await prepareTemporarySkills(syncSkills);
+    const first = await ensure({ temporarySkills });
+    expect(first.mountPlan).toBe(temporarySkills.mountPlan);
+    expect(syncSkills).toHaveBeenCalledOnce();
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    spawnState.tmpfs = { "/tmp": "size=32m" };
+    cfg.docker.tmpfs = ["/tmp:size=64m"];
+    await ensure({ temporarySkills: await prepareTemporarySkills(syncSkills) });
+    expect(syncSkills).toHaveBeenCalledTimes(2);
+    cfg.docker.tmpfs = ["/tmp:size=32m"];
+    spawnState.mounts = JSON.stringify([
+      mount(workspaceDir, "/workspace"),
+      mount("/data", "/alias"),
+    ]);
+    await expect(ensure({ temporarySkills })).rejects.toThrow("Sandbox mounts changed");
+    expect(syncSkills).toHaveBeenCalledTimes(2);
+    expect(calls("create")).toHaveLength(1);
+  });
+
   it.each(["Docker source change", "Podman tmpfs removal"])(
     "preserves hot %s and replaces it only after stopping",
     async (change) => {

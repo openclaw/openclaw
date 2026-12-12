@@ -207,6 +207,8 @@ export function resolveIncludeRoots(
 }
 
 export let STATE_DIR = resolveStateDir();
+type TemporaryExecSandbox = { stateDir: string; lifetime: AsyncDisposableStack };
+export let TEMPORARY_EXEC_SANDBOX: TemporaryExecSandbox | undefined;
 
 /**
  * Config file path (JSON or JSON5).
@@ -253,13 +255,17 @@ export let CONFIG_PATH = resolveConfigPathCandidate();
  * Gateway startup must call this before importing runtime modules that derive their own constants
  * from these live bindings, otherwise one process can split reads and writes across two targets.
  */
-export function pinRuntimePaths(env: NodeJS.ProcessEnv = process.env): {
+export function pinRuntimePaths(
+  env: NodeJS.ProcessEnv = process.env,
+  temporaryExecSandbox?: TemporaryExecSandbox,
+): {
   configPath: string;
   stateDir: string;
 } {
   normalizeStateDirEnv(env);
   isNixMode = resolveIsNixMode(env);
   STATE_DIR = resolveStateDir(env);
+  TEMPORARY_EXEC_SANDBOX = temporaryExecSandbox;
   CONFIG_PATH = resolveConfigPathCandidate(env);
   return { configPath: CONFIG_PATH, stateDir: STATE_DIR };
 }

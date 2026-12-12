@@ -50,6 +50,7 @@ import {
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
+import type { PreparedTemporarySkills } from "./workspace-layout.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
@@ -99,6 +100,7 @@ type EnsureSandboxContainerParams = {
   engine: SandboxContainerEngine;
   podmanTarget?: SandboxContainerEngineTarget;
   dockerTarget?: DockerPersistentExecTarget;
+  temporarySkills?: PreparedTemporarySkills;
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -225,19 +227,21 @@ async function ensureSandboxContainerLifecycle<T>(
     }
   }
   phases.mark("attempt.setup.sandbox.backend.mount_prepare");
-  const mountPlan = await prepareSandboxMountPlan({
-    engine,
-    workspaceDir: params.workspaceDir,
-    workspaceSource: params.workspaceSource,
-    assertCurrent: params.assertCurrent,
-    agentWorkspaceDir: params.agentWorkspaceDir,
-    skillsWorkspaceDir: params.skillsWorkspaceDir,
-    workdir: params.cfg.docker.workdir,
-    workspaceAccess: params.cfg.workspaceAccess,
-    binds: params.cfg.docker.binds,
-    tmpfs: params.cfg.docker.tmpfs,
-    readOnlyResourceMounts: params.readOnlyResourceMounts,
-  });
+  const mountPlan =
+    params.temporarySkills?.mountPlan ??
+    (await prepareSandboxMountPlan({
+      engine,
+      workspaceDir: params.workspaceDir,
+      workspaceSource: params.workspaceSource,
+      assertCurrent: params.assertCurrent,
+      agentWorkspaceDir: params.agentWorkspaceDir,
+      skillsWorkspaceDir: params.skillsWorkspaceDir,
+      workdir: params.cfg.docker.workdir,
+      workspaceAccess: params.cfg.workspaceAccess,
+      binds: params.cfg.docker.binds,
+      tmpfs: params.cfg.docker.tmpfs,
+      readOnlyResourceMounts: params.readOnlyResourceMounts,
+    }));
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({
     docker: params.cfg.docker,
@@ -262,7 +266,9 @@ async function ensureSandboxContainerLifecycle<T>(
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
     existingRegistryEntry?.runtimeState === "pending";
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
-  const state = await containerState(engine, containerName, { strict: needsSetupReservation });
+  const state = await containerState(engine, containerName, {
+    strict: needsSetupReservation || Boolean(params.temporarySkills),
+  });
   phases.mark("attempt.setup.sandbox.backend.config_match");
   let containerId = state.exists ? state.id : "";
   const readOnlyRoot = state.exists && state.readOnlyRoot;
@@ -279,6 +285,23 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
+    if (
+      !hashMismatch &&
+      params.temporarySkills &&
+      (await compareSandboxMountPlan({
+        engine,
+        containerName: containerId,
+        plan: mountPlan,
+        mounts: state.mounts,
+      })) !== "match"
+    ) {
+      handleHotSandboxConfigMismatch({
+        containerName,
+        scope: params.cfg.scope,
+        sessionKey: params.scopeKey,
+        mountsChanged: true,
+      });
+    }
     if (hashMismatch) {
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;
       phases.mark("attempt.setup.sandbox.backend.persistent_import");
@@ -348,6 +371,11 @@ async function ensureSandboxContainerLifecycle<T>(
         running = false;
       }
     }
+  }
+  if (params.temporarySkills) {
+    params.assertCurrent?.();
+    await params.temporarySkills.sync();
+    params.assertCurrent?.();
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
   const readyEntry = {

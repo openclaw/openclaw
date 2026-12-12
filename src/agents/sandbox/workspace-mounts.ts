@@ -59,7 +59,7 @@ function isExistingWorkspaceSkillMountSource(params: {
 }
 
 /** Protects managed skills inside writable shared or private sandbox workspaces. */
-function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMountParams) {
+export function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMountParams) {
   if (params.workspaceAccess === "ro") {
     return [];
   }
