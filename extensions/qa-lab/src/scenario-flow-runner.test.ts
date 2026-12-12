@@ -261,6 +261,7 @@ type GoalFlowOrder = {
     completedAt?: number;
     runId: string;
     kind?: "direct" | "nested";
+    status?: "active" | "complete";
     finalText?: string;
   };
   continueStartedAt?: number;
@@ -381,7 +382,11 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
               type: "text",
               text: JSON.stringify({
                 status: "updated",
-                goal: { id: "goal-1", status: "complete", completedAt: receipt.completedAt },
+                goal: {
+                  id: "goal-1",
+                  status: receipt.status ?? "complete",
+                  completedAt: receipt.completedAt,
+                },
               }),
             },
           ],
@@ -540,6 +545,14 @@ describe("scenario-flow-runner", () => {
       await expect(result).rejects.toThrow(/goal lacks recorded completion|receipt predates/);
     },
   );
+
+  it("rejects a recorded resume even when the first completion left no receipt", async () => {
+    const { result } = runGoalFlow({
+      sessionCompletedAt: 1020,
+      receipt: { at: 1005, runId: "continue-run", status: "active" },
+    });
+    await expect(result).rejects.toThrow("goal resumed");
+  });
 
   it("rejects an earlier turn's DONE when the session records completion later", async () => {
     await expect(

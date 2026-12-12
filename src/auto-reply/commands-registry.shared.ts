@@ -11,6 +11,7 @@ import { parseActivationCommand } from "./group-activation.js";
 import {
   parseSendPolicyCommandBody,
   parseSlashCommandOrNull,
+  splitCommandAction,
 } from "./reply/commands-slash-parse.js";
 import { BASE_THINKING_LEVELS, type ThinkLevel } from "./thinking.shared.js";
 
@@ -183,6 +184,7 @@ export function buildBuiltinChatCommands(
       modelIndependent: "always",
     }),
     defineBuiltinCommand("goal", "Show or control the current goal.", "status", "standard", {
+      activeRunSafe: (args) => splitCommandAction(args, "status").action === "status",
       modelIndependent: (args) => {
         const parsed = parseSlashCommandOrNull(`/goal ${args}`, "/goal", "status");
         return (

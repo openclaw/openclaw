@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionKey } from "../../config/sessions/session-key.js";
+import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   claimSessionControllerTask,
@@ -53,6 +54,21 @@ const nativeContext = (commandTarget: string, sessionKey = key) => ({
   SessionKey: sessionKey,
   CommandSource: "native" as const,
   CommandTargetSessionKey: commandTarget,
+});
+
+it.each([
+  ["/status", false],
+  ["/goal", false],
+  ["/goal status", false],
+  ["/goal resume", true],
+  ["/goal finish the checklist", true],
+] as const)("classifies %s when reserving the reply source", async (body, queued) => {
+  const { input } = await prepare({ SessionKey: key, Body: body, CommandAuthorized: true });
+  try {
+    expect(hasSessionControllerQueuedTurn(target.storeScope, [key], "main")).toBe(queued);
+  } finally {
+    retireUnadoptedReplySource(input);
+  }
 });
 
 it("lets restart recovery claim its session before a fresh input reserves FIFO custody", async () => {

@@ -16,6 +16,8 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
+import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -79,7 +81,14 @@ export async function prepareReplySourceInput(
   const prepared = { ...options };
   const sourceSessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
   const existing = readReplySourceInput(prepared);
+  const isControl = () =>
+    isActiveRunSafeCommandTurn({
+      commandTurn: resolveDetectedCommandTurnContext(ctx, cfg),
+      cfg,
+      provider: ctx.Provider ?? ctx.Surface,
+    });
   if (existing) {
+    existing.resolvingControl ??= isControl();
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -134,6 +143,7 @@ export async function prepareReplySourceInput(
     await preparation;
     signal?.throwIfAborted();
   }
+  const resolvingControl = isControl();
   const input = reserveSessionControllerSource(sessionKey, {
     sourceTurnId: readChannelSourceTurnId(ctx),
     protocolRunId: options?.runId,
@@ -154,6 +164,7 @@ export async function prepareReplySourceInput(
     },
   });
   prepared.abortSignal = input.abortSignal;
+  input.resolvingControl = resolvingControl;
   return { options: bindReplySourceInput(prepared, input), input, created: true };
 }
 

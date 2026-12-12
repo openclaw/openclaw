@@ -185,14 +185,21 @@ flow:
         - set: goalMessages
           value:
             expr: projectQaToolMessages(goalTranscript.events.map((event) => event.message).filter(Boolean))
-        - set: completionReceipt
+        - set: goalUpdates
           value:
             expr: >-
-              goalMessages.find((message) => {
-                if (message.role !== "toolResult" || message.toolName !== "update_goal" || message.isError) return false;
+              goalMessages.flatMap((message) => {
+                if (message.role !== "toolResult" || message.toolName !== "update_goal" || message.isError) return [];
                 const result = extractQaToolPayload(message);
-                return result?.status === "updated" && result.goal?.id === goalSession.goal.id && result.goal.status === "complete";
+                return result?.status === "updated" && result.goal?.id === goalSession.goal.id
+                  ? [{ message, status: result.goal.status }] : [];
               })
+        - assert:
+            expr: '!goalUpdates.some((update) => update.status === "active")'
+            message: goal resumed without a resume request
+        - set: completionReceipt
+          value:
+            expr: goalUpdates.find((update) => update.status === "complete")?.message
         - set: completionAt
           value:
             expr: >-

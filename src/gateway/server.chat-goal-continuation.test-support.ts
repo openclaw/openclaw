@@ -17,6 +17,7 @@ import {
 } from "../agents/tools/gateway-caller-context.js";
 import { createCreateGoalTool, createUpdateGoalTool } from "../agents/tools/goal-tools.js";
 import { dispatchInboundMessageWithDispatcher } from "../auto-reply/dispatch.js";
+import * as statusReplies from "../auto-reply/reply/commands-status.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
@@ -26,10 +27,13 @@ import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/g
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import { getReplyFromConfig as getSdkReply } from "../plugin-sdk/reply-runtime.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { runOutsideOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
 import type { RespondFn } from "./server-methods/types.js";
 
@@ -61,7 +65,13 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
-  it.each([2, 3])("keeps the goal moving past /status until turn %i", async (finishAt) => {
+  it.each([
+    ["/status", 2, "dispatch"],
+    ["/status", 3, "dispatch"],
+    ["/goal status", 2, "dispatch"],
+    ["/goal", 3, "dispatch"],
+    ["/status", 2, "sdk"],
+  ] as const)("advances past %s until turn %i via %s", async (body, finishAt, route) => {
     const entered = createDeferred();
     const release = createDeferred();
     const select = goalContinuation.enqueueTurnSuccessor;
@@ -81,33 +91,51 @@ export function registerGoalAutomaticContinuationCases(
         return result(params.sessionId, true);
       }
       if (turn === 2) {
-        status = dispatchInboundMessageWithDispatcher({
-          cfg: getRuntimeConfig(),
-          ctx: {
-            SessionKey: scope().sessionKey,
-            ChatType: "direct",
-            Body: "/status",
-            RawBody: "/status",
-            SenderId: "456",
-            InboundAccessAuthorized: true,
-            CommandAuthorized: true,
-            CommandSource: "text",
-            From: "telegram:456",
-            To: "telegram:456",
-            Provider: "telegram",
-          },
-          dispatcherOptions: { deliver: async () => {} },
-          replyResolver: async () => {
+        const ctx = {
+          SessionKey: scope().sessionKey,
+          ChatType: "direct",
+          Body: body,
+          RawBody: body,
+          SenderId: "456",
+          InboundAccessAuthorized: true,
+          CommandAuthorized: true,
+          CommandSource: "text",
+          From: "telegram:456",
+          To: "telegram:456",
+          Provider: "telegram",
+        } as const;
+        const holdStatus = async () => {
+          entered.resolve();
+          await release.promise;
+          return { text: "Status" };
+        };
+        const unsubscribe = onSessionLifecycleEvent((event) => {
+          if (event.sessionKey === ctx.SessionKey && event.reason === "agent.input.queued") {
             entered.resolve();
-            await release.promise;
-            return { text: "Status" };
-          },
+          }
         });
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          status,
-          "status did not reach its handler",
-        );
+        try {
+          using render =
+            route === "sdk"
+              ? vi.spyOn(statusReplies, "buildStatusReply").mockImplementationOnce(holdStatus)
+              : undefined;
+          status = runInDetachedAsyncContext(() =>
+            route === "sdk"
+              ? getSdkReply(ctx)
+              : dispatchInboundMessageWithDispatcher({
+                  cfg: getRuntimeConfig(),
+                  ctx,
+                  dispatcherOptions: { deliver: async () => {} },
+                  replyResolver: holdStatus,
+                }),
+          );
+          await awaitGateBeforeSettlement(entered.promise, status, "status did not start");
+          if (render) {
+            expect(render).toHaveBeenCalledOnce();
+          }
+        } finally {
+          unsubscribe();
+        }
       }
       if (turn === finishAt) {
         await createUpdateGoalTool({
