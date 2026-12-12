@@ -338,7 +338,7 @@ export async function auditSystemdUnit(
     const advice = [];
     if (missing.length) {
       advice.push(
-        `Agent exec isolation is unavailable (Gateway controllers missing: ${missing.join(", ")}). Disk-heavy commands can compete with the Gateway; shared sampled memory protection remains.`,
+        `Agent exec resource controls are incomplete (Gateway controllers missing: ${missing.join(", ")}). Missing IO or memory does not disable CPU weighting; shared sampled memory protection remains.`,
       );
     }
     if (upstream.length) {
