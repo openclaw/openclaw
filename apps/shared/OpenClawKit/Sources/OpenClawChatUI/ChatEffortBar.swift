@@ -17,7 +17,7 @@ struct ChatEffortBar: View {
         let level = shownIndex.map { options[$0].displayLabel }
             ?? OpenClawChatThinkingLevelOption.displayLabel(for: self.viewModel.thinkingLevel)
         let lockReason = self.viewModel.composerPhoneEffortLockReason
-        let showsInlineSpeed = !self.isSheetPage && self.viewModel.selectedModelSupportsFastMode
+        let showsInlineSpeed = !self.isSheetPage && self.viewModel.showsFastModeControls
         // Saves happen in the background; only a missing permission locks the controls.
         let isEnabled = lockReason == nil
         VStack(alignment: .leading, spacing: 10) {
@@ -56,18 +56,7 @@ struct ChatEffortBar: View {
                 }
             }
             if showsInlineSpeed {
-                HStack(spacing: 12) {
-                    Text("Speed")
-                        .font(OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .subheadline))
-                        .foregroundStyle(OpenClawChatTheme.muted)
-                        .accessibilityHidden(true)
-                    Spacer(minLength: 8)
-                    ChatEffortSpeedPicker(viewModel: self.viewModel)
-                        .pickerStyle(.segmented)
-                        .controlSize(.large)
-                        .fixedSize()
-                }
-                .frame(minHeight: ChatEffortBarMetrics.touch)
+                ChatEffortSpeedRow(viewModel: self.viewModel, isSheetPage: false)
             }
             if let lockReason {
                 Text(verbatim: lockReason)
@@ -97,18 +86,75 @@ struct ChatEffortBar: View {
 }
 
 /// The composer presents these choices inline; the model sheet presents them in a Settings-style row.
-struct ChatEffortSpeedPicker: View {
+struct ChatEffortSpeedRow: View {
     let viewModel: OpenClawChatViewModel
-    var showsMenuIcons = false
+    let isSheetPage: Bool
 
     var body: some View {
+        let options = self.viewModel.composerSpeedOptions
+        if options.isEmpty {
+            if let saved = self.viewModel.currentSessionEntry()?.fastMode {
+                self.savedSpeed(saved)
+            }
+        } else if self.isSheetPage {
+            self.picker(options)
+                .pickerStyle(.menu)
+                .font(OpenClawChatTypography.settingsBody)
+                .tint(Color(uiColor: .secondaryLabel))
+        } else {
+            HStack(spacing: 12) {
+                Text("Speed")
+                    .font(OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .subheadline))
+                    .foregroundStyle(OpenClawChatTheme.muted)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 8)
+                self.picker(options)
+                    .pickerStyle(.segmented)
+                    .controlSize(.large)
+                    .fixedSize()
+            }
+            .frame(minHeight: ChatEffortBarMetrics.touch)
+        }
+    }
+
+    private func savedSpeed(_ speed: OpenClawChatFastMode) -> some View {
+        let name = switch speed {
+        case .off: String(localized: "Standard")
+        case .on: String(localized: "Fast")
+        case .automatic: String(localized: "Auto")
+        case .ultrafast: String(localized: "Ultrafast")
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            LabeledContent {
+                Text(verbatim: name).font(OpenClawChatTypography.settingsBody)
+            } label: {
+                Text("Saved speed").font(OpenClawChatTypography.settingsBody)
+            }
+            Text("Speed options aren’t available for this model.")
+                .font(OpenClawChatTypography.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                self.viewModel.selectFastMode(OpenClawChatViewModel.inheritedThinkingSelectionID)
+            } label: {
+                Text("Use default speed")
+                    .font(OpenClawChatTypography.settingsBody)
+                    .frame(minHeight: ChatEffortBarMetrics.touch)
+            }
+            .buttonStyle(.borderless)
+            .disabled(self.viewModel.composerPhoneEffortLockReason != nil)
+            .accessibilityIdentifier("chat-effort-speed-reset")
+        }
+    }
+
+    private func picker(_ options: [String]) -> some View {
         Picker(selection: Binding(
             get: { self.viewModel.composerSpeedSelection },
             set: { self.viewModel.selectFastMode($0) }))
         {
-            ForEach(self.viewModel.composerSpeedOptions, id: \.self) { option in
+            ForEach(options, id: \.self) { option in
                 let title = Text(verbatim: ChatEffortBar.speedLabel(option))
-                if self.showsMenuIcons, let bolt = ChatSpeedBolt(rawValue: option) {
+                if self.isSheetPage, let bolt = ChatSpeedBolt(rawValue: option) {
                     Label { title } icon: { bolt.image }.tag(option)
                 } else {
                     title.tag(option)
@@ -119,7 +165,7 @@ struct ChatEffortSpeedPicker: View {
         } currentValueLabel: {
             let selection = self.viewModel.composerSpeedSelection
             let title = Text(verbatim: ChatEffortBar.speedLabel(selection))
-            if self.showsMenuIcons, let icon = ChatSpeedBolt(rawValue: selection)?.closedRowIcon {
+            if self.isSheetPage, let icon = ChatSpeedBolt(rawValue: selection)?.closedRowIcon {
                 Label { title } icon: { Image(uiImage: icon) }
             } else {
                 title

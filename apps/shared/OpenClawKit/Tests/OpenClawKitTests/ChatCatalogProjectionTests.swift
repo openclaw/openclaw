@@ -99,6 +99,7 @@ struct ChatCatalogProjectionTests {
         speedOnly.syncThinkingLevelOptions()
         #expect(!speedOnly.showsThinkingPicker)
         #expect(speedOnly.composerOffersEffortChoices)
+        #expect(speedOnly.composerSpeedOptions == ["off", "on"])
     }
 
     @Test func `effort controls stay open while a reply runs`() throws {
@@ -120,15 +121,18 @@ struct ChatCatalogProjectionTests {
         #expect(model.selectedModelUnavailableReason == nil)
     }
 
-    @Test func `saved Fast override wins over catalog default and remains clearable without applicability`() throws {
-        let model = try self
-            .viewModel(
-                #"{"id":"choice","name":"Choice","provider":"fixture","supportsFastMode":false,"effectiveFastMode":true}"#)
+    @Test(arguments: ["", #","supportsFastMode":false"#])
+    func `saved speed keeps Effort reachable without offering unsupported choices`(capability: String) throws {
+        let model = try self.viewModel(
+            #"{"id":"choice","name":"Choice","provider":"fixture","effectiveFastMode":true\#(capability)}"#)
         #expect(model.fastModeIsEnabled)
+        #expect(!model.composerOffersEffortChoices)
         model.sessions = try [JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
             #"{"key":"main","model":"choice","modelProvider":"fixture","fastMode":false}"#.utf8))]
         #expect(!model.fastModeIsEnabled)
         #expect(model.showsFastModeControls)
+        #expect(model.composerOffersEffortChoices)
+        #expect(model.composerSpeedOptions.isEmpty)
         #expect(!model.selectedModelSupportsFastMode)
     }
 
