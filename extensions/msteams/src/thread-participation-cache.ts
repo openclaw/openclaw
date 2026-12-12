@@ -3,12 +3,6 @@ import { createPersistentDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime"
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { getOptionalMSTeamsRuntime } from "./runtime.js";
 
-/**
- * Channel threads the bot has replied in.
- * Lets follow-ups in those threads pass `requireMention` as `bot_thread_participant`,
- * matching Slack's `implicitMentions.threadParticipation`.
- */
-
 const MAX_ENTRIES = 5000;
 const PERSISTENT_MAX_ENTRIES = 1000;
 const PERSISTENT_NAMESPACE = "msteams.thread-participation";
@@ -21,7 +15,6 @@ type MSTeamsThreadParticipationRecord = {
 
 const threadParticipation = createPersistentDedupeCache<MSTeamsThreadParticipationRecord>({
   globalKey: MSTEAMS_THREAD_PARTICIPATION_KEY,
-  // Like Slack, participation stays valid until bounded oldest-entry eviction removes it.
   ttlMs: 0,
   maxSize: MAX_ENTRIES,
   persistent: {
@@ -58,7 +51,6 @@ export function recordMSTeamsThreadParticipation(
     return;
   }
   void threadParticipation.register(makeKey(params), {
-    // Stored for future per-agent thread routing; current reads only need presence.
     ...(params.agentId ? { agentId: params.agentId } : {}),
     repliedAt: Date.now(),
   });

@@ -150,7 +150,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         currentCfg = readConfig();
       }
     }
-    // Follow-ups in a channel thread the bot already replied in count as implicit mentions.
     let inboundImplicitMentionKinds: InboundImplicitMentionKind[] = params.implicitMentionKinds;
     if (isChannel && facts.threadId && !params.wasMentioned) {
       const implicitMentions = resolveChannelImplicitMentions({
@@ -170,7 +169,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       ) {
         inboundImplicitMentionKinds = [...inboundImplicitMentionKinds, "bot_thread_participant"];
       }
-      // Admission below must use the policy current after the async lookup.
       currentCfg = readConfig();
     }
     const currentMSTeamsCfg = currentCfg.channels?.msteams;
@@ -580,7 +578,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         for (const id of ids) {
           recordMSTeamsSentMessage(conversationId, id, { accountId: route.accountId });
         }
-        // Only threaded replies join the thread; top-level replies start a new post.
         if (ids.length > 0 && isChannel && replyStyle === "thread" && facts.threadId) {
           recordMSTeamsThreadParticipation({
             accountId: route.accountId,
