@@ -62,6 +62,7 @@ export async function openDiskCleanupTransport(options: NodeRegistryOptions = {}
         promptContext: 1,
         workspaceQuiescence: 1,
         workspaceResultVersion: 2,
+        workspaceGitInspection: 1,
       },
     },
   });

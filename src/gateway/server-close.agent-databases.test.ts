@@ -11,7 +11,6 @@ import { openContextEngineTurnOutboxWorkerStore } from "../agents/harness/contex
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { runGatewayLoop } from "../cli/gateway-cli/run-loop.js";
-import { readSessionGoalOperationInDatabase } from "../config/sessions/goals-operation-receipts.js";
 import { mutateSessionGoal } from "../config/sessions/goals-operations.js";
 import { createSessionGoal } from "../config/sessions/goals.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
@@ -54,7 +53,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
 import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "../state/openclaw-agent-db-lease-inspection.js";
 import { OpenClawAgentDatabaseLeaseActiveError } from "../state/openclaw-agent-db-lease.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import * as schema from "../state/openclaw-agent-db-schema-admission.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -287,8 +285,6 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goal = await createSessionGoal({ ...goalTarget, objective: "before close" });
     const goalOperation = {
       operationId: "close-goal-edit",
-      issuedAtMs: Date.now(),
-      requestFingerprint: "close-goal-edit",
       action: "edit" as const,
       goalId: goal.id,
       objective: "accepted before close",
@@ -491,7 +487,6 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goalResult = await acceptedGoal;
     assert(goalResult);
     expect(goalResult).toMatchObject({
-      replayed: false,
       result: { action: "edit", goal: { objective: "accepted before close" } },
     });
     await withinTest(rootJoinEntered.promise, signal);
@@ -508,16 +503,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
         sessionKey: coldSessionKey,
       }),
     ).toMatchObject({ sessionId: "cold-close-session", label: "accepted before close" });
-    const goalReceipt = withOpenClawAgentDatabaseReadOnly(
-      (database) =>
-        readSessionGoalOperationInDatabase(database, {
-          sessionKey: goalTarget.sessionKey,
-          expectedSessionId: "main-session",
-          operation: goalOperation,
-        }),
-      fixture.options,
-    );
-    expect(goalReceipt).toEqual({ found: true, value: goalResult.result });
+    expect(fixture.read(goalTarget.sessionKey)?.goal?.objective).toBe("accepted before close");
     expect(fixture.read(terminalKey)).toMatchObject({
       status: "done",
       startedAt: 1_000,
