@@ -18,6 +18,12 @@ import { pruneStaleEntries, shouldPreserveMaintenanceEntry } from "./store-maint
 import type { SessionStoreTarget } from "./targets.js";
 import type { SessionEntry } from "./types.js";
 
+export class SessionAncestryChangedError extends Error {
+  constructor() {
+    super("Session ancestry changed before cron registry cleanup");
+  }
+}
+
 type SessionRegistryMaintenanceStoreSummary = {
   preservedRunning: number;
   pruned: number;
@@ -176,7 +182,7 @@ export async function runSessionRegistryMaintenanceForStore(
               assertCurrent();
               // Child creation/restoration and store discovery must still match the read.
               if (rowRevision !== revision) {
-                throw new Error("Session ancestry changed before cron registry cleanup");
+                throw new SessionAncestryChangedError();
               }
             },
           });
