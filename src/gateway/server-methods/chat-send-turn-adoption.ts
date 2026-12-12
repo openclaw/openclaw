@@ -128,16 +128,15 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     }
   };
   const recordResult = async (completion: Completion, publish = false) => {
-    if (completion.kind === "completed" && params.readCompletionError) {
-      const error = await params.readCompletionError();
-      if (error !== undefined) {
-        completion = { kind: "failed", error };
-      }
+    const error =
+      completion.kind === "completed" && params.readCompletionError
+        ? await params.readCompletionError()
+        : undefined;
+    const result: Completion = error === undefined ? completion : { kind: "failed", error };
+    if (result.kind === "failed" && !terminalKnown && ownsQueueIdentity()) {
+      await params.recordQueuedFailure?.(result);
     }
-    if (completion.kind === "failed" && !terminalKnown && ownsQueueIdentity()) {
-      await params.recordQueuedFailure?.(completion);
-    }
-    recordQueuedTerminal(completion, publish);
+    recordQueuedTerminal(result, publish);
   };
   const recordQueuedAbort = (publish: boolean) =>
     recordQueuedTerminal(
