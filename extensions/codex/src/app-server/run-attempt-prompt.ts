@@ -131,7 +131,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     connection.assertCurrent();
     connection.runAbortController.signal.throwIfAborted();
   };
-  const inputAttachmentNote = await connection.prepareInputAttachments({
+  const inputAttachment = await connection.prepareInputAttachments({
     maxChars: Math.max(
       0,
       CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
@@ -142,6 +142,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     assertCurrent: assertProjectionCurrent,
     signal: connection.runAbortController.signal,
   });
+  const inputAttachmentNote = inputAttachment?.text;
   assertProjectionCurrent();
   const admittedMessage =
     params.userTurnTranscriptRecorder?.message ??

@@ -385,10 +385,13 @@ export function activateCodexAttemptTurn(
         transcriptPrompt: text,
         userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
       });
-      const input = buildCodexUserInput(
-        attachmentNote ? `${inputText}\n\n${attachmentNote}` : inputText,
-        result.images,
-      );
+      const withAttachment = (value: string) =>
+        attachmentNote &&
+        (attachmentNote.required ||
+          value.length + attachmentNote.text.length + 2 <= CODEX_TURN_START_TEXT_INPUT_MAX_CHARS)
+          ? `${value}\n\n${attachmentNote.text}`
+          : value;
+      const input = buildCodexUserInput(withAttachment(inputText), result.images);
       const consume = options.currentInboundContext?.consumeForSubmission;
       return {
         input,
@@ -398,17 +401,7 @@ export function activateCodexAttemptTurn(
             if (current === inputText) {
               return input;
             }
-            const includeNote =
-              attachmentNote &&
-              current.length + attachmentNote.length + 2 <= CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
-            return [
-              {
-                type: "text" as const,
-                text: includeNote ? `${current}\n\n${attachmentNote}` : current,
-                text_elements: [],
-              },
-              ...input.slice(1),
-            ];
+            return [...buildCodexUserInput(withAttachment(current)), ...input.slice(1)];
           },
         }),
         message: {
