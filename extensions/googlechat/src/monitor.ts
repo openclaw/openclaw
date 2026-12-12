@@ -83,8 +83,9 @@ async function processGoogleChatEvent(
   event: GoogleChatEvent,
   target: WebhookTarget,
   turnAdoptionLifecycle?: GoogleChatIngressLifecycle,
-  config: OpenClawConfig = target.config,
+  readConfig: () => OpenClawConfig = createRuntimeConfigReader(target.config),
 ): Promise<void> {
+  const config = readConfig();
   const eventType = event.type ?? event.eventType;
   if (eventType === "CARD_CLICKED") {
     await maybeHandleGoogleChatApprovalCardClick({ event, target });
@@ -209,7 +210,7 @@ async function processGoogleChatEvent(
       continue;
     }
     const limit = resolveChannelMediaLimit({
-      cfg: config,
+      cfg: readConfig(),
       channel: "googlechat",
       accountId: account.accountId,
     });
@@ -624,7 +625,7 @@ export async function startGoogleChatMonitor(
     runtime: options.runtime,
     abortSignal: options.abortSignal,
     dispatch: async (event, lifecycle) => {
-      await processGoogleChatEvent(event, target, lifecycle, readConfig());
+      await processGoogleChatEvent(event, target, lifecycle, readConfig);
     },
   });
   const target: WebhookTarget = {

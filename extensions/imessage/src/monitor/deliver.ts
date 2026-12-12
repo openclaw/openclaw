@@ -16,6 +16,7 @@ import { sanitizeOutboundText } from "./sanitize-outbound.js";
 
 export async function deliverIMessageReply(params: {
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   payload: ReplyPayload;
   target: string;
   accountId?: string;
@@ -39,12 +40,16 @@ export async function deliverIMessageReply(params: {
   const accepted = createChannelDeliveryAccumulator({
     kind: reply.mediaUrls.length > 0 ? "media" : "text",
   });
-  const mediaAccess = resolveOutboundMediaAccessForConfig(cfg);
   const sendAccepted = async (text: string, mediaUrl?: string) => {
+    const sendConfig = params.readConfig?.() ?? cfg;
     const sent = await sendMessageIMessage(target, text, {
-      config: cfg,
+      config: sendConfig,
       ...(mediaUrl
-        ? { mediaUrl, mediaAccess, ...(payload.audioAsVoice ? { audioAsVoice: true } : {}) }
+        ? {
+            mediaUrl,
+            mediaAccess: resolveOutboundMediaAccessForConfig(sendConfig),
+            ...(payload.audioAsVoice ? { audioAsVoice: true } : {}),
+          }
         : {}),
       accountId,
       replyToId: payload.replyToId,

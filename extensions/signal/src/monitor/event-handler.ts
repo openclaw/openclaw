@@ -964,12 +964,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           imageSource:
             deps.ignoreAttachments || envelope.editMessage
               ? undefined
-              : rememberSignalHistoryImages(
-                  sender,
-                  dataMessage,
-                  resolveChannelMediaLimit({ cfg, channel: "signal", accountId: deps.accountId })
-                    .maxBytes,
-                ),
+              : rememberSignalHistoryImages(sender, dataMessage),
         },
       });
       await registerSignalReplyContext({

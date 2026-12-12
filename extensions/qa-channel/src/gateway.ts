@@ -90,6 +90,7 @@ export async function startQaGatewayAccount(
       channelLabel,
       account,
       config: readConfig() as CoreConfig,
+      readConfig,
       message,
       ...(channelRuntime ? { channelRuntime } : {}),
       onFollowupQueued,

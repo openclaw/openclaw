@@ -5,6 +5,11 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
+import {
+  clearRuntimeConfigSnapshot,
+  createRuntimeConfigReader,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setQaChannelRuntime } from "../api.js";
 import { deleteQaBusMessage, editQaBusMessage, sendQaBusMessage } from "./bus-client.js";
@@ -245,6 +250,42 @@ describe("handleQaInbound", () => {
     expect(firstRunAssembledParams(runtime).ctxPayload.media).toMatchObject([
       { path: undefined, url: "media://inbound/stored-audio.ogg", contentType: "audio/ogg" },
     ]);
+  });
+
+  it("reads the live media cap for each file in the same message", async () => {
+    const config = { channels: { "qa-channel": { mediaMaxMb: 2 } } };
+    const next = { channels: { "qa-channel": { mediaMaxMb: 1 } } };
+    setRuntimeConfigSnapshot(config, config);
+    const readConfig = createRuntimeConfigReader(config);
+    vi.mocked(saveMediaBuffer).mockImplementationOnce(async () => {
+      setRuntimeConfigSnapshot(next, next);
+      return {
+        id: "first.png",
+        path: "/tmp/openclaw-media/first.png",
+        contentType: "image/png",
+        size: 1,
+      };
+    });
+    try {
+      await handleQaInbound({
+        ...createQaInboundParams({
+          message: {
+            attachments: [
+              attachment({ id: "first", contentBase64: "YQ==" }),
+              attachment({ id: "second", contentBase64: "Yg==" }),
+            ],
+          },
+        }),
+        config,
+        readConfig,
+      });
+      expect(vi.mocked(saveMediaBuffer).mock.calls.map((args) => args[3])).toEqual([
+        2 * 1024 * 1024,
+        1024 * 1024,
+      ]);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   it("uses allowFrom as the group sender fallback for allowlist policy", async () => {

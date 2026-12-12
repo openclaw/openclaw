@@ -439,23 +439,23 @@ it("uses the declared cap and reads a live override before the next download", a
   const cfg = {};
   setRuntimeConfigSnapshot(cfg, cfg);
   const { dispatch } = createHarness();
-  apiMocks.downloadGoogleChatMedia.mockResolvedValue({
-    buffer: Buffer.from("file"),
-    contentType: "application/pdf",
+  const next = { channels: { googlechat: { mediaMaxMb: 2 } } };
+  apiMocks.downloadGoogleChatMedia.mockImplementation(async () => {
+    setRuntimeConfigSnapshot(next, next);
+    return { buffer: Buffer.from("file"), contentType: "application/pdf" };
   });
   try {
     await dispatch(
-      { id: "limit-first", attachments: [attachment("limit-first")] },
+      {
+        id: "limit-files",
+        attachments: [attachment("limit-first"), attachment("limit-second")],
+      },
       { config: cfg },
     );
-    expect(apiMocks.downloadGoogleChatMedia.mock.calls.at(-1)?.[0].maxBytes).toBe(20 * 1024 * 1024);
-    const next = { channels: { googlechat: { mediaMaxMb: 2 } } };
-    setRuntimeConfigSnapshot(next, cfg);
-    await dispatch(
-      { id: "limit-second", attachments: [attachment("limit-second")] },
-      { config: cfg },
-    );
-    expect(apiMocks.downloadGoogleChatMedia.mock.calls.at(-1)?.[0].maxBytes).toBe(2 * 1024 * 1024);
+    expect(apiMocks.downloadGoogleChatMedia.mock.calls.map(([params]) => params.maxBytes)).toEqual([
+      20 * 1024 * 1024,
+      2 * 1024 * 1024,
+    ]);
   } finally {
     clearRuntimeConfigSnapshot();
     resetPluginRuntimeStateForTest();

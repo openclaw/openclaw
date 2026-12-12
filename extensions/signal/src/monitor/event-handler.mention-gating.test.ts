@@ -272,17 +272,16 @@ it("passes an unquoted image from another group member in an opted-in group", as
   ]);
 });
 
-it.each([2, 8])(
+it.each([2, 4])(
   "uses a reloaded %i MB cap when fetching pending group images",
   async (mediaMaxMb) => {
     const cfg: OpenClawConfig = {
       messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns: ["@bot"] } },
-      channels: { signal: { mediaMaxMb: 4, groups: { "*": { requireMention: true } } } },
+      channels: { signal: { mediaMaxMb: 2, groups: { "*": { requireMention: true } } } },
     };
-    const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(
-      async ({ maxBytes }) =>
-        maxBytes >= 3 * 1024 * 1024 ? { path: "/tmp/pending-image.jpg" } : null,
-    );
+    const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(async () => ({
+      path: "/tmp/pending-image.jpg",
+    }));
     setRuntimeConfigSnapshot(cfg, cfg);
     try {
       const handler = createMentionHandler({
@@ -293,7 +292,10 @@ it.each([2, 8])(
       });
       await handler(
         groupEvent("", {
-          attachments: [{ id: "pending", contentType: "image/jpeg", size: 3 * 1024 * 1024 }],
+          attachments: [
+            { id: "pending", contentType: "image/jpeg", size: 3 * 1024 * 1024 },
+            { id: "too-large", contentType: "image/jpeg", size: 5 * 1024 * 1024 },
+          ],
         }),
       );
       expect(fetchAttachment).not.toHaveBeenCalled();
@@ -303,9 +305,16 @@ it.each([2, 8])(
       };
       setRuntimeConfigSnapshot(next, next);
       await handler(groupEvent("@bot describe the photo", {}, { timestamp: 1700000000001 }));
-      expect(fetchAttachment).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ maxBytes: mediaMaxMb * 1024 * 1024 }),
-      );
+      if (mediaMaxMb >= 3) {
+        expect(fetchAttachment).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            attachment: expect.objectContaining({ id: "pending" }),
+            maxBytes: mediaMaxMb * 1024 * 1024,
+          }),
+        );
+      } else {
+        expect(fetchAttachment).not.toHaveBeenCalled();
+      }
       expect(getCapturedCtx().media?.map(({ path }) => path) ?? []).toEqual(
         mediaMaxMb >= 3 ? ["/tmp/pending-image.jpg"] : [],
       );

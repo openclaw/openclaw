@@ -134,12 +134,14 @@ export async function handleQaInbound(params: {
   channelLabel: string;
   account: ResolvedQaChannelAccount;
   config: CoreConfig;
+  readConfig?: () => CoreConfig;
   message: QaBusMessage;
   channelRuntime?: PluginRuntime["channel"];
   turnAdoptionLifecycle?: ChannelInboundTurnPlan["turnAdoptionLifecycle"];
   onFollowupQueued?: () => void;
 }) {
   const channelRuntime = params.channelRuntime ?? getQaChannelRuntime().channel;
+  const readConfig = params.readConfig ?? (() => params.config);
   const inbound = params.message;
   const target = buildQaTarget({
     chatType: inbound.conversation.kind,
@@ -358,7 +360,7 @@ export async function handleQaInbound(params: {
     inbound.attachments,
     () =>
       resolveChannelMediaLimit({
-        cfg: params.config,
+        cfg: readConfig(),
         channel: "qa-channel",
         accountId: params.account.accountId,
       }).maxBytes,

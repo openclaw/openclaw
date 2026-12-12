@@ -8,11 +8,13 @@ import * as mediaRuntime from "openclaw/plugin-sdk/media-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import {
   clearRuntimeConfigSnapshot,
+  createRuntimeConfigReader,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, vi } from "vitest";
 import { IMessageRpcClient } from "./client.js";
+import { deliverIMessageReply } from "./monitor/deliver.js";
 import { sendMessageIMessage } from "./send.js";
 
 const monitorMock = vi.hoisted(() => vi.fn(async () => undefined));
@@ -202,21 +204,34 @@ it("uses the declared cap and reads the live config for the next send", async ()
   );
   const cfg = accountConfig(undefined);
   setRuntimeConfigSnapshot(cfg, cfg);
+  const readConfig = createRuntimeConfigReader(cfg);
   const state = await createOpenClawTestState({ prefix: "imessage-live-media-" });
   const mediaUrl = state.path("file.pdf");
   await writeFile(mediaUrl, Buffer.alloc(2 * 1024 * 1024, 0x61));
   const client = new IMessageRpcClient();
   const request = vi.spyOn(client, "request").mockResolvedValue({ guid: "p:0/live-media" });
-  const load = vi.spyOn(mediaRuntime, "resolveOutboundAttachmentFromUrl");
-  const params = { config: cfg, client, mediaUrl, mediaLocalRoots: [state.root] };
+  const resolveAttachment = mediaRuntime.resolveOutboundAttachmentFromUrl;
+  const load = vi
+    .spyOn(mediaRuntime, "resolveOutboundAttachmentFromUrl")
+    .mockImplementation((url, maxBytes, options) =>
+      resolveAttachment(url, maxBytes, { ...options, localRoots: [state.root] }),
+    );
+  createRpcClientMock.mockResolvedValue(client);
+  const send = () =>
+    deliverIMessageReply({
+      cfg,
+      readConfig,
+      payload: { mediaUrl },
+      target: "imessage:+15555550123",
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      textLimit: 4000,
+    });
   try {
-    await sendMessageIMessage("imessage:+15555550123", "", params);
+    await send();
     expect(load.mock.calls.at(-1)?.[1]).toBe(16 * 1024 * 1024);
     const next = accountConfig(undefined, { mediaMaxMb: 1 });
-    setRuntimeConfigSnapshot(next, cfg);
-    await expect(sendMessageIMessage("imessage:+15555550123", "", params)).rejects.toThrow(
-      /exceeds.*limit/i,
-    );
+    setRuntimeConfigSnapshot(next, next);
+    await expect(send()).rejects.toThrow(/exceeds.*limit/i);
     expect(load.mock.calls.at(-1)?.[1]).toBe(1024 * 1024);
     expect(request).toHaveBeenCalledOnce();
   } finally {

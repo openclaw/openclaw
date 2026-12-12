@@ -137,16 +137,20 @@ async function fetchSignalHistoryImages(
   const fetchedImages = await Promise.all(
     candidates.slice(-MAX_HISTORY_IMAGES).map(async ({ attachment, messageId }) => {
       try {
+        const maxBytes = resolveChannelMediaLimit({
+          cfg: readConfig(),
+          channel: "signal",
+          accountId: deps.accountId,
+        }).maxBytes;
+        if (attachment.size != null && attachment.size > maxBytes) {
+          return undefined;
+        }
         const fetched = await deps.fetchAttachment({
           baseUrl: deps.baseUrl,
           account: deps.account,
           groupId,
           attachment,
-          maxBytes: resolveChannelMediaLimit({
-            cfg: readConfig(),
-            channel: "signal",
-            accountId: deps.accountId,
-          }).maxBytes,
+          maxBytes,
         });
         const contentType = fetched?.contentType ?? attachment.contentType;
         return fetched && contentType && kindFromMime(contentType) === "image"
@@ -163,16 +167,12 @@ async function fetchSignalHistoryImages(
 export function rememberSignalHistoryImages(
   sender: SignalSender,
   message: SignalDataMessage,
-  maxBytes: number,
 ): SignalHistoryEntry["imageSource"] {
   if (message.viewOnce || (message.expiresInSeconds ?? 0) > 0) {
     return undefined;
   }
   const images = (message.attachments ?? []).filter(
-    (attachment) =>
-      attachment?.id &&
-      kindFromMime(attachment.contentType ?? undefined) === "image" &&
-      (attachment.size == null || attachment.size <= maxBytes),
+    (attachment) => attachment?.id && kindFromMime(attachment.contentType ?? undefined) === "image",
   );
   return images.length ? { sender, attachments: images.slice(-MAX_HISTORY_IMAGES) } : undefined;
 }

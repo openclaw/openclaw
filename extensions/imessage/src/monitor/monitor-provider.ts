@@ -923,6 +923,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         }
         return await deliverIMessageReply({
           cfg,
+          readConfig,
           payload,
           target,
           accountId: accountInfo.accountId,
