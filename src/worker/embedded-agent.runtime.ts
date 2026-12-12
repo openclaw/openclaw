@@ -16,6 +16,7 @@ import { disposeAllCodeModeRuns } from "../agents/code-mode-state.js";
 import { createNativeModelOwnedRuntimeModel } from "../agents/defaults.js";
 import { classifyAssistantTurn } from "../agents/embedded-agent-runner/run/incomplete-turn-classification.js";
 import { resolveSettledToolTerminalContinuation } from "../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
+import { resolveIncompleteTurnPayloadText } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import { buildRuntimeContextCustomMessage } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
 import { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscribe.js";
@@ -610,6 +611,7 @@ export async function runWorkerEmbeddedTurn(
           terminal: { kind: "ok" as const },
         };
         const answer = classifyAssistantTurn({ attempt, payloadCount: 0 });
+        const payloadCount = answer.visibleText || answer.hasMedia ? 1 : 0;
         const continuation = resolveSettledToolTerminalContinuation({
           provider: model.provider,
           modelId: model.id,
@@ -620,12 +622,11 @@ export async function runWorkerEmbeddedTurn(
           timedOut: false,
           attempt,
           allowEmptyStopContinuation: !answer.silent,
-          payloadCount: answer.visibleText || answer.hasMedia ? 1 : 0,
+          payloadCount,
         });
-        if (
-          continuation &&
-          (terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length")
-        ) {
+        const settledStop =
+          terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
+        if (continuation && settledStop) {
           if (continuation.disableTools) {
             session.agent.state.tools = [];
           }
@@ -639,6 +640,17 @@ export async function runWorkerEmbeddedTurn(
           );
           terminalAssistant = completion.getCurrentAttemptAssistant();
           assertSettledTurnFinalizationResult({ assistant: terminalAssistant! });
+        } else if (settledStop) {
+          const incompleteTurnText = resolveIncompleteTurnPayloadText({
+            payloadCount,
+            aborted: false,
+            externalAbort: false,
+            timedOut: false,
+            attempt,
+          });
+          if (incompleteTurnText) {
+            throw new Error(incompleteTurnText);
+          }
         }
         params.signal?.throwIfAborted();
         if (

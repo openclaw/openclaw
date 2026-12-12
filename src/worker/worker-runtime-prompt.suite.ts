@@ -68,6 +68,15 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
     });
   });
 
+  it("fails visibly when a worker turn ends empty without a follow-up", async () => {
+    const { gateway, launch } = await setup({ inferencePlans: ["empty-terminal"] });
+    await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "failed" });
+    expect(gateway.inferenceRequests).toHaveLength(1);
+    expect(gateway.liveEventRequests.at(-1)).toMatchObject({
+      event: { kind: "lifecycle", payload: { phase: "finishing", error: expect.any(String) } },
+    });
+  });
+
   it.each([false, true])(
     "replays an embedded turn without legacy system-update policy (legacy flag: %s)",
     async (inHistorySystemUpdates) => {
