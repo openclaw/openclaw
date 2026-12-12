@@ -20,6 +20,7 @@ import type { SessionToolOverrides } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logInfo } from "../../logger.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 
 const MISSING_GATEWAY_ACTIONS_PREFIX = "Gateway tool policy requires tools.gatewayPolicy.actions.";
 
@@ -40,7 +41,7 @@ function omittedForMissingGatewayActions(error: unknown): boolean {
 
 export function selectWorkerMcpAppGrant(
   appTools: readonly AnyAgentTool[],
-  toolsAllow: string[] | undefined,
+  toolsAllow: ToolGrant | undefined,
 ): AnyAgentTool[] {
   return applyEmbeddedAttemptToolsAllow([...appTools], toolsAllow, {
     toolMeta: getPluginToolMeta,
@@ -70,7 +71,7 @@ export async function loadWorkerConfiguredMcpTools(params: {
   sessionKey?: string;
   workspaceDir: string;
   agentDir?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   fixedListing?: boolean;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
