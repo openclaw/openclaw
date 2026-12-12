@@ -204,6 +204,8 @@ export function UpdateSteps(props: {
   nowMs?: number;
   /** Live progress only: offline wording needs an observed disconnect. */
   connected?: boolean;
+  /** Live progress only: elapsed time needs a run read on the current connection. */
+  live?: boolean;
   /** The run owner saw this connection outlive the scheduling of the restart. */
   restartScheduled?: boolean;
 }) {
@@ -223,6 +225,9 @@ export function UpdateSteps(props: {
       // The restart step opens when the restart is scheduled, so its age is not downtime.
       if (restart && props.connected !== true) {
         return t("updates.history.step.gatewayOffline");
+      }
+      if (props.live === false) {
+        return t("updates.run.step.in_progress");
       }
       const now = props.nowMs ?? Date.now();
       return step.openAt !== undefined && now >= step.openAt

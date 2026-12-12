@@ -93,12 +93,13 @@ describe("running update status", () => {
   );
 
   it.each([
-    { restartScheduled: true, connected: true },
-    { restartScheduled: false, connected: true },
-    { restartScheduled: true, connected: false },
-  ])(
-    "agrees with the run owner on the restart (scheduled $restartScheduled, connected $connected)",
-    ({ restartScheduled, connected }) => {
+    { state: "scheduled", connected: true, live: true, restartScheduled: true },
+    { state: "fresh", connected: true, live: true, restartScheduled: false },
+    { state: "retained", connected: true, live: false, restartScheduled: false },
+    { state: "disconnected", connected: false, live: false, restartScheduled: false },
+  ] as const)(
+    "agrees with the run owner on a $state restart",
+    ({ state, connected, live, restartScheduled }) => {
       const run = createUpdateRunFixture({
         phase: "restarting",
         steps: [
@@ -110,31 +111,36 @@ describe("running update status", () => {
         createProps({
           connected,
           updateBusy: true,
-          update: { updateRun: run, updateRunSeenBeforeRestart: restartScheduled },
+          update: {
+            updateRun: run,
+            updateRunLive: live,
+            updateRunRestartScheduled: restartScheduled,
+          },
         }),
       );
       const current = now();
       const title = current.querySelector(".updates-event__title")?.textContent;
       const restartStep = current.querySelector('[data-step="restart"]')?.textContent;
-      if (restartScheduled && connected) {
-        expect(current.dataset.tone).toBe("accent");
-        expect(title).toBe("Restart scheduled · the Gateway is still running");
-        expect(restartStep).toContain("Waiting to restart");
+      expect(current.dataset.tone).toBe(connected ? "accent" : "warn");
+      expect(title).toBe(
+        state === "scheduled"
+          ? "Restart scheduled · the Gateway is still running"
+          : "Gateway is restarting",
+      );
+      expect(restartStep).toContain(
+        {
+          scheduled: "Waiting to restart",
+          // A fresh read on this connection: the phase is neutral, never offline.
+          fresh: "so far",
+          // Republished from a dropped connection: no live time until it is read again.
+          retained: "In progress",
+          // The step opened at scheduling, so its age would overstate the downtime.
+          disconnected: "Gateway offline",
+        }[state],
+      );
+      expect(restartStep).not.toContain(state === "fresh" ? "Offline" : "so far");
+      if (state !== "disconnected") {
         expect(restartStep).not.toContain("Offline");
-      } else if (connected) {
-        // Connected without continuity evidence: the phase stays neutral, never offline.
-        expect(current.dataset.tone).toBe("accent");
-        expect(title).toBe("Gateway is restarting");
-        expect(restartStep).toContain("so far");
-        expect(restartStep).not.toContain("Offline");
-        expect(restartStep).not.toContain("Waiting to restart");
-      } else {
-        // The step opened at scheduling, so its age would overstate the downtime.
-        expect(current.dataset.tone).toBe("warn");
-        expect(title).toBe("Gateway is restarting");
-        expect(restartStep).toContain("Gateway offline");
-        expect(restartStep).not.toContain("so far");
-        expect(restartStep).not.toContain("Waiting to restart");
       }
     },
   );

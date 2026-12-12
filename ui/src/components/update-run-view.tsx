@@ -113,8 +113,8 @@ function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number })
 export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
-  /** The run owner saw this connection serve the run since before its restart phase. */
-  seenBeforeRestart?: boolean;
+  /** The run owner's decision that the restart is scheduled but has not begun. */
+  restartScheduled?: boolean;
   /** The current connection has read this run; retained progress shows no live timing. */
   live?: boolean;
   serving?: UpdateRunServingIdentity;
@@ -127,11 +127,7 @@ export function UpdateRunView(props: {
   // A retained run may have ended unseen; only a run read on this connection keeps time.
   const live = () => props.connected && props.live === true;
   const nowMs = () => (live() ? clock() : undefined);
-  const waitingToRestart = () =>
-    props.seenBeforeRestart === true &&
-    props.connected &&
-    props.run?.status === "running" &&
-    props.run.phase === "restarting";
+  const waitingToRestart = () => props.restartScheduled === true;
   let details: HTMLPreElement | undefined;
   let steps: HTMLOListElement | undefined;
   const identity = () => props.run?.runId;

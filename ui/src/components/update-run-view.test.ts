@@ -19,7 +19,7 @@ const project = (patch: Partial<Run>) => projectUpdateRun(run(patch));
 function mount(initial: Partial<Run>) {
   const [current, setRecord] = createSignal(run(initial));
   const [connected, setConnected] = createSignal(true);
-  const [seenBeforeRestart, setSeenBeforeRestart] = createSignal(false);
+  const [restartScheduled, setRestartScheduled] = createSignal(false);
   const [live, setLive] = createSignal(true);
   const { container } = mountSolid(() =>
     createComponent(UpdateRunView, {
@@ -29,8 +29,8 @@ function mount(initial: Partial<Run>) {
       get connected() {
         return connected();
       },
-      get seenBeforeRestart() {
-        return seenBeforeRestart();
+      get restartScheduled() {
+        return restartScheduled();
       },
       get live() {
         return live();
@@ -56,7 +56,7 @@ function mount(initial: Partial<Run>) {
     update,
     setRecord,
     setConnected,
-    setSeenBeforeRestart,
+    setRestartScheduled,
     setLive,
   };
 }
@@ -390,7 +390,7 @@ it("names a silent Git build and shows how long it has been running", () => {
 });
 
 it("says the restart is only scheduled while its owner vouches for the serving connection", () => {
-  const { element, text, setConnected, setSeenBeforeRestart } = mount({
+  const { element, text, setConnected, setRestartScheduled } = mount({
     phase: "restarting",
     steps: [makeStep("restarting", "in_progress")],
   });
@@ -400,11 +400,13 @@ it("says the restart is only scheduled while its owner vouches for the serving c
       ?.getAttribute("aria-label");
   expect(text("h3")).toContain("OpenClaw update in progress: restarting");
   expect(restartLabel()).toBe("Restarting: In progress");
-  setSeenBeforeRestart(true);
+  setRestartScheduled(true);
   flush();
   expect(text("h3")).toBe("Restart scheduled · the Gateway is still running");
   expect(restartLabel()).toBe("Waiting to restart: In progress");
+  // The owner withdraws the decision when the connection drops.
   setConnected(false);
+  setRestartScheduled(false);
   flush();
   expect(text("h3")).toBe("Gateway restarting…");
   expect(restartLabel()).toBe("Restarting: In progress");

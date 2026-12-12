@@ -73,7 +73,7 @@ export function createApplicationUpdateOverlays(
     updateFailureReportNotice: null,
     updateRun: null,
     updateRunAcknowledged: false,
-    updateRunSeenBeforeRestart: false,
+    updateRunRestartScheduled: false,
     updateRunLive: false,
     controlUiRefreshRequired: false,
   };
@@ -200,7 +200,11 @@ export function createApplicationUpdateOverlays(
     };
     snapshot = {
       ...snapshot,
-      updateRunSeenBeforeRestart: snapshot.updateRunLive && lastRead?.early === true,
+      updateRunRestartScheduled:
+        snapshot.updateRunLive &&
+        lastRead?.early === true &&
+        snapshot.updateRun?.status === "running" &&
+        snapshot.updateRun.phase === "restarting",
     };
     if (applying) {
       setCurrentFailure(null);

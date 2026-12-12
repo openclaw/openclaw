@@ -189,11 +189,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     props.connected ? { version: props.gatewayVersion, buildId: props.gatewayBuildId } : undefined;
   const schedule = () => props.update.updateSchedule;
   const run = () => props.update.updateRun;
-  const restartScheduled = () =>
-    props.connected &&
-    props.update.updateRunSeenBeforeRestart &&
-    run()?.status === "running" &&
-    run()?.phase === "restarting";
+  const restartScheduled = () => props.update.updateRunRestartScheduled;
   // A saved failure the serving Gateway has moved past is context, not the current state.
   const historical = () => {
     const current = run();
@@ -451,6 +447,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   run={state.run}
                   nowMs={props.nowMs}
                   connected={props.connected}
+                  live={props.update.updateRunLive}
                   restartScheduled={restartScheduled()}
                 />
                 <p class="updates-card__note">

@@ -23,7 +23,7 @@ function makeProgress(overrides: Partial<UpdateProgress> = {}): UpdateProgress {
     run: null,
     busy: false,
     connected: true,
-    seenBeforeRestart: false,
+    restartScheduled: false,
     live: true,
     failure: null,
     ...overrides,

@@ -152,7 +152,7 @@ export function createContext(
       updateFailureReportNotice: null,
       updateRun: null,
       updateRunAcknowledged: false,
-      updateRunSeenBeforeRestart: false,
+      updateRunRestartScheduled: false,
       updateRunLive: false,
       controlUiRefreshRequired: false,
       approvalQueue: [],
