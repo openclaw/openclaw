@@ -43,12 +43,16 @@ export function a2aPeerScope(parts: {
   outboundToken: string | null | undefined;
 }): string {
   return createHash("sha256")
-    .update(JSON.stringify([parts.accountId, parts.peerName, parts.url, parts.outboundToken ?? null]))
+    .update(
+      JSON.stringify([parts.accountId, parts.peerName, parts.url, parts.outboundToken ?? null]),
+    )
     .digest("hex");
 }
 
 function taskReceiptKey(peerScope: string, taskId: string): string {
-  return createHash("sha256").update(JSON.stringify([peerScope, taskId])).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify([peerScope, taskId]))
+    .digest("hex");
 }
 
 export function pruneTaskReceipts(): void {
@@ -91,7 +95,7 @@ export function recordAcceptedSend(input: {
   contextId: string | undefined;
   generation: number;
 }): boolean {
-  // An uncorrelated response or one without a task ID carries no key we could reconcile.
+  // A response without a task ID carries no key we could reconcile.
   if (!input.taskId) {
     return false;
   }

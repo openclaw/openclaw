@@ -49,8 +49,8 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     throw new Error("A2A peer target is required");
   }
   if (ctx.action === "send") {
-    const text = readStringParam(ctx.params, "message", { required: true });
-    if (!text) {
+    const text = readStringParam(ctx.params, "message", { required: true, trim: false });
+    if (!text.trim()) {
       throw new Error("A2A task text is required");
     }
     const source = sourceKey(ctx);
@@ -76,17 +76,24 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     // remote context, so the context check alone cannot separate them.
     const readAvailable = recordAcceptedSend({
       peerScope: scope,
-      taskId: sent.taskId,
-      source,
+      taskId: sent.reportedTaskId,
+      source: sent.taskId ? source : undefined,
       contextId: sent.contextId,
       generation,
     });
-    return jsonResult({ ...sent, readAvailable });
+    return jsonResult({
+      ok: true,
+      to: sent.to,
+      messageId: sent.messageId,
+      taskId: sent.taskId,
+      contextId: sent.contextId,
+      readAvailable,
+    });
   }
   if (ctx.action !== "read") {
     throw new Error(`Unsupported A2A action: ${ctx.action}`);
   }
-  const taskId = readStringParam(ctx.params, "messageId", { required: true });
+  const taskId = readStringParam(ctx.params, "messageId", { required: true, trim: false });
   if (!taskId) {
     throw new Error("A2A read requires the remote task ID as messageId");
   }

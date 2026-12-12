@@ -138,29 +138,97 @@ describe("A2A source-bound task reads", () => {
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(["missing", "mismatched"] as const)(
-    "preserves an accepted send without granting reads from a %s RPC correlation",
+  it("preserves a legacy send without granting reads when the RPC correlation is missing", async () => {
+    const f = fixture();
+    f.fetchMock.mockImplementationOnce(
+      async () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            result: { task: { id: "uncorrelated-task", contextId: "uncorrelated-context" } },
+          }),
+        ),
+    );
+    expect((await handleA2aTaskAction(f.context)).details).toMatchObject({
+      messageId: "uncorrelated-task",
+      readAvailable: false,
+    });
+    f.fetchMock.mockClear();
+    await expect(f.read("uncorrelated-task")).rejects.toThrow("SendMessage receipt");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("invalidates a prior delegated receipt when a legacy send reuses its task ID", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockResolvedValueOnce(Response.json({ result: { task: { id: "task-1" } } }));
+    const accepted = await handleA2aTaskAction(f.context);
+    expect(accepted.details).toMatchObject({ messageId: "task-1", readAvailable: false });
+    f.fetchMock.mockClear();
+    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["mismatched", "malformed", "contradictory"] as const)(
+    "revokes a reused task ID from a rejected %s response before read I/O",
     async (kind) => {
       const f = fixture();
-      f.fetchMock.mockImplementationOnce(
-        async () =>
-          new Response(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              ...(kind === "mismatched" ? { id: "another-request" } : {}),
-              result: { task: { id: "uncorrelated-task", contextId: "uncorrelated-context" } },
-            }),
-          ),
-      );
-      expect((await handleA2aTaskAction(f.context)).details).toMatchObject({
-        messageId: "uncorrelated-task",
-        readAvailable: false,
+      await handleA2aTaskAction(f.context);
+      f.fetchMock.mockImplementationOnce(async (_url, init) => {
+        const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
+        return Response.json({
+          jsonrpc: "2.0",
+          id: kind === "mismatched" ? "other-request" : rpc.id,
+          result: { task: { id: "task-1", contextId: kind === "malformed" ? 42 : "ctx-oc-alpha" } },
+          ...(kind === "contradictory"
+            ? { error: { code: -32601, message: "Method not found" } }
+            : {}),
+        });
       });
+      await expect(handleA2aTaskAction({ ...f.context, sessionId: "other" })).rejects.toThrow();
       f.fetchMock.mockClear();
-      await expect(f.read("uncorrelated-task")).rejects.toThrow("SendMessage receipt");
+      await expect(f.read()).rejects.toThrow("SendMessage receipt");
       expect(f.fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it("preserves message whitespace and the exact task ID", async () => {
+    const f = fixture();
+    const message = "  code\n    indented\n  ";
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const rpc = JSON.parse(requestBodyText(init?.body)) as {
+        id: string;
+        params: { message: { parts: { text: string }[] } };
+      };
+      expect(rpc.params.message.parts[0]?.text).toBe(message);
+      return reply(rpc.id, { task: { id: " task-1 ", contextId: "ctx-oc-alpha" } });
+    });
+    expect(
+      (await handleA2aTaskAction({ ...f.context, params: { to: "alpha", message } })).details,
+    ).toMatchObject({ ok: true, messageId: " task-1 ", readAvailable: true });
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string; params: { id: string } };
+      expect(rpc.params.id).toBe(" task-1 ");
+      return reply(rpc.id, {
+        id: " task-1 ",
+        contextId: "ctx-oc-alpha",
+        status: { state: "working" },
+      });
+    });
+    expect((await f.read(" task-1 ")).details).toMatchObject({ taskId: " task-1 " });
+    await expect(
+      handleA2aTaskAction({ ...f.context, params: { to: "alpha", message: "  \n" } }),
+    ).rejects.toThrow();
+  });
+
+  it("does not retry an uncorrelated method-not-found send", async () => {
+    const f = fixture();
+    f.fetchMock.mockResolvedValueOnce(
+      Response.json({ jsonrpc: "2.0", error: { code: -32601, message: "Method not found" } }),
+    );
+    await expect(handleA2aTaskAction(f.context)).rejects.toThrow("Method not found");
+    expect(f.fetchMock).toHaveBeenCalledOnce();
+  });
 
   it("reads a long task repeatedly without starting work or treating timeout as cancellation", async () => {
     const f = fixture();
