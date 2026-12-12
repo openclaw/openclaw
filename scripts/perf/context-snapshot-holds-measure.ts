@@ -154,6 +154,7 @@ try {
       seed: () =>
         readSessionTranscriptContextSeed(scope, {
           maxBytes: 1024 * 1024,
+          tokenBudget: 32000,
           beforeAdmittedUser: false,
         }).messages,
       maintenanceCold: () =>

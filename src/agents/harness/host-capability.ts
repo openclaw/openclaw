@@ -67,7 +67,6 @@ import {
   prepareHostWorkspaceReadiness,
 } from "./host-capability-workspace.js";
 import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
-import { bindHandoff } from "./host-handoff.js";
 import { bindHarnessMedia } from "./host-media.js";
 import {
   registerAgentHarnessBeforeToolCallRetention,
@@ -80,6 +79,7 @@ import {
   buildHarnessHostRequester,
   captureHarnessToolConstructionFacts,
 } from "./host-requester.js";
+import { bindBoundedSeed } from "./host-seed.js";
 import { bindHostSkillCatalog, prepareHostSkillLibraryResources } from "./host-skills.js";
 import { cloneHostSnapshot as cloneSnapshot } from "./host-snapshot.js";
 import {
@@ -509,7 +509,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
     ...media.capabilities,
-    ...bindHandoff(attempt, assertActive, withCaller, lifetime.signal, media),
+    ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
     ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),
     preparedEnvironment: () => {
       assertActive.assertScopeCurrent();

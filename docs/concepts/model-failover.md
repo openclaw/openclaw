@@ -663,18 +663,17 @@ When a recorded fallback notice belongs to a different selected model, status an
 
 ### History after a switch
 
-When the model changes, by an explicit switch or an automatic fallback, OpenClaw hands the new model one bounded view of the conversation. It is chosen without a model call, and nothing is compacted or rewritten:
+When a direct API model (the embedded runner) takes over a conversation, by an explicit switch or an automatic fallback, OpenClaw sends it one bounded view of the conversation as the history of its request. It is chosen without a model call, and nothing is compacted or rewritten:
 
 - A short history is sent whole. So is a history the new model already read, plus the turns it missed, when they fit the cap and its prompt cache is still alive when the request is sent (a warm return). The lifetime follows the route's cache policy: none when `cacheRetention` is `none`, the configured OpenAI lifetime, or else the tier its latest replies wrote (5 minutes, or 1 hour when only a 1-hour cache was written), counted from its last own request. An unknown lifetime counts as cold. A cold return gets the bounded view, so it never replays a very long transcript at full input price.
 - Otherwise the view is at most 8% of the new model's context window (window tokens × 4 bytes × 0.08), and never more than 64,000 bytes (about 16,000 tokens). `agents.defaults.compaction.maxActiveTranscriptBytes`, when set lower, narrows it further.
-- It keeps whole turns only, and a tool result always stays with its call: the latest compaction summary (left out whole, and named, if it alone is over the cap), the first user message (the original goal), the latest user and assistant turns, then as many of the newest turns as fit.
+- It keeps whole turns only, and a tool result always stays with its call, even when other messages came between them: the latest compaction summary (left out whole, and named, if it alone is over the cap), the first user message (the original goal), the latest user and assistant turns, then as many of the newest turns as fit.
 - When keep-warm holds a ready idle summary for the previous model, the view uses that summary and the turns it kept instead of the history it covers. The summary is only read; it is still applied only by its own model under the usual idle compaction checks.
 - The current request is always sent whole and once. On a fallback, a tool call that already ran for it stays in the view with its result, so the new model does not repeat it.
 - On the new model's later turns the view stays byte-identical, and new turns are appended after it, so its prompt cache keeps working.
-- A tool result longer than 4,000 characters stays in the view as a short stub that names its message id. An image becomes a text marker that `sessions_history` can return.
-- The first line is a pointer: the previous model, the session key, how many turns are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_search` and `sessions_history`. When `sessions_history` is not available, the pointer says that older turns cannot be read and to ask the user.
-- Direct API models (the embedded runner) receive the view as the history of their request. A fresh Codex thread receives it as its first injected items, and the turn itself carries only the current request. A Codex thread that resumes after other models ran receives only the turns it missed, once, through the same selection. A fresh CLI session receives the view inside its `<conversation_history>` block.
-- A custom context engine assembles its own context and is unchanged.
+- A tool result longer than 4,000 characters stays in the view as a short stub. When `sessions_history` is available, the stub names its message id for lookup; otherwise it says to re-run a read-only tool or ask the user.
+- The first line is a pointer: the previous model, the session key, how many turns are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_history`. When `sessions_history` is not available, the pointer says that older turns cannot be read and to ask the user.
+- Native harness threads (such as Codex), CLI backends and custom context engines keep their own history handling.
 
 The full transcript stays in the session.
 

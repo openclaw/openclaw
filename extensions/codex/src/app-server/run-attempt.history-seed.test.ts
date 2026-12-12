@@ -360,21 +360,6 @@ it("rejects restored media that exceeds selected-history bytes despite fitting i
   ).rejects.toThrow("Selected history or restored attachments exceed their rendered allowance");
 });
 
-it("restores assistant attachments in selected history like user attachments", async () => {
-  const pixel = {
-    type: "image" as const,
-    mimeType: "image/png",
-    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
-  };
-  const screenshot = assistantMessage("Here is the screenshot", 2);
-  const items = await buildCodexSelectedHistoryItems({
-    messages: [userMessage("Take a screenshot", 1), screenshot],
-    tokenBudget: 100_000,
-    prepareFileContext: async (message) => ({ images: message === screenshot ? [pixel] : [] }),
-  });
-  expect(JSON.stringify(items)).toContain(pixel.data);
-});
-
 it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media before readiness", async () => {
   const { params, assemble } = seedParams();
   const history = `FULL_HISTORY_PREFIX $historical [@historical](plugin://history)\n${"h".repeat(1_060_000)}${"é漢😀".repeat(5_000)}\nFULL_HISTORY_TAIL`;
@@ -671,46 +656,3 @@ it.each([
     expect(JSON.stringify(selectedItems(await turn))).toContain("REPLACED_BASE_HISTORY");
   },
 );
-
-it("seeds the host handoff pointer when the allowance fits no history", async () => {
-  const { params } = seedParams();
-  delete params.contextEngine;
-  params.config = {
-    ...params.config,
-    agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } },
-  };
-  // The host reserves its pointer outside the history allowance; it may exceed that allowance.
-  const prepareBoundedSeed = vi.fn<
-    NonNullable<EmbeddedRunAttemptParams["hostCapabilities"]["prepareBoundedSeed"]>
-  >(async ({ tokenBudget }) => [
-    {
-      role: "user",
-      content: `[OpenClaw context handoff] POINTER_ONLY ${"p".repeat((tokenBudget ?? 1) * 4)}`,
-      timestamp: 0,
-    },
-  ]);
-  params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed };
-  const requests = await runTurn(params, selectedHarness(), "pointer-only");
-  expect(JSON.stringify(selectedItems(requests))).toContain("POINTER_ONLY");
-});
-
-it("seeds a fresh thread through the host handoff before its window is known", async () => {
-  const { params } = seedParams();
-  delete params.contextEngine;
-  delete params.authoredContextTokenCap;
-  delete params.contextTokenBudget;
-  const prepareBoundedSeed = vi.fn<
-    NonNullable<EmbeddedRunAttemptParams["hostCapabilities"]["prepareBoundedSeed"]>
-  >(async () => [
-    { role: "user", content: "[OpenClaw context handoff] FRESH_POINTER", timestamp: 0 },
-    userMessage("GOAL_SELECTED_HISTORY", 1),
-  ]);
-  params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed };
-  const requests = await runTurn(params, selectedHarness(), "unknown-window");
-  expect(prepareBoundedSeed).toHaveBeenCalledOnce();
-  const seeded = JSON.stringify(selectedItems(requests));
-  expect(seeded.indexOf("FRESH_POINTER")).toBeGreaterThan(-1);
-  expect(seeded.indexOf("FRESH_POINTER")).toBeLessThan(seeded.indexOf("GOAL_SELECTED_HISTORY"));
-  const turnStart = requests.find(({ method }) => method === "turn/start");
-  expect(JSON.stringify(turnStart?.params)).not.toContain("<conversation_context>");
-});

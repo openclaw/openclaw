@@ -6,7 +6,6 @@ import {
   formatErrorMessage,
   resolveAgentHarnessBeforePromptBuildResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-shared";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   buildCodexSystemPromptReport,
@@ -92,16 +91,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     (!usesSupervisionConnection && params.hostCapabilities.prepareBoundedSeed),
   );
   // An authored exact-model cap is operator policy, not native capacity discovery.
-  // Supervised native sessions keep their existing independent ownership. With the host
-  // handoff, a thread whose window is not yet observed uses the default window.
-  const seeded = !usesSupervisionConnection && params.hostCapabilities.prepareBoundedSeed;
+  // Supervised native sessions keep their existing independent ownership.
   const configuredContextBudget =
-    usesSelectedHistory && !usesSupervisionConnection
-      ? effectiveContextTokenBudget && (params.authoredContextTokenCap || seeded)
-        ? effectiveContextTokenBudget
-        : seeded
-          ? DEFAULT_CONTEXT_TOKENS
-          : undefined
+    usesSelectedHistory &&
+    !usesSupervisionConnection &&
+    (params.authoredContextTokenCap || params.hostCapabilities.prepareBoundedSeed) &&
+    effectiveContextTokenBudget
+      ? effectiveContextTokenBudget
       : undefined;
   const availableToolNames = () =>
     flattenCodexDynamicToolFunctions(toolBridge.availableSpecs)
@@ -279,7 +275,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         runtimeParams,
         startupBinding: decisionStartupBinding,
         toolSpecs: toolBridge.specs,
-        historyToolAvailable: availableToolNames().includes("sessions_history"),
         hasContinuation: Boolean(params.continuation),
         continuationMessages: params.continuation?.messages,
         preserveToolPayload: Boolean(

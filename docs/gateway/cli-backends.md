@@ -1008,9 +1008,11 @@ OpenClaw cannot attest the native login's account for
 [automatic history recovery](/gateway/cli-backends#history-account-boundaries),
 even with `historyRecovery.attestNativeLogin` enabled. Native Claude resume remains available.
 
-## Reseed history size
+## Reseed history cap
 
-A fresh CLI session can be seeded from a prior OpenClaw transcript, for example after a `session_expired` retry or a switch from another model. The `<conversation_history>` block holds whole messages, chosen without a model call, up to 8% of the model's context window in bytes and at most 64,000 bytes. Its first line points to the full transcript through `sessions_history`. Tool results longer than 4,000 characters appear as short stubs. See [History after a switch](/concepts/model-failover#history-after-a-switch).
+A fresh CLI session can be seeded from a prior OpenClaw transcript, for example after a `session_expired` retry. The rendered `<conversation_history>` block is then capped to keep reseed prompts from growing without bound. The default is 12,288 characters (about 3,000 tokens).
+
+Claude CLI backends scale this cap with the resolved Claude context window instead. A larger context window gets a larger prior-history slice, up to a fixed ceiling. Other CLI backends keep the conservative default. This cap only governs the reseed prompt's prior-history block.
 
 ## Limitations
 

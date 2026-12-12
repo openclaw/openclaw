@@ -21,7 +21,6 @@ import {
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
-import { selectCodexStaleBindingDelta } from "./run-attempt-prompt-continuity.js";
 import {
   hashCodexAppServerBindingFingerprint,
   type CodexAppServerBindingIdentity,
@@ -40,8 +39,6 @@ import type {
 } from "./thread-lifecycle-types.js";
 
 type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[0];
-// Rendered label and separator around one quoted history message.
-const FRAGMENT_OVERHEAD_CHARS = 32;
 
 function selectHistoryPrefix(
   messages: AgentMessage[],
@@ -79,8 +76,6 @@ export async function prepareCodexContextEngineHistory(params: {
   runtimeParams: CodexAttemptContext["runtime"]["runtimeParams"];
   startupBinding: CodexAttemptContext["runtime"]["connection"]["mutable"]["startupBinding"];
   toolSpecs: Parameters<typeof codexLegacyDynamicToolsFingerprint>[0];
-  /** sessions_history is among this turn's tools (namespaces flattened). */
-  historyToolAvailable: boolean;
   hasContinuation: boolean;
   continuationMessages: AgentMessage[] | undefined;
   preserveToolPayload: boolean;
@@ -92,8 +87,7 @@ export async function prepareCodexContextEngineHistory(params: {
   baseDeveloperInstructions: string;
   assertCurrent: () => void;
 }) {
-  const { assembled, projectionParams, startupBinding, assertCurrent, historyToolAvailable } =
-    params;
+  const { assembled, projectionParams, startupBinding, assertCurrent } = params;
   const prepareSeed = params.runtimeParams.hostCapabilities.prepareBoundedSeed;
   // Exclude bookkeeping before fingerprinting so local-only appends cannot rotate history.
   const includeMessage = (message: AgentMessage) =>
@@ -141,23 +135,12 @@ export async function prepareCodexContextEngineHistory(params: {
       prepareFileContext: includeAttachments ? projectionParams.prepareFileContext : undefined,
     });
   const projection = await renderProjection(projectionDecision.project);
-  const buildSeed = (seedMessages: AgentMessage[]) => {
-    // A host seed may open with its handoff pointer (timestamp 0), which is reserved
-    // outside the history allowance so it arrives even when no history fits.
-    const pointer = seedMessages[0]?.role === "user" && seedMessages[0].timestamp === 0;
-    const pointerTokens = pointer
-      ? Math.ceil((JSON.stringify(seedMessages[0]).length + FRAGMENT_OVERHEAD_CHARS) / 4)
-      : 0;
-    return buildCodexSelectedHistoryItems({
+  const buildSeed = (seedMessages: AgentMessage[]) =>
+    buildCodexSelectedHistoryItems({
       messages: seedMessages,
-      tokenBudget:
-        params.historyTokenBudget === undefined
-          ? undefined
-          : params.historyTokenBudget + pointerTokens,
+      tokenBudget: params.historyTokenBudget,
       prepareFileContext: projectionParams.prepareFileContext,
-      imageHistory: projectionParams.imageHistory,
     });
-  };
   const historyBootstrapItems = !configured
     ? undefined
     : prepareSeed
@@ -168,47 +151,16 @@ export async function prepareCodexContextEngineHistory(params: {
               assertCurrent: assertSeedCurrent,
               signal: params.runtimeParams.abortSignal,
               tokenBudget: params.historyTokenBudget,
-              historyToolAvailable,
-              imageHistory: projectionParams.imageHistory,
             })
           ).filter(includeMessage);
           assertSeedCurrent();
           return buildSeed(seed);
         }
       : await buildSeed(messages);
-  // A returning thread receives, once, the turns other models added since it last ran,
-  // bounded by the same host handoff as a fresh thread. The assembled view is a cheap check.
-  const coveredThrough =
-    configured && startupBinding?.threadId ? startupBinding.historyCoveredThrough : undefined;
-  const stale =
-    prepareSeed && startupBinding && coveredThrough
-      ? selectCodexStaleBindingDelta(messages, startupBinding)
-      : [];
-  const delta =
-    prepareSeed && stale.length
-      ? (
-          await prepareSeed({
-            assertCurrent,
-            signal: params.runtimeParams.abortSignal,
-            tokenBudget: params.historyTokenBudget,
-            historyToolAvailable,
-            historyCoveredThrough: coveredThrough,
-            imageHistory: projectionParams.imageHistory,
-          })
-        ).filter(includeMessage)
-      : [];
-  // Coverage ends at the newest entry the delta accounts for, never at acknowledgement time:
-  // a turn written after this read stays in the next delta. A pointer-only delta (no history
-  // fits; the pointer carries timestamp 0) still covers the turns it names.
-  const newest = (list: AgentMessage[]) =>
-    Math.max(0, ...list.map((message) => Number(message.timestamp) || 0));
-  const deltaThrough = delta.length ? newest(delta) || newest(stale) : 0;
   const historyDeltaItems =
     configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
-      : delta.length
-        ? await buildSeed(delta)
-        : undefined;
+      : undefined;
   assertCurrent();
   return {
     projection,
@@ -219,15 +171,8 @@ export async function prepareCodexContextEngineHistory(params: {
       contextEngineProjection,
       historyBootstrapItems,
       historyDeltaItems,
-      ...(deltaThrough && historyDeltaItems
-        ? { historyDeltaCoveredThrough: new Date(deltaThrough).toISOString() }
-        : {}),
-      // With the host handoff, history arrives as injected items; the turn carries the
-      // request exactly as submitted.
       promptText:
-        !prepareSeed && (configured || projectionDecision.project)
-          ? projection.promptText
-          : projectionParams.prompt,
+        configured || projectionDecision.project ? projection.promptText : projectionParams.prompt,
       promptContextRange:
         !configured && projectionDecision.project ? projection.promptContextRange : undefined,
       developerInstructions: joinPresentSections(
@@ -276,20 +221,14 @@ export async function injectCodexHistoryDelta(
           },
         }
       : undefined;
-    if (pendingContextEngine) {
-      const marked = await params.bindingStore.mutate(
-        bindingIdentity,
-        {
-          kind: "patch",
-          threadId: thread.threadId,
-          patch: { contextEngine: pendingContextEngine },
-        },
-        assert,
-        authority,
-      );
-      if (!marked) {
-        throw new CodexThreadBindingConflictError(thread.threadId, "marking history delivery");
-      }
+    const marked = await params.bindingStore.mutate(
+      bindingIdentity,
+      { kind: "patch", threadId: thread.threadId, patch: { contextEngine: pendingContextEngine } },
+      assert,
+      authority,
+    );
+    if (!marked) {
+      throw new CodexThreadBindingConflictError(thread.threadId, "marking history delivery");
     }
     await lifecycleTiming.measure("thread-reuse-seed-history", () =>
       params.client.request(
@@ -311,21 +250,16 @@ export async function injectCodexHistoryDelta(
       params.contextEngineProjection,
       true,
     );
-    const patch = acknowledged
-      ? { contextEngine: acknowledged }
-      : { historyCoveredThrough: params.historyDeltaCoveredThrough };
     const committed = await params.bindingStore.mutate(
       bindingIdentity,
-      { kind: "patch", threadId: thread.threadId, patch },
+      { kind: "patch", threadId: thread.threadId, patch: { contextEngine: acknowledged } },
       assert,
       authority,
     );
     if (!committed) {
       throw new CodexThreadBindingConflictError(thread.threadId, "acknowledging history delivery");
     }
-    if (acknowledged) {
-      thread.contextEngine = acknowledged;
-    }
+    thread.contextEngine = acknowledged;
   } catch (error) {
     // Preserve the native transcript but retire uncertain delivery from future reuse.
     await params.bindingStore.mutate(

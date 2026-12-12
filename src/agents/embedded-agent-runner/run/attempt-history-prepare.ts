@@ -18,8 +18,11 @@ import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
-import { handoffMaxBytes, selectSwitchView } from "../../harness/context-handoff.js";
-import { emitBoundedContextNotice } from "../../harness/host-handoff.js";
+import {
+  emitBoundedContextNotice,
+  handoffMaxBytes,
+  selectSwitchView,
+} from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import { matchesIdleCompactionHistory } from "../../prompt-cache-idle-compaction.js";

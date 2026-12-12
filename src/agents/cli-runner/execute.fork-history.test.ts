@@ -273,7 +273,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     assert(opening.resumeContext && opening.forkImages);
     if (captioned) {
       const freshHistory = await prepareCliSessionHistoryInput({
-        history: { reseedMessages: opening.reseedMessages },
+        messages: opening.reseedMessages,
         prompt: context.params.prompt,
         workspaceDir: dir,
       });

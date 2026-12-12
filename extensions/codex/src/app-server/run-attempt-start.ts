@@ -141,7 +141,6 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       contextEngineProjection: promptState.contextEngineProjection,
       historyBootstrapItems: promptState.historyBootstrapItems,
       historyDeltaItems: promptState.historyDeltaItems,
-      historyDeltaCoveredThrough: promptState.historyDeltaCoveredThrough,
       startupTimeoutMs,
       signal: runAbortController.signal,
       onStartupTimeout: () => runAbortController.abort("codex_startup_timeout"),

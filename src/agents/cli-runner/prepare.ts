@@ -8,7 +8,6 @@ import {
   assertContextEngineHostSupport,
   buildGenericCliContextEngineHostSupport,
 } from "../../context-engine/host-compat.js";
-import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
 import {
   activateMcpLoopbackClientGrantCapture,
   bindMcpLoopbackClientGrantAdmission,
@@ -85,7 +84,6 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { handoffMaxBytes } from "../harness/context-handoff.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
@@ -176,6 +174,7 @@ import {
   hasCliSessionTranscript,
   loadCliSessionHistoryMessages,
   loadCliSessionPromptContext,
+  resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 import {
@@ -686,6 +685,9 @@ async function prepareCliRunContextWithinReadFence(
   const promptBuildRestrictsTools =
     promptBuildToolsAllow !== undefined &&
     !promptBuildToolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*");
+  const autoReseedHistoryChars = isClaudeCli
+    ? resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens)
+    : undefined;
 
   const sessionLabel = params.sessionKey ?? params.sessionId;
   const canonicalWorkspace = resolveUserPath(
@@ -1662,17 +1664,11 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
-    const historyToolAvailable = promptTools.some((tool) => tool.name === "sessions_history");
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
-          history: sessionPromptContext,
+          messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
-          maxBytes: handoffMaxBytes(
-            contextWindowInfo.tokens,
-            resolveMaxActiveTranscriptBytes(runConfig),
-          ),
-          sessionKey: params.sessionKey,
-          historyToolAvailable,
+          maxHistoryChars: autoReseedHistoryChars,
           workspaceDir,
           config: runConfig,
           abortSignal: params.abortSignal,
@@ -1790,7 +1786,6 @@ async function prepareCliRunContextWithinReadFence(
       normalizedModel,
       providerThinkingLevel,
       contextWindowInfo,
-      historyToolAvailable,
       systemPrompt,
       systemPromptReport,
       cliMcpCatalog: cliMcpSchemaHash

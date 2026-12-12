@@ -656,7 +656,9 @@ async function processCandidate(
     agentId: candidate.agentId,
     entry,
   });
-  if (held && selected?.provider === held.route.provider && selected.model === held.route.model) {
+  const heldForSelected =
+    held && selected?.provider === held.route.provider && selected.model === held.route.model;
+  if (held && heldForSelected) {
     state.held.discard(key, held);
   }
   if (typeof plan === "string") {
@@ -684,7 +686,12 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
-  const summarize = series.pings >= IDLE_COMPACTION_PINGS ? series.compaction : undefined;
+  // A summary still held for another model is the switched route's view prefix: this route
+  // keeps pinging, and summarizes only once that summary is gone.
+  const summarize =
+    series.pings >= IDLE_COMPACTION_PINGS && !(held && !heldForSelected)
+      ? series.compaction
+      : undefined;
   using preparation = summarize ? state.held.prepare(key, target, source.storePath) : undefined;
   const turn = await readSessionForkTurn(source, signal);
   const { model } = resolveSessionForkModel({

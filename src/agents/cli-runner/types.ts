@@ -302,8 +302,6 @@ export type PreparedCliRunContext = {
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   openClawHistoryPrompt?: string;
   historyImages?: ImageContent[];
-  /** sessions_history is in this run's tools, so a reseed pointer may name it. */
-  historyToolAvailable?: boolean;
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
   /** Only the copied opening's requester images, not the native checkpoint handoff. */

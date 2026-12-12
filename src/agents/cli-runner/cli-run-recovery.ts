@@ -1,20 +1,21 @@
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
-import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   isCliSessionInvalidatingFailoverReason,
   resolveCliSessionAuthMismatch,
 } from "../cli-session.js";
-import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
-import { handoffMaxBytes } from "../harness/context-handoff.js";
 import { runCliCleanup } from "./cleanup.js";
 import { isCliReusedProcessAuthFailure } from "./exit-error.js";
 import { CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
-import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
+import {
+  loadCliSessionPromptContext,
+  prepareCliSessionHistoryInput,
+  resolveAutoCliSessionReseedHistoryChars,
+} from "./session-history.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
@@ -134,7 +135,7 @@ export async function runCliRecovery<TAttempt>(params: {
       isFailoverError(err) &&
       isCliSessionInvalidatingFailoverReason(err.reason);
     const prepareForkHistory = async (signal?: AbortSignal) => {
-      const history = await loadCliSessionPromptContext({
+      const { reseedMessages } = await loadCliSessionPromptContext({
         sessionManager: runParams.sessionManager,
         abortSignal: signal,
         recoverForkImages: context.executionTarget.kind === "plugin",
@@ -146,17 +147,14 @@ export async function runCliRecovery<TAttempt>(params: {
         }),
       });
       const historyInput = await prepareCliSessionHistoryInput({
-        history,
+        messages: reseedMessages,
         prompt: runParams.prompt,
         workspaceDir: context.workspaceDir,
         config: runParams.config,
         abortSignal: signal,
-        maxBytes: handoffMaxBytes(
-          context.contextWindowInfo?.tokens ?? DEFAULT_CONTEXT_TOKENS,
-          resolveMaxActiveTranscriptBytes(runParams.config),
+        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
+          context.contextWindowInfo?.tokens ?? 0,
         ),
-        sessionKey: runParams.sessionKey,
-        historyToolAvailable: context.historyToolAvailable,
       });
       if (!historyInput) {
         throw err;

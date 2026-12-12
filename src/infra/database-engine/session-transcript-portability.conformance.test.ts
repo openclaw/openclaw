@@ -384,6 +384,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             ]);
             const seed = readSessionTranscriptContextSeed(fixture.scope, {
               maxBytes: 100_000,
+              tokenBudget: 25_000,
               admittedKey: "seed:user",
               beforeAdmittedUser: true,
             });
@@ -430,6 +431,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           );
           const seed = readSessionTranscriptContextSeed(fixture.scope, {
             maxBytes: 100_000,
+            tokenBudget: 25_000,
             admittedKey: "seed:user",
             beforeAdmittedUser: true,
           });
@@ -441,6 +443,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             content: "admitted request \udc00",
             idempotencyKey: "seed:user",
           });
+          expect(seed.seed?.retainedInputTokens).toBeGreaterThan(0);
         }));
 
       it("reads, validates and indexes escapes JSONB rejects without rewriting rows", async () => {
@@ -501,12 +504,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const seed = withEngineStoreAdmission(() =>
           readSessionTranscriptContextSeed(scope, {
             maxBytes: 100_000,
+            tokenBudget: 25_000,
             admittedKey: key,
             beforeAdmittedUser: true,
           }),
         );
         expect(seed.messages).toEqual([]);
         expect(seed.seed?.admittedUser).toMatchObject(entries[0]!);
+        expect(seed.seed?.retainedInputTokens).toBeGreaterThan(0);
         await append(3);
         withEngineStoreAdmission(() => {
           // Growth after the read takes detached validation through its prefix scan.

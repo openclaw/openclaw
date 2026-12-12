@@ -508,6 +508,14 @@ describe("keep-warm eligibility", () => {
       heldOther: true,
       slot: "ping",
     },
+    // Its own summary would replace the one the switch view reads, so it waits.
+    {
+      name: "a large session switched away from its held summary's model",
+      promptTokens: 160_000,
+      pings: 2,
+      heldOther: true,
+      slot: "ping",
+    },
     {
       name: "inputs appended through a store alias during generation and validation",
       promptTokens: 160_000,

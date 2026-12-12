@@ -100,26 +100,10 @@ export async function buildCodexSelectedHistoryItems(params: {
   messages: AgentMessage[];
   tokenBudget: number | undefined;
   prepareFileContext?: ProjectionParams["prepareFileContext"];
-  /** Telegram photo policy, shared with the prompt projection (#192847). */
-  imageHistory?: ProjectionParams["imageHistory"];
 }): Promise<JsonValue[]> {
   const maxChars = Math.floor((params.tokenBudget ?? 0) * 4);
   if (!Number.isSafeInteger(maxChars) || maxChars <= 0) {
     throw new CodexContextAttachmentError("Preserved history requires a finite positive allowance");
-  }
-  // "latest-turn" keeps only the newest image-only album's pixels; "none" keeps none,
-  // because the current turn carries its own photos.
-  let keepImagesOf: AgentMessage | undefined;
-  if (params.imageHistory === "latest-turn" && params.prepareFileContext) {
-    for (const message of params.messages.toReversed()) {
-      if (
-        message.role === "user" &&
-        (await params.prepareFileContext(message, maxChars))?.imageOnly
-      ) {
-        keepImagesOf = message;
-        break;
-      }
-    }
   }
   const items: JsonValue[] = [];
   const pending: string[] = [];
@@ -127,31 +111,23 @@ export async function buildCodexSelectedHistoryItems(params: {
   let hasMessage = false;
   for (const message of params.messages) {
     const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
-    // User and assistant attachments restore like the prompt projection's.
-    const restoresMedia = message.role === "user" || message.role === "assistant";
     // The shared serializer retains complete parts; this owner rejects aggregate overage.
     const body = renderMessageBody(message, {
       maxTextPartChars: Infinity,
       toolPayloadMode: "preserve",
-      mediaPrepared: restoresMedia && params.prepareFileContext !== undefined,
+      mediaPrepared:
+        (message.role === "user" || message.role === "assistant") &&
+        params.prepareFileContext !== undefined,
     });
     const separator = hasMessage ? "\n\n" : "";
     const remaining = maxChars - used - separator.length - label.length - body.length;
     if (body && remaining < 0) {
       throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
     }
-    let files = restoresMedia
-      ? await params.prepareFileContext?.(message, Math.max(0, remaining - (body ? 2 : 0)) + 1)
-      : undefined;
-    if (params.imageHistory && files?.imageOnly && message !== keepImagesOf) {
-      files = {
-        ...files,
-        images: [],
-        text: [files.text, "[Earlier image pixels omitted; retrieve the attachment if requested.]"]
-          .filter(Boolean)
-          .join("\n"),
-      };
-    }
+    const files =
+      message.role === "user" || message.role === "assistant"
+        ? await params.prepareFileContext?.(message, Math.max(0, remaining - (body ? 2 : 0)) + 1)
+        : undefined;
     const text = [body, files?.text].filter(Boolean).join("\n\n");
     if (!text && !files?.images.length) {
       continue;

@@ -65,26 +65,13 @@ export type AgentHarnessHostCapabilities = Readonly<{
   version: 1;
   /** Fails closed unless this exact admitted run capability remains active. */
   assertActive: () => void;
-  /**
-   * Prepare history for a native thread under this run's authority: the bounded handoff for a
-   * fresh thread, or only the turns after `historyCoveredThrough` for a resumed one. The first
-   * message is the handoff pointer (timestamp 0) when there is one.
-   */
+  /** Prepare history only when a native thread must be freshly seeded, under this run's authority. */
   prepareBoundedSeed?: (
     request: Readonly<{
       assertCurrent: () => void;
       signal?: AbortSignal;
       /** Final delivery allowance; valid smaller values only narrow the captured host budget. */
       tokenBudget?: number;
-      /** The native thread can call sessions_history, so the pointer may name it. */
-      historyToolAvailable?: boolean;
-      /** Resumed thread: deliver only messages newer than this ISO watermark. */
-      historyCoveredThrough?: string;
-      /**
-       * The caller's photo policy: "latest-turn" delivers pixels only for the newest image-only
-       * user message, "none" for no image-only message; others keep caption and reference.
-       */
-      imageHistory?: "latest-turn" | "none";
     }>,
   ) => Promise<readonly AgentMessage[]>;
   /**
