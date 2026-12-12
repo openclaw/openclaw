@@ -112,6 +112,7 @@ openclaw mcp status --verbose
 openclaw mcp doctor --probe
 openclaw mcp probe context7 --json
 openclaw mcp add memory --command npx --arg -y --arg @modelcontextprotocol/server-memory
+openclaw mcp add staged-docs --url https://mcp.example.com/mcp --disabled
 openclaw mcp set context7 '{"command":"uvx","args":["context7-mcp"]}'
 openclaw mcp tools context7 --include 'resolve-library-id,get-library-docs'
 openclaw mcp set docs '{"url":"https://mcp.example.com","transport":"streamable-http"}'
@@ -121,6 +122,26 @@ openclaw mcp login docs
 openclaw mcp logout docs
 openclaw mcp unset context7
 ```
+
+#### `add` and `configure` options
+
+| Command     | Option                              | Effect                                                                                             |
+| ----------- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `add`       | `--disabled`                        | Save with `enabled: false` without probing the server.                                             |
+| Both        | `--parallel`                        | Mark the server as safe for concurrent tool calls.                                                 |
+| Both (HTTP) | `--ssl-verify <boolean>`            | Set HTTPS certificate verification to `true` or `false`. Keep verification enabled for normal use. |
+| Both (HTTP) | `--oauth-redirect-url <url>`        | Set the OAuth callback URL.                                                                        |
+| Both (HTTP) | `--oauth-client-metadata-url <url>` | Set the URL of the OAuth client ID metadata document.                                              |
+| `configure` | `--enable`                          | Re-enable the server by removing its `enabled` override.                                           |
+| `configure` | `--no-parallel`                     | Remove the concurrent tool-call marker rather than setting it to `false`.                          |
+| `configure` | `--clear-auth`                      | Remove the saved HTTP auth mode and OAuth settings.                                                |
+| `configure` | `--clear-timeouts`                  | Remove both request and connection timeout overrides.                                              |
+| `configure` | `--clear-tls`                       | Remove HTTPS verification and mTLS client certificate and key overrides.                           |
+
+When you supply a replacement in the same `configure` command as `--clear-auth`,
+`--clear-timeouts`, or `--clear-tls`, OpenClaw clears that group first, then
+applies the new values. For example, `--clear-timeouts --timeout 20` sets a
+20-second request timeout and leaves the connection timeout at its default.
 
 ### Codex tool approvals
 
