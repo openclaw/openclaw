@@ -9,13 +9,13 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { applyExtraParamsToAgent } from "../../agents/embedded-agent-runner/extra-params.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
-import { applyRuntimeContextCarrierRetention } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "../../agents/embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedAgentStream } from "../../agents/embedded-agent-runner/stream-resolution.js";
 import { mapThinkingLevel } from "../../agents/embedded-agent-runner/utils.js";
 import { resolveFastModeForElapsed, resolveFastModeState } from "../../agents/fast-mode.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { registerProviderStreamForModel } from "../../agents/provider-stream.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import {
   hasObservedModelUsage,
@@ -59,9 +59,6 @@ import {
 } from "./placement-turn-claim-events.js";
 import { projectWorkerInferenceError } from "./worker-error.js";
 
-type WorkerInferenceStreamEvent = WorkerInferenceEventParams["event"];
-export type WorkerInferenceExecutionParams = Parameters<WorkerInferenceExecutor>[0];
-
 function buildContext(context: WorkerInferenceContext): Context | undefined {
   const tools: Tool[] = [];
   for (const tool of context.tools ?? []) {
@@ -84,7 +81,7 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
 function toWorkerStreamEvent(
   event: AssistantMessageEvent,
   modelIdentity: WorkerInferenceModelIdentity,
-): WorkerInferenceStreamEvent | undefined {
+): WorkerInferenceEventParams["event"] | undefined {
   switch (event.type) {
     case "start":
       return {
@@ -127,7 +124,7 @@ function toWorkerStreamEvent(
 
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
-  params: WorkerInferenceExecutionParams,
+  params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
   const { config, agentDir } = approved.runtimeSnapshot;
@@ -184,10 +181,6 @@ export const executePreparedWorkerInference = async (
       workspaceDir: approved.workspaceDir,
     });
     const authValue = prepared.auth.apiKey;
-    applyRuntimeContextCarrierRetention(
-      context.messages,
-      approved.transcriptPolicy.appendOnlyRuntimeContext,
-    );
     const streamAgent = resolveEmbeddedAgentStream({
       llmRuntime,
       currentStreamFn: llmRuntime.streamSimple,
@@ -214,6 +207,7 @@ export const executePreparedWorkerInference = async (
       model: approved.model,
       agentId: target.agentId,
       sessionEntry: target.sessionEntry,
+      sessionModel: resolveSessionSpeedModelRef(config, target.sessionEntry, target.agentId),
     });
     const fastModeSetting = promptCacheContext.fastMode ?? fastMode.requestMode;
     const fastModeStartedAtMs =
@@ -225,6 +219,33 @@ export const executePreparedWorkerInference = async (
     const toolSurface = getWorkerTurnToolSurface(identity);
     await toolSurface?.getSurface(identity);
     const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
+    const recordServiceTierObservation = prepared.recordServiceTierObservation;
+    if (recordServiceTierObservation) {
+      streamAgent.streamFn = createOpenAIServiceTierObservationWrapper(
+        streamAgent.streamFn,
+        (model, observation) =>
+          !signal.aborted &&
+          params.isCurrent() &&
+          recordServiceTierObservation({
+            modelId: model.id,
+            runtimeId: "openclaw",
+            api: model.api,
+            baseUrl: model.baseUrl,
+            ...observation,
+          }),
+        {
+          runId: request.runId,
+          sessionId: request.sessionId,
+          authScope: agentDir,
+          accountRoute: prepared.auth.profileId
+            ? `profile:${prepared.auth.profileId}`
+            : "direct:openai",
+        },
+        providerModel.compat && "supportedServiceTiers" in providerModel.compat
+          ? providerModel.compat.supportedServiceTiers
+          : undefined,
+      );
+    }
     // Capability preparation only catches the synchronous policy read.
     // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
     await withPreparedSessionCapabilityRead(() =>
@@ -260,30 +281,6 @@ export const executePreparedWorkerInference = async (
         },
       ),
     );
-    const recordServiceTierObservation = prepared.recordServiceTierObservation;
-    const scopedStream = recordServiceTierObservation
-      ? createOpenAIServiceTierObservationWrapper(
-          streamAgent.streamFn,
-          (model, observation) =>
-            !signal.aborted &&
-            params.isCurrent() &&
-            recordServiceTierObservation({
-              modelId: model.id,
-              runtimeId: "openclaw",
-              api: model.api,
-              baseUrl: model.baseUrl,
-              ...observation,
-            }),
-          {
-            runId: request.runId,
-            sessionId: request.sessionId,
-            authScope: agentDir,
-            accountRoute: prepared.auth.profileId
-              ? `profile:${prepared.auth.profileId}`
-              : "direct:openai",
-          },
-        )
-      : streamAgent.streamFn;
     const model = providerModel;
     if (
       [request.options.maxTokens, ...Object.values(request.options.thinkingBudgets ?? {})].some(
@@ -306,7 +303,7 @@ export const executePreparedWorkerInference = async (
     const startedAt = Date.now();
     const trace = createDiagnosticTraceContextFromActiveScope();
     let modelCallSeq = 0;
-    const stream = wrapStreamFnWithDiagnosticModelCallEvents(scopedStream, {
+    const stream = wrapStreamFnWithDiagnosticModelCallEvents(streamAgent.streamFn, {
       config,
       runId: request.runId,
       sessionKey: target.sessionKey,
@@ -374,9 +371,13 @@ export const executePreparedWorkerInference = async (
           : {}),
         ...(authValue ? { apiKey: authValue } : {}),
         promptCacheKey: resolveSessionBoundaryPromptCacheKey({
-          ...promptCacheContext,
           api: model.api,
-          sessionId: request.sessionId,
+          agentId: target.agentId,
+          provider: approved.provider,
+          modelId: approved.model,
+          baseUrl: model.baseUrl,
+          authProfileId: prepared.auth.profileId,
+          promptCacheKey: promptCacheContext.promptCacheKey,
         }),
       });
       for await (const event of events) {

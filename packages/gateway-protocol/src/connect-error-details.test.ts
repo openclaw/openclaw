@@ -112,6 +112,13 @@ it.each([
     failed("device token mismatch"),
     "openclaw devices rotate --device <deviceId> --role operator",
   ),
+  ...["AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY"].map((code) =>
+    failure(
+      "auth-rejected",
+      { details: { code }, message: "Pair this browser again." },
+      "Pair this browser again.",
+    ),
+  ),
   failure("auth-rejected", failed("gateway token mismatch"), "gateway.remote.token"),
   failure("gateway-rejected", { message: "gateway closed (1008): auth failed" }),
   failure(
@@ -161,6 +168,13 @@ it.each([
   ["local_interface_check_failed", "AUTH_UNAUTHORIZED"],
 ])("maps trusted-proxy rejection %s to %s", (reason, expected) => {
   expect(authCode(`trusted_proxy_${reason}`)).toBe(expected);
+});
+
+it.each([
+  ["issuer-generation-stale", "AUTH_DEVICE_TOKEN_STALE"],
+  ["legacy-browser-token", "AUTH_DEVICE_TOKEN_LEGACY"],
+])("maps genuine device-token rejection %s to %s", (reason, expected) => {
+  expect(authCode(reason)).toBe(expected);
 });
 
 it("builds reason-specific pairing messages", () => {

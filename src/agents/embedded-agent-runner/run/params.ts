@@ -203,7 +203,12 @@ export type RunEmbeddedAgentParams = Pick<
   onSessionIdChanged?: (sessionId: string) => void;
   shouldEmitToolResult?: () => boolean;
   shouldEmitToolOutput?: () => boolean;
-  onAssistantMessageStart?: () => void | Promise<void>;
+  onAssistantMessageStart?: (assistantMessageIndex?: number) => void | Promise<void>;
+  /**
+   * Completed visible text that an assistant message wrote before its tool calls, for
+   * providers without explicit text phases. Run-local: live surfaces already show it inline.
+   */
+  onCommentaryText?: (payload: { itemId: string; text: string }) => void | Promise<void>;
   onBlockReplyFlush?: (context: BlockReplyFlushContext) => void | Promise<void>;
   /** Source-owned final receipt/custody for this input, never mere callback or preview acceptance. */
   resolveReplyDelivery?: ReplyDeliveryObserver;

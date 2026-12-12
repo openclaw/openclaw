@@ -239,6 +239,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ThreadStarterBody?: string;
   /** Full thread history when starting a new thread session. */
   ThreadHistoryBody?: string;
+  ThreadHistoryBodyForReusedSession?: { sessionKey: string; body: string };
   IsFirstThreadTurn?: boolean;
   ThreadLabel?: string;
   /** @deprecated Use `media?.[0]?.path`. */
@@ -323,6 +324,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;
+  SenderTimeZone?: string | null;
   /** Trusted in-process creation provenance; never populated from channel payloads. */
   SessionCreation?: {
     skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];

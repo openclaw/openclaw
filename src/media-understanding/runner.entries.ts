@@ -57,6 +57,8 @@ import {
 import {
   assertMediaExecutionCurrent,
   executeProviderRequest,
+  resolveAudioModelBearerEntry,
+  type ResolveModelBearerToken,
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
   type MediaExecutionContext,
@@ -66,6 +68,7 @@ import type { MediaUnderstandingProvider } from "./provider-types.js";
 import {
   resolveCliModelEntry,
   resolveEntryRunOptions,
+  type ResolveImageModelRequest,
   resolveImageRequestEndpoint,
 } from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
@@ -113,10 +116,14 @@ function resolveProviderQuery(
       }
     }
   }
+  if (providerId === "deepgram" && params.request?.modelOverride) {
+    delete query.model;
+  }
   if (providerId === "deepgram" && params.request?.language?.trim()) {
     // Deepgram detection overrides language, even when the caller picked a dialect.
     delete query.detect_language;
     delete query.language;
+    delete query.language_hint;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
@@ -158,6 +165,9 @@ export function buildModelDecision(params: {
 
 export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
   modelOverride?: ProviderModelRef;
+  timeoutMs?: number;
+  resolveModelRequest?: ResolveImageModelRequest;
+  resolveModelBearerToken?: ResolveModelBearerToken;
 };
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
@@ -203,6 +213,7 @@ export async function runProviderEntry(params: {
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
   config?: MediaUnderstandingConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
   request?: MediaRequestOverrides;
   execution?: MediaExecutionContext;
@@ -264,7 +275,11 @@ export async function runProviderEntry(params: {
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
-      requestEndpoint: resolveImageRequestEndpoint(params.config, entry),
+      requestEndpoint: await resolveImageRequestEndpoint(
+        params.config,
+        entry,
+        params.request?.resolveModelRequest,
+      ),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,
@@ -319,10 +334,23 @@ export async function runProviderEntry(params: {
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
     // STT prompts are spelling/context hints; injected instructions can be echoed on silence.
     const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
-    const transport = resolveProviderRequestContext({
-      ...params,
-      providerId,
-    });
+    const resolvedEntry =
+      params.request?.resolveModelRequest && entry.request
+        ? {
+            ...entry,
+            request: await params.request.resolveModelRequest(
+              entry,
+              Object.keys(entry.request.headers ?? {}),
+              false,
+            ),
+          }
+        : entry;
+    const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
+      resolvedEntry,
+      params.configuredModelIndex,
+      params.request?.resolveModelBearerToken,
+    );
+    const transport = resolveProviderRequestContext({ ...params, entry: requestEntry, providerId });
     const providerQuery = resolveProviderQuery({
       ...params,
       providerId,
@@ -377,6 +405,7 @@ export async function runProviderEntry(params: {
       );
       const auth = await resolveProviderExecutionAuth({
         ...params,
+        entry: authEntry,
         providerId,
         provider,
       });

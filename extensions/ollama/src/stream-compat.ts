@@ -15,13 +15,21 @@ import {
   resolveMoonshotThinkingType,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isOllamaCloudOrigin, OLLAMA_CLOUD_PROVIDER_ID } from "./defaults.js";
+import {
+  isOllamaCloudOrigin,
+  OLLAMA_CLOUD_BASE_URL,
+  OLLAMA_CLOUD_PROVIDER_ID,
+} from "./defaults.js";
 import {
   readOllamaThinkingMapValue,
   supportsOllamaCloudFullThinkingEffort,
   type OllamaThinkValue,
 } from "./model-reasoning.js";
-import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./provider-base-url.js";
+import {
+  readProviderBaseUrl,
+  resolveOllamaBaseUrlForRun,
+  resolveOllamaChatUrl,
+} from "./provider-base-url.js";
 import { isOllamaCloudKimiModelRef } from "./sanitizers/kimi-inline-reasoning.js";
 
 export type { OllamaThinkValue } from "./model-reasoning.js";
@@ -58,6 +66,29 @@ export function resolveConfiguredOllamaProviderConfig(params: {
   }
   const providers = params.config?.models?.providers;
   return providers?.[providerId] ?? findNormalizedProviderValue(providers, providerId);
+}
+
+export function resolveOllamaProviderBaseUrlForRun(params: {
+  config?: OpenClawConfig;
+  providerId: string;
+  modelId: string;
+}): string | undefined {
+  const provider = resolveConfiguredOllamaProviderConfig(params);
+  const model = provider?.models?.find((entry) => entry.id === params.modelId);
+  const providerBaseUrl =
+    readProviderBaseUrl(provider) ??
+    (normalizeProviderId(params.providerId) === OLLAMA_CLOUD_PROVIDER_ID
+      ? OLLAMA_CLOUD_BASE_URL
+      : undefined);
+  // Authored overrides are already on the resolved model, unlike catalog defaults.
+  if (
+    model?.baseUrl?.trim() &&
+    (!providerBaseUrl ||
+      resolveOllamaChatUrl(model.baseUrl) !== resolveOllamaChatUrl(providerBaseUrl))
+  ) {
+    return undefined;
+  }
+  return providerBaseUrl;
 }
 
 export function isOllamaCompatProvider(model: {
@@ -158,14 +189,13 @@ function normalizeOllamaThinkValue(
 }
 
 function supportsNativeOllamaMax(
-  model: Pick<ProviderRuntimeModel, "id" | "provider">,
+  model: Pick<ProviderRuntimeModel, "id">,
   baseUrl: string | undefined,
   providerId?: string,
 ): boolean {
   // Gate on the server receiving the request, not where the model runs: ollama.com
   // accepts max, but Ollama 0.21.2 and earlier reject it, also when relaying `:cloud`.
   const sendsToOllamaCloud =
-    normalizeProviderId(model.provider) === OLLAMA_CLOUD_PROVIDER_ID ||
     normalizeProviderId(providerId ?? "") === OLLAMA_CLOUD_PROVIDER_ID ||
     isOllamaCloudOrigin(baseUrl);
   return sendsToOllamaCloud && supportsOllamaCloudFullThinkingEffort(model.id);
@@ -237,13 +267,21 @@ export function createConfiguredOllamaCompatStreamWrapper(
   }
 
   if (model?.api === "ollama" && ctx.thinkingLevel !== undefined) {
+    const providerBaseUrl = resolveOllamaProviderBaseUrlForRun({
+      config: ctx.config,
+      providerId: ctx.provider,
+      modelId: model.id,
+    });
     const baseUrl = resolveOllamaBaseUrlForRun({
       modelBaseUrl: model.baseUrl,
-      providerBaseUrl: readProviderBaseUrl(
-        resolveConfiguredOllamaProviderConfig({ config: ctx.config, providerId: ctx.provider }),
-      ),
+      providerBaseUrl,
     });
-    const think = resolveOllamaThink(model, baseUrl, ctx.thinkingLevel, ctx.provider);
+    const think = resolveOllamaThink(
+      model,
+      baseUrl,
+      ctx.thinkingLevel,
+      providerBaseUrl ? ctx.provider : undefined,
+    );
     if (think !== undefined) {
       streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload }) => {
         payload.think = think;

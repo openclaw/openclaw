@@ -12,9 +12,9 @@ import {
   isSubagentSessionKey,
 } from "../../routing/session-key.js";
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
-import { buildUpdatedSessionGoalStatus } from "./goals-transitions.js";
 import {
   createLiveRestartResumeMarker,
+  createRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
   resolveRestartResumeScope,
 } from "./session-restart-resume-scope.js";
@@ -425,18 +425,16 @@ export function projectSessionLifecyclePatch(
   const eventRunId = normalizeLifecycleRunId(params.event.runId);
   const eventClientRunId = normalizeLifecycleRunId(params.event.clientRunId);
   const terminalRunId = normalizeLifecycleRunId(entry.lastRunId);
+  const terminal = resolveSettledLifecycleTerminalOutcome(params.event);
   if (
-    phase === "start" &&
+    !terminal &&
     terminalRunId !== undefined &&
     (eventRunId === terminalRunId || eventClientRunId === terminalRunId)
   ) {
-    // A delayed start from a terminalized run must not reopen the row after
-    // its end write commits; lifecycle events are delivered in order, but
-    // their async persistence can settle out of order.
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
-    Pick<SessionEntry, "providerReview" | "goal" | "resumeAfterRestart"> =
+    Pick<SessionEntry, "providerReview" | "resumeAfterRestart"> =
     derivePersistedSessionLifecyclePatch({
       entry,
       event: params.event,
@@ -446,11 +444,34 @@ export function projectSessionLifecyclePatch(
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }
-  const endedAt = patch.endedAt ?? params.event.ts;
-  const terminal = resolveSettledLifecycleTerminalOutcome(params.event);
   if (terminal && (params.visibleActivityAt ?? 0) > (entry.lastActivityAt ?? 0)) {
     // Unread follows the chat: a run that appended no visible reply leaves activity alone.
     patch.lastActivityAt = params.visibleActivityAt;
+  }
+  if (
+    params.gatewayShutdown &&
+    patch.lifecycleRunId &&
+    entry.lifecycleRunId &&
+    patch.lifecycleRunId !== entry.lifecycleRunId &&
+    entry.activeWriterRunId === patch.lifecycleRunId &&
+    entry.resumeAfterRestart &&
+    !restartResumeSkipReason(params.canonicalKey, entry)
+  ) {
+    // Shutdown marked the predecessor during preparation. Transfer custody only with
+    // the successor's actual lifecycle start, while its own requester is still live.
+    patch.resumeAfterRestart = createRestartResumeMarker({
+      sourceRunId: patch.lifecycleRunId,
+      operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
+    });
+  } else if (
+    params.gatewayShutdown &&
+    patch.status === "done" &&
+    eventRunId &&
+    entry.lifecycleRunId === eventRunId &&
+    entry.resumeAfterRestart?.sourceRunId === eventRunId
+  ) {
+    // The marked run finished before cancellation. Startup has nothing to continue.
+    patch.resumeAfterRestart = undefined;
   }
   if (
     params.gatewayShutdown &&
@@ -472,29 +493,6 @@ export function projectSessionLifecyclePatch(
       sourceRunId,
       operatorSource: params.restartOperatorSource,
     });
-  }
-  const stopped =
-    patch.status === "killed" &&
-    (terminal?.reason === "aborted" ||
-      (terminal?.reason === "cancelled" && terminal.stopReason !== "restart"));
-  if (
-    (patch.status === "failed" || patch.status === "timeout" || stopped) &&
-    entry.goal?.status === "active" &&
-    entry.goal.updatedAt <= endedAt
-  ) {
-    // Commit a definitive failure or interruption with its goal pause and frozen timer.
-    // Restart, supersession, and yielded work retain their continuation custody.
-    // A delayed terminal must not undo a newer resume or replacement goal.
-    patch.goal = buildUpdatedSessionGoalStatus(
-      entry,
-      {
-        status: "paused",
-        note: stopped
-          ? "Paused after an interruption. Resume to continue."
-          : `Paused after an error. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
-      },
-      endedAt,
-    );
   }
   if (
     (phase === "error" || phase === "end") &&

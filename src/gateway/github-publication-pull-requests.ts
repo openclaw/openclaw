@@ -221,7 +221,6 @@ export async function findGitHubPublicationPullRequest(
   if (params.publishedPullRequest && candidates.some((candidate) => candidate.state === "closed")) {
     throw new GitHubPublicationKnownFailure("The original published pull request was closed.", {
       code: "github_rejected",
-      nextAction: "Inspect the original pull request before requesting another publication.",
     });
   }
   const occupied = candidates.find(
@@ -233,7 +232,6 @@ export async function findGitHubPublicationPullRequest(
   if (!params.pullRequest && occupied && occupied.userId !== identity.account.accountId) {
     throw new GitHubPublicationKnownFailure("GitHub pull request is owned by another account.", {
       code: "github_rejected",
-      nextAction: "Check pull-request permission for the effective account, then retry.",
     });
   }
   if (occupied && !occupied.body.includes(params.marker)) {
@@ -254,8 +252,6 @@ export async function findGitHubPublicationPullRequest(
         "GitHub pull request was closed before publication completed.",
         {
           code: "github_rejected",
-          nextAction:
-            "Reopen the closed pull request or retry to create a new publication request.",
         },
       );
     }

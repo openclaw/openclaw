@@ -589,21 +589,18 @@ export async function analyzeNodeApprovalRequirement(params: {
     inlineEvalHit,
     autoReviewBlockedByShellStartup,
     autoReviewEligibility,
-    allowAlwaysPersistence:
-      params.request.autoReview === true &&
-      (autoReviewBlockedByShellStartup || !autoReviewEligibility.eligible)
-        ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
-        : await resolveAllowAlwaysPersistenceDecision({
-            segments: baseAllowlistEval.segments,
-            commandText: approvalCommand,
-            cwd: approvalCwd,
-            env: analysisEnv,
-            platform: params.target.platform,
-            strictInlineEval: params.request.strictInlineEval,
-            authorizationPlan: baseAllowlistEval.authorizationPlan,
-            runtimePayload: inlineEvalHit !== null,
-            preparedCoverage: params.prepared.allowAlwaysCoverage,
-          }),
+    allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
+      agentId: params.prepared.agentId,
+      segments: baseAllowlistEval.segments,
+      commandText: approvalCommand,
+      cwd: approvalCwd,
+      env: analysisEnv,
+      platform: params.target.platform,
+      strictInlineEval: params.request.strictInlineEval,
+      authorizationPlan: baseAllowlistEval.authorizationPlan,
+      runtimePayload: inlineEvalHit !== null,
+      preparedCoverage: params.prepared.allowAlwaysCoverage,
+    }),
     autoReviewArgv,
   };
 }

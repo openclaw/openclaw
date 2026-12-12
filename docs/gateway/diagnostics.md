@@ -211,9 +211,11 @@ known task segment from RPC handlers, scheduled jobs, diagnostic phases, timelin
 worker message handling, with elapsed and task milliseconds. Time awaiting I/O
 does not count as task execution. Prepared session-row reads carry the enclosing
 operation across waits and append `session-rows:select`, `session-rows:prepare`, or
-`session-rows:consume`; roster fact batches preserve their caller's task label. For example,
+`session-rows:consume`. Roster fact batches preserve their caller's task label. For example,
 `gateway:rpc:sessions.list:session-rows:select` identifies list selection, and
-scheduled work retains its `scheduler:<lane>:<task>` prefix. Labels contain only
+scheduled work retains its `scheduler:<lane>:<task>` prefix. Session event fan-out
+uses `gateway:session-event:publish`. Local workspace bootstrap evidence reads
+use `workspace:bootstrap:read-evidence`. Labels contain only
 code-owned operation names, never session keys or request content. Host exec
 preparation uses `exec:spawn-prepare`; detached terminal-upload expiration uses
 `terminal-upload:cleanup`. Labels cover the synchronous portion of explicit task
@@ -305,6 +307,20 @@ not milliseconds. Each call performs one inspect, with no OpenClaw polling or
 backoff. Engine-internal polling and cleanup waits remain inside their command's
 elapsed time. These fields use the existing slow-send line without enabling
 timeline logging; parent and child durations overlap.
+
+To investigate a run that fails before its error appears in chat, filter the
+diagnostics timeline by the run ID in span attributes.
+
+- `reply.failure_settlement.*` separates rollback of a patched model from any
+  visible-reply delivery check.
+- `reply.execution_close.*` separates deferred runtime cleanup from the wait for
+  retained terminal writes.
+- `gateway.session_lifecycle.*` separates the session-entry read, waiting behind
+  earlier lifecycle writes, unread-activity backfill, lifecycle commit, and
+  failure-notice commit.
+
+These spans contain no messages, tool payloads, or error text. Reads can overlap
+the wait behind earlier writes; don't add the durations together.
 
 Managed worktree preparation emits one info-level `managed worktree preparation`
 record on return or failure. `kind=managed` covers checkout creation;
@@ -702,7 +718,7 @@ openclaw gateway call diagnostics.heapProfile --params '{"includeCollected":true
 
 The RPC supports Node and OpenClaw's Bun runtime. It defaults to five seconds and an average sampling interval of
 32 KiB. `durationMs` and `samplingIntervalBytes` must be positive integers. With
-both collection flags false, durations are capped at 15 minutes (900,000 ms).
+both collection flags false, durations are capped at 2 hours (7,200,000 ms).
 Enabling either collection flag keeps the duration cap at 30 seconds;
 intervals below 4 KiB are clamped to 4 KiB. Smaller intervals
 collect more samples at greater CPU and memory cost. Choose a CLI timeout longer
@@ -712,7 +728,7 @@ pressure never starts a capture automatically.
 The response reports `requestedDurationMs`, `effectiveDurationMs` (the clamped
 sampling window), and `actualDurationMs`. `durationLimitReason` is
 `"collected-samples"` when the 30-second cap shortened the request,
-`"maximum-duration"` when the 15-minute cap shortened it, and `null` otherwise.
+`"maximum-duration"` when the 2-hour cap shortened it, and `null` otherwise.
 The collected-sample cap limits profiler memory growth; sampled allocation bytes
 do not end a capture early. Actual duration includes native start and stop work
 and can exceed the effective window when the event loop is busy. Setup, cleanup,
@@ -728,12 +744,12 @@ For retention attribution, keep both collection flags false (the default) and
 use a longer window with a coarser sampling interval:
 
 ```bash
-openclaw gateway call diagnostics.heapProfile --json --timeout 930000 --params '{"durationMs":900000,"samplingIntervalBytes":262144}'
+openclaw gateway call diagnostics.heapProfile --json --timeout 7230000 --params '{"durationMs":7200000,"samplingIntervalBytes":262144}'
 ```
 
 Read each node's `selfSize` in `profile.head` as estimated bytes **allocated
 during the window and still alive at stop**. These are allocation sites, not
-retaining paths or objects allocated before capture. The 930,000 ms CLI timeout
+retaining paths or objects allocated before capture. The 7,230,000 ms CLI timeout
 allows 30 seconds beyond the requested window for setup and cleanup; event-loop
 stalls can require more time. Disconnection, authority revocation, or Gateway
 shutdown cancels sampling and discards the partial profile after cleanup.
@@ -867,9 +883,11 @@ limits. On Node/Linux with a positive process constraint below physical RAM,
 `process_memory_threshold` also checks the remaining constrained allowance. Its
 `usedBytes` is the constraint minus that remaining allowance, not process RSS: cgroup
 charges can exhaust headroom before RSS reaches the same 80%/90% thresholds. In a
-cgroup v2 leaf, used memory is the working set, `memory.current` minus
-`inactive_file`: file cache the kernel reclaims on demand does not count, and active
-file cache still does. Without a visible cgroup v2 leaf it is the constraint minus
+cgroup v2 hierarchy, the allowance respects visible ancestor limits and the remaining
+headroom in each ancestor's own working set, `memory.current` minus `inactive_file`.
+Sibling charges therefore reduce shared headroom; reclaimable file cache does not,
+while active file cache still does. The lowest limit and least headroom can come
+from different ancestors. Without a verified cgroup v2 view it is the constraint minus
 `process.availableMemory()`. This signal follows heap and RSS priority within each
 severity. Unknown limits are omitted; Bun's compatibility heap metadata is not
 treated as a V8 limit. RSS growth alone does not indicate pressure.

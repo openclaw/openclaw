@@ -39,7 +39,6 @@ import {
 } from "../test-utils/channel-plugins.js";
 import { computerCapabilities } from "./desktop/computer.test-support.js";
 import {
-  McpLoopbackToolCache,
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "./mcp-http.runtime.js";
@@ -178,7 +177,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
       // The fixture implements the generic Gateway wire response boundary.
       return response as T;
     });
-  const cache = new McpLoopbackToolCache();
   const expectOrdinaryActions = (parameters: unknown) => {
     for (const action of restrictedActions) {
       expect(parameters).not.toMatchObject({
@@ -188,10 +186,9 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
   };
   const resolveComputer = async (index: number) => {
     const admittedRunContext = contexts[index]!;
-    const resolved = await cache.resolve({
+    const resolved = await resolveMcpLoopbackScopedTools({
       cfg,
       admittedRunContext,
-      grantToken: `computer-grant-${index}`,
       context: {
         sessionKey: "agent:main:computer",
         senderIsOwner: true,
@@ -220,7 +217,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     releaseAgentRunDelegatedAuthority(approval);
     await first.execute("after-approval", { action: "screenshot" });
     expect(closes).toEqual([]);
-    cache.clear();
     const rebuilt = await resolveComputer(0);
     await rebuilt.execute("rebuilt-observation", { action: "screenshot", target: "node" });
     expectOrdinaryActions(rebuilt.parameters);
@@ -236,7 +232,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
   } finally {
     admissions.forEach((admission) => admission.close());
     await commands.get("screen.snapshot")?.onDisconnect?.();
-    cache.clear();
     transport.mockRestore();
   }
 });
@@ -293,11 +288,10 @@ it("keeps default-agent credentials out of unbound gateway calls", async () => {
   expect(toolNames(grantBound)).toContain("view_image");
 });
 
-it("keeps unknown and disabled model vision distinct in cached tools", async () => {
-  const cache = new McpLoopbackToolCache();
+it("keeps unknown and disabled model vision distinct in loopback tools", async () => {
   const cfg = { tools: { allow: ["computer"] } };
   for (const modelHasVision of [undefined, false]) {
-    const result = await cache.resolve({
+    const result = await resolveMcpLoopbackScopedTools({
       cfg,
       context: {
         sessionKey: "agent:main:vision-context",

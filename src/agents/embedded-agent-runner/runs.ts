@@ -82,8 +82,6 @@ import { createEmbeddedRunsTestApi } from "./runs.test-cleanup.js";
 export type { EmbeddedAgentQueueHandle, EmbeddedAgentQueueMessageOptions } from "./run-state.js";
 export { claimPendingEmbeddedAgentQuestionAnswer } from "./runs.question-answer.js";
 
-export type EmbeddedRunTimeoutRecoveryMarker = AbandonedEmbeddedRun;
-
 type AbandonmentOwner = SessionControllerEntry | string;
 type AbandonmentQuery = {
   sessionId?: string;
@@ -179,49 +177,6 @@ export function resolveEmbeddedRunAbandonment(
     matchesAbandonment(owner, abandoned, params),
   );
   return matches.length === 1 ? matches[0]![1].reason : undefined;
-}
-
-/**
- * Temporarily releases terminal-timeout delivery suppression while a timed-out
- * attempt is performing an eligible compaction-and-retry recovery.
- */
-export function markEmbeddedRunRecoveringTimeout(params: {
-  sessionId: string;
-  runId?: string;
-  operation?: ReplyOperation;
-}): EmbeddedRunTimeoutRecoveryMarker | undefined {
-  const matches = params.operation
-    ? [ABANDONED_EMBEDDED_RUNS.get(getSessionControllerEntryForOperation(params.operation))]
-    : [...ABANDONED_EMBEDDED_RUNS.values()].filter(
-        (abandoned) =>
-          abandoned.sessionId === params.sessionId.trim() &&
-          (!abandoned.runId || abandoned.runId === params.runId?.trim()),
-      );
-  const abandoned = matches.length === 1 ? matches[0] : undefined;
-  if (
-    !abandoned ||
-    abandoned.sessionId !== params.sessionId.trim() ||
-    abandoned.reason !== "timeout" ||
-    (abandoned.runId && abandoned.runId !== params.runId?.trim())
-  ) {
-    return undefined;
-  }
-  abandoned.reason = "recovering_timeout";
-  return abandoned;
-}
-
-/** Restores terminal-timeout suppression when recovery cannot continue. */
-export function restoreEmbeddedRunTimeoutAbandonment(
-  marker: EmbeddedRunTimeoutRecoveryMarker,
-): boolean {
-  if (
-    marker.reason !== "recovering_timeout" ||
-    ![...ABANDONED_EMBEDDED_RUNS.values()].includes(marker)
-  ) {
-    return false;
-  }
-  marker.reason = "timeout";
-  return true;
 }
 
 function clearEmbeddedRunAbortability(handle: EmbeddedAgentQueueHandle): void {

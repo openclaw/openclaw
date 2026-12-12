@@ -34,11 +34,13 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
+  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
   CronMessageChannel,
   CronRunOutcome,
+  CronJobExecutionResult,
   CronRunTelemetry,
   CronStoredJob,
   CronStoreFile,
@@ -213,6 +215,12 @@ export type CronServiceDeps = {
       jobId?: string;
     },
   ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Post a script's passive notification without making it another requester's model input. */
+  postScriptNotice?: (
+    text: string,
+    target: SessionEventTarget,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   deferSessionEvent?: (
     text: string,
     job: CronJob,
@@ -231,6 +239,8 @@ export type CronServiceDeps = {
    * with them. Settlement waits for cleanup without changing the started run's outcome.
    */
   restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  /** Release same-process requester holds after the scheduler stops. Saved notices remain. */
+  releaseDeferredSessionEvents?: () => Promise<void>;
   rescheduleDeferredSessionEvents?: (jobId: string, fromMs: number, toMs: number) => Promise<void>;
   discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
@@ -259,10 +269,12 @@ export type CronServiceDeps = {
         /** Last non-empty agent text output (not truncated). */
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
+        scriptEvidence?: CronScriptEvidence;
       }
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */
   runSessionEvent?: (params: {
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     sessionPreparation?: CronSessionRunPreparation;
@@ -396,6 +408,7 @@ export type CronServiceState = {
   readSnapshot?: {
     storeRevision: number;
     source: CronJob[] | undefined;
+    rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
     lists: {
       filteredJobs: CronJob[];
@@ -704,6 +717,9 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  /** Offer a handoff without changing the job executing on its current owner’s account. */
+  offerOwnerProfileId?: string | null;
+  expectedOfferedOwner?: string;
   /** A creator edited work now owned by another human; do not execute it on their behalf. */
   requireOwnerReauthorization?: true;
   /** The operator source was captured by this request, not kept or retained from the job. */

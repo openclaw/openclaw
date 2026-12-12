@@ -4543,7 +4543,7 @@ server.listen(0, "127.0.0.1", () => {
   });
 
   it("retains fetch deadlines in other standalone workflows", () => {
-    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "30s"]] as const;
+    const workflowPaths = [[".github/workflows/crabbox-hydrate.yml", "120s"]] as const;
 
     for (const [workflowPath, timeoutSeconds] of workflowPaths) {
       const workflow = readFileSync(workflowPath, "utf8");
@@ -6010,7 +6010,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       if (task === "bundled-protocol") {
         expect(consumers.map(({ args }) => args)).toEqual(
           eventName === "pull_request"
-            ? [["protocol:check"]]
+            ? [["gateway:validators:check"], ["protocol:check"]]
             : [["test:bundled"], ["protocol:check"]],
         );
       } else if (task === "guards") {

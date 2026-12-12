@@ -144,15 +144,11 @@ export class SettingsManager {
     enabled: boolean;
     reserveTokens: number;
     keepRecentTokens: number;
-    maxSummaryChars?: number;
   } {
     return {
       enabled: this.getCompactionEnabled(),
       reserveTokens: this.getCompactionReserveTokens(),
       keepRecentTokens: this.getCompactionKeepRecentTokens(),
-      ...(this.settings.compaction?.maxSummaryChars !== undefined
-        ? { maxSummaryChars: this.settings.compaction.maxSummaryChars }
-        : {}),
     };
   }
 

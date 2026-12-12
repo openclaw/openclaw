@@ -299,7 +299,7 @@ openclaw memory search [query] [--query <text>] [--agent <id>] [--max-results <n
 ```
 
 - Query: positional `[query]` or `--query <text>`. If both are set, `--query`
-  wins. If neither is set, the command errors.
+  wins. The selected query must contain non-whitespace text.
 - `--agent <id>`: defaults to the default agent (not the full agent list).
 - `--max-results <n>`: cap result count (positive integer).
 - `--min-score <n>`: filter out matches below this score.

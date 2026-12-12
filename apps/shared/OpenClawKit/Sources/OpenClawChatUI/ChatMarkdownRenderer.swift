@@ -52,10 +52,6 @@ struct ChatMarkdownRenderer: View {
             return self == .thinking ? OpenClawChatTypography.callout.italic() : OpenClawChatTypography.body
         }
 
-        func tableCellFont(isHeader: Bool) -> Font {
-            isHeader ? self.proseFont.weight(.semibold) : self.proseFont
-        }
-
         var inlineMath: InlineMathTypography {
             if self.usesTranscriptSize {
                 return .init(size: OpenClawChatTypography.transcriptBodySize, relativeTo: .body)
@@ -68,6 +64,30 @@ struct ChatMarkdownRenderer: View {
             case .hierarchy: OpenClawChatTypography.heading(level: level, transcript: self.usesTranscriptSize)
             case .prose: self.proseFont
             }
+        }
+
+        /// Point size of the prose at the default text size.
+        var proseSize: CGFloat {
+            if self.usesTranscriptSize { return OpenClawChatTypography.transcriptBodySize }
+            return self == .thinking ? 16 : OpenClawChatTypography.bodySize
+        }
+
+        /// Faces for code and strong emphasis inside this text, or inside one of its headings.
+        /// Only iOS sets them; elsewhere the system resolves both from the prose font.
+        func inlineFonts(base: Font, ink: Color? = nil, headingLevel: Int? = nil) -> ChatMarkdownInlineFonts? {
+            #if os(iOS)
+            if let headingLevel, self.headingStyle == .hierarchy {
+                let spec = OpenClawChatTypography.headingSpec(level: headingLevel, transcript: self.usesTranscriptSize)
+                // A heading is already at its weight; strong text inside it stays level.
+                return ChatMarkdownInlineFonts(
+                    base: base, size: spec.size, relativeTo: spec.relativeTo, isHeading: true, ink: ink)
+            }
+            let style: Font.TextStyle = self == .thinking ? .callout : .body
+            return ChatMarkdownInlineFonts(
+                base: base, size: self.proseSize, relativeTo: style, isHeading: false, ink: ink)
+            #else
+            return nil
+            #endif
         }
     }
 
@@ -97,6 +117,8 @@ struct ChatMarkdownRenderer: View {
     @ScaledMetric private var inlineMathFontSize: CGFloat
     /// Together with the stack spacing, leave one body em beside a quote.
     @ScaledMetric(relativeTo: .body) private var quoteGap: CGFloat = 7
+    /// Rhythm values are points at the default text size; this carries them along Dynamic Type.
+    @ScaledMetric(relativeTo: .body) private var rhythmUnit: CGFloat = 1
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var parentOpenURL
     #if os(iOS)
@@ -161,6 +183,7 @@ struct ChatMarkdownRenderer: View {
 
     @Environment(\.openClawChatMarkdownFileLinks) private var fileLinksEnabled
     @Environment(\.openClawChatMarkdownFileLabels) private var inheritedFileLabels
+    @Environment(\.openClawChatMarkdownQuoteInk) private var quoteInk
     #if os(iOS)
     @Environment(\.openClawChatColumn) private var column
     @Environment(\.openClawReadingPosition) private var readingPosition
@@ -175,14 +198,27 @@ struct ChatMarkdownRenderer: View {
         case let .heading(_, value): prose = value
         default: return nil
         }
-        let key = String(String(prose.attributed.characters).filter { !$0.isWhitespace }.prefix(48))
-        return key.isEmpty ? nil : "\(index):\(key)"
+        let length = 48
+        var joined = ""
+        var accepted = 0
+        var nextCheck = length + 1
+        for character in prose.attributed.characters {
+            guard !character.isWhitespace else { continue }
+            joined.append(character)
+            accepted += 1
+            if accepted == nextCheck {
+                let prefix = joined.prefix(length)
+                if prefix.endIndex != joined.endIndex { return "\(index):\(prefix)" }
+                nextCheck += 16
+            }
+        }
+        return joined.isEmpty ? nil : "\(index):\(joined.prefix(length))"
     }
 
     var body: some View {
         let snapshot = self.snapshot
         let fileLabels = self.fileLabels(for: snapshot)
-        return VStack(alignment: .leading, spacing: 10 * self.typography.bodyScale) {
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(snapshot.blocks.enumerated()), id: \.offset) { entry in
                 self.blockView(
                     entry.element,
@@ -199,14 +235,19 @@ struct ChatMarkdownRenderer: View {
                             }
                         }
                     #endif
+                    // Outside the reading marker, which tracks the block's own frame.
+                        .padding(.top, self.gap(
+                        above: entry.element,
+                        below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
             }
 
             if !snapshot.images.isEmpty {
                 InlineImageList(images: snapshot.images)
+                    .padding(.top, snapshot.blocks.isEmpty ? 0 : self.uniformGap)
                     #if os(iOS)
-                        .frame(
-                            maxWidth: self.typography == .document ? nil : self.column.bubbleAndMediaMaxWidth,
-                            alignment: self.context == .user ? .trailing : .leading)
+                    .frame(
+                        maxWidth: self.typography == .document ? nil : self.column.bubbleAndMediaMaxWidth,
+                        alignment: self.context == .user ? .trailing : .leading)
                     #endif
             }
         }
@@ -274,21 +315,22 @@ struct ChatMarkdownRenderer: View {
     {
         switch block {
         case let .prose(prose):
-            self.proseText(prose, index: index, fileLabels: fileLabels, font: self.typography.proseFont)
-                .font(self.typography.proseFont)
-                .foregroundStyle(self.textColor)
-                .tint(self.linkColor)
-                .textSelection(.enabled)
-                .lineSpacing((self.variant == .compact ? 2 : 4) * self.typography.bodyScale)
-                .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
-        case let .heading(level, prose):
-            let font = self.typography.headingFont(level: level)
+            let font = self.typography.proseFont
             self.proseText(prose, index: index, fileLabels: fileLabels, font: font)
                 .font(font)
                 .foregroundStyle(self.textColor)
-                .tint(self.linkColor)
+                .tint(self.proseLinkColor)
                 .textSelection(.enabled)
-                .lineSpacing((self.variant == .compact ? 2 : 4) * self.typography.bodyScale)
+                .lineSpacing(self.proseLineSpacing)
+                .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
+        case let .heading(level, prose):
+            let font = self.typography.headingFont(level: level)
+            self.proseText(prose, index: index, fileLabels: fileLabels, font: font, headingLevel: level)
+                .font(font)
+                .foregroundStyle(self.textColor)
+                .tint(self.proseLinkColor)
+                .textSelection(.enabled)
+                .lineSpacing(self.headingLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
         case let .code(code):
@@ -315,18 +357,20 @@ struct ChatMarkdownRenderer: View {
                 typography: self.typography,
                 textColor: self.textColor)
         case let .quote(blocks):
-            // Web chat-text blockquote: a 2pt bar, 12pt to the text, ink at 78% (text.css).
+            // A nested quote repeats the outer rule and ink instead of fading further.
+            let ink = self.quoteInk ?? self.textColor.opacity(0.78)
             ChatMarkdownRenderer(
                 snapshot: ChatMarkdownRenderSnapshot(blocks: blocks),
                 context: self.context,
                 variant: self.variant,
                 typography: self.typography,
-                textColor: self.textColor.opacity(0.78))
-                .padding(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 10))
+                textColor: ink)
+                .environment(\.openClawChatMarkdownQuoteInk, ink)
+                .padding(EdgeInsets(top: 2, leading: self.quoteIndent, bottom: 2, trailing: 10))
                 .overlay(alignment: .leading) {
                     Capsule()
-                        .fill(self.textColor.opacity(0.16))
-                        .frame(width: 2)
+                        .fill(ink.opacity(0.2))
+                        .frame(width: self.quoteRuleWidth)
                         .padding(.vertical, 2)
                         .accessibilityHidden(true)
                 }
@@ -361,9 +405,19 @@ struct ChatMarkdownRenderer: View {
 
     @ViewBuilder
     private func proseText(
-        _ prose: ChatMarkdownProse, index: Int, fileLabels: [String: String]?, font: Font) -> some View
+        _ prose: ChatMarkdownProse,
+        index: Int,
+        fileLabels: [String: String]?,
+        font: Font,
+        headingLevel: Int? = nil) -> some View
     {
+        let inlineFonts = self.typography.inlineFonts(
+            base: font,
+            ink: self.context == .assistant ? self.textColor : nil,
+            headingLevel: headingLevel)
         if let reveal = self.reveal, reveal.blockIndex == index {
+            // Restyled once per update, outside the animation clock.
+            let prose = prose.restyledForReveal(inlineFonts)
             #if os(iOS)
             if #available(iOS 18.0, *), prose.supportsDrawnReveal {
                 // The attributed text changes with a displayed append, not with the animation clock.
@@ -380,13 +434,23 @@ struct ChatMarkdownRenderer: View {
             self.attributedReveal(prose, state: reveal.state)
             #endif
         } else {
-            prose.renderedText(
+            let text = prose.renderedText(
                 fontSize: self.inlineMathFontSize,
                 font: font,
                 environment: self.environment,
                 textColor: self.textColor,
                 colorScheme: self.colorScheme,
-                fileLabels: fileLabels)
+                fileLabels: fileLabels,
+                inlineFonts: inlineFonts)
+            #if os(iOS)
+            if prose.containsInlineCode {
+                text.textRenderer(ChatInlineCodeRenderer())
+            } else {
+                text
+            }
+            #else
+            text
+            #endif
         }
     }
 
@@ -405,12 +469,120 @@ struct ChatMarkdownRenderer: View {
         return self.inheritedFileLabels ?? ChatMarkdownInlineChips.shortestFileLabels(snapshot.filePaths)
     }
 
+    /// Answer links read in the text's own ink; an underline or the chip's symbol marks them.
+    private var proseLinkColor: Color {
+        #if os(iOS)
+        if self.fileLinksEnabled, self.context == .assistant { return self.textColor }
+        #endif
+        return self.linkColor
+    }
+
     private var linkColor: Color {
         #if os(iOS)
         if self.fileLinksEnabled { return OpenClawChatTheme.messageLink }
         #endif
         return self.context == .user ? self.textColor : OpenClawChatTheme.accent
     }
+
+    // MARK: Rhythm
+
+    private var quoteRuleWidth: CGFloat {
+        #if os(iOS)
+        OpenClawChatTypography.Reading.quoteRuleWidth
+        #else
+        2
+        #endif
+    }
+
+    private var quoteIndent: CGFloat {
+        #if os(iOS)
+        self.quoteRuleWidth + 12 * self.typography.bodyScale
+        #else
+        12
+        #endif
+    }
+
+    /// The spacing every block had before blocks were told apart; compact text keeps it.
+    private var uniformGap: CGFloat {
+        10 * self.typography.bodyScale
+    }
+
+    #if os(iOS)
+    /// Rhythm values scaled to this text's size and the Dynamic Type setting.
+    private var rhythmScale: CGFloat {
+        self.rhythmUnit * self.typography.proseSize / OpenClawChatTypography.transcriptBodySize
+    }
+    #endif
+
+    /// Space above a block.
+    private func gap(above block: ChatMarkdownRenderedBlock, below previous: ChatMarkdownRenderedBlock?) -> CGFloat {
+        guard let previous else { return 0 }
+        #if os(iOS)
+        guard self.variant == .standard else { return self.uniformGap }
+        return Self.readingGap(above: block, below: previous) * self.rhythmScale
+        #else
+        return self.uniformGap
+        #endif
+    }
+
+    #if os(iOS)
+    /// Points between two blocks of a message at the default text size. A heading belongs to what
+    /// follows it, so it takes more space above than below.
+    static func readingGap(
+        above block: ChatMarkdownRenderedBlock,
+        below previous: ChatMarkdownRenderedBlock) -> CGFloat
+    {
+        let rhythm = OpenClawChatTypography.Reading.self
+        return switch (previous, block) {
+        case let (.heading(level, _), _): level <= 2 ? rhythm.belowMajorHeading : rhythm.belowMinorHeading
+        case let (_, .heading(level, _)): level <= 2 ? rhythm.aboveMajorHeading : rhythm.aboveMinorHeading
+        case (.thematicBreak, _), (_, .thematicBreak): rhythm.ruleGap
+        default: rhythm.paragraphGap
+        }
+    }
+    #endif
+
+    private var proseLineSpacing: CGFloat {
+        #if os(iOS)
+        if self.variant == .standard {
+            let reading = OpenClawChatTypography.Reading.self
+            let spacing = (reading.lineHeight - reading.proseNaturalLineHeight)
+                * OpenClawChatTypography.transcriptBodySize
+            return spacing * self.rhythmScale
+        }
+        #endif
+        return (self.variant == .compact ? 2 : 4) * self.typography.bodyScale
+    }
+
+    /// The display face already sets a heading's lines 1.32 apart; the prose spacing on top left
+    /// a two-line heading looser than the text under it.
+    private var headingLineSpacing: CGFloat {
+        #if os(iOS)
+        if self.variant == .standard { return 0 }
+        #endif
+        return (self.variant == .compact ? 2 : 4) * self.typography.bodyScale
+    }
+}
+
+/// Faces resolve only when a run needs them, once per prose block or table cell.
+struct ChatMarkdownInlineFonts {
+    let base: Font
+    let size: CGFloat
+    let relativeTo: Font.TextStyle
+    let isHeading: Bool
+    let ink: Color?
+
+    #if os(iOS)
+    private lazy var strong = self.isHeading ? self.base : self.base.weight(.semibold)
+    private lazy var code = OpenClawChatTypography.inlineCode(
+        inTextOfSize: self.size, weight: self.isHeading ? .semibold : .regular, relativeTo: self.relativeTo)
+    private lazy var strongCode = self.isHeading ? self.code : OpenClawChatTypography.inlineCode(
+        inTextOfSize: self.size, weight: .semibold, relativeTo: self.relativeTo)
+
+    mutating func font(isCode: Bool, isStrong: Bool) -> Font {
+        isCode ? (isStrong ? self.strongCode : self.code) : self.strong
+    }
+    #endif
 }
 
 struct ChatMarkdownProseReveal {
@@ -429,11 +601,14 @@ struct ChatMarkdownRenderSnapshot {
         text: String,
         isComplete: Bool,
         preparesReveal: Bool = false,
-        defaultDisclosureSummary: String = String(localized: "Details"))
+        defaultDisclosureSummary: String = String(localized: "Details"),
+        streamingSegments: (@MainActor (String) -> (
+            blocks: [ChatMarkdownBlock], renderedPrefix: [ChatMarkdownRenderedBlock]))? = nil)
     {
         self.isComplete = isComplete
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: text)
-        let segments = ChatMarkdownBlockSegmenter.segments(
+        let streaming = streamingSegments?(processed.cleaned)
+        let segments = streaming?.blocks ?? ChatMarkdownBlockSegmenter.segments(
             markdown: processed.cleaned,
             isComplete: isComplete)
         let lastProseIndex: Int? = if preparesReveal, !isComplete {
@@ -447,7 +622,10 @@ struct ChatMarkdownRenderSnapshot {
             nil
         }
         self.blocks = segments.enumerated().map { index, block in
-            Self.renderedBlock(
+            if let prefix = streaming?.renderedPrefix, index < prefix.count, index != lastProseIndex {
+                return prefix[index]
+            }
+            return Self.renderedBlock(
                 block,
                 isComplete: isComplete,
                 preparesReveal: preparesReveal && (isComplete || index == lastProseIndex),
@@ -623,7 +801,17 @@ private struct ChatMarkdownDisclosureView: View {
                 variant: self.variant,
                 typography: self.typography,
                 textColor: self.textColor)
-                .padding(.top, (self.variant == .compact ? 4 : 6) * self.typography.bodyScale)
+                #if os(iOS)
+                    .padding(.leading, self.contentInset)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(OpenClawChatTheme.divider)
+                            .frame(width: OpenClawChatTypography.Reading.disclosureRuleWidth)
+                            .padding(.leading, self.ruleInset)
+                            .accessibilityHidden(true)
+                    }
+                #endif
+                    .padding(.top, (self.variant == .compact ? 4 : 6) * self.typography.bodyScale)
         } label: {
             ChatMarkdownRenderer(
                 snapshot: ChatMarkdownRenderSnapshot(blocks: [.prose(self.disclosure.summary)]),
@@ -640,6 +828,16 @@ private struct ChatMarkdownDisclosureView: View {
         #endif
         .tint(self.context == .user ? self.textColor : OpenClawChatTheme.accent)
     }
+
+    #if os(iOS)
+    private var ruleInset: CGFloat {
+        8 * self.typography.bodyScale
+    }
+
+    private var contentInset: CGFloat {
+        self.ruleInset + OpenClawChatTypography.Reading.disclosureRuleWidth + 18 * self.typography.bodyScale
+    }
+    #endif
 }
 
 @MainActor
@@ -650,7 +848,7 @@ struct ChatMarkdownProse {
     }
 
     let attributed: AttributedString
-    let plainText: String
+    let revealInput: ChatStreamingRevealInput
     let prefix: AttributedString
     let tail: [TailPiece]
     let inlineContent: [InlineContent]?
@@ -670,21 +868,18 @@ struct ChatMarkdownProse {
         let attributed = inlineContent == nil
             ? Self.parseMarkdown(markdown, isHeading: isHeading)
             : AttributedString()
-        let plainText = preparesReveal ? String(attributed.characters) : ""
-        let wordRanges = preparesReveal
-            ? Array(chatStreamingWordRanges(in: plainText).suffix(24))
-            : []
-        let tailStart = wordRanges.first?.lowerBound ?? plainText.count
-
+        let revealInput = ChatStreamingRevealInput(preparesReveal ? String(attributed.characters) : "")
         self.attributed = attributed
-        self.plainText = plainText
+        self.revealInput = revealInput
         self.inlineContent = inlineContent
         if preparesReveal {
+            let textLength = revealInput.text.count
+            let tailStart = revealInput.trailingWordRanges.first?.lowerBound ?? textLength
             self.prefix = Self.slice(attributed, characterRange: 0..<tailStart)
             self.tail = Self.tailPieces(
                 attributed: attributed,
-                textLength: plainText.count,
-                wordRanges: wordRanges,
+                textLength: textLength,
+                wordRanges: revealInput.trailingWordRanges,
                 tailStart: tailStart)
         } else {
             self.prefix = AttributedString()
@@ -704,6 +899,17 @@ struct ChatMarkdownProse {
         }
     }
 
+    var containsInlineCode: Bool {
+        func hasCode(_ attributed: AttributedString) -> Bool {
+            attributed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true && $0.link == nil }
+        }
+        guard let inlineContent else { return hasCode(self.attributed) }
+        return inlineContent.contains { content in
+            if case let .text(attributed) = content { return hasCode(attributed) }
+            return false
+        }
+    }
+
     /// File references marked in this prose block, in order.
     var filePaths: [String] {
         guard let inlineContent else { return ChatMarkdownInlineChips.filePaths(in: self.attributed) }
@@ -719,20 +925,27 @@ struct ChatMarkdownProse {
         environment: EnvironmentValues,
         textColor: Color,
         colorScheme: ColorScheme,
-        fileLabels: [String: String]?) -> SwiftUI.Text
+        fileLabels: [String: String]?,
+        inlineFonts: ChatMarkdownInlineFonts? = nil) -> SwiftUI.Text
     {
+        var inlineFonts = inlineFonts
         guard let inlineContent else {
             return ChatMarkdownInlineChips.text(
                 self.attributed,
                 fileLabels: fileLabels,
                 font: font,
-                environment: environment)
+                environment: environment,
+                inlineFonts: &inlineFonts)
         }
         return inlineContent.reduce(SwiftUI.Text("")) { text, content in
             switch content {
             case let .text(attributed):
                 return text + ChatMarkdownInlineChips.text(
-                    attributed, fileLabels: fileLabels, font: font, environment: environment)
+                    attributed,
+                    fileLabels: fileLabels,
+                    font: font,
+                    environment: environment,
+                    inlineFonts: &inlineFonts)
             case let .math(span):
                 guard let rendered = ChatInlineMathImageCache.image(
                     latex: span.latex,
@@ -750,6 +963,41 @@ struct ChatMarkdownProse {
         }
     }
 
+    /// The streaming tail in the same inline faces as the finished text, so nothing changes face when
+    /// the reply completes.
+    func restyledForReveal(_ fonts: ChatMarkdownInlineFonts?) -> Self {
+        guard fonts != nil, !self.tail.isEmpty || !self.prefix.characters.isEmpty else { return self }
+        var fonts = fonts
+        // Restyled whole, then cut again: inline code pads the character before it, which can sit in another piece.
+        let restyled = ChatMarkdownInlineChips.restyled(self.attributed, fonts: &fonts)
+        let textLength = self.revealInput.text.count
+        let tailStart = self.revealInput.trailingWordRanges.first?.lowerBound ?? textLength
+        return Self(
+            attributed: self.attributed,
+            revealInput: self.revealInput,
+            prefix: Self.slice(restyled, characterRange: 0..<tailStart),
+            tail: Self.tailPieces(
+                attributed: restyled,
+                textLength: textLength,
+                wordRanges: self.revealInput.trailingWordRanges,
+                tailStart: tailStart),
+            inlineContent: self.inlineContent)
+    }
+
+    private init(
+        attributed: AttributedString,
+        revealInput: ChatStreamingRevealInput,
+        prefix: AttributedString,
+        tail: [TailPiece],
+        inlineContent: [InlineContent]?)
+    {
+        self.attributed = attributed
+        self.revealInput = revealInput
+        self.prefix = prefix
+        self.tail = tail
+        self.inlineContent = inlineContent
+    }
+
     var supportsDrawnReveal: Bool {
         // The attributed reveal overrides the ink of fading words. Drawing opacity alone
         // cannot reproduce that override for an explicitly colored word or a tinted link.
@@ -761,8 +1009,8 @@ struct ChatMarkdownProse {
     #if os(iOS)
     @available(iOS 18.0, *)
     func revealLayoutText() -> SwiftUI.Text {
-        self.tail.reduce(SwiftUI.Text(self.prefix)) { text, piece in
-            let part = SwiftUI.Text(piece.attributed)
+        self.tail.reduce(ChatMarkdownInlineChips.codeMarkedText(self.prefix)) { text, piece in
+            let part = ChatMarkdownInlineChips.codeMarkedText(piece.attributed)
             guard let range = piece.wordRange else { return text + part }
             return text + part.customAttribute(ChatStreamingTailWord(range: range))
         }
@@ -961,6 +1209,7 @@ private struct ChatStreamingTailRenderer: TextRenderer {
             guard let word = run[ChatStreamingTailWord.self] else { return nil }
             return self.frame.fading.first { $0.characterRange == word.range }?.opacity
         }
+        ChatInlineCodeRenderer.fillCode(in: layout, context: &context) { fade(for: $0) ?? 1 }
         for line in layout {
             guard line.contains(where: { fade(for: $0) != nil }) else {
                 context.draw(line)
@@ -975,6 +1224,52 @@ private struct ChatStreamingTailRenderer: TextRenderer {
                 } else {
                     context.draw(run)
                 }
+            }
+        }
+    }
+}
+#endif
+
+#if os(iOS)
+struct ChatInlineCodeMark: TextAttribute {
+    let inset: CGFloat
+}
+
+/// Draws the fill behind inline code; the kerning set with the mark leaves room for it on both sides.
+struct ChatInlineCodeRenderer: TextRenderer {
+    func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
+        Self.fillCode(in: layout, context: &context)
+        for line in layout {
+            context.draw(line)
+        }
+    }
+
+    static func fillCode(
+        in layout: SwiftUI.Text.Layout,
+        context: inout GraphicsContext,
+        opacity: (SwiftUI.Text.Layout.Run) -> Double = { _ in 1 })
+    {
+        let fill = OpenClawChatTheme.assistantBubble
+        for line in layout {
+            let lineBounds = line.typographicBounds.rect
+            for run in line {
+                guard let mark = run[ChatInlineCodeMark.self] else { continue }
+                let alpha = opacity(run)
+                guard alpha > 0 else { continue }
+                let glyphs = run.typographicBounds.rect
+                let rect = CGRect(
+                    x: glyphs.minX - mark.inset,
+                    y: lineBounds.minY,
+                    width: glyphs.width + mark.inset,
+                    height: lineBounds.height)
+                var layer = context
+                layer.opacity *= alpha
+                layer.fill(
+                    Path(
+                        roundedRect: rect,
+                        cornerRadius: OpenClawChatTypography.Reading.inlineCodeRadius,
+                        style: .continuous),
+                    with: .color(fill))
             }
         }
     }

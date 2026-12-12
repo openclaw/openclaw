@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureOpenClawExtensionAlias } from "./bundled-plugin-sdk-alias.mjs";
 import { resolveReleaseTagPackageIdentity } from "./release-version.mjs";
 import { collectRootPackageExcludedExtensionDirs } from "./root-package-bundled-plugin-excludes.mjs";
 
@@ -190,6 +191,12 @@ export function stampDesktopRuntimePlugins(packageRoot, plan) {
       }
     }
   }
+  // Staged plugins keep bare SDK imports. App publication moves the package out of
+  // node_modules, so they need the relative host alias inside the package.
+  ensureOpenClawExtensionAlias({
+    repoRoot: packageRoot,
+    distExtensionsRoot: path.join(packageRoot, "dist/extensions"),
+  });
   build.stagedOfficialPlugins = { commit: plan.commit, pluginIds: plan.pluginIds };
   fs.writeFileSync(file, `${JSON.stringify(build, null, 2)}\n`);
 }

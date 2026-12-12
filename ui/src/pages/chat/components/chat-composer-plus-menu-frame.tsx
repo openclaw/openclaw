@@ -1,6 +1,7 @@
 import { onSettled } from "solid-js";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import type { ChatComposerPlusMenuResolvedProps } from "./chat-composer-plus-menu.types.ts";
 
 type ChatComposerPlusMenuFrameProps = ChatComposerPlusMenuResolvedProps & {
@@ -12,7 +13,7 @@ type ChatComposerPlusMenuFrameProps = ChatComposerPlusMenuResolvedProps & {
 
 export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps) {
   let body!: HTMLDivElement;
-  createLayoutMeasurement(
+  const measure = createLayoutMeasurement(
     () => ({ items: props.items(), height: props.height, root: props.view === "root" }),
     (layout) => {
       if (!body || !layout) {
@@ -61,12 +62,16 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
     { targets: () => (body ? [body] : []), fonts: true },
   );
   onSettled(() => {
+    const stopToggle = listen(body, "toggle", measure, { capture: true });
     props.onReady({
       items: props.items,
       select: (item, event) => props.select(item, event),
       navigate: (value) => props.menu.onNavigate(value === "manage-skills" ? "skills" : "plugins"),
     });
-    return () => props.onReady(undefined);
+    return () => {
+      stopToggle();
+      props.onReady(undefined);
+    };
   });
   return (
     <div

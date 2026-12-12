@@ -336,7 +336,7 @@ describe("plugin status reports", () => {
       },
     ]);
     expect(inspect(pluginId, report).compatibility).toEqual(notices);
-    expect(status.buildPluginCompatibilityWarnings({ report })).toEqual([
+    expect(notices.map(status.formatPluginCompatibilityNotice)).toEqual([
       `${pluginId} ${notices[0]?.message}`,
     ]);
   });
@@ -367,7 +367,7 @@ describe("plugin status reports", () => {
       createCompatibilityNotice({ pluginId: "old", code: "removed-session-transcript-file-api" }),
       createCompatibilityNotice({ pluginId: "api", code: "removed-session-transcript-file-api" }),
     ]);
-    expect(status.buildPluginCompatibilityWarnings({ report })).toEqual([
+    expect(notices.map(status.formatPluginCompatibilityNotice)).toEqual([
       `old ${HOOK_ONLY_MESSAGE}`,
       `old ${REMOVED_SESSION_TRANSCRIPT_FILE_API_MESSAGE}`,
       `api ${REMOVED_SESSION_TRANSCRIPT_FILE_API_MESSAGE}`,

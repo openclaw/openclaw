@@ -59,7 +59,9 @@ export function createReplyPhotoMessage(text: string) {
       chat: { id: 7, type: "private", first_name: "Ada" },
       date: 1_736_380_700,
       message_id: 9001,
-      photo: [{ file_id: "reply-photo-1" }],
+      photo: [
+        { file_id: "reply-photo-1", file_unique_id: "reply-photo-unique", width: 1, height: 1 },
+      ],
       from: { first_name: "Ada" },
     },
   };

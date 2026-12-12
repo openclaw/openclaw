@@ -5,7 +5,7 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
 import {
   ensureAuthProfileStoreAsync,
@@ -49,15 +49,15 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   modelRegistry: ModelResolution["modelRegistry"];
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   requireConfiguredTransportAuth?: boolean;
-  getAgentHarness: () => AgentHarness;
-  setAgentHarness: (harness: AgentHarness) => void;
+  getAgentHarness: () => AgentHarnessImplementation;
+  setAgentHarness: (harness: AgentHarnessImplementation) => void;
   getRuntimeModel: () => RuntimeModel;
   getEffectiveModel: () => RuntimeModel;
   applyResolvedRuntimeModel: (model: RuntimeModel) => void;
   selectHarnessForPreparedAttempts: (
     model: RuntimeModel,
     attempts: readonly PreparedAgentRuntimeAuthAttempt[],
-  ) => AgentHarness;
+  ) => AgentHarnessImplementation;
 }) {
   const runParams = params.runParams;
   const usesOpenAIAuthRouting = params.provider === OPENAI_PROVIDER_ID;

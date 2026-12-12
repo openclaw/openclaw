@@ -78,6 +78,7 @@ export async function prepareEmbeddedRunRuntime(
         ...current,
         effectiveModel: transport === initial ? admitted.effectiveModel : transportModel,
         transportConfig,
+        thinking: admitted.thinking,
         thinkLevel: admitted.thinkLevel,
         preparedModelProfile: admitted.preparedModelProfile,
         modelContextWindow: admitted.modelContextWindow,

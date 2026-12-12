@@ -399,7 +399,7 @@ describe("shared worktree receipt observation", () => {
     };
     const coordinator = sharedPublicationCoordinator();
     const observe = () =>
-      coordinator.latestShared(identity, undefined, undefined, () => selected.readCurrent());
+      coordinator.latestShared(identity, undefined, () => selected.readCurrent());
     expect(await observe()).toBeNull();
     selected.release();
     await expect(observe()).rejects.toThrow("session lifecycle changed");
@@ -425,7 +425,7 @@ describe("shared worktree receipt observation", () => {
       }
     });
     const observe = () =>
-      coordinator.latestShared(identity, undefined, undefined, () => selected.readCurrent());
+      coordinator.latestShared(identity, undefined, () => selected.readCurrent());
     const burst = Promise.allSettled(Array.from({ length: 150 }, observe));
     let fresh: ReturnType<typeof observe> | undefined;
     let retired: ReturnType<typeof observe> | undefined;
@@ -461,7 +461,7 @@ describe("shared worktree receipt observation", () => {
     vi.spyOn(publicationSource, "bindGitHubPublicationSource").mockImplementationOnce((...args) => {
       const bound = bind(...args);
       bumpAgentRunIndexVersion();
-      bumpAgentRunIndexVersion(session);
+      bumpAgentRunIndexVersion("unrelated-run", session);
       publishSubagentRunChanges();
       return bound;
     });
