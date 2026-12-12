@@ -36,6 +36,7 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_CAPTURED_EXEC_POLICY: "node-worker-captured-exec-policy",
   NODE_WORKER_EXEC_MEMORY_BOUNDARY: "node-worker-exec-memory-boundary",
   NODE_WORKER_WORKSPACE_RESULT: "node-worker-workspace-result-v2",
+  NODE_WORKER_WORKSPACE_GIT_INSPECTION: "node-worker-workspace-git-inspection-v1",
   NODE_WORKER_WORKSPACE_QUIESCENCE: "node-worker-workspace-quiescence-v1",
   NODE_WORKER_DEVICE_FOLDERS: "node-worker-device-folders-v1",
   NODE_WORKER_ENVIRONMENT_SESSION: "node-worker-environment-session-v1",
