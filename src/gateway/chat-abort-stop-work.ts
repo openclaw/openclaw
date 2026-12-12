@@ -109,6 +109,7 @@ export async function stopWorkStartedBy(
     (identity) => startedBy(identity, identity.initiatingPersonalOperator),
     { includeIndependentServices: true },
   );
+  context.sessionActivitySummaries?.stopMatching(startedBy);
   commands.cancel();
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(
