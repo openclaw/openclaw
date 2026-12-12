@@ -612,10 +612,7 @@ export function createWebOnMessageHandler(params: {
       const isGroupConversation = admission.conversation.kind === "group";
       const hasRestoredGroupHistory =
         isGroupConversation && !editHistory && Boolean(msg.admittedGroupHistory?.length);
-      using snapshot =
-        isGroupConversation && !editHistory && !hasRestoredGroupHistory
-          ? snapshotHistory()
-          : undefined;
+      using snapshot = isGroupConversation && !editHistory ? snapshotHistory() : undefined;
 
       await runGroupThread({
         cfg,

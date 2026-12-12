@@ -207,7 +207,7 @@ export async function processMessage(params: {
   const historyLimit = params.groupHistoryLimit ?? 0;
   const restoredGroupHistory =
     conversationKind === "group" &&
-    params.groupHistory === undefined &&
+    params.groupHistory !== null &&
     params.msg.admittedGroupHistory?.length
       ? params.msg.admittedGroupHistory
       : undefined;
