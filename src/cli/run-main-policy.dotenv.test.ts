@@ -60,7 +60,6 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
       throw new Error("cwd unavailable");
     });
 
-    expect(() => shouldLoadCliDotEnv(true)).not.toThrow();
     expect(shouldLoadCliDotEnv(true)).toBe(false);
   });
 
