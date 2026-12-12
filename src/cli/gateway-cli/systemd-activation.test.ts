@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   begin: vi.fn(),
   preflight: vi.fn(),
   fullRepair: vi.fn(),
+  mediaRepair: vi.fn(),
 }));
 
 vi.mock("node:timers/promises", () => ({
@@ -34,6 +35,9 @@ vi.mock("../../state/openclaw-state-db.js", () => ({
   prepareOpenClawStateDatabaseSchema: mocks.fullRepair,
 }));
 // mock-isolation: activation owns the outcome; Doctor and state are exercised natively.
+vi.mock("../../infra/state-migrations.media-persistence.js", () => ({
+  migrateLegacyMediaPersistence: mocks.mediaRepair,
+}));
 vi.mock("../run-main-service-installation.js", () => ({
   readOwnGatewayServiceCommand: async () => ({ programArguments: ["openclaw"] }),
 }));
@@ -58,6 +62,8 @@ describe("prepareSystemdGatewayActivation", () => {
     vi.stubEnv("OPENCLAW_SERVICE_KIND", "gateway");
     mocks.begin.mockReset();
     mocks.preflight.mockReset();
+    mocks.fullRepair.mockReset().mockResolvedValue({ changes: [], warnings: [] });
+    mocks.mediaRepair.mockReset().mockResolvedValue({ changes: [], warnings: [] });
     mocks.preflight.mockResolvedValue({
       indeterminate: [],
       pendingMigrations: [{ path: "/synthetic/agent.sqlite" }],
@@ -128,6 +134,23 @@ describe("prepareSystemdGatewayActivation", () => {
     expect(failure).toMatchObject({ code: "SQLITE_BUSY" });
     expect(release).toHaveBeenCalledOnce();
     expect(resolveGatewayStartupFailureExitCode(failure)).toBe(1);
+  });
+
+  it("withholds store readiness when maintenance reported an unsettled result", async () => {
+    mocks.fullRepair.mockResolvedValue({
+      changes: [],
+      warnings: ["Synthetic repair warning"],
+      failure: new Error("Synthetic schema repair deferred"),
+    });
+    const acquired = {
+      run: vi.fn(async (operation: () => Promise<boolean>) => operation()),
+      release: vi.fn(async () => {}),
+    };
+    mocks.begin.mockResolvedValue(acquired);
+
+    await expect(activate()).resolves.toBe(false);
+    expect(acquired.release).toHaveBeenCalledOnce();
+    expect(runtime.error).toHaveBeenCalledWith("Synthetic repair warning");
   });
 
   it.each([

@@ -52,20 +52,20 @@ function assertRepairable(schemas: OpenClawDatabaseSchemaPreflight): void {
 export async function prepareSystemdGatewayActivation(params: {
   runtime: RuntimeEnv;
   beforeStatePreparation: () => Promise<boolean>;
-}): Promise<void> {
+}): Promise<boolean> {
   if (
     process.platform !== "linux" ||
     process.env.OPENCLAW_SERVICE_MARKER !== "openclaw" ||
     process.env.OPENCLAW_SERVICE_KIND !== "gateway" ||
     !(await readOwnGatewayServiceCommand(process.env))
   ) {
-    return;
+    return false;
   }
   try {
     // Header inspection keeps healthy restarts out of Doctor maintenance entirely.
     const initial = await prepareDoctorDatabasePreflight();
     if (!initial.pendingMigrations?.length) {
-      return;
+      return initial.indeterminate.length === 0 && !initial.agentRefusals?.length;
     }
     assertRepairable(initial);
     if (!(await params.beforeStatePreparation())) {
@@ -105,11 +105,11 @@ export async function prepareSystemdGatewayActivation(params: {
       pollIntervalMs: ACTIVATION_CONTENTION_RETRY_MS,
     });
     try {
-      await maintenance.run(async () => {
+      return await maintenance.run(async () => {
         const schemas = await prepareDoctorDatabasePreflight();
         assertRepairable(schemas);
         if (!schemas.pendingMigrations?.length) {
-          return;
+          return true;
         }
         if (!(await params.beforeStatePreparation())) {
           throw new Error("Systemd activation config changed before repair; retry startup.");
@@ -131,6 +131,7 @@ export async function prepareSystemdGatewayActivation(params: {
           if (isTransientStateContention(result.failure)) {
             throw result.failure;
           }
+          return result.failure === undefined && result.warnings.length === 0;
         };
         const prepared = await prepareDoctorDatabaseMigrations({
           env: process.env,
@@ -139,7 +140,7 @@ export async function prepareSystemdGatewayActivation(params: {
           pendingDatabasePaths: schemas.pendingMigrations.map((entry) => entry.path),
           pendingMigrations: schemas.pendingMigrations,
         });
-        report(prepared);
+        const versionMigrationsSettled = report(prepared);
         if (discovery) {
           discovery.versionMigrations = prepared.versionMigrations;
         }
@@ -149,10 +150,13 @@ export async function prepareSystemdGatewayActivation(params: {
           await import("../../state/openclaw-state-db.js");
         const { migrateLegacyMediaPersistence } =
           await import("../../infra/state-migrations.media-persistence.js");
-        report(await prepareOpenClawStateDatabaseSchema({ env: process.env }, "doctor"));
-        report(
+        const stateSchemaSettled = report(
+          await prepareOpenClawStateDatabaseSchema({ env: process.env }, "doctor"),
+        );
+        const mediaSettled = report(
           await migrateLegacyMediaPersistence({ env: process.env, preparedDiscovery: discovery }),
         );
+        return versionMigrationsSettled && stateSchemaSettled && mediaSettled;
       });
     } finally {
       await maintenance.release();

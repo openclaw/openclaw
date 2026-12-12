@@ -431,8 +431,13 @@ export function recordAgentDatabaseAdmissions(
   refusalsByState.set(key, { source, refusals: byAgent });
 }
 
-export function hasAgentDatabaseAdmissions(options: AdmissionOptions = {}): boolean {
-  return refusalsByState.has(stateKey(options));
+export function hasAgentDatabaseAdmissions(
+  options: AdmissionOptions & { source?: "startup" | "diagnostic" } = {},
+): boolean {
+  const admission = refusalsByState.get(stateKey(options));
+  return (
+    admission !== undefined && (options.source === undefined || admission.source === options.source)
+  );
 }
 
 export function readAgentDatabaseAdmissionRefusal(

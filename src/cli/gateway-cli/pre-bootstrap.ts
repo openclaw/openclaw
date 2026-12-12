@@ -16,6 +16,7 @@ import {
   normalizeFsSafeNativeEnv,
 } from "../../infra/fs-safe-env.js";
 import { applyProcessEnvKeys } from "../../infra/process-env.js";
+import { detectRespawnSupervisor } from "../../infra/supervisor-markers.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import {
@@ -259,40 +260,15 @@ function resolveGatewayConfigSelectionDeclarationSignature(
   );
 }
 
-async function guardGatewayRunSelectedConfig(
-  params: GatewayRunGuardParams & {
-    environmentSelection?: GatewayRunEnvironmentSelection;
-  },
-): Promise<ConfigFileSnapshot | null> {
-  const [
-    applyTrustedGatewayEnv,
-    { applyConfigEnvVars },
-    { normalizeEnv },
-    { normalizeStateDirEnv },
-    { collectEnvSecretRefIds },
-    { clearMissingManagedServiceEnvKeys, readManagedSystemdServiceEnvKeysFromEnvironment },
-  ] = await measureGatewayBootstrapStep("cli.environment.imports", () =>
-    Promise.all([
-      createTrustedGatewayEnvLoader(),
-      import("../../config/config-env-vars.js"),
-      import("../../infra/env.js"),
-      import("../../config/paths.js"),
-      import("../../config/resolution-facts.js"),
-      import("../../daemon/service-managed-env.js"),
-    ]),
-  );
-  const invocationDestructiveOverride = resolveInvocationDestructiveOverride();
-  if (params.environmentSelection) {
-    restoreAppliedGatewayRunConfigEnvironment();
-    restoreGatewayEnvChanges({
-      before: params.environmentSelection.before,
-      after: params.environmentSelection.after,
-      preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
-    });
-  }
-  const applySelectedConfigEnv = (snapshot: ConfigFileSnapshot) => {
-    restoreAppliedGatewayRunConfigEnvironment(params.opts.reset !== true);
-    if (snapshot.valid && params.opts.reset !== true) {
+async function createGatewayRunConfigEnvApplier(reset = false) {
+  const [{ applyConfigEnvVars }, { normalizeEnv }, { normalizeStateDirEnv }] = await Promise.all([
+    import("../../config/config-env-vars.js"),
+    import("../../infra/env.js"),
+    import("../../config/paths.js"),
+  ]);
+  return (snapshot: ConfigFileSnapshot, invocationDestructiveOverride?: string) => {
+    restoreAppliedGatewayRunConfigEnvironment(!reset);
+    if (snapshot.valid && !reset) {
       const envBeforeApply = { ...fsSafeEnvInput(process.env) };
       applyConfigEnvVars(snapshot.sourceConfig, process.env);
       normalizeStateDirEnv(process.env);
@@ -304,6 +280,110 @@ async function guardGatewayRunSelectedConfig(
     }
     applyInvocationDestructiveOverride(invocationDestructiveOverride);
   };
+}
+
+async function collectManagedAuthEnvReferences(params: {
+  snapshot: ConfigFileSnapshot;
+  runtime: RuntimeEnv;
+  managedKeys: ReadonlySet<string>;
+  phase: "sqlite" | "postgres";
+}): Promise<ReadonlySet<string> | undefined> {
+  const { resolveDatabaseFamilyEngines } = await import("../../infra/database-engine/registry.js");
+  const effectiveEngines = resolveDatabaseFamilyEngines(params.snapshot.config);
+  const usesPostgres =
+    effectiveEngines.state === "postgres" || effectiveEngines.agent === "postgres";
+  if (usesPostgres !== (params.phase === "postgres")) {
+    // PostgreSQL stores can require their owning migration before a current-schema read.
+    return undefined;
+  }
+  if (usesPostgres) {
+    const { hasAgentDatabaseAdmissions, listAgentDatabaseAdmissionRefusals } =
+      await import("../../state/agent-database-admission.js");
+    // An unavailable agent can still own references. Respect startup's decision to
+    // defer or isolate it without reopening its store or pruning any inherited keys.
+    if (
+      !hasAgentDatabaseAdmissions({ source: "startup" }) ||
+      listAgentDatabaseAdmissionRefusals().length > 0
+    ) {
+      return undefined;
+    }
+  }
+  const [
+    { collectAuthProfileEnvSecretRefIds },
+    { collectCandidateAgentDirs },
+    { AuthProfileStoreUnreadableError },
+    { getDatabaseEngineSelection, withDatabaseEngineSelection },
+    { withEngineStoreAdmission },
+  ] = await Promise.all([
+    import("../../agents/auth-profiles/env-secret-refs.js"),
+    import("../../secrets/runtime-fast-path.js"),
+    import("../../agents/auth-profiles/store-unreadable-error.js"),
+    import("../../infra/database-engine/context.js"),
+    import("../../infra/database-engine/admission-scope.js"),
+  ]);
+  const admitted = usesPostgres ? getDatabaseEngineSelection() : undefined;
+  if (
+    usesPostgres &&
+    (!admitted?.postgres ||
+      admitted.effectiveEngines.state !== effectiveEngines.state ||
+      admitted.effectiveEngines.agent !== effectiveEngines.agent)
+  ) {
+    // Leave inherited values alone when this startup never admitted the auth stores.
+    return undefined;
+  }
+  const selection = admitted?.postgres
+    ? { ...admitted, postgres: { ...admitted.postgres, readOnly: true as const } }
+    : { effectiveEngines };
+  try {
+    return withDatabaseEngineSelection(selection, () =>
+      withEngineStoreAdmission(() =>
+        collectAuthProfileEnvSecretRefIds({
+          agentDirs: collectCandidateAgentDirs(params.snapshot.sourceConfig, process.env),
+          env: process.env,
+        }),
+      ),
+    );
+  } catch (error) {
+    if (!(error instanceof AuthProfileStoreUnreadableError)) {
+      throw error;
+    }
+    // Unknown references cannot prove a managed value stale. Agent admission owns refusal.
+    params.runtime.error(
+      `Could not fully inspect saved auth-profile environment references; preserving inherited managed service values. Run ${formatCliCommand("openclaw doctor --fix")} to inspect unavailable stores.`,
+    );
+    return params.managedKeys;
+  }
+}
+
+async function guardGatewayRunSelectedConfig(
+  params: GatewayRunGuardParams & {
+    environmentSelection?: GatewayRunEnvironmentSelection;
+    finalizeManagedServiceEnv?: boolean;
+  },
+): Promise<ConfigFileSnapshot | null> {
+  const managedSystemd = detectRespawnSupervisor(process.env) === "systemd";
+  const [
+    applyTrustedGatewayEnv,
+    { collectEnvSecretRefIds },
+    { clearMissingManagedServiceEnvKeys, readManagedSystemdServiceEnvKeysFromEnvironment },
+    applySelectedConfigEnv,
+  ] = await measureGatewayBootstrapStep("cli.environment.imports", () =>
+    Promise.all([
+      createTrustedGatewayEnvLoader(),
+      import("../../config/resolution-facts.js"),
+      import("../../daemon/service-managed-env.js"),
+      createGatewayRunConfigEnvApplier(params.opts.reset === true),
+    ]),
+  );
+  const invocationDestructiveOverride = resolveInvocationDestructiveOverride();
+  if (params.environmentSelection) {
+    restoreAppliedGatewayRunConfigEnvironment();
+    restoreGatewayEnvChanges({
+      before: params.environmentSelection.before,
+      after: params.environmentSelection.after,
+      preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+    });
+  }
   for (;;) {
     const envBeforeTrustedApply = { ...fsSafeEnvInput(process.env) };
     const trustedSelectionSignature = resolveGatewayConfigSelectionSignature(process.env);
@@ -345,16 +425,8 @@ async function guardGatewayRunSelectedConfig(
       // owns refusal and recovery; dev reset must not apply the config it will delete.
       return snapshot;
     }
-    // The service marker also owns config SecretRefs. Only dotenv-absent keys with no current
-    // config reference are stale; clearing the broad marker blindly would drop file-backed refs.
-    clearMissingManagedServiceEnvKeys({
-      environment: process.env,
-      managedKeys: readManagedSystemdServiceEnvKeysFromEnvironment(process.env),
-      presentKeys: trustedEnvLoad.dotenvPresentKeys,
-      preserveKeys: collectEnvSecretRefIds(snapshot.sourceConfig),
-    });
     const selectionSignature = resolveGatewayConfigSelectionSignature(process.env);
-    applySelectedConfigEnv(snapshot);
+    applySelectedConfigEnv(snapshot, invocationDestructiveOverride);
     // Only selection inputs survive a selection hop. Reload credentials once the final config and
     // state dotenv are stable so a superseded profile cannot contaminate the selected gateway.
     if (resolveGatewayConfigSelectionSignature(process.env) !== selectionSignature) {
@@ -367,6 +439,37 @@ async function guardGatewayRunSelectedConfig(
       });
       continue;
     }
+    // Early target selection precedes state-upgrade replay. Preserve inherited values
+    // until the prepared pass can inspect the selected auth stores safely.
+    if (managedSystemd && !params.finalizeManagedServiceEnv) {
+      return snapshot;
+    }
+    // Only the final selected config and auth stores can identify stale service values.
+    const preserveKeys = collectEnvSecretRefIds(snapshot.sourceConfig);
+    const managedKeys = readManagedSystemdServiceEnvKeysFromEnvironment(process.env);
+    if (managedSystemd && !params.opts.reset && managedKeys.size > 0) {
+      const authReferences = await collectManagedAuthEnvReferences({
+        snapshot,
+        runtime: params.runtime,
+        managedKeys,
+        phase: "sqlite",
+      });
+      if (!authReferences) {
+        return snapshot;
+      }
+      for (const id of authReferences) {
+        preserveKeys.add(id);
+      }
+    }
+    // Remove stale inherited values before the final config env layer supplies replacements.
+    restoreAppliedGatewayRunConfigEnvironment();
+    clearMissingManagedServiceEnvKeys({
+      environment: process.env,
+      managedKeys,
+      presentKeys: trustedEnvLoad.dotenvPresentKeys,
+      preserveKeys,
+    });
+    applySelectedConfigEnv(snapshot, invocationDestructiveOverride);
     // Readiness owns current-config recovery; selection cannot write health or restore backups.
     return snapshot;
   }
@@ -378,7 +481,7 @@ async function guardGatewayRunReset(
   gatewayRunTargetSelectedByConfig = false;
   const envBeforeGuard = { ...fsSafeEnvInput(process.env) };
   try {
-    return await guardGatewayRunSelectedConfig(params);
+    return await guardGatewayRunSelectedConfig({ ...params, finalizeManagedServiceEnv: true });
   } finally {
     // Config being deleted cannot authorize or retarget its own reset. Restore its env layer first,
     // then retain only invocation/trusted selectors through deletion and recreation.
@@ -565,12 +668,51 @@ async function createTrustedGatewayEnvLoader() {
 
 export async function reloadTrustedGatewayRunEnvironment(params: {
   runtime: RuntimeEnv;
+  systemdStoresPrepared?: boolean;
 }): Promise<boolean> {
   const applyTrustedGatewayEnv = await createTrustedGatewayEnvLoader();
   const envBeforeReload = { ...fsSafeEnvInput(process.env) };
   const selectionSignature = resolveGatewayConfigSelectionSignature(process.env);
   const invocationDestructiveOverride = resolveInvocationDestructiveOverride();
-  applyTrustedGatewayEnv(invocationDestructiveOverride);
+  const trustedEnvLoad = applyTrustedGatewayEnv(invocationDestructiveOverride);
+  if (
+    params.systemdStoresPrepared &&
+    resolveGatewayConfigSelectionSignature(process.env) === selectionSignature
+  ) {
+    const snapshot = preparedGatewayRunBootstrap?.snapshot;
+    if (snapshot?.valid && detectRespawnSupervisor(process.env) === "systemd") {
+      const { clearMissingManagedServiceEnvKeys, readManagedSystemdServiceEnvKeysFromEnvironment } =
+        await import("../../daemon/service-managed-env.js");
+      const managedKeys = readManagedSystemdServiceEnvKeysFromEnvironment(process.env);
+      if (managedKeys.size > 0) {
+        const authReferences = await collectManagedAuthEnvReferences({
+          snapshot,
+          runtime: params.runtime,
+          managedKeys,
+          phase: "postgres",
+        });
+        if (authReferences) {
+          const [{ collectEnvSecretRefIds }, applySelectedConfigEnv] = await Promise.all([
+            import("../../config/resolution-facts.js"),
+            createGatewayRunConfigEnvApplier(),
+          ]);
+          // The final config application in run.ts still owns runtime env publication.
+          restoreAppliedGatewayRunConfigEnvironment();
+          clearMissingManagedServiceEnvKeys({
+            environment: process.env,
+            managedKeys,
+            presentKeys: trustedEnvLoad.dotenvPresentKeys,
+            preserveKeys: new Set([
+              ...GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+              ...collectEnvSecretRefIds(snapshot.sourceConfig),
+              ...authReferences,
+            ]),
+          });
+          applySelectedConfigEnv(snapshot, invocationDestructiveOverride);
+        }
+      }
+    }
+  }
   if (resolveGatewayConfigSelectionSignature(process.env) !== selectionSignature) {
     // Runtime modules already derived process-stable paths before startup mutations. A replacement
     // dotenv cannot select another target without splitting the running gateway across state dirs.
@@ -650,6 +792,7 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
     : await guardGatewayRunSelectedConfig({
         ...params,
         environmentSelection,
+        finalizeManagedServiceEnv: true,
       });
   await pinGatewayRunRuntimePaths();
   // Dev reset deletes the state directory before recreating config. Migrating first would

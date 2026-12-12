@@ -11,10 +11,25 @@ OpenClaw pulls environment variables from multiple sources. The normal rule is *
 Workspace `.env` files are a lower-trust source: OpenClaw ignores provider credentials and protected runtime controls from workspace `.env` before applying precedence.
 
 Systemd startup preserves managed process values referenced by config, including
-`${VAR}` and `$VAR` SecretRef shorthand in `$include` files. This also covers
-values supplied by an operator `EnvironmentFile=`. Managed values absent from
-both trusted dotenv files and current config references are removed from the
-Gateway process environment.
+`${VAR}` and `$VAR` SecretRef shorthand in `$include` files, and API-key or token
+SecretRefs in the selected shared and agent auth-profile stores. This also covers
+values supplied by an operator `EnvironmentFile=`. After config and state
+selection settles, startup inspects the selected SQLite auth-profile stores
+and removes managed values absent from trusted dotenv, the config, and those stores.
+When PostgreSQL owns the state or agent family, the managed systemd startup
+inspects those stores after activation and database admission. It keeps the
+inherited values when store preparation is incomplete or an agent database
+was deferred or isolated by startup admission.
+
+Startup inspects auth-profile stores without migrating them or changing their
+source files. If a store's rows cannot be read or decoded after any required
+reader and snapshot cleanup completes, startup keeps inherited managed values
+and warns to run `openclaw doctor --fix`; ordinary agent admission still owns
+store isolation and required-agent refusal. Dev reset skips auth-store inspection
+because it deletes that state. Database admission, reader-close, and snapshot
+cleanup failures stop startup under the database owner's lifecycle contract,
+including failures while discovering shared-store ownership. This does not rewrite service files or
+previous update records.
 
 ## Precedence (highest to lowest)
 
