@@ -67,9 +67,117 @@ describe("createDeepSeekTextFilter", () => {
       ],
       expected: "abc",
     },
+    {
+      // The reported leak: the recoverer consumed the opening block, and the
+      // parameter close tag with its stray space reached visible text.
+      name: "orphan closing parameter tag",
+      chunks: ["…folded.</｜｜DSML｜｜ parameter>"],
+      expected: "…folded.",
+    },
+    {
+      name: "orphan closing parameter tag split across chunks",
+      chunks: ["text</｜｜DSM", "L｜｜ parameter>"],
+      expected: "text",
+    },
+    {
+      name: "orphan opening parameter tag",
+      chunks: [
+        'before <｜DSML｜parameter name="command" string="true">value</｜DSML｜parameter> after',
+      ],
+      expected: "before value after",
+    },
+    {
+      name: "truncated delimiter at stream end",
+      chunks: ["visible </｜｜DSML｜｜ param"],
+      expected: "visible ",
+    },
   ])("drops DSML: $name", ({ chunks, expected }) => {
     const text = filteredText(chunks);
     expect(text).toBe(expected);
+  });
+
+  /**
+   * A tag-like tail that cannot become a DSML marker is prose, not a delimiter.
+   * `<|` is the F# pipeline operator; `</|` and `<|>` are ordinary characters.
+   * These survived before the orphan-tag fix and must still survive it.
+   */
+  it.each([
+    {
+      name: "ordinary prose ending in a <| operator, one chunk",
+      chunks: ["F# uses <| to pass an argument backward."],
+      expected: "F# uses <| to pass an argument backward.",
+    },
+    {
+      name: "ordinary prose ending in a <| operator, streamed across the tag",
+      chunks: ["F# uses <", "| to pass an argument ", "backward."],
+      expected: "F# uses <| to pass an argument backward.",
+    },
+    {
+      name: "ordinary prose with a </| fragment",
+      chunks: ["Type </| then Enter to close the shell pipe."],
+      expected: "Type </| then Enter to close the shell pipe.",
+    },
+    {
+      name: "ordinary prose with a <|> operator",
+      chunks: ["Haskell's <|> is the alternative operator."],
+      expected: "Haskell's <|> is the alternative operator.",
+    },
+    {
+      name: "reply ending in a lone < that never completes a tag",
+      chunks: ["compare a <"],
+      expected: "compare a <",
+    },
+    {
+      name: "reply ending in a lone <| at flush",
+      chunks: ["the pipe ends here <|"],
+      expected: "the pipe ends here <|",
+    },
+    {
+      name: "full-width prose tail that never becomes a marker",
+      chunks: ["the range is <｜ and that is all"],
+      expected: "the range is <｜ and that is all",
+    },
+  ])("keeps prose: $name", ({ chunks, expected }) => {
+    const text = filteredText(chunks);
+    expect(text).toBe(expected);
+  });
+
+  /**
+   * A full marker in prose is a delimiter only when a DSML element name follows
+   * it. Text that quotes the marker — an answer about the format itself, or a
+   * comparison like "a > b" after it — is prose and must reach the reader.
+   */
+  it.each([
+    {
+      name: "prose quoting the marker, one chunk",
+      chunks: ["DeepSeek writes <|DSML| before tool names."],
+      expected: "DeepSeek writes <|DSML| before tool names.",
+    },
+    {
+      name: "prose quoting the marker with a later > in the sentence",
+      chunks: ["If <|DSML| appears and a > b, say so."],
+      expected: "If <|DSML| appears and a > b, say so.",
+    },
+    {
+      name: "prose quoting the full-width marker",
+      chunks: ["the block opens with <｜DSML｜ and closes later"],
+      expected: "the block opens with <｜DSML｜ and closes later",
+    },
+    {
+      name: "prose quoting the marker, streamed across it",
+      chunks: ["DeepSeek writes <|DS", "ML| before tool names."],
+      expected: "DeepSeek writes <|DSML| before tool names.",
+    },
+  ])("keeps prose: $name", ({ chunks, expected }) => {
+    const text = filteredText(chunks);
+    expect(text).toBe(expected);
+  });
+
+  it("still drops a marker-bearing tail at flush", () => {
+    const filter = createDeepSeekTextFilter();
+    const mid = filter.push("visible text</｜DSML｜ par");
+    expect(mid.join("")).toBe("visible text");
+    expect(filter.flush()).toEqual([]);
   });
 
   it("holds a partial open token until it can classify it", () => {
