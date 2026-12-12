@@ -1,6 +1,9 @@
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 
-/** Limits fresh scheduled-authority capture to authenticated local durable operator turns. */
+/**
+ * Limits fresh scheduled-authority capture to authenticated local durable operator turns. A
+ * sender-attributed turn qualifies only through the fresh exact-run capability its admission minted.
+ */
 export function canResolveScheduledConfiguredMcpCreatorAuthority(params: {
   trigger?: string;
   connectionClass: string;
@@ -27,7 +30,7 @@ export function canResolveScheduledConfiguredMcpCreatorAuthority(params: {
     !params.usesSupervisionConnection &&
     !params.preservesNativeModel &&
     (params.senderIsOwner === true || params.hasFreshCreatorAuthority === true) &&
-    !params.senderId &&
+    (!params.senderId || params.hasFreshCreatorAuthority === true) &&
     params.inputProvenance === undefined &&
     params.trustedInternalHandoff === undefined &&
     !params.spawnedBy &&
