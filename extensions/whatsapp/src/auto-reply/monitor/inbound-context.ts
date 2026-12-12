@@ -223,18 +223,10 @@ export function editGroupHistory(
   if (!edited) {
     return undefined;
   }
-  const refreshes: Promise<unknown>[] = [];
+  const refreshes: Promise<void>[] = [];
   for (const checkpoint of activeCheckpoints ?? []) {
     if (checkpoint.rows().some((row) => editedRows.has(row))) {
-      // Retry a rejected write once while the original claim is live. Further errors
-      // must reach the ingress owner so it can abandon the edit for redelivery.
-      refreshes.push(
-        checkpoint.refresh().catch(async () => {
-          if (activeCheckpoints?.has(checkpoint)) {
-            await checkpoint.refresh();
-          }
-        }),
-      );
+      refreshes.push(checkpoint.refresh());
     }
   }
   return {

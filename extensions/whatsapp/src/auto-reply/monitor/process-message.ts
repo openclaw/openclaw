@@ -387,27 +387,39 @@ export async function processMessage(params: {
   };
   const checkpointId = randomUUID();
   const checkpointGroupHistory = async () => {
+    if (!ingressLifecycle?.updateMetadata || checkpointClosed) {
+      return;
+    }
     const admittedGroupHistory = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
-    if (admittedGroupHistory.length === 0 && hasRestoredCheckpoints) {
-      // A split sibling already consumed this checkpoint. Do not replay it on another restart.
-      await ingressLifecycle?.updateMetadata?.(undefined);
-    } else if (admittedGroupHistory.length > 0) {
-      await ingressLifecycle?.updateMetadata?.({
-        admittedGroupHistory,
-        admittedGroupHistoryCheckpointId: checkpointId,
-      });
-      if (!checkpointClosed && !unregisterCheckpoint && ingressLifecycle?.updateMetadata) {
-        unregisterCheckpoint = registerGroupHistoryCheckpoint(
-          params.groupHistories,
-          params.groupHistoryKey,
-          historyVisibility.authDir,
-          {
-            rows: () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])],
-            refresh: checkpointGroupHistory,
-          },
-          baseTurnAdoptionLifecycle?.abortSignal,
-        );
+    if (!admittedGroupHistory.length && !hasRestoredCheckpoints) {
+      return;
+    }
+    // A split sibling can defer again after another already used the saved rows.
+    const metadata = admittedGroupHistory.length
+      ? { admittedGroupHistory, admittedGroupHistoryCheckpointId: checkpointId }
+      : undefined;
+    let updated: boolean;
+    try {
+      updated = await ingressLifecycle.updateMetadata(metadata);
+    } catch (error) {
+      // Deferral has already handed off the claim. Retry this idempotent mutation
+      // once while live. A false result means lost ownership and is never retried.
+      if (checkpointClosed || ingressLifecycle.abortSignal.aborted) {
+        throw error;
       }
+      updated = await ingressLifecycle.updateMetadata(metadata);
+    }
+    if (updated && metadata && !checkpointClosed && !unregisterCheckpoint) {
+      unregisterCheckpoint = registerGroupHistoryCheckpoint(
+        params.groupHistories,
+        params.groupHistoryKey,
+        historyVisibility.authDir,
+        {
+          rows: () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])],
+          refresh: checkpointGroupHistory,
+        },
+        baseTurnAdoptionLifecycle?.abortSignal,
+      );
     }
   };
   const baseTurnAdoptionLifecycle = ingressLifecycle

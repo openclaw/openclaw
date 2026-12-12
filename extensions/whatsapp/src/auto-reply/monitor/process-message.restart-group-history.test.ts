@@ -779,6 +779,14 @@ describe("WhatsApp queued followup group context across restart", () => {
   it("does not restore a consumed split checkpoint when its sibling defers across another restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
+    const update = queue.updateMetadata!;
+    const rejectOnce = new Set(["save", "clear"]);
+    queue.updateMetadata = async (claim, options) => {
+      if (rejectOnce.delete(options.metadata ? "save" : "clear")) {
+        throw new Error("transient checkpoint write failure");
+      }
+      return update(claim, options);
+    };
     const seen: Array<string[] | undefined> = [];
     const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 60 });
     try {
@@ -808,6 +816,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       await second.listener.close();
     }
 
+    expect(rejectOnce.size).toBe(0);
     expect(replayed).toEqual([["Delivery: Thursday"], undefined]);
     const { recovered } = await restartAndRecover(cfg, queue, 1);
     expect(recovered[0]?.body).toContain("@123 Second question?");
