@@ -26,10 +26,18 @@ automatically. No `X-KiloCode-OrganizationId` header is sent for OAuth
 sign-ins, and OAuth credentials only call the approved Kilo Gateway endpoints
 (`https://api.kilo.ai/api/gateway` and `https://ai-gateway.kilo.ai/api/v1`).
 
+A Personal sign-in and an organization sign-in for the same user stay distinct
+saved accounts: the subject and organization are encoded together in the
+credential's `accountId`, which survives storage and reload. OAuth inference
+routes to `https://ai-gateway.kilo.ai/api/v1`; a model still configured with
+the legacy default `https://api.kilo.ai/api/gateway` is rewritten to the OAuth
+base URL at runtime. API-key routing is unchanged.
+
 On a remote, SSH, or headless host, OpenClaw shows
 `https://uts.kiloapps.io/device` and a one-time code instead. Open that page
 on any device, enter the code, and approve the sign-in. Never enter a code
-that a website or another person gave you.
+that a website or another person gave you. If Kilo rate-limits the code
+request (HTTP 429), wait for the interval shown and request a fresh code.
 
 ### API key
 

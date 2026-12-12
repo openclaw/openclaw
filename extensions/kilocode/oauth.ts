@@ -54,6 +54,8 @@ const APPROVED_GATEWAY_BASES: Record<string, true> = {
   "https://api.kilo.ai/api/gateway": true,
   "https://ai-gateway.kilo.ai/api/v1": true,
 };
+const LEGACY_GATEWAY_BASE_URL = "https://api.kilo.ai/api/gateway";
+const OAUTH_GATEWAY_BASE_URL = "https://ai-gateway.kilo.ai/api/v1";
 const ORG_HEADER = "x-kilocode-organizationid";
 // UTS third-party refresh tokens are 32 random bytes, base64url without padding.
 const UTS_REFRESH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
@@ -73,7 +75,6 @@ export type KilocodeOAuthLogin = {
   profileId: string;
   profileName: string;
   accountId?: string;
-  organizationId: string;
   email?: string;
   displayName?: string;
 };
@@ -88,7 +89,7 @@ type TokenSet = {
 };
 
 type Identity = {
-  accountId: string;
+  subject: string;
   organizationId: string;
   email?: string;
   displayName: string;
@@ -100,6 +101,7 @@ type HttpResult = {
   status: number;
   record: Record<string, unknown> | undefined;
   retryAfterMs: number;
+  retryAfterSeconds?: number;
 };
 
 type LoopbackCallbackResult =
@@ -119,21 +121,34 @@ function isUtsRefreshToken(value: string): boolean {
   return UTS_REFRESH_TOKEN_PATTERN.test(value);
 }
 
-function storedOrganizationId(credential: OAuthCredential): string {
-  if (!("organizationId" in credential)) {
-    return "";
-  }
-  const value: unknown = credential.organizationId;
-  return typeof value === "string" ? value : "";
+export function formatKilocodeAccountId(subject: string, organizationId: string): string {
+  return new URLSearchParams([
+    ["sub", subject],
+    ["org", organizationId],
+  ]).toString();
 }
 
-function profileDigest(accountId: string, organizationId: string): string {
-  return createHash("sha256").update(`${accountId}\n${organizationId}`).digest("hex").slice(0, 32);
+export function parseKilocodeAccountId(
+  accountId: string,
+): { subject: string; organizationId: string; encoded: boolean } | undefined {
+  if (!accountId.startsWith("sub=")) {
+    return accountId ? { subject: accountId, organizationId: "", encoded: false } : undefined;
+  }
+  const params = new URLSearchParams(accountId);
+  const subject = params.get("sub");
+  if (!subject || params.getAll("sub").length !== 1 || params.getAll("org").length !== 1) {
+    return undefined;
+  }
+  return { subject, organizationId: params.get("org") ?? "", encoded: true };
+}
+
+function profileDigest(subject: string, organizationId: string): string {
+  return createHash("sha256").update(`${subject}\n${organizationId}`).digest("hex").slice(0, 32);
 }
 
 function decodeInferenceIdentity(
   access: string,
-): { accountId: string; organizationId: string } | undefined {
+): { subject: string; organizationId: string } | undefined {
   const parts = access.split(".");
   if (parts.length !== 3 || !parts[1]) {
     return undefined;
@@ -142,14 +157,23 @@ function decodeInferenceIdentity(
     const claims = asOptionalRecord(
       JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as unknown,
     );
-    const accountId = readNonBlankString(claims?.sub);
-    if (!accountId) {
+    const subject = readNonBlankString(claims?.sub);
+    if (!subject) {
       return undefined;
     }
-    return { accountId, organizationId: readNonBlankString(claims?.org) ?? "" };
+    return { subject, organizationId: readNonBlankString(claims?.org) ?? "" };
   } catch {
     return undefined;
   }
+}
+
+function resolveRetryAfterSeconds(headers: Headers): number | undefined {
+  const raw = headers.get("retry-after")?.trim();
+  if (!raw) {
+    return undefined;
+  }
+  const seconds = asFiniteNumberInRange(Number(raw), { min: 0, max: MAX_TIMER_TIMEOUT_MS / 1000 });
+  return seconds === undefined ? undefined : Math.ceil(seconds);
 }
 
 function resolveRetryAfterMs(headers: Headers): number {
@@ -215,10 +239,12 @@ async function utsJsonRequest(params: {
         payload = undefined;
       }
     }
+    const retryAfterSeconds = resolveRetryAfterSeconds(response.headers);
     return {
       status: response.status,
       record: asOptionalRecord(payload),
       retryAfterMs: resolveRetryAfterMs(response.headers),
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
     };
   } finally {
     await release();
@@ -345,7 +371,7 @@ async function fetchProfileIdentity(params: {
     const label = name ?? email ?? "Kilo account";
     const digest = profileDigest(accountId, organizationId);
     return {
-      accountId,
+      subject: accountId,
       organizationId,
       ...(email ? { email } : {}),
       displayName: `${label} (${organizationName ?? "Personal"})`,
@@ -375,28 +401,25 @@ async function finishLogin(
       ...rest,
       profileId: identity.profileId,
       profileName: identity.profileName,
-      accountId: identity.accountId,
-      organizationId: identity.organizationId,
+      accountId: formatKilocodeAccountId(identity.subject, identity.organizationId),
       ...(identity.email ? { email: identity.email } : {}),
       ...(identity.displayName ? { displayName: identity.displayName } : {}),
     };
   }
   const jwtIdentity = decodeInferenceIdentity(tokens.access);
   if (jwtIdentity) {
-    const profileName = `oauth-${profileDigest(jwtIdentity.accountId, jwtIdentity.organizationId)}`;
+    const profileName = `oauth-${profileDigest(jwtIdentity.subject, jwtIdentity.organizationId)}`;
     return {
       ...rest,
       profileId: `kilocode:${profileName}`,
       profileName,
-      accountId: jwtIdentity.accountId,
-      organizationId: jwtIdentity.organizationId,
+      accountId: formatKilocodeAccountId(jwtIdentity.subject, jwtIdentity.organizationId),
     };
   }
   return {
     ...rest,
     profileId: "kilocode:oauth",
     profileName: "oauth",
-    organizationId: "",
   };
 }
 
@@ -637,6 +660,13 @@ async function loginDeviceCode(
     auditContext: "kilocode.oauth.device_authorization",
   });
   assertCurrent();
+  if (issued.status === 429) {
+    throw new Error(
+      issued.retryAfterSeconds !== undefined
+        ? `Kilo Gateway sign-in was rate limited (HTTP 429). Wait ${issued.retryAfterSeconds} seconds, then request a fresh code to sign in again.`
+        : "Kilo Gateway sign-in was rate limited (HTTP 429). Wait a moment, then request a fresh code to sign in again.",
+    );
+  }
   const record = issued.record;
   const lifetimeMs =
     issued.status >= 200 && issued.status < 300
@@ -811,9 +841,30 @@ export async function refreshKilocodeOAuthCredential(
     }
     try {
       const tokens = parseTokenSet(result.record, credential.refresh);
-      const organization = { organizationId: storedOrganizationId(credential) };
+      const jwtIdentity = decodeInferenceIdentity(tokens.access);
+      let accountId = credential.accountId;
+      if (jwtIdentity) {
+        const stored = credential.accountId
+          ? parseKilocodeAccountId(credential.accountId)
+          : undefined;
+        const matchesStored =
+          stored?.encoded === true
+            ? stored.subject === jwtIdentity.subject &&
+              stored.organizationId === jwtIdentity.organizationId
+            : credential.accountId === undefined ||
+              credential.accountId === jwtIdentity.subject;
+        if (!matchesStored) {
+          throw new Error(
+            "Kilo Gateway token refresh returned a different account. Sign in again.",
+          );
+        }
+        accountId = formatKilocodeAccountId(jwtIdentity.subject, jwtIdentity.organizationId);
+      }
+      const { organizationId: _organizationId, ...stored } =
+        credential as OAuthCredential & { organizationId?: string };
       return {
-        ...credential,
+        ...stored,
+        ...(accountId !== undefined ? { accountId } : {}),
         access: tokens.access,
         refresh: tokens.refresh,
         expires: tokens.expires,
@@ -821,7 +872,6 @@ export async function refreshKilocodeOAuthCredential(
           ? { refreshExpiresAt: tokens.refreshExpiresAt }
           : {}),
         grantedScope: tokens.grantedScope,
-        ...organization,
       };
     } catch (cause) {
       throw createOAuthRefreshError(
@@ -972,6 +1022,8 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
       "Kilo Gateway OAuth sign-in requires an approved Kilo Gateway base URL; refusing to route the OAuth bearer to an unknown base URL.",
     );
   }
-  assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
-  return undefined;
+  const normalizedBaseUrl = assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
+  return normalizedBaseUrl === LEGACY_GATEWAY_BASE_URL
+    ? { baseUrl: OAUTH_GATEWAY_BASE_URL }
+    : undefined;
 }
