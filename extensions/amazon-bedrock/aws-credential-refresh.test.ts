@@ -354,8 +354,7 @@ it.each([
   expect(provider).toHaveBeenCalledTimes(1);
 });
 
-it("does not retry the exhausted chain when EC2 metadata access is disabled", async () => {
-  vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+it("does not retry an exhausted chain unless the attempt observed a metadata token fallback", async () => {
   const provider = vi.fn(async () => {
     throw Object.assign(new Error("Could not load credentials from any providers"), {
       name: "CredentialsProviderError",
@@ -371,8 +370,7 @@ it("does not retry the exhausted chain when EC2 metadata access is disabled", as
   expect(provider).toHaveBeenCalledTimes(1);
 });
 
-it("retries the same exhausted chain when EC2 metadata access is available", async () => {
-  vi.stubEnv("AWS_EC2_METADATA_DISABLED", undefined);
+it("retries an exhausted chain when the attempt observed a metadata token fallback", async () => {
   let attempts = 0;
   const provider = vi.fn(async () => {
     attempts += 1;
@@ -388,7 +386,7 @@ it("retries the same exhausted chain when EC2 metadata access is available", asy
       provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
       [],
       [0, 0],
-      { probeMetadataRole: async () => true },
+      { shouldRetryExhaustedChain: () => true },
     ),
   ).resolves.toMatchObject({ accessKeyId: "TEST_RECOVERED" });
   expect(provider).toHaveBeenCalledTimes(2);
@@ -534,6 +532,83 @@ it("sets up memory embeddings and signs a cold embedding request after a dropped
   });
 });
 
+it("retries a dropped IMDSv2 token when AWS_PROFILE=default has no credentials", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-default-profile-");
+  await writeFile(configFile, "[default]\nregion = us-east-1\n");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_PROFILE", "default");
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  await withDroppedTokenImds(async (state) => {
+    const credentials = await bedrockCredentialDefaultProvider({})();
+    expect(credentials.accessKeyId).toBe("TEST_SIGNED");
+    expect(state.tokenRequests).toBeGreaterThanOrEqual(2);
+  });
+  await withDroppedTokenImds(async (state) => {
+    await expect(hasAwsCredentials()).resolves.toBe(true);
+    expect(state.tokenRequests).toBeGreaterThanOrEqual(2);
+  });
+});
+
+it("retries a dropped IMDSv2 token against a shared-config metadata endpoint", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-config-endpoint-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      if (tokenRequests === 1) {
+        res.destroy();
+        return;
+      }
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.headers["x-aws-ec2-metadata-token"] !== "synthetic-token") {
+      res.statusCode = 401;
+      res.end("token required");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_CONFIG_ENDPOINT",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withServer(imds, async (url) => {
+    await writeFile(configFile, `[default]\nec2_metadata_service_endpoint = ${url}\n`);
+    const credentials = await bedrockCredentialDefaultProvider({})();
+    expect(credentials.accessKeyId).toBe("TEST_CONFIG_ENDPOINT");
+    expect(tokenRequests).toBeGreaterThanOrEqual(2);
+  });
+});
+
+it("honors non-false AWS_EC2_METADATA_DISABLED values without contacting metadata", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-imds-disabled-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  vi.stubEnv("AWS_EC2_METADATA_DISABLED", "yes");
+  let requests = 0;
+  const imds: RequestListener = (_req, res) => {
+    requests += 1;
+    res.statusCode = 500;
+    res.end("unexpected");
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    const provider = bedrockCredentialDefaultProvider({});
+    await expect(provider()).rejects.toThrow("Could not load credentials");
+    expect(requests).toBe(0);
+  });
+});
+
 it("does not retry a terminal role-less metadata response", async () => {
   const { credentialsFile, configFile } = await awsFiles("bedrock-credential-no-role-");
   useAwsFiles(credentialsFile, configFile);
@@ -558,13 +633,10 @@ it("does not retry a terminal role-less metadata response", async () => {
   await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
     const startedAt = Date.now();
     const provider = bedrockCredentialDefaultProvider({});
-    await expect(
-      (provider as unknown as () => Promise<unknown>)({ ignoreCache: true }),
-    ).rejects.toThrow("Could not load credentials");
+    await expect(provider()).rejects.toThrow("Could not load credentials");
     expect(Date.now() - startedAt).toBeLessThan(700);
-    // One chain attempt plus the probe, no backoff retry.
-    expect(tokenRequests).toBe(2);
-    expect(roleRequests).toBe(2);
+    expect(tokenRequests).toBe(1);
+    expect(roleRequests).toBe(1);
   });
 });
 
@@ -589,33 +661,22 @@ credential_process = "${process.execPath}" "${helper}"
   await writeFile(credentialsFile, "");
   useAwsFiles(credentialsFile, configFile);
   vi.stubEnv("AWS_PROFILE", "helper");
-  await expect(defaultProvider({ profile: "helper", ignoreCache: true })()).rejects.toThrow(
-    "Could not load credentials",
-  );
-  // The pinned SDK runs the helper twice inside one chain attempt; the wrapper must
-  // not add backoff retries for a configured profile.
-  const directInvocations = await readFile(counter, "utf8");
-  expect(directInvocations.length).toBeGreaterThan(0);
-  const helperProvider = bedrockCredentialDefaultProvider({ profile: "helper" });
-  await expect(
-    (helperProvider as unknown as () => Promise<unknown>)({ ignoreCache: true }),
-  ).rejects.toThrow("Could not load credentials");
-  expect(await readFile(counter, "utf8")).toBe(directInvocations + directInvocations);
-});
-
-it("does not retry generic exhaustion when a profile owns the failure", async () => {
-  const provider = vi.fn(async () => {
-    throw Object.assign(new Error("Could not load credentials from any providers"), {
-      name: "CredentialsProviderError",
-    });
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      res.destroy();
+      return;
+    }
+    res.statusCode = 401;
+    res.end("token required");
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await expect(defaultProvider({ profile: "helper", ignoreCache: true })()).rejects.toThrow(
+      "Could not load credentials",
+    );
+    const directInvocations = await readFile(counter, "utf8");
+    expect(directInvocations.length).toBeGreaterThan(0);
+    const helperProvider = bedrockCredentialDefaultProvider({ profile: "helper" });
+    await expect(helperProvider()).rejects.toThrow("Could not load credentials");
+    expect(await readFile(counter, "utf8")).toBe(directInvocations + directInvocations);
   });
-  await expect(
-    resolveBedrockCredentialsWithRetry(
-      provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
-      [],
-      [0, 0],
-      { profile: "helper", probeMetadataRole: async () => true },
-    ),
-  ).rejects.toThrow("Could not load credentials");
-  expect(provider).toHaveBeenCalledTimes(1);
 });

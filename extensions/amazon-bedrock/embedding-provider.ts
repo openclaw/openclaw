@@ -63,10 +63,7 @@ let credentialProviderPromise: Promise<AwsCredentialProvider | null> | null = nu
 
 function loadDefaultCredentialProvider(): Promise<AwsCredentialProvider | null> {
   return (credentialProviderPromise ??= import("@aws-sdk/credential-provider-node")
-    .then(({ defaultProvider }) => {
-      return ((options) => () =>
-        bedrockCredentialDefaultProvider({})(options)) as typeof defaultProvider;
-    })
+    .then((): AwsCredentialProvider => (options) => bedrockCredentialDefaultProvider(options ?? {}))
     .catch(() => null));
 }
 
