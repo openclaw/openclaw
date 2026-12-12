@@ -87,7 +87,8 @@ export function createChatSendLateFollowupDisposition(params: {
           // Queue acceptance is transient transport status, never part of the later answer.
           progressPayloads.push(
             ...batch.payloads.filter(
-              (payload) => !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
+              (payload) =>
+                !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
             ),
           );
           await params.deliver({

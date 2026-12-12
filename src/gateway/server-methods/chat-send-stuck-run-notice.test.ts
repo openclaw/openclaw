@@ -3,8 +3,8 @@ import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import type { executeAgentTurn } from "../../auto-reply/reply/agent-runner-execution.js";
-import { withFullRuntimeReplyConfig } from "../../auto-reply/reply/get-reply-fast-path.js";
 import { REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
+import { withFullRuntimeReplyConfig } from "../../auto-reply/reply/get-reply-fast-path.js";
 import { clearSessionQueues } from "../../auto-reply/reply/queue/cleanup.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
@@ -27,7 +27,11 @@ function steeringConfig({ context }: Fixture) {
   const config = withFullRuntimeReplyConfig(context.getRuntimeConfig());
   config.messages = {
     ...config.messages,
-    queue: { mode: "steer", allowCollaborativeSteering: false, debounceMsByChannel: { webchat: 0 } },
+    queue: {
+      mode: "steer",
+      allowCollaborativeSteering: false,
+      debounceMsByChannel: { webchat: 0 },
+    },
   };
   context.getRuntimeConfig = () => config;
   setRuntimeConfigSnapshot(config, config);
@@ -60,9 +64,7 @@ async function sendBehindActiveRun(sessionKey: string, stuck: boolean, signal: A
   const dispatched = createDeferred();
   runtime.execute.mockReset();
   dispatchInboundMessageMock.mockImplementation(async (raw: unknown) =>
-    dispatchActual({ ...(raw as DispatchParams), cfg: config }).finally(() =>
-      dispatched.resolve(),
-    ),
+    dispatchActual({ ...(raw as DispatchParams), cfg: config }).finally(() => dispatched.resolve()),
   );
   await fixture.send();
   await withinTest(dispatched.promise, signal);

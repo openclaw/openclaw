@@ -134,13 +134,18 @@ export function createChatSendLateReplyFinalizer(
               const text = typeof message?.text === "string" ? message.text : undefined;
               if (text) {
                 // Keep the existing final delivery checks, but never seed an answer buffer.
-                broadcastChatQueueNotice({ ...broadcastParams, text, ...(stuck ? { everyClient: true } : {}) });
+                broadcastChatQueueNotice({
+                  ...broadcastParams,
+                  text,
+                  ...(stuck ? { everyClient: true } : {}),
+                });
               }
               return false;
             },
           });
           payloads = payloads.filter(
-            (payload) => !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
+            (payload) =>
+              !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
           );
           if (payloads.length === 0) {
             return noticeResult;

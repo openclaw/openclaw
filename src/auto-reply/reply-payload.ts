@@ -573,7 +573,6 @@ export function selectAutomationReplyPayloads(
       : payloads;
 }
 
-/** Marks a host-owned payload as deliverable even when normal source replies are suppressed. */
 /** Queue status shown while the input waits; never part of the later answer. */
 export function isQueueStatusNotice(
   notice: ReplyPayloadMetadata["queueAdmissionNotice"],
@@ -581,6 +580,7 @@ export function isQueueStatusNotice(
   return notice === "queued" || notice === "stuck";
 }
 
+/** Marks a host-owned payload as deliverable even when normal source replies are suppressed. */
 export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(payload: T): T {
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
