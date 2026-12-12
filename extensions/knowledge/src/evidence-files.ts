@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
-import { boundedPassageDigest } from "./scan-primitives.js";
+import { boundedPassageDigest, fileStatStamp } from "./scan-primitives.js";
 
 /** Read originals with bounded memory, no UTF-8 or size assumption. Never follow
  * links or accept a file that changes while it is being read. */
@@ -436,10 +436,9 @@ export function settledStamp(stamp: string, now = Date.now()): boolean {
 
 /** Identity and change stamp of one path, without following links. Any rewrite
  * changes ctime, so equal stamps mean the bytes read earlier are still current. */
-export function fileStamp(root: string, relative: string, observed?: fs.BigIntStats): string {
+export function fileStamp(root: string, relative: string): string {
   try {
-    const s = observed ?? fs.lstatSync(`${root}/${relative}`, { bigint: true });
-    return `${s.mode}:${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+    return fileStatStamp(fs.lstatSync(`${root}/${relative}`, { bigint: true }));
   } catch (e) {
     // SAFETY: lstatSync throws Node Error objects; code is optional on ErrnoException.
     return `error:${(e as NodeJS.ErrnoException).code ?? "unknown"}`;
