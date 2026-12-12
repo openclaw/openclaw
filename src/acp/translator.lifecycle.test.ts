@@ -41,6 +41,22 @@ function fixture(
   );
   return { ...createTranslatorScenario(request, { ...options, sessions: [] }), request };
 }
+function missingBridgeSubscribe(handler: RequestHandler): RequestHandler {
+  let created = false;
+  return async (method, params) => {
+    if (method === "sessions.create") {
+      created = true;
+    }
+    if (method === "sessions.messages.subscribe" && !created) {
+      throw new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: `Session "bridge" was not found.`,
+      });
+    }
+    return handler(method, params);
+  };
+}
+
 function pagedFixture(rows: GatewaySessionRow[]) {
   return fixture([], async (method, params) => {
     if (method !== "sessions.list") {
@@ -97,7 +113,7 @@ it("opens a fresh explicit route when its observer requires a materialized sessi
   });
   const opened = await agent.newSession({ ...createNewSessionRequest(cwd), _meta: { sessionKey } });
   expect(sessionStore.getSession(opened.sessionId)?.sessionKey).toBe(sessionKey);
-  expect(request.mock.calls).toContainEqual(["sessions.create", { key: sessionKey }]);
+  expect(request.mock.calls).toContainEqual(["sessions.create", { key: sessionKey, cwd }]);
 });
 
 type Route = [
@@ -298,9 +314,17 @@ it.each([
   async (route, complete) => {
     const ledger = createTestAcpEventLedger();
     const rows: GatewaySessionRow[] = [];
+    let createdRow = false;
     const request: RequestHandler = async (method, params) => {
       const target = `agent:main:${String(params?.key)}`;
+      if (method === "sessions.messages.subscribe" && !createdRow) {
+        throw new GatewayClientRequestError({
+          code: "INVALID_REQUEST",
+          message: `Session "bridge" was not found.`,
+        });
+      }
       if (method === "sessions.create") {
+        createdRow = true;
         rows.push(row(target, { thinkingLevel: "adaptive" }));
       }
       if (method === "sessions.resolve") {
@@ -457,13 +481,16 @@ describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () =>
   const nonBridgeKey = "agent:main:work";
 
   it("recognizes_unscoped_acp_bridge_keys", async () => {
-    const { agent, request } = fixture([], async (method, params) => {
-      if (method === "sessions.resolve") {
-        expect(params).toEqual({ key: unscopedKey, allowMissing: true });
-        return { ok: false };
-      }
-      return method === "sessions.list" ? sessions([]) : { ok: true };
-    });
+    const { agent, request } = fixture(
+      [],
+      missingBridgeSubscribe(async (method, params) => {
+        if (method === "sessions.resolve") {
+          expect(params).toEqual({ key: unscopedKey, allowMissing: true });
+          return { ok: false };
+        }
+        return method === "sessions.list" ? sessions([]) : { ok: true };
+      }),
+    );
     await agent.newSession({
       ...createNewSessionRequest(cwd),
       _meta: { sessionKey: unscopedKey },
@@ -524,11 +551,14 @@ describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () =>
   it("pin_refusal_is_client_visible_and_open_succeeds", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const { agent, connection, request } = fixture([], async (method) => {
-        if (method === "sessions.resolve") return { ok: false };
-        if (method === "sessions.patch") throw new Error("forbidden");
-        return method === "sessions.list" ? sessions([]) : { ok: true };
-      });
+      const { agent, connection, request } = fixture(
+        [],
+        missingBridgeSubscribe(async (method) => {
+          if (method === "sessions.resolve") return { ok: false };
+          if (method === "sessions.patch") throw new Error("forbidden");
+          return method === "sessions.list" ? sessions([]) : { ok: true };
+        }),
+      );
       await expect(
         agent.newSession({
           ...createNewSessionRequest(cwd),
@@ -593,19 +623,22 @@ describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () =>
 
   it("first chat.send after a newly created explicit bridge session uses cwd", async () => {
     let createdCwd: string | undefined;
-    const { agent, request } = fixture([], async (method, params) => {
-      if (method === "sessions.resolve") return { ok: false };
-      if (method === "sessions.create") {
-        createdCwd = String(params?.cwd);
+    const { agent, request } = fixture(
+      [],
+      missingBridgeSubscribe(async (method, params) => {
+        if (method === "sessions.resolve") return { ok: false };
+        if (method === "sessions.create") {
+          createdCwd = String(params?.cwd);
+          return { ok: true };
+        }
+        if (method === "sessions.list") return sessions([]);
+        if (method === "chat.send") {
+          expect(createdCwd).toBe(cwd);
+          return { runId: params?.idempotencyKey, status: "ok" };
+        }
         return { ok: true };
-      }
-      if (method === "sessions.list") return sessions([]);
-      if (method === "chat.send") {
-        expect(createdCwd).toBe(cwd);
-        return { runId: params?.idempotencyKey, status: "ok" };
-      }
-      return { ok: true };
-    });
+      }),
+    );
 
     const created = await agent.newSession({
       ...createNewSessionRequest(cwd),
@@ -619,10 +652,13 @@ describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () =>
   });
 
   it("reset_on_missing_bridge_key_still_pins", async () => {
-    const { agent, request } = fixture([], async (method) => {
-      if (method === "sessions.resolve") return { ok: false };
-      return method === "sessions.list" ? sessions([]) : { ok: true };
-    });
+    const { agent, request } = fixture(
+      [],
+      missingBridgeSubscribe(async (method) => {
+        if (method === "sessions.resolve") return { ok: false };
+        return method === "sessions.list" ? sessions([]) : { ok: true };
+      }),
+    );
     await agent.newSession({
       ...createNewSessionRequest(cwd),
       _meta: { sessionKey: explicitAcpKey, resetSession: true },
@@ -655,6 +691,29 @@ describe("BUZZ-093 explicit ACP session durability (PR #218504 revision)", () =>
     expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(false);
     expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
     expect(existingRow.pinnedAt).toBeUndefined();
+  });
+
+
+  it("recognizes_mixed_case_unscoped_acp_bridge_keys", async () => {
+    const { agent, request } = fixture(
+      [],
+      missingBridgeSubscribe(async (method, params) => {
+        if (method === "sessions.resolve") {
+          expect(params).toEqual({ key: "acp-bridge:thread-42", allowMissing: true });
+          return { ok: false };
+        }
+        return method === "sessions.list" ? sessions([]) : { ok: true };
+      }),
+    );
+    await agent.newSession({
+      ...createNewSessionRequest(cwd),
+      _meta: { sessionKey: "ACP-BRIDGE:thread-42" },
+    });
+    expect(request.mock.calls.some(([method]) => method === "sessions.create")).toBe(true);
+    expect(request.mock.calls.find(([method]) => method === "sessions.patch")?.[1]).toEqual({
+      key: "acp-bridge:thread-42",
+      pinned: true,
+    });
   });
 
 });
