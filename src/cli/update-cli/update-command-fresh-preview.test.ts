@@ -93,6 +93,7 @@ describe("update command admission with fresh state", () => {
     effectiveChannel: null,
     tag: null,
     targetVersion: null,
+    downgradeRisk: null,
     actions: [],
   };
   const runExternalDryRun = async (opts: { tag?: string } = {}) => {

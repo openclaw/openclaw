@@ -81,22 +81,15 @@ export async function previewExternalSupervisorUpdateCommand(
   opts: UpdateCommandOptions,
 ): Promise<void> {
   const { discoveredRoot: root, installKind, timeoutMs, nodeSecurityWarning } = prepared;
+  const runCommand = runCommandWithTimeout;
+  const stepTimeout = timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
   const frontend =
     installKind === "package"
-      ? await resolveServingNpmFrontend(
-          root,
-          timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
-          runCommandWithTimeout,
-        )
+      ? await resolveServingNpmFrontend(root, stepTimeout, runCommand)
       : undefined;
   const [currentVersion, { mode }] = await Promise.all([
     readPackageVersion(root),
-    resolveUpdateInstallSurface({
-      root: frontend ?? root,
-      installKind,
-      timeoutMs,
-      runCommand: runCommandWithTimeout,
-    }),
+    resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs, runCommand }),
   ]);
   const targetVersionReason =
     "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.";
@@ -121,6 +114,7 @@ export async function previewExternalSupervisorUpdateCommand(
       currentVersion,
       targetVersion: null,
       targetVersionReason,
+      downgradeRisk: null,
       actions: [] as string[],
       notes,
     });
@@ -142,13 +136,8 @@ export async function previewExternalSupervisorUpdateCommand(
     theme.heading("Notes:"),
     ...notes.map((line) => `  - ${theme.muted(line)}`),
   ].forEach((line) => defaultRuntime.log(line));
-  await printResult(
-    { status: "skipped", mode, reason: "dry-run", steps: [], durationMs: 0 },
-    opts,
-    {
-      readHistory: false,
-    },
-  );
+  const result = { status: "skipped" as const, mode, reason: "dry-run", steps: [], durationMs: 0 };
+  await printResult(result, opts, { readHistory: false });
 }
 
 /** Render prepared preview facts without initializing runtime state. */

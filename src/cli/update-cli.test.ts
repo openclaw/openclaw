@@ -73,6 +73,7 @@ describe("update-cli", () => {
         switchToGit: false,
         currentVersion: "2026.12.10",
         targetVersion: null,
+        downgradeRisk: null,
         actions: [],
       }),
     );
