@@ -267,7 +267,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   }
 
   function releaseUnused() {
-    // Entries are in least recently watched order; unwatched ones past the limit are dropped.
+    // Unwatched entries past the limit are dropped, oldest first.
     for (const [key, entry] of entries) {
       const retained = watched(key);
       if (!retained || !demanded(key)) {
@@ -325,14 +325,18 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       }
       const key = keyFor(target);
       watchers.set(owner, { key, presented });
-      const entry = entries.get(key) ?? {
-        target: { ...target },
-        snapshot: empty(),
-        resolved: false,
-        retry: createGatewayRetryOwner(),
-      };
-      entries.delete(key);
-      entries.set(key, entry);
+      let entry = entries.get(key);
+      if (!entry) {
+        entries.set(
+          key,
+          (entry = {
+            target: { ...target },
+            snapshot: empty(),
+            resolved: false,
+            retry: createGatewayRetryOwner(),
+          }),
+        );
+      }
       if (entry.target.used !== target.used) {
         entry.target = { ...target };
         entry.resolved = false;
