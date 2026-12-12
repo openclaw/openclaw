@@ -1,5 +1,6 @@
-import { stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import http from "node:http";
+import https from "node:https";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { BedrockRuntimeClientConfig } from "@aws-sdk/client-bedrock-runtime";
@@ -8,92 +9,136 @@ import type { AwsCredentialIdentity, Logger } from "@smithy/types";
 
 const METADATA_REFRESH_WINDOW_MS = 300_000;
 const METADATA_RETRY_DELAYS_MS = [150, 300] as const;
-const METADATA_DEFAULT_TIMEOUT_MS = 2_000;
-const METADATA_DEFAULT_MAX_RETRIES = 1;
+const METADATA_DEFAULT_TIMEOUT_MS = 1_000;
 const MAX_METADATA_CACHE_ENTRIES = 16;
 const IMDS_TOKEN_PATH = "/latest/api/token";
 const IMDS_CREDENTIALS_PATH = "/latest/meta-data/iam/security-credentials/";
+const EC2_IMDS_DELEGATE_SENTINEL = { tryNextLink: false } as const;
+const INI_SECTION_PREFIX_RE = /^([\w-]+)\s(["'])?([\w-@+.%:/]+)\2$/;
 
-const CONTEXT_ENV_KEYS = [
-  "AWS_PROFILE",
-  "AWS_DEFAULT_PROFILE",
-  "AWS_ACCESS_KEY_ID",
-  "AWS_SECRET_ACCESS_KEY",
-  "AWS_SESSION_TOKEN",
-  "AWS_SHARED_CREDENTIALS_FILE",
-  "AWS_CONFIG_FILE",
-  "AWS_WEB_IDENTITY_TOKEN_FILE",
-  "AWS_ROLE_ARN",
-  "AWS_ROLE_SESSION_NAME",
-  "AWS_EC2_METADATA_DISABLED",
-  "AWS_EC2_METADATA_SERVICE_ENDPOINT",
-  "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
-  "AWS_EC2_METADATA_V1_DISABLED",
-  "AWS_BEARER_TOKEN_BEDROCK",
-  "AWS_BEDROCK_SKIP_AUTH",
-  "HOME",
-  "USERPROFILE",
-] as const;
-
-type CachedMetadataEntry = {
-  credentials: AwsCredentialIdentity;
-  expiresAtMs: number;
-};
-
-type ChainStage = "none" | "env" | "sso" | "ini" | "process" | "tokenFile" | "remote";
-
-type ChainTrace = {
-  stage: ChainStage;
-  reachedEc2Imds: boolean;
-  imdsTokenFailed: boolean;
-  priorConfiguredProviderAttempted: boolean;
-};
+type CachedMetadataEntry = { credentials: AwsCredentialIdentity; expiresAtMs: number };
+type ImdsSettings = { cacheKey: string; endpoint: URL; v1Disabled: boolean };
 
 class ImdsHttpError extends Error {
-  readonly statusCode?: number;
-  readonly transient: boolean;
-
-  constructor(message: string, transient: boolean, statusCode?: number) {
+  constructor(
+    message: string,
+    readonly transient: boolean,
+    readonly statusCode?: number,
+  ) {
     super(message);
     this.name = "ImdsHttpError";
-    this.transient = transient;
-    this.statusCode = statusCode;
   }
 }
 
 const sharedImdsCache = new Map<string, CachedMetadataEntry>();
 const imdsInFlight = new Map<string, Promise<AwsCredentialIdentity>>();
 
-function createEmptyTrace(): ChainTrace {
-  return {
-    stage: "none",
-    reachedEc2Imds: false,
-    imdsTokenFailed: false,
-    priorConfiguredProviderAttempted: false,
+function providerError(message: string, cause?: unknown): Error {
+  return Object.assign(new Error(message, cause !== undefined ? { cause } : undefined), {
+    name: "CredentialsProviderError",
+    tryNextLink: false,
+  });
+}
+
+function parseIniProfile(
+  content: string,
+  targetProfile: string,
+  isConfigFile: boolean,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  let active = false;
+  let inSubsection = false;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.split(/(^|\s)[;#]/)[0]?.trim() ?? "";
+    if (!trimmed) {
+      continue;
+    }
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      inSubsection = false;
+      const section = trimmed.slice(1, -1);
+      const match = INI_SECTION_PREFIX_RE.exec(section);
+      active = isConfigFile
+        ? match
+          ? match[1] === "profile" && match[3] === targetProfile
+          : section === "default" && targetProfile === "default"
+        : !match && section === targetProfile;
+      continue;
+    }
+    const eq = active ? trimmed.indexOf("=") : -1;
+    if (eq <= 0) {
+      continue;
+    }
+    const key = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1).trim();
+    if (!value) {
+      inSubsection = true;
+      continue;
+    }
+    if (inSubsection && rawLine.trimStart() === rawLine) {
+      inSubsection = false;
+    }
+    if (!inSubsection) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+async function resolveImdsSettings(init: DefaultProviderInit): Promise<ImdsSettings> {
+  const home =
+    process.env.HOME ||
+    process.env.USERPROFILE ||
+    (process.env.HOMEPATH ? `${process.env.HOMEDRIVE ?? ""}${process.env.HOMEPATH}` : "") ||
+    homedir();
+  const expand = (p: string) => (p.startsWith("~/") ? path.join(home, p.slice(2)) : p);
+  const profile = init.profile || process.env.AWS_PROFILE || "default";
+  const configPath = expand(
+    init.configFilepath || process.env.AWS_CONFIG_FILE || path.join(home, ".aws", "config"),
+  );
+  const credsPath = expand(
+    init.filepath ||
+      process.env.AWS_SHARED_CREDENTIALS_FILE ||
+      path.join(home, ".aws", "credentials"),
+  );
+  const [configText, credsText] = await Promise.all([
+    readFile(configPath, "utf8").catch(() => ""),
+    readFile(credsPath, "utf8").catch(() => ""),
+  ]);
+  const merged = {
+    ...parseIniProfile(credsText, profile, false),
+    ...parseIniProfile(configText, profile, true),
   };
-}
 
-function isEc2ImdsEligible(env: NodeJS.ProcessEnv): boolean {
-  if (env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI || env.AWS_CONTAINER_CREDENTIALS_FULL_URI) {
-    return false;
+  let endpointUrl =
+    process.env.AWS_EC2_METADATA_SERVICE_ENDPOINT?.trim() ||
+    merged.ec2_metadata_service_endpoint?.trim();
+  if (!endpointUrl) {
+    const mode = (
+      process.env.AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE?.trim() ||
+      merged.ec2_metadata_service_endpoint_mode?.trim() ||
+      "IPv4"
+    ).toLowerCase();
+    if (mode !== "ipv4" && mode !== "ipv6") {
+      throw providerError(`Unsupported endpoint mode: ${mode}. Select from IPv4,IPv6`);
+    }
+    endpointUrl = mode === "ipv6" ? "http://[fd00:ec2::254]" : "http://169.254.169.254";
   }
-  const disabled = env.AWS_EC2_METADATA_DISABLED;
-  return !disabled || disabled === "false";
-}
 
-function resolveImdsEndpoint(env: NodeJS.ProcessEnv): URL {
-  const configured = env.AWS_EC2_METADATA_SERVICE_ENDPOINT?.trim();
-  if (configured) {
-    return new URL(configured);
+  let endpoint: URL;
+  try {
+    endpoint = new URL(endpointUrl);
+  } catch (error) {
+    throw providerError(`Invalid EC2 metadata endpoint URL: ${endpointUrl}`, error);
   }
-  if (env.AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE?.trim().toLowerCase() === "ipv6") {
-    return new URL("http://[fd00:ec2::254]");
-  }
-  return new URL("http://169.254.169.254");
-}
 
-function isTransientStatusCode(statusCode: number): boolean {
-  return statusCode === 408 || statusCode === 429 || statusCode >= 500;
+  const envV1 = process.env.AWS_EC2_METADATA_V1_DISABLED;
+  const v1Disabled =
+    Boolean(init.ec2MetadataV1Disabled) ||
+    (envV1 !== undefined
+      ? Boolean(envV1) && envV1 !== "false"
+      : Boolean(merged.ec2_metadata_v1_disabled) && merged.ec2_metadata_v1_disabled !== "false");
+
+  return { cacheKey: `${endpoint.href}\0${v1Disabled}`, endpoint, v1Disabled };
 }
 
 function imdsHttpRequest(
@@ -104,252 +149,247 @@ function imdsHttpRequest(
   timeoutMs: number,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const req = http.request(
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(deadline);
+        fn();
+      }
+    };
+    const isHttps = endpoint.protocol === "https:";
+    const basePath = endpoint.pathname.replace(/\/+$/, "");
+    const req = (isHttps ? https : http).request(
       {
         hostname: endpoint.hostname.replace(/^\[(.+)\]$/, "$1"),
-        port: endpoint.port ? Number(endpoint.port) : 80,
-        path: reqPath,
+        port: endpoint.port ? Number(endpoint.port) : isHttps ? 443 : 80,
+        path: `${basePath}${reqPath}`,
         method,
         headers,
         timeout: timeoutMs,
       },
       (res) => {
-        const statusCode = res.statusCode ?? 400;
-        if (statusCode < 200 || statusCode >= 300) {
+        const code = res.statusCode ?? 400;
+        if (code < 200 || code >= 300) {
           res.resume();
           req.destroy();
-          reject(
-            new ImdsHttpError(
-              `IMDS ${method} ${reqPath} returned HTTP ${statusCode}`,
-              isTransientStatusCode(statusCode),
-              statusCode,
-            ),
-          );
+          const transient = code === 408 || code === 429 || code >= 500;
+          finish(() => reject(new ImdsHttpError(`IMDS HTTP ${code}`, transient, code)));
           return;
         }
         const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => {
-          resolve(Buffer.concat(chunks).toString("utf8"));
+        const failIncomplete = (msg: string) => {
           req.destroy();
+          finish(() => reject(new ImdsHttpError(msg, true)));
+        };
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("aborted", () => failIncomplete("IMDS response aborted"));
+        res.on("error", (err) => failIncomplete(err.message || "IMDS response error"));
+        res.on("close", () => {
+          if (!res.complete) {
+            failIncomplete("IMDS response closed prematurely");
+          }
+        });
+        res.on("end", () => {
+          if (!res.complete) {
+            failIncomplete("IMDS response truncated");
+            return;
+          }
+          const text = Buffer.concat(chunks).toString("utf8");
+          req.destroy();
+          finish(() => resolve(text));
         });
       },
     );
+    const deadline = setTimeout(() => {
+      req.destroy();
+      finish(() => reject(new ImdsHttpError("IMDS request timed out", true)));
+    }, timeoutMs);
+    deadline.unref();
     req.on("error", (err) => {
       req.destroy();
-      reject(new ImdsHttpError(err.message || "IMDS connection error", true));
+      finish(() => reject(new ImdsHttpError(err.message || "IMDS connection error", true)));
     });
     req.on("timeout", () => {
       req.destroy();
-      reject(new ImdsHttpError(`IMDS ${method} ${reqPath} timed out`, true));
+      finish(() => reject(new ImdsHttpError("IMDS socket timed out", true)));
     });
     req.end();
   });
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-async function withTransientImdsRetry<T>(operation: () => Promise<T>): Promise<T> {
+async function withTransientRetry<T>(op: () => Promise<T>): Promise<T> {
   for (let attempt = 0; attempt <= METADATA_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
-      return await operation();
+      return await op();
     } catch (error) {
-      const retryDelayMs = METADATA_RETRY_DELAYS_MS[attempt];
-      if (retryDelayMs !== undefined && error instanceof ImdsHttpError && error.transient) {
-        await sleep(retryDelayMs);
+      const delay = METADATA_RETRY_DELAYS_MS[attempt];
+      if (delay !== undefined && error instanceof ImdsHttpError && error.transient) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, delay);
+        });
         continue;
       }
       throw error;
     }
   }
-  throw new ImdsHttpError("IMDS request exhausted retries", false);
+  throw new ImdsHttpError("IMDS retries exhausted", false);
 }
 
-async function fetchEc2ImdsCredentials(init: DefaultProviderInit): Promise<AwsCredentialIdentity> {
-  const endpoint = resolveImdsEndpoint(process.env);
-  const timeoutMs = init.timeout ?? METADATA_DEFAULT_TIMEOUT_MS;
-  const token = (
-    await withTransientImdsRetry(() =>
-      imdsHttpRequest(
-        endpoint,
-        IMDS_TOKEN_PATH,
-        "PUT",
-        { "x-aws-ec2-metadata-token-ttl-seconds": "21600" },
-        timeoutMs,
-      ),
-    )
-  ).trim();
-  const roleName = (
-    await withTransientImdsRetry(() =>
-      imdsHttpRequest(
-        endpoint,
-        IMDS_CREDENTIALS_PATH,
-        "GET",
-        { "x-aws-ec2-metadata-token": token },
-        timeoutMs,
-      ),
-    )
-  ).trim();
-  if (!roleName) {
-    throw new ImdsHttpError("Empty IAM role name returned by IMDS", false);
+async function fetchEc2ImdsCredentials(
+  settings: ImdsSettings,
+  timeoutMs: number,
+): Promise<AwsCredentialIdentity> {
+  let authHeaders: Record<string, string> = {};
+  try {
+    const token = (
+      await withTransientRetry(() =>
+        imdsHttpRequest(
+          settings.endpoint,
+          IMDS_TOKEN_PATH,
+          "PUT",
+          { "x-aws-ec2-metadata-token-ttl-seconds": "21600" },
+          timeoutMs,
+        ),
+      )
+    ).trim();
+    authHeaders = { "x-aws-ec2-metadata-token": token };
+  } catch (error) {
+    if (error instanceof ImdsHttpError && error.statusCode === 400) {
+      throw providerError("EC2 Metadata token request returned error", error);
+    }
+    const v1Fallback =
+      !settings.v1Disabled &&
+      error instanceof ImdsHttpError &&
+      (error.statusCode === 403 || error.statusCode === 404 || error.statusCode === 405);
+    if (!v1Fallback) {
+      throw providerError("Could not load credentials from any providers", error);
+    }
   }
-  const body = await withTransientImdsRetry(() =>
-    imdsHttpRequest(
-      endpoint,
-      `${IMDS_CREDENTIALS_PATH}${encodeURIComponent(roleName)}`,
-      "GET",
-      { "x-aws-ec2-metadata-token": token },
-      timeoutMs,
-    ),
-  );
-  const parsed = JSON.parse(body) as {
-    AccessKeyId?: unknown;
-    SecretAccessKey?: unknown;
-    Token?: unknown;
-    Expiration?: unknown;
-  };
+
+  let body: string;
+  try {
+    const roles = await withTransientRetry(() =>
+      imdsHttpRequest(settings.endpoint, IMDS_CREDENTIALS_PATH, "GET", authHeaders, timeoutMs),
+    );
+    const role = roles.trim().split(/\r?\n/)[0]?.trim() ?? "";
+    if (!role) {
+      throw new ImdsHttpError("Empty IAM role name", false);
+    }
+    body = await withTransientRetry(() =>
+      imdsHttpRequest(
+        settings.endpoint,
+        `${IMDS_CREDENTIALS_PATH}${encodeURIComponent(role)}`,
+        "GET",
+        authHeaders,
+        timeoutMs,
+      ),
+    );
+  } catch (error) {
+    throw providerError("Could not load credentials from any providers", error);
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(body) as Record<string, unknown>;
+  } catch (error) {
+    throw providerError("Invalid response received from instance metadata service.", error);
+  }
   if (
+    !parsed ||
+    typeof parsed !== "object" ||
     typeof parsed.AccessKeyId !== "string" ||
     typeof parsed.SecretAccessKey !== "string" ||
     typeof parsed.Token !== "string" ||
     typeof parsed.Expiration !== "string"
   ) {
-    throw new ImdsHttpError("Invalid credentials payload returned by IMDS", false);
+    throw providerError("Invalid response received from instance metadata service.");
   }
   const expiration = new Date(parsed.Expiration);
   if (Number.isNaN(expiration.getTime())) {
-    throw new ImdsHttpError("Invalid credentials expiration returned by IMDS", false);
+    throw providerError("Invalid response received from instance metadata service.");
   }
   return {
     accessKeyId: parsed.AccessKeyId,
     secretAccessKey: parsed.SecretAccessKey,
     sessionToken: parsed.Token,
     expiration,
+    ...(typeof parsed.AccountId === "string" && parsed.AccountId
+      ? { accountId: parsed.AccountId }
+      : {}),
   };
 }
 
-async function fileStatSignature(filePath: string): Promise<string> {
+async function resolveEc2ImdsWithSharedCache(
+  init: DefaultProviderInit,
+): Promise<AwsCredentialIdentity> {
+  const settings = await resolveImdsSettings(init);
+  let cached = sharedImdsCache.get(settings.cacheKey);
+  const now = Date.now();
+  if (cached && cached.expiresAtMs - METADATA_REFRESH_WINDOW_MS > now) {
+    return cached.credentials;
+  }
+  if (cached && cached.expiresAtMs <= now) {
+    sharedImdsCache.delete(settings.cacheKey);
+    cached = undefined;
+  }
+
+  const existing = imdsInFlight.get(settings.cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const fallback = cached;
+  const timeoutMs = init.timeout ?? METADATA_DEFAULT_TIMEOUT_MS;
+  const run = (async () => {
+    try {
+      const credentials = await fetchEc2ImdsCredentials(settings, timeoutMs);
+      if (credentials.expiration && credentials.expiration.getTime() > Date.now()) {
+        if (sharedImdsCache.has(settings.cacheKey)) {
+          sharedImdsCache.delete(settings.cacheKey);
+        } else if (sharedImdsCache.size >= MAX_METADATA_CACHE_ENTRIES) {
+          const oldest = sharedImdsCache.keys().next().value;
+          if (oldest !== undefined) {
+            sharedImdsCache.delete(oldest);
+          }
+        }
+        sharedImdsCache.set(settings.cacheKey, {
+          credentials,
+          expiresAtMs: credentials.expiration.getTime(),
+        });
+      }
+      return credentials;
+    } catch (error) {
+      if (fallback && fallback.expiresAtMs > Date.now()) {
+        return fallback.credentials;
+      }
+      throw error;
+    }
+  })();
+
+  imdsInFlight.set(settings.cacheKey, run);
   try {
-    const info = await stat(filePath);
-    return `${info.mtimeMs}:${info.size}`;
-  } catch {
-    return "missing";
+    return await run;
+  } finally {
+    if (imdsInFlight.get(settings.cacheKey) === run) {
+      imdsInFlight.delete(settings.cacheKey);
+    }
   }
 }
 
-async function resolveEc2CacheKey(init: DefaultProviderInit): Promise<string> {
-  const home = process.env.HOME || process.env.USERPROFILE || homedir();
-  const credentialsPath =
-    init.filepath ??
-    process.env.AWS_SHARED_CREDENTIALS_FILE ??
-    path.join(home, ".aws", "credentials");
-  const configPath =
-    init.configFilepath ?? process.env.AWS_CONFIG_FILE ?? path.join(home, ".aws", "config");
-  const [credentialsSig, configSig] = await Promise.all([
-    fileStatSignature(credentialsPath),
-    fileStatSignature(configPath),
-  ]);
-  const envPart = CONTEXT_ENV_KEYS.map((key) => `${key}=${process.env[key] ?? ""}`).join("\0");
-  const initPart = [
-    init.profile ?? "",
-    init.filepath ?? "",
-    init.configFilepath ?? "",
-    init.ssoStartUrl ?? "",
-    init.ssoAccountId ?? "",
-    init.ssoRegion ?? "",
-    init.ssoRoleName ?? "",
-    init.ssoSession ?? "",
-    String(init.ec2MetadataV1Disabled ?? ""),
-  ].join("\0");
-  return `${envPart}\0${initPart}\0${credentialsSig}\0${configSig}`;
-}
-
-function createChainLogger(getTrace: () => ChainTrace, upstream?: Logger): Logger {
-  const inspectDebug = (args: unknown[]) => {
-    const trace = getTrace();
-    const message = args.map((item) => (typeof item === "string" ? item : "")).join(" ");
-    if (message.includes("defaultProvider::fromEnv")) {
-      trace.stage = "env";
-      return;
-    }
-    if (message.includes("defaultProvider::fromSSO")) {
-      trace.stage = "sso";
-      return;
-    }
-    if (message.includes("defaultProvider::fromIni")) {
-      trace.stage = "ini";
-      return;
-    }
-    if (message.includes("defaultProvider::fromProcess")) {
-      trace.stage = "process";
-      return;
-    }
-    if (message.includes("defaultProvider::fromTokenFile")) {
-      trace.stage = "tokenFile";
-      return;
-    }
-    if (message.includes("defaultProvider::remoteProvider")) {
-      trace.stage = "remote";
-      return;
-    }
-    if (message.includes("remoteProvider::fromInstanceMetadata")) {
-      trace.reachedEc2Imds = true;
-      return;
-    }
-    if (message.includes("AWS SDK Instance Metadata") && message.includes("using v1 fallback")) {
-      trace.imdsTokenFailed = true;
-      return;
-    }
-    if (trace.stage === "ini") {
-      if (
-        message.includes("@aws-sdk/credential-provider-process") ||
-        message.includes("resolveAssumeRoleCredentials") ||
-        message.includes("resolveSsoCredentials") ||
-        message.includes("resolveWebIdentityCredentials") ||
-        message.includes("resolveLoginCredentials") ||
-        message.includes("resolveStaticCredentials") ||
-        (message.includes("@smithy/property-provider -> ") &&
-          !message.includes("Could not resolve credentials using profile:"))
-      ) {
-        trace.priorConfiguredProviderAttempted = true;
-      }
-      return;
-    }
-    if (
-      trace.stage === "process" &&
-      message.includes("@smithy/property-provider -> ") &&
-      !message.includes("could not be found in shared credentials file.") &&
-      !message.includes("did not contain credential_process.")
-    ) {
-      trace.priorConfiguredProviderAttempted = true;
-      return;
-    }
-    if (
-      trace.stage === "tokenFile" &&
-      message.includes("@smithy/property-provider -> ") &&
-      !message.includes("Web identity configuration not specified")
-    ) {
-      trace.priorConfiguredProviderAttempted = true;
-      return;
-    }
-    if (
-      trace.stage === "sso" &&
-      message.includes("@smithy/property-provider -> ") &&
-      !message.includes("Skipping SSO provider in default chain")
-    ) {
-      trace.priorConfiguredProviderAttempted = true;
-    }
-  };
-
+function createImdsInterceptLogger(upstream?: Logger): Logger {
   return {
     trace: (...args) => upstream?.trace?.(...args),
     debug: (...args) => {
-      inspectDebug(args);
       upstream?.debug?.(...args);
+      if (
+        args.some(
+          (item) =>
+            typeof item === "string" && item.includes("remoteProvider::fromInstanceMetadata"),
+        )
+      ) {
+        throw EC2_IMDS_DELEGATE_SENTINEL;
+      }
     },
     info: (...args) => upstream?.info?.(...args),
     warn: (...args) => upstream?.warn?.(...args),
@@ -357,126 +397,25 @@ function createChainLogger(getTrace: () => ChainTrace, upstream?: Logger): Logge
   };
 }
 
-function setSharedImdsCache(key: string, entry: CachedMetadataEntry): void {
-  if (sharedImdsCache.has(key)) {
-    sharedImdsCache.delete(key);
-  } else if (sharedImdsCache.size >= MAX_METADATA_CACHE_ENTRIES) {
-    const oldestKey = sharedImdsCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      sharedImdsCache.delete(oldestKey);
-    }
-  }
-  sharedImdsCache.set(key, entry);
-}
-
-async function resolveSharedEc2ImdsCredentials(
-  cacheKey: string,
-  init: DefaultProviderInit,
-  fallbackCached?: CachedMetadataEntry,
-): Promise<AwsCredentialIdentity> {
-  const existing = imdsInFlight.get(cacheKey);
-  if (existing) {
-    return existing;
-  }
-
-  const run = (async () => {
-    try {
-      const credentials = await fetchEc2ImdsCredentials(init);
-      if (credentials.expiration && credentials.expiration.getTime() > Date.now()) {
-        setSharedImdsCache(cacheKey, {
-          credentials,
-          expiresAtMs: credentials.expiration.getTime(),
-        });
-      }
-      return credentials;
-    } catch (error) {
-      if (fallbackCached && fallbackCached.expiresAtMs > Date.now()) {
-        return fallbackCached.credentials;
-      }
-      throw error;
-    }
-  })();
-
-  imdsInFlight.set(cacheKey, run);
-  try {
-    return await run;
-  } finally {
-    if (imdsInFlight.get(cacheKey) === run) {
-      imdsInFlight.delete(cacheKey);
-    }
-  }
-}
-
+/** Keep shared-file refresh on the chain that actually signs the Bedrock request. */
 export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
   let provider: ReturnType<typeof defaultProvider> | undefined;
-  let activeTrace = createEmptyTrace();
-  const logger = createChainLogger(() => activeTrace, init.logger);
-
+  const logger = createImdsInterceptLogger(init.logger);
   return async (...args: Parameters<ReturnType<typeof defaultProvider>>) => {
-    const ec2Eligible = isEc2ImdsEligible(process.env);
-    let cacheKey: string | undefined;
-    let cached: CachedMetadataEntry | undefined;
-    if (ec2Eligible) {
-      cacheKey = await resolveEc2CacheKey(init);
-      cached = sharedImdsCache.get(cacheKey);
-      const now = Date.now();
-      if (cached && cached.expiresAtMs - METADATA_REFRESH_WINDOW_MS > now) {
-        return cached.credentials;
-      }
-      if (cached && cached.expiresAtMs <= now) {
-        sharedImdsCache.delete(cacheKey);
-        cached = undefined;
-      }
-      if (cached) {
-        return resolveSharedEc2ImdsCredentials(cacheKey, init, cached);
-      }
-    }
-
-    const trace = createEmptyTrace();
-    activeTrace = trace;
     const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
-    provider ??= defaultProvider({
-      ...init,
-      ignoreCache: true,
-      timeout: init.timeout ?? METADATA_DEFAULT_TIMEOUT_MS,
-      maxRetries: init.maxRetries ?? METADATA_DEFAULT_MAX_RETRIES,
-      logger,
-    });
+    provider ??= defaultProvider({ ...init, ignoreCache: true, logger });
     try {
-      const credentials = await provider(...args);
-      if (
-        ec2Eligible &&
-        cacheKey &&
-        trace.reachedEc2Imds &&
-        !trace.priorConfiguredProviderAttempted &&
-        credentials.expiration instanceof Date &&
-        credentials.expiration.getTime() > Date.now()
-      ) {
-        setSharedImdsCache(cacheKey, {
-          credentials,
-          expiresAtMs: credentials.expiration.getTime(),
-        });
-      }
-      return credentials;
+      return await provider(...args);
     } catch (error) {
-      if (
-        ec2Eligible &&
-        cacheKey &&
-        trace.reachedEc2Imds &&
-        trace.imdsTokenFailed &&
-        !trace.priorConfiguredProviderAttempted
-      ) {
-        try {
-          return await resolveSharedEc2ImdsCredentials(cacheKey, init, cached);
-        } catch {
-          throw error;
-        }
+      if (error !== EC2_IMDS_DELEGATE_SENTINEL) {
+        throw error;
       }
-      throw error;
+      return resolveEc2ImdsWithSharedCache(init);
     }
   };
 }
 
+/** Preserve explicit proxy and bearer authentication ahead of the default AWS chain. */
 export function resolveBedrockRuntimeAuth(
   bearerToken?: string,
 ): Pick<
