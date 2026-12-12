@@ -310,10 +310,12 @@ async function scanWindowsStartupEntries(
 async function scanGatewayServices(
   env: Record<string, string | undefined>,
   opts: FindExtraGatewayServicesOptions,
-  requireComplete = false,
+  completeness?: "gateway" | "installer",
 ): Promise<{ services: InspectedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
   const results: InspectedGatewayService[] = [];
   const errors: GatewayServiceInventory["errors"] = [];
+  const requireComplete = completeness !== undefined;
+  const includeNode = completeness === "installer";
   const inventory = { services: results, errors };
   const seen = new Set<string>();
   const push = (svc: InspectedGatewayService) => {
@@ -536,7 +538,7 @@ async function scanGatewayServices(
         selected ||
         isOpenClawGatewayTaskName(name) ||
         isLegacyLabel(name) ||
-        (requireComplete && /^\\?OpenClaw Node(?: \([^\r\n]+\))?$/iu.test(name));
+        (includeNode && /^\\?OpenClaw Node(?: \([^\r\n]+\))?$/iu.test(name));
       const launcherReference = actionArgv.some((argv) =>
         argv.some((arg) => /\.(?:bat|cmd|vbs)$/i.test(arg) && detectLauncherGatewayMarker(arg)),
       );
@@ -676,7 +678,7 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
-    for (const service of await scanWindowsStartupEntries(env, errors, deadline, requireComplete)) {
+    for (const service of await scanWindowsStartupEntries(env, errors, deadline, includeNode)) {
       push(service);
     }
     return inventory;
@@ -700,7 +702,7 @@ export async function findExtraGatewayServices(
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
-  const inventory = await scanGatewayServices(env, { deep: true }, true);
+  const inventory = await scanGatewayServices(env, { deep: true }, "gateway");
   return {
     services: inventory.services
       .filter((service) => service.managedGateway)
@@ -713,7 +715,7 @@ export async function hasOtherWindowsServiceBindings(
   env: Record<string, string | undefined>,
   selectedTask: string,
 ): Promise<boolean> {
-  const inventory = await scanGatewayServices(env, { deep: true }, true);
+  const inventory = await scanGatewayServices(env, { deep: true }, "installer");
   return (
     inventory.errors.length > 0 ||
     inventory.services.some(

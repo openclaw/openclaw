@@ -14,7 +14,12 @@ import { resolveGatewayInstallToken } from "../../commands/gateway-install-token
 import { resolveFutureConfigActionBlock } from "../../config/future-version-guard.js";
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
-import { resolveGatewayPort, resolveIsConfigReadOnly } from "../../config/paths.js";
+import {
+  resolveConfigPath,
+  resolveGatewayPort,
+  resolveIsConfigReadOnly,
+  resolveStateDir,
+} from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
 import { normalizeWindowsTaskIdentity } from "../../daemon/constants.js";
 import {
@@ -237,10 +242,11 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   ) {
     throw new Error("The saved Gateway scope could not be verified for candidate Doctor.");
   }
+  const stateDir = resolveStateDir(savedEnv);
   const scope = {
     OPENCLAW_PROFILE: savedEnv.OPENCLAW_PROFILE,
-    OPENCLAW_STATE_DIR: savedEnv.OPENCLAW_STATE_DIR,
-    OPENCLAW_CONFIG_PATH: savedEnv.OPENCLAW_CONFIG_PATH,
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_CONFIG_PATH: resolveConfigPath(savedEnv, stateDir),
     OPENCLAW_WINDOWS_TASK_NAME: savedEnv.OPENCLAW_WINDOWS_TASK_NAME,
     ...(resolveIsConfigReadOnly(savedEnv) ? { OPENCLAW_CONFIG_READONLY: "1" } : {}),
   };

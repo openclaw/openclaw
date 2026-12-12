@@ -710,6 +710,16 @@ describe("inventory projections", () => {
     },
   );
 
+  it("limits incomplete node-host checks to npm retirement", async () => {
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([task("OpenClaw Node", [])]);
+    await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
+      true,
+    );
+    await expect(
+      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
+    ).resolves.toEqual([]);
+  });
+
   it("skips Scheduled Task queries unless deep mode is enabled", async () => {
     await expect(findExtraGatewayServices({})).resolves.toEqual({ services: [], errors: [] });
     expect(taskProbe.listScheduledTasks).not.toHaveBeenCalled();

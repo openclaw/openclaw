@@ -534,16 +534,16 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   copyTreeCloseOnExec(process.execPath, installerNode);
   await fs.writeFile(runtimePath, "incompatible runtime", { mode: 0o755 });
   const shellState = path.join(root, ".openclaw-cutover");
-  const state = path.join(root, "saved state");
+  const savedHome = path.join(temporary.make("home-alias-"), "saved home");
+  const state = path.join(savedHome, ".openclaw-cutover");
   await fs.mkdir(shellState);
-  await fs.symlink(shellState, state, "junction");
+  await fs.symlink(root, savedHome, "junction");
   const config = path.join(state, "openclaw.json");
   const savedConfig = '{"gateway":{"mode":"local"}}';
   const task = "OpenClaw Gateway (cutover)";
   const environment = {
     OPENCLAW_PROFILE: "cutover",
-    OPENCLAW_STATE_DIR: state,
-    OPENCLAW_CONFIG_PATH: config,
+    HOME: savedHome,
     OPENCLAW_WINDOWS_TASK_NAME: "\\" + task,
     OPENCLAW_TASK_SCRIPT: scriptPath,
     OPENCLAW_SERVICE_KIND: "gateway",
@@ -576,13 +576,15 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   const env = {
     ...args.env,
     ...environment,
-    OPENCLAW_HOME: root,
-    HOME: root,
+    OPENCLAW_STATE_DIR: state,
+    OPENCLAW_CONFIG_PATH: config,
     USERNAME: "operator",
     USERDOMAIN: "",
   };
   const shell = {
     ...env,
+    HOME: root,
+    OPENCLAW_HOME: root,
     OPENCLAW_STATE_DIR: shellState,
     OPENCLAW_CONFIG_PATH: path.join(shellState, "openclaw.json"),
   };
@@ -649,11 +651,19 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         process.env.OPENCLAW_CONFIG_READONLY,
       ];
     });
+    await fs.writeFile(
+      scriptPath,
+      encodeWindowsLauncherScript({ format: "cmd", content: content.replace(savedHome, checkout) }),
+    );
+    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(
+      "non-default state dir or config path",
+    );
+    await fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content }));
     await fs.writeFile(doctorProof + ".fail", "");
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
     expect
       .soft(JSON.parse(await fs.readFile(doctorProof, "utf8")))
-      .toMatchObject({ readOnly: "1" });
+      .toMatchObject({ readOnly: "1", state, config });
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(doctorProof + ".fail");

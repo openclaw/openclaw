@@ -1168,12 +1168,13 @@ function Get-OpenClawCommandPath {
 }
 
 function Invoke-OpenClawCommand {
+    [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
-        [string[]]$Arguments
+        [string[]]$Arguments,
+        [string]$CommandPath = (Get-OpenClawCommandPath)
     )
 
-    $commandPath = Get-OpenClawCommandPath
     if (-not $commandPath) {
         throw "openclaw command not found on PATH."
     }
@@ -2626,7 +2627,8 @@ function Main {
             }
             $gitBin = [IO.Path]::Combine($env:USERPROFILE, ".local", "bin")
             $gitWrapper = Join-Path $gitBin "openclaw.cmd"
-            if ($previousNpmRoot -and (Test-Path -LiteralPath $gitWrapper -PathType Leaf) -and (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $previousCommand)) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)) {
+            $newWrapper = -not (Test-Path -LiteralPath $gitWrapper)
+            if ($previousNpmRoot -and -not $newWrapper -and (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $previousCommand)) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)) {
                 $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
             }
             $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
@@ -2649,13 +2651,24 @@ function Main {
             if ($previousNpmRoot -and ((Get-OpenClawCommandPath) -ine $gitWrapper -or -not (Invoke-OpenClawCommand --version).Trim())) {
                 throw "Git replacement failed CLI verification."
             }
+            if ($InstallMethod -eq "git") {
+                $processPath = $env:Path
+                try {
+                    $env:Path = Get-SavedWindowsPath
+                    if (-not (Invoke-OpenClawCommand -CommandPath $gitWrapper --version).Trim()) {
+                        throw "Git replacement failed CLI verification."
+                    }
+                } finally {
+                    $env:Path = $processPath
+                }
+            }
             Refresh-GatewayServiceIfLoaded
             if ($previousNpmRoot) {
                 $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
             }
         } catch {
-            if (-not $previousNpmRoot) { throw }
-            Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
+            $recovery = if ($previousNpmRoot) { " Keeping the previous npm install." } else { "" }
+            Write-Host "[!] $($_.Exception.Message)$recovery" -ForegroundColor Red
             Fail-Install
             return
         }
@@ -2697,7 +2710,7 @@ function Main {
     } finally {
         if ($previousNpmRoot) {
             if ($restoreNpm) {
-                if ($npmShimBackup) {
+                if ($newWrapper -or $npmShimBackup) {
                     Remove-PreviousGitWrapper
                     Restore-NpmShimBackup -Backup $npmShimBackup
                 }

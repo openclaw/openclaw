@@ -205,7 +205,7 @@ function Get-NpmCommandPath { throw 'no previous npm owner' }
 function Ensure-OpenClawOnPath { return $true }
 function Resolve-CommandPath { return $gitWrapper }
 function Invoke-OpenClawCommand {
-    $command = $args -join ' '
+    $command = if ($args[0] -eq '-CommandPath') { $args[2] } else { $args -join ' ' }
     switch ($command) {
         'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = @{ startupEntryPaths = $script:StartupEntryPaths } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
         'gateway install --force --port 19437' { $script:Enabled = $true }
@@ -316,9 +316,9 @@ function Get-Command {
     } finally { $env:PATH = $nativePath }
 }
 function Invoke-OpenClawCommand {
-    $selected = Get-OpenClawCommandPath
-    if (($args -join ' ') -eq '--version') {
-        if ($script:VersionFails) { throw 'version failed' }
+    $selected = if ($args[0] -eq '-CommandPath') { $args[1] } else { Get-OpenClawCommandPath }
+    if ($args[-1] -eq '--version') {
+        if ($script:VersionFails -or ($script:SavedNodeFails -and $env:Path -eq $script:SavedPath)) { throw 'version failed' }
         if ([IO.File]::ReadAllText($selected) -match [regex]::Escape($script:GitEntry)) { return 'git-fixture-version' }
         return 'npm-fixture-version'
     }
@@ -388,7 +388,8 @@ try {
         [IO.File]::WriteAllText($script:SavedCommand, $npmEntry)
         $env:Path = $script:NpmPrefix
         $script:SavedPath = "$script:NpmPrefix;$gitBin"
-        $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $false
+        $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $script:SavedNodeFails = $false
+        if ($layout -eq 'separate') { $script:SavedPath = "$gitBin;$script:NpmPrefix;$root" }
         if ($layout -eq 'coexisting') {
             [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
             $script:SavedPath = $env:Path = "$gitBin;$env:Path"
@@ -419,12 +420,20 @@ try {
         $null = Main
         if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne 1) { throw "Expected incomplete $layout switch after Doctor (refresh=$script:RefreshReached doctor=$script:DoctorRan exit=$script:InstallExitCode)" }
         if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
+        if ($layout -eq 'separate' -and (Test-Path $gitWrapper)) { throw 'New terminals lost npm after failed switch' }
         $script:DoctorFails = $false
         $script:InstallExitCode = 0
         $retainedOutput = (Main *>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
         if ($retainedOutput -match 'OpenClaw installed successfully|Upgrade complete' -or $retainedOutput -notmatch 'Git switch incomplete' -or $retainedOutput -notmatch 'npm-fixture-version' -or $retainedOutput -notmatch [regex]::Escape($npmShim)) { throw 'Retained npm was reported as a completed Git switch' }
         $script:PublicationFails = $false
         $script:InstallExitCode = 0
+        if ($layout -eq 'separate') {
+            $script:SavedNodeFails = $true
+            $null = Main
+            if ($script:InstallExitCode -ne 1 -or (Test-Path $gitWrapper) -or -not (Test-Path $npmEntry)) { throw 'Saved Node failure lost npm' }
+            $script:SavedNodeFails = $false
+            $script:InstallExitCode = 0
+        }
         if ($layout -eq 'shared') {
             $script:VersionFails = $true
             $failedOutput = Main 6>&1 | Out-String
