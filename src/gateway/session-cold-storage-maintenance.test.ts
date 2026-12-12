@@ -26,7 +26,8 @@ vi.mock("../config/sessions/session-cold-storage.js", () => ({
 vi.mock("../config/sessions/session-cold-storage-status.js", () => ({
   getSessionColdStorageStatus: inventory,
 }));
-vi.mock("../config/sessions/session-maintenance-warnings.js", () => ({
+vi.mock(import("../config/sessions/session-maintenance-warnings.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   readSessionMaintenanceWarnings: warnings,
 }));
 vi.mock("../config/sessions.js", () => ({
