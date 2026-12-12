@@ -1059,9 +1059,9 @@ extension OpenClawChatViewModel {
             persistTranscriptToCache(
                 session: request.session,
                 messages: nextMessages,
-                canonicalMessageIdempotencyKeys: Set(
-                    (isDelta ? nextMessages.filter { self.historyDeltaMessageIDs.contains($0.id) } : incoming)
-                        .compactMap(\.idempotencyKey)))
+                canonicalMessageIdempotencyKeys: isDelta
+                    ? self.canonicalDeltaKeys(in: nextMessages)
+                    : Set(incoming.compactMap(\.idempotencyKey)))
         }
         // Wholesale history replacement drops local-only queued bubbles;
         // re-adopt or re-append them from the durable outbox.
@@ -1069,6 +1069,17 @@ extension OpenClawChatViewModel {
         self.refreshProgressCard(from: payload.sessionInfo, for: request)
         self.applyDeferredExternalStateIfReady()
         return true
+    }
+
+    private func canonicalDeltaKeys(in messages: [OpenClawChatMessage]) -> Set<String> {
+        let canonicalIDs = self.historyDeltaMessageIDs
+        var keys = Set<String>()
+        for index in messages.indices {
+            if let key = messages[index].idempotencyKey, canonicalIDs.contains(messages[index].id) {
+                keys.insert(key)
+            }
+        }
+        return keys
     }
 
     private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload) {
