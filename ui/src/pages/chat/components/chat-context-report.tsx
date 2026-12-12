@@ -78,8 +78,10 @@ export function ChatContextReport(
           retained = false;
           reports.unwatch(owner);
         });
-        const demand = createMemo(() => (props.presented !== false ? target() : undefined), {
-          equals: (previous, next) => previous?.used === next?.used,
+        // Hidden token changes still reach the store, which invalidates without fetching.
+        const demand = createMemo(() => ({ ...target(), presented: props.presented !== false }), {
+          equals: (previous, next) =>
+            previous.used === next.used && previous.presented === next.presented,
         });
         const refresh = async () => {
           const outcome = await reports.refresh(target());
@@ -102,14 +104,7 @@ export function ChatContextReport(
           <>
             <Show when={demand()} keyed>
               {(current) => {
-                onSettled(() => {
-                  reports.watch(owner, current);
-                  return () => {
-                    if (retained && props.presented === false) {
-                      reports.watch(owner, current, false);
-                    }
-                  };
-                });
+                onSettled(() => reports.watch(owner, current, current.presented));
                 return null;
               }}
             </Show>

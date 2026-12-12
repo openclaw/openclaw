@@ -330,8 +330,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       };
       entries.delete(key);
       entries.set(key, entry);
-      const usageChanged = presented && entry.target.used !== target.used;
-      if (usageChanged) {
+      if (entry.target.used !== target.used) {
         entry.target = { ...target };
         entry.resolved = false;
         delete entry.accepted;
@@ -342,7 +341,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       }
       releaseUnused();
       if (presented && visible()) {
-        if (!entry.retry.resume() && (usageChanged || !entry.resolved)) {
+        if (!entry.retry.resume() && !entry.resolved) {
           void load(key, entry);
         }
       }

@@ -181,6 +181,41 @@ it("keeps one pending read while the token count moves and shows its breakdown",
     .toBeGreaterThan(0);
 });
 
+it("rereads on reopen when the token count moved and returned while the ring was closed", async () => {
+  const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+  const { gateway, publish } = createApplicationGateway();
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client: createTestGatewayClient(request),
+    hello: gatewayHelloForMethods(["sessions.usage"]),
+  });
+  const [used, setUsed] = createSignal(50000);
+  const [presented, setPresented] = createSignal(true);
+  mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      presented={presented()}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  setPresented(false);
+  flush();
+  for (const next of [58000, 50000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  // The run added spend while hidden, so the same count no longer proves the total is current.
+  setPresented(true);
+  flush();
+  await expect.poll(() => request.mock.calls.length).toBe(2);
+});
+
 it("offers retry after a rejected read and keeps loading until recovery settles", async () => {
   const first = createDeferredCore<ReturnType<typeof usage>>();
   const retry = createDeferredCore<ReturnType<typeof usage>>();
