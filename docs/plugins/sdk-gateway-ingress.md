@@ -147,7 +147,7 @@ For MCP tool calls or another plugin-owned RPC transport, use
 after the same capability-version check. It needs no UI origins and returns a
 `GatewayIngressPrincipalBindingV1`:
 
-- `request<T>(method, params, { signal }?)` runs through normal Gateway method,
+- `request<T>(method, params, { signal, sourceOperation }?)` runs through normal Gateway method,
   session, role, and access-policy authorization with exactly the grant's effective
   scopes. It cannot inherit extra admin authority from the calling plugin request.
 - `openControlUi({ publicOrigin, sandboxOrigin, frameAncestors })` opens UI
@@ -155,9 +155,16 @@ after the same capability-version check. It needs no UI origins and returns a
 - `close()` fences the binding and aborts its UI transports without waiting for
   in-flight work. Live authority checks reject later effects and publication.
 
+A plugin can label an individual RPC with `sourceOperation`, for example
+`message.send`. The label must start with a lowercase ASCII letter and contain
+at most 64 lowercase letters, digits, dots, underscores, or hyphens. For an
+agent turn, the host combines it with the admitted plugin ID as
+`plugin:<plugin-id>:<operation>` input provenance. The label grants no
+permissions and does not apply to UI requests sharing the binding.
+
 Create one binding for a grant shared by UI and RPC. Do not separately construct
 an owner client for MCP calls. `factory.open()` is the UI-first convenience form:
-its returned handle adds `requestGateway(method, params, { signal }?)` for the
+its returned handle adds `requestGateway(method, params, { signal, sourceOperation }?)` for the
 same grant-bound RPC, while `request()` remains the HTTP transport operation.
 Closing a handle opened directly by `factory.open()` closes its binding too.
 Closing a UI handle created with `binding.openControlUi()` leaves the binding
@@ -178,7 +185,7 @@ The returned `GatewayControlUiIngressV2` exposes:
   owning ticket and scope checks.
 - `close()`: fences new admission and aborts reads and sockets without waiting
   for in-flight work. Retained methods refuse work after closure or service retirement.
-- `requestGateway(method, params, { signal }?)`: grant-bound Gateway RPC as above.
+- `requestGateway(method, params, { signal, sourceOperation }?)`: grant-bound Gateway RPC as above.
 
 A socket accepts text or binary `GatewayIngressMessage` values through
 `send()`, exposes received values through the `messages` async iterable, and

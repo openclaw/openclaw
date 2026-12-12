@@ -40,10 +40,6 @@ export type GatewayControlUiIngressOpenOptionsV2 = GatewayIngressPrincipalOption
 
 export type GatewayIngressRequestOptionsV1 = {
   signal?: AbortSignal;
-  /**
-   * Plugin-owned operation label for this request. The host combines it with the
-   * admitted plugin id before exposing it as input provenance.
-   */
   sourceOperation?: string;
 };
 
