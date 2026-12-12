@@ -1011,6 +1011,34 @@ describe("runAcpHarnessAttempt contained turns", () => {
       sessionKey: "agent:agent-1:harness:acp-antigravity:session-1",
       agentCommand: ["agy", "acp"],
     });
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText).toContain("hello");
+    expect(promptText).not.toContain("OpenClaw denies all native Antigravity tools");
+  });
+
+  it("tells contained turns that native tools are denied and to use the openclaw MCP server", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = containedRuntime(["default"]);
+    await runContained(makeInput({ pluginHarnessToolPolicyRestricted: true }), runtime);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText).toContain("OpenClaw denies all native Antigravity tools");
+    expect(promptText).toContain('`call_mcp_tool` with `ServerName: "openclaw"`');
+    expect(promptText).toContain("`mcp_openclaw_*`");
+  });
+
+  it("tells contained turns without OpenClaw tools to answer without calling tools", async () => {
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames: [] });
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = containedRuntime(["default"]);
+    await runContained(makeInput({ pluginHarnessToolPolicyRestricted: true }), runtime);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText).toContain("OpenClaw denies all native Antigravity tools");
+    expect(promptText).toContain(
+      "no OpenClaw MCP tools are available; answer without calling tools",
+    );
   });
 });
 

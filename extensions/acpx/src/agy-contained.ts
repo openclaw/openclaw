@@ -48,6 +48,12 @@ process.stdin.on("end", () => {
 });
 `;
 
+export function buildAgyContainedToolGuidance(hasOpenClawTools: boolean): string {
+  return hasOpenClawTools
+    ? 'OpenClaw denies all native Antigravity tools (such as read_file, write_file, edit_file, run_command, and search_web) in this turn. Use only tools from the `openclaw` MCP server (via `call_mcp_tool` with `ServerName: "openclaw"`, or `mcp_openclaw_*` if listed directly).'
+    : "OpenClaw denies all native Antigravity tools in this turn, and no OpenClaw MCP tools are available; answer without calling tools.";
+}
+
 function buildAgyContainedHooks(denyScriptPath: string): string {
   const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
   return `${JSON.stringify({
