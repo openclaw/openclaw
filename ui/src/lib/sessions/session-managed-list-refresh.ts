@@ -1,4 +1,5 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { monotonicNow } from "../../../../src/shared/monotonic-time.ts";
 import type { SessionsListResult } from "../../api/types.ts";
@@ -9,6 +10,7 @@ import {
   resolveGatewayReadRetryDelayMs,
 } from "../gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../gateway-errors.ts";
+import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
@@ -392,6 +394,12 @@ export function createSessionManagedListRefresh(
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
+    if (
+      params.excludeSubagentKeys !== undefined &&
+      !isGatewayCapabilityAdvertised(host.snapshot(), SESSION_LIST_EXCLUDE_SUBAGENT_KEYS)
+    ) {
+      delete params.excludeSubagentKeys;
+    }
     // Join only the same shape and freshness interval: a later mutation cannot
     // reconcile its membership or caller outcome from a pre-invalidation read.
     const key = sessionListRequestKey(params);

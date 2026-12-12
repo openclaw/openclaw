@@ -1,4 +1,5 @@
 import { it, expect } from "vitest";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
@@ -70,6 +71,7 @@ suite.define(() => {
             ],
           });
           const gateway = await installMockGateway(page, {
+            featureCapabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
             sessions: [...mainRows, ...researchInventory],
             sessionKey: original.key,
             sessionArchiveFiltering: true,

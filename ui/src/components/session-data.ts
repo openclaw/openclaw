@@ -85,6 +85,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private continuation?: {
     scope: SessionListOptions;
     snapshot: SessionListSnapshot;
+    lineage?: AbortController;
     observation?: ReturnType<SessionCapability["observeList"]>;
   };
   readonly sessionListProjection = new SidebarProjectionMemo<SessionsListResult | null>();
@@ -149,7 +150,11 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       }
       this.continuationSessionListError = snapshot.error;
       const { result } = snapshot;
+      if (result !== source) {
+        entry.lineage?.abort();
+      }
       if (result && result !== source) {
+        entry.lineage = new AbortController();
         const base = sessions.listSnapshot(this.sessionListQuery(this.inputs.expandedAgentId()));
         entry.snapshot = {
           ...snapshot,
@@ -157,7 +162,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
             sessions,
             result,
             base.result,
-            () => this.continuation === entry && source === result,
+            entry.lineage.signal,
             (next) => {
               entry.snapshot = { ...entry.snapshot, result: next };
               publish();
@@ -176,6 +181,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private retireSidebarContinuation(): void {
     const entry = this.continuation;
     this.continuation = undefined;
+    entry?.lineage?.abort();
     entry?.observation?.dispose();
     this.continuationSessionListError = null;
   }

@@ -1,7 +1,9 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
@@ -26,7 +28,7 @@ export function projectSidebarContinuation(
   sessions: SessionCapability,
   result: SessionsListResult,
   base: SessionsListResult | null,
-  isCurrent: () => boolean,
+  signal: AbortSignal,
   publish: (next: SessionsListResult) => void,
 ): SessionsListResult {
   const connection = sessions.captureConnectionScope();
@@ -36,17 +38,24 @@ export function projectSidebarContinuation(
       return;
     }
     workers.set(key, undefined);
-    let worker;
-    try {
-      worker = (await sessions.describe({ key }, { client: connection.client })).session;
-    } catch (error) {
-      if (isRetryableGatewayReadError(error, "sessions.describe")) {
-        return;
+    const current = () => !signal.aborted && sessions.isConnectionScopeCurrent(connection);
+    for (let attempt = 0; current(); attempt++) {
+      let worker;
+      try {
+        worker = (await sessions.describe({ key }, { client: connection.client })).session;
+      } catch (error) {
+        if (isRetryableGatewayReadError(error, "sessions.describe")) {
+          await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal).catch(
+            () => undefined,
+          );
+          continue;
+        }
       }
-    }
-    if (isCurrent() && sessions.isConnectionScopeCurrent(connection)) {
-      workers.set(key, worker?.key === key && !worker.archived ? worker : null);
-      publish(project());
+      if (current()) {
+        workers.set(key, worker?.key === key && !worker.archived ? worker : null);
+        publish(project());
+      }
+      return;
     }
   };
   const project = () => {
@@ -58,7 +67,9 @@ export function projectSidebarContinuation(
         depth++
       ) {
         if (!workers.has(key)) {
-          const known = base?.sessions.find((candidate) => candidate.key === key);
+          const known =
+            base?.sessions.find((candidate) => candidate.key === key) ??
+            result.sessions.find((candidate) => candidate.key === key);
           if (known) {
             workers.set(key, known);
           } else {

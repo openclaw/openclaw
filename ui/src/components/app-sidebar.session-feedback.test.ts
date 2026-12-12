@@ -768,27 +768,52 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 
-  it("nests an older conversation through a worker omitted from the sidebar page", async () => {
-    const parent = "agent:main:project";
-    const worker = "agent:main:subagent:review";
-    const child = "agent:main:dashboard:notes";
-    const client = createTestGatewayClient((method, params) =>
-      method === "sessions.describe" && asOptionalRecord(params)?.key === worker
-        ? { session: { key: worker, kind: "direct", spawnedBy: parent } }
-        : {},
-    );
-    const { sidebar, first, button, list } = await mountPagedSidebar(parent, client);
-    list.mockResolvedValue({
-      ...sessionsResult([...first.sessions, { key: child, kind: "direct", spawnedBy: worker }]),
-      hasMore: false,
-      nextOffset: null,
-    });
-    button.click();
-    await vi.waitFor(() =>
-      expect(sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key)).toContain(
-        child,
-      ),
-    );
-    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
-  });
+  it.each([false, true])(
+    "nests an older conversation through a worker omitted from the sidebar page (retry=%s)",
+    async (retry) => {
+      const parent = "agent:main:project";
+      const worker = "agent:main:subagent:review";
+      const child = "agent:main:dashboard:notes";
+      const describeWorker = vi
+        .fn()
+        .mockResolvedValue({ session: { key: worker, kind: "direct", spawnedBy: parent } });
+      if (retry) {
+        describeWorker.mockRejectedValueOnce(
+          new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Busy",
+            retryable: true,
+            retryAfterMs: 7_000,
+          }),
+        );
+      }
+      const client = createTestGatewayClient((method, params) =>
+        method === "sessions.describe" && asOptionalRecord(params)?.key === worker
+          ? describeWorker()
+          : {},
+      );
+      const { sidebar, first, button, list } = await mountPagedSidebar(parent, client);
+      list.mockResolvedValue({
+        ...sessionsResult([...first.sessions, { key: child, kind: "direct", spawnedBy: worker }]),
+        hasMore: false,
+        nextOffset: null,
+      });
+      vi.useFakeTimers();
+      button.click();
+      if (retry) {
+        await vi.advanceTimersByTimeAsync(6_999);
+        expect(describeWorker).toHaveBeenCalledOnce();
+        expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
+        expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await vi.waitFor(() =>
+        expect(
+          sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key),
+        ).toContain(child),
+      );
+      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
+      expect(list).toHaveBeenCalledOnce();
+    },
+  );
 });
