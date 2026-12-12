@@ -50,6 +50,7 @@ const custodyFault = vi.hoisted(() => ({
   recordId: undefined as string | undefined,
   at: undefined as "before" | "after" | "race" | undefined,
   calls: [] as string[],
+  onTrigger: undefined as (() => void) | undefined,
 }));
 /** The quarantine receipt cannot be handed to delivery: enqueueing or arming it fails. */
 const receiptFault = vi.hoisted(() => ({ armed: false }));
@@ -95,6 +96,8 @@ vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOrig
         return await (value as (...callArgs: unknown[]) => unknown)(...args);
       }
       custodyFault.at = undefined;
+      custodyFault.onTrigger?.();
+      custodyFault.onTrigger = undefined;
       if (fault === "before") {
         throw new Error("simulated crash before the custody commit");
       }
@@ -609,6 +612,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     custodyFault.recordId = undefined;
     custodyFault.at = undefined;
     custodyFault.calls = [...ELECTION_COMMITS];
+    custodyFault.onTrigger = undefined;
     receiptFault.armed = false;
     controllerPrepFault.runId = undefined;
     controllerPrepFault.failOnCall = 0;
@@ -1282,6 +1286,156 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       expect(dispatchesOf(task)).toBe(0);
     },
   );
+
+  it(
+    "keeps the election unresolved across a post-election throw after a first failed quarantine commit, survives restart, and resolves once",
+    { timeout: 35_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-POST-ELECTION-THROW";
+      // Queue a tool delegate so the claimed-tool loop runs loadEntry(requester) after the election.
+      await queueToolDelegate(run, "QR-POST-ELECTION-TOOL");
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      childReadFault.sessionKey = rootRequester.sessionKey;
+      // Fault 1: quarantine commit fails on attempt 1 (continuationElectionPending not yet persisted),
+      // and immediately arms Fault 2 on the very next rootRequester read (the claimed-tool loop's loadEntry).
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      custodyFault.onTrigger = () => {
+        childReadFault.failOnCall = childReadFault.calls + 1;
+      };
+
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await waitFor(() => childReadFault.failOnCall === 0, 10_000);
+      await settle(200);
+
+      // Even though coordinateSubagentContinuation threw before returning, onBracketElectionUnresolved
+      // caused the registry to persist continuationElectionPending instead of settling into history.
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBe(true);
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      // Restart before retry: pending obligation survives and real registry resume resolves once.
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
+      const restored = getSubagentRunByRunId(run.runId)!;
+      expect(restored.continuationElectionPending).toBe(true);
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(run.runId);
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        10_000,
+      );
+      await settle(200);
+
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "honors a committed quarantine decision across a post-election throw and restart with no duplicate dispatch or second receipt",
+    { timeout: 35_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-POST-DECISION-THROW";
+      await queueToolDelegate(run, "QR-POST-DECISION-TOOL");
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      // Let quarantine commit durably on attempt 1, then throw right after commit ("after" fault)
+      // before coordinateSubagentContinuation finishes.
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "after";
+
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await settle(200);
+
+      const committedHold = await readCustodyRecordForTest(run.bracketRecordId);
+      expect(committedHold).toMatchObject({ status: "failed", revision: 0 });
+      expect(await receiptRows(run)).toHaveLength(1);
+
+      // Restart after the throw: recovery honors the committed decision with no second receipt or dispatch.
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
+      const restored = getSubagentRunByRunId(run.runId)!;
+      subagentRuns.bindCompletionAuthority(restored, {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: <T>(fn: () => T) => fn(),
+        runWithRequester: <T>(fn: () => T) => fn(),
+        release: () => {},
+      } as never);
+      resumeSubagentRun(run.runId);
+      await settle(400);
+
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toEqual(committedHold);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it("does not emit bracketElectionResolved on a non-durable policy rejection", async () => {
+    const run = await spawnRun();
+    const runEndedAt = await markRunEnd();
+    const result = await coordinateSubagentContinuation({
+      cfg: makeConfig(),
+      childSessionKey: run.childSessionKey,
+      childAgentId: run.childAgentId,
+      childRunId: run.runId,
+      childRunEndedAt: runEndedAt,
+      targetRequesterSessionKey: rootRequester.sessionKey,
+      targetRequesterAgentId: rootRequester.agentId,
+      targetRequesterOrigin: { channel: "discord", to: "chan-root" },
+      task: run.task,
+      findings: "R done [[CONTINUE_DELEGATE: QR-POLICY-REJECT | target=agent:main:elsewhere]]",
+      skipAnnounceDelivery: false,
+      loadEntry: async (sessionKey) => await loadSessionEntryByKey(sessionKey),
+      invalidateSessionEntry: () => {},
+    });
+    await settle(200);
+    // Cross-session rejection writes no durable custody record keyed to the bracket,
+    // so it must not claim bracketElectionResolved: true.
+    expect(result.bracketElectionResolved).toBeUndefined();
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+    expect(dispatchesOf("QR-POLICY-REJECT")).toBe(0);
+  });
 
   it("dates post-reconcile retention from the decision time so a long-held cancellation is not pruned immediately and replayed into a second dispatch", async () => {
     const { run, findings } = await quarantineRun({ task: "QR-LONG-HOLD" });
