@@ -26,7 +26,8 @@ Symptom-first checks for a Telegram bot that is not behaving.
 
     - When `channels.telegram.groups` exists, the group must be listed (or include `"*"`).
     - Verify bot membership in the group.
-    - Review `openclaw logs --follow` for skip reasons.
+    - Review `openclaw logs --follow` for skip reasons. A group missing from `groups` logs `skipping group message` with its chat id. Other messages refused by group or DM access rules log `Inbound message blocked (reason=..., sender=...)` at most once per minute per reason and sender kind, without sender identifiers or message content.
+    - `sender=anonymous-admin` or `sender=channel` means the message was posted on behalf of a chat. Telegram then reports a service account as the sender, so a sender allowlist does not match the person who wrote it.
 
   </Accordion>
 

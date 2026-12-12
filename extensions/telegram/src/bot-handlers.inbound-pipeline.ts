@@ -5,13 +5,17 @@ import {
   isBtwRequestText,
 } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
-import type { TelegramHandlerAuthorization } from "./bot-handlers.inbound-authorization.js";
+import type {
+  TelegramHandlerAuthorization,
+  TelegramInboundBlockReason,
+} from "./bot-handlers.inbound-authorization.js";
 import {
   createTelegramInboundBuffers,
   type TelegramDebounceEntry,
@@ -57,6 +61,18 @@ import { isTelegramControlLaneText } from "./sequential-key.js";
 // The child file logger never reaches stdout, where container operators look.
 const mediaLog = createSubsystemLogger("telegram/media");
 
+// Bounded kinds only. A message sent on behalf of a chat carries a Telegram service
+// account in `from`, so sender allowlists never match it.
+function resolveTelegramSenderKind(msg: Message, isChannelPost: boolean): string {
+  if (isChannelPost) {
+    return "channel";
+  }
+  if (msg.sender_chat) {
+    return msg.sender_chat.id === msg.chat.id ? "anonymous-admin" : "channel";
+  }
+  return msg.from?.is_bot ? "bot" : "user";
+}
+
 export function createTelegramInboundPipeline({
   params: handlerParams,
   message: messageRuntime,
@@ -90,6 +106,17 @@ export function createTelegramInboundPipeline({
     message: messageRuntime,
   });
   const getChat: TelegramGetChat = bot.api.getChat.bind(bot.api);
+  const accessDenialLogs = createDedupeCache({ ttlMs: 60_000, maxSize: 64 });
+  const logAccessDenial = (reason: TelegramInboundBlockReason, senderKind: string) => {
+    // Key only by bounded values, and let repeats expire instead of extending the
+    // window: no sender id, chat id, or message content reaches the default log.
+    const key = `${reason}:${senderKind}`;
+    if (accessDenialLogs.peek(key)) {
+      return;
+    }
+    accessDenialLogs.check(key);
+    runtime.log?.(`Inbound message blocked (reason=${reason}, sender=${senderKind})`);
+  };
   const resolveForumFlag = (msg: Message, isGroup: boolean) =>
     resolveTelegramForumFlag({
       chatId: msg.chat.id,
@@ -166,6 +193,10 @@ export function createTelegramInboundPipeline({
         dmAccess: "challenge",
       });
       if (!gate.allowed) {
+        // The gate already logs a chat missing from `groups` at info, with its chat id.
+        if (gate.reason !== "group-chat-not-allowed") {
+          logAccessDenial(gate.reason, resolveTelegramSenderKind(msg, isChannelPost));
+        }
         return { kind: "ignored" };
       }
       const { effectiveDmAllow } = gate;

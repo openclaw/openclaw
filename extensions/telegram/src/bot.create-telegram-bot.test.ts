@@ -2536,6 +2536,72 @@ describe("createTelegramBot", () => {
       expect(replySpy.mock.calls.length, testCase.name).toBe(0);
     }
   });
+
+  it("logs refused messages at the default level, bounded per reason and sender kind", async () => {
+    const group = { id: -100123456789, type: "supergroup", title: "Test Group" };
+    loadConfig.mockReturnValue(
+      makeTelegramConfig({
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["222222222"],
+        groups: { [String(group.id)]: { requireMention: false } },
+      }),
+    );
+    const runtime = { error: vi.fn(), exit: vi.fn(), log: vi.fn() };
+    await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
+      token: "tok",
+      runtime,
+    });
+    const handler = getMessageHandler();
+    const blockedLines = () =>
+      runtime.log.mock.calls.filter(([line]) => String(line).startsWith("Inbound message blocked"));
+    const send = (message: Record<string, unknown>) =>
+      handler({
+        message: { chat: group, text: "private message body", date: 1736380800, ...message },
+        me: { username: "openclaw_bot" },
+        getFile: async () => ({ download: async () => new Uint8Array() }),
+      });
+    // An anonymous admin posts as the group; Telegram puts its service account in `from`.
+    const anonymousAdmin = {
+      from: { id: 1087968824, is_bot: true, first_name: "Group", username: "GroupAnonymousBot" },
+      sender_chat: group,
+    };
+    const blocked = (sender: string) => [
+      `Inbound message blocked (reason=group-policy-allowlist-unauthorized, sender=${sender})`,
+    ];
+    const now = vi.spyOn(Date, "now");
+    const startedAt = Date.now();
+    try {
+      for (const [index, elapsed] of [0, 1_000, 60_000].entries()) {
+        now.mockReturnValue(startedAt + elapsed);
+        await send({ message_id: index + 1, ...anonymousAdmin });
+      }
+      await send({ message_id: 4, from: { id: 123456789, is_bot: false, first_name: "Ada" } });
+      expect(blockedLines()).toEqual([
+        blocked("anonymous-admin"),
+        blocked("anonymous-admin"),
+        blocked("user"),
+      ]);
+      expect(replySpy).not.toHaveBeenCalled();
+
+      // A chat missing from `groups` keeps its single existing info line.
+      await send({
+        message_id: 5,
+        chat: { id: -100987654321, type: "supergroup", title: "Other Group" },
+        from: { id: 222222222, is_bot: false, first_name: "Pat" },
+      });
+      expect(blockedLines()).toHaveLength(3);
+      expect(replySpy).not.toHaveBeenCalled();
+
+      now.mockRestore();
+      await send({ message_id: 6, from: { id: 222222222, is_bot: false, first_name: "Pat" } });
+      expect(replySpy).toHaveBeenCalledTimes(1);
+      expect(blockedLines()).toHaveLength(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("routes generic-path control commands as text slash when native commands are off", async () => {
     onSpy.mockClear();
     loadConfig.mockReturnValue({
