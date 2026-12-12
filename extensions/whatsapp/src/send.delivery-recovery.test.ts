@@ -337,24 +337,14 @@ it("keeps pre-connect recovery replayable, then sends exactly once after connect
       },
     });
 
-    const preConnectLog = await drainDefaultWhatsAppDeliveries(stateDir);
-    expect(preConnectLog.warn).toHaveBeenCalledWith(
-      expect.stringContaining("No active WhatsApp Web listener"),
-    );
+    for (let scan = 0; scan < 5; scan++) {
+      const log = await drainDefaultWhatsAppDeliveries(stateDir);
+      expect(log.info).toHaveBeenCalledWith(
+        expect.stringContaining("deferred until the channel connects"),
+      );
+    }
 
-    const sendMessage = vi.fn(async () => acceptedSend("text", "recovered-message"));
-    const listener: ActiveWebListener = {
-      sendComposingTo: vi.fn(async () => {}),
-      sendMessage,
-      sendPoll: vi.fn(async () => acceptedSend("poll", "poll")),
-      sendReaction: vi.fn(async () => acceptedSend("reaction", "reaction")),
-    };
-    const controller = {
-      getActiveListener: () => listener,
-      getCurrentSock: () => null,
-      getSelfIdentity: () => null,
-    };
-    mocks.controllers.set(accountId, controller);
+    const sendMessage = installChunkSender("recovered");
 
     await drainDefaultWhatsAppDeliveries(stateDir);
     await drainDefaultWhatsAppDeliveries(stateDir);

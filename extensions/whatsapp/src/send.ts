@@ -64,13 +64,19 @@ async function requireOutboundActiveWebListener(params: {
       const cause = new Error(
         `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
       );
-      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
     }
     if (Date.now() >= deadline) {
       const cause = new Error(
         `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s; retry the send.`,
       );
-      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
     }
     await new Promise<void>((resolve) => {
       setTimeout(resolve, OUTBOUND_LISTENER_POLL_MS);
