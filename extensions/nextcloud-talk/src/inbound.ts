@@ -315,11 +315,15 @@ export async function handleNextcloudTalkInbound(params: {
     return;
   }
 
-  // Per-agent mention gating: build the regex set from the ROUTED agent's config,
-  // falling back to the global patterns when that agent defines none. The legacy
-  // code built one global set pre-routing, which made every account in a
-  // multi-agent room gate on the first configured agent's mentionPatterns instead
-  // of its own (route.agentId is resolved again below for the context binding).
+  // Per-agent mention gating: build the regex set from the ROUTED agent's config
+  // (route.agentId is resolved again below for the context binding). One call is
+  // enough because the shared pattern resolver already applies the config's own
+  // precedence: the routed agent's mentionPatterns if that agent defines them
+  // (INCLUDING an explicitly empty list, which must mean "this agent opts out and
+  // NO global fallback may wake it"), otherwise the global messages.groupChat
+  // patterns, otherwise the agent's derived identity pattern. Adding an extra
+  // global fallback here would let a global text pattern wake an agent that
+  // explicitly opted out with an empty list (ClawSweeper review finding P2).
   const scopedMentionRegexes = core.channel.mentions.buildMentionRegexes(
     config as OpenClawConfig,
     resolveAgentRoute({
@@ -332,11 +336,11 @@ export async function handleNextcloudTalkInbound(params: {
       },
     }).agentId,
   );
-  const mentionRegexes = scopedMentionRegexes.length
-    ? scopedMentionRegexes
-    : core.channel.mentions.buildMentionRegexes(config as OpenClawConfig);
-  const wasMentioned = mentionRegexes.length
-    ? core.channel.mentions.matchesMentionPatterns(message.mentionText ?? rawBody, mentionRegexes)
+  const wasMentioned = scopedMentionRegexes.length
+    ? core.channel.mentions.matchesMentionPatterns(
+        message.mentionText ?? rawBody,
+        scopedMentionRegexes,
+      )
     : false;
   const route = resolveAgentRoute({
     cfg: config as OpenClawConfig,

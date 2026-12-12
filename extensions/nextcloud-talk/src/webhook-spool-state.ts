@@ -182,12 +182,7 @@ function parseNextcloudTalkFileSharedActivity(
   const text = message.trim() === "{file}" ? "" : message;
   // Only referenced user placeholders contribute to mention gating. Actor and
   // file metadata may contain the bot name without addressing the bot.
-  const mentionText = text.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
-    const parameter = Object.hasOwn(parameters, key) ? parameters[key] : undefined;
-    return isRecord(parameter) && parameter.type === "user" && typeof parameter.name === "string"
-      ? `@${parameter.name}`
-      : placeholder;
-  });
+  const mentionText = substituteUserMentionPlaceholders(text, parameters);
   const attachment = parseFileAttachment(parameters.file);
   return attachment
     ? { text, mentionText, attachment }
@@ -251,6 +246,27 @@ const NextcloudTalkWebhookPayloadSchema = z.object({
  * `{key}` placeholder with `@<display-name>` when the parameter is a user.
  * Returns undefined when the content is not such a rich JSON object.
  */
+/**
+ * ONE shared substitution rule for BOTH message paths (plain chat `Create` and
+ * file-share captions/`Activity`): a placeholder is replaced with `@Name` if and
+ * only if its key exists and its parameter is a user-typed entry with a string
+ * name. Everything else (actor tags, file metadata, unknown placeholders) stays
+ * as the literal placeholder so it cannot contribute a mention. Keeping the
+ * substitution in a single function guarantees the two paths can never drift
+ * on how rich-user tags are handled (ClawSweeper review finding, P2).
+ */
+function substituteUserMentionPlaceholders(
+  text: string,
+  parameters: Record<string, unknown> | null,
+): string {
+  return text.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
+    const parameter = parameters && Object.hasOwn(parameters, key) ? parameters[key] : undefined;
+    return isRecord(parameter) && parameter.type === "user" && typeof parameter.name === "string"
+      ? `@${parameter.name}`
+      : placeholder;
+  });
+}
+
 function resolveMentionTextFromContent(content: string): string | undefined {
   if (!content.startsWith("{")) {
     return undefined;
@@ -266,12 +282,7 @@ function resolveMentionTextFromContent(content: string): string | undefined {
     return undefined;
   }
   const message = typeof contentRecord.message === "string" ? contentRecord.message : "";
-  return message.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
-    const parameter = Object.hasOwn(parameters, key) ? parameters[key] : undefined;
-    return isRecord(parameter) && parameter.type === "user" && typeof parameter.name === "string"
-      ? `@${parameter.name}`
-      : placeholder;
-  });
+  return substituteUserMentionPlaceholders(message, parameters);
 }
 
 export function parseClaimedMessage(payload: NextcloudTalkIngressPayload, claimedId: string) {
