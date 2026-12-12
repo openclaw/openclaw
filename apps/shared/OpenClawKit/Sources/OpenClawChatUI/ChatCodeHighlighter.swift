@@ -49,131 +49,87 @@ enum ChatCodeHighlighter {
     }
 
     static func tokens(code: String, language: Language) -> [ChatCodeToken] {
-        let chars = Array(code)
-        var tokens: [ChatCodeToken] = []
-        var plain = ""
-        var index = 0
+        var output: [ChatCodeToken] = []
+        var cursor = code.startIndex
+        var plainStart = cursor
+        let comment = language.lineCommentPrefix
+        let introducer = comment?.first
 
-        func flushPlain() {
-            guard !plain.isEmpty else { return }
-            tokens.append(ChatCodeToken(kind: .plain, text: plain))
-            plain = ""
+        func appendPlain() {
+            guard plainStart < cursor else { return }
+            output.append(ChatCodeToken(kind: .plain, text: String(code[plainStart..<cursor])))
         }
 
-        while index < chars.count {
-            let character = chars[index]
+        func token(_ kind: ChatCodeTokenKind, until end: String.Index) {
+            appendPlain()
+            output.append(ChatCodeToken(kind: kind, text: String(code[cursor..<end])))
+            cursor = end
+            plainStart = cursor
+        }
 
-            if language.supportsBlockComments, self.matches(chars, at: index, "/*") {
-                flushPlain()
-                index = self.consumeBlockComment(
-                    chars,
-                    from: index,
-                    nested: language.nestedBlockComments,
-                    into: &tokens)
-                continue
-            }
-
-            let startsLineComment = language.lineCommentPrefix.map { prefix in
-                self.matches(chars, at: index, prefix) &&
-                    (!language.lineCommentNeedsBoundary || self.isLineCommentBoundary(chars, at: index))
-            } ?? false
-            if startsLineComment {
-                flushPlain()
-                var end = index
-                while end < chars.count, !self.isLineBreak(chars[end]) {
-                    end += 1
+        while cursor < code.endIndex {
+            let current = code[cursor]
+            let next = code.index(after: cursor)
+            if current == "/", language.supportsBlockComments, code[cursor...].starts(with: "/*") {
+                token(.comment, until: self.commentEnd(in: code, at: next, nested: language.nestedBlockComments))
+            } else if current == introducer,
+                      let comment,
+                      code[cursor...].starts(with: comment),
+                      !language.lineCommentNeedsBoundary || self.isLineCommentBoundary(code, at: cursor)
+            {
+                token(.comment, until: code[next...].firstIndex(where: self.isLineBreak) ?? code.endIndex)
+            } else if language.stringDelimiters.contains(current) {
+                token(.string, until: self.literalEnd(in: code, at: cursor, language: language))
+            } else if current.isNumber {
+                let number = code[next...].prefix {
+                    $0.isNumber || $0.isHexDigit || $0 == "." || $0 == "_" || $0 == "x" || $0 == "X" ||
+                        $0 == "o" || $0 == "b"
                 }
-                tokens.append(ChatCodeToken(kind: .comment, text: String(chars[index..<end])))
-                index = end
-                continue
-            }
-
-            if language.stringDelimiters.contains(character) {
-                flushPlain()
-                index = self.consumeString(chars, from: index, language: language, into: &tokens)
-                continue
-            }
-
-            if character.isNumber {
-                flushPlain()
-                var end = index
-                // Loose number scan (hex/exponent/separators); identifiers with
-                // trailing digits never reach here because the identifier
-                // branch below consumes them first.
-                while end < chars.count,
-                      chars[end].isNumber || chars[end].isHexDigit || chars[end] == "." || chars[end] == "_"
-                      || chars[end] == "x" || chars[end] == "X" || chars[end] == "o"
-                      || chars[end] == "b"
-                {
-                    end += 1
-                }
-                tokens.append(ChatCodeToken(kind: .number, text: String(chars[index..<end])))
-                index = end
-                continue
-            }
-
-            if character.isLetter || character == "_" || character == "$" || character == "@" {
-                var end = index
-                while end < chars.count,
-                      chars[end].isLetter || chars[end].isNumber || chars[end] == "_" || chars[end] == "$"
-                      || chars[end] == "@"
-                {
-                    end += 1
-                }
-                let word = String(chars[index..<end])
-                if language.keywords.contains(word) {
-                    flushPlain()
-                    tokens.append(ChatCodeToken(kind: .keyword, text: word))
+                token(.number, until: number.endIndex)
+            } else if current.isLetter || current == "_" || current == "$" || current == "@" {
+                let end = code[next...].prefix {
+                    $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" || $0 == "@"
+                }.endIndex
+                if language.keywords.contains(String(code[cursor..<end])) {
+                    token(.keyword, until: end)
                 } else {
-                    plain += word
+                    cursor = end
                 }
-                index = end
-                continue
+            } else {
+                cursor = next
             }
-
-            plain.append(character)
-            index += 1
         }
-
-        flushPlain()
-        return tokens
+        appendPlain()
+        return output
     }
 
-    // MARK: - Scanning helpers
-
     private static func isLineBreak(_ character: Character) -> Bool {
-        // Swift represents a CRLF pair as one Character.
         character == "\n" || character == "\r\n" || character == "\r"
     }
 
-    private static func consumeBlockComment(
-        _ chars: [Character],
-        from start: Int,
-        nested: Bool,
-        into tokens: inout [ChatCodeToken]) -> Int
-    {
-        var depth = 1
-        var end = start + 2
-        while end < chars.count {
-            if nested, self.matches(chars, at: end, "/*") {
-                depth += 1
-                end += 2
-            } else if self.matches(chars, at: end, "*/") {
-                depth -= 1
-                end += 2
-                if depth == 0 { break }
-            } else {
-                end += 1
-            }
-        }
-        tokens.append(ChatCodeToken(kind: .comment, text: String(chars[start..<end])))
-        return end
+    private static func isLineCommentBoundary(_ text: String, at cursor: String.Index) -> Bool {
+        guard cursor > text.startIndex else { return true }
+        let previous = text[text.index(before: cursor)]
+        return previous.isWhitespace || ";&|()<>".contains(previous)
     }
 
-    private static func isLineCommentBoundary(_ chars: [Character], at index: Int) -> Bool {
-        guard index > 0 else { return true }
-        let previous = chars[index - 1]
-        return previous.isWhitespace || ";&|()<>".contains(previous)
+    private static func commentEnd(in text: String, at star: String.Index, nested: Bool) -> String.Index {
+        var cursor = text.index(after: star)
+        var depth = 1
+        while cursor < text.endIndex {
+            let next = text.index(after: cursor)
+            if text[cursor] == "*", text[cursor...].starts(with: "*/") {
+                cursor = text.index(after: next)
+                depth -= 1
+                if depth == 0 { break }
+            } else if nested, text[cursor] == "/", text[cursor...].starts(with: "/*") {
+                depth += 1
+                cursor = text.index(after: next)
+            } else {
+                cursor = next
+            }
+        }
+        return cursor
     }
 
     static func isWithinHighlightLimits(_ code: String) -> Bool {
@@ -183,40 +139,25 @@ enum ChatCodeHighlighter {
         return lineCount <= self.maxHighlightedLines
     }
 
-    private static func consumeString(
-        _ chars: [Character],
-        from start: Int,
-        language: Language,
-        into tokens: inout [ChatCodeToken]) -> Int
-    {
-        let quote = chars[start]
-        let triple = language.supportsTripleQuotes
-            && self.matches(chars, at: start, String(repeating: String(quote), count: 3))
-        let delimiter = triple ? String(repeating: String(quote), count: 3) : String(quote)
-        // Backtick templates (TS/JS) and triple quotes span lines; plain
-        // quotes stop at the newline so a stray quote can't swallow the block.
+    private static func literalEnd(in text: String, at start: String.Index, language: Language) -> String.Index {
+        let quote = text[start]
+        let triple = language.supportsTripleQuotes && text[start...].starts(with: repeatElement(quote, count: 3))
+        let width = triple ? 3 : 1
         let multiline = triple || quote == "`"
-
-        var end = start + delimiter.count
-        while end < chars.count {
-            if chars[end] == "\\" {
-                end += 2
-                continue
-            }
-            if self.matches(chars, at: end, delimiter) {
-                end += delimiter.count
+        var cursor = text.index(start, offsetBy: width)
+        while cursor < text.endIndex {
+            let character = text[cursor]
+            if character == "\\" {
+                cursor = text.index(cursor, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
+            } else if character == quote, !triple || text[cursor...].starts(with: repeatElement(quote, count: 3)) {
+                return text.index(cursor, offsetBy: width)
+            } else if !multiline, self.isLineBreak(character) {
                 break
+            } else {
+                text.formIndex(after: &cursor)
             }
-            if !multiline, self.isLineBreak(chars[end]) { break }
-            end += 1
         }
-        end = min(end, chars.count)
-        tokens.append(ChatCodeToken(kind: .string, text: String(chars[start..<end])))
-        return end
-    }
-
-    private static func matches(_ chars: [Character], at index: Int, _ needle: String) -> Bool {
-        chars[index...].starts(with: needle)
+        return cursor
     }
 
     // MARK: - Language profiles
