@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/config.js";
 const applyPluginAutoEnableMock = vi.hoisted(() => vi.fn());
 const getActivePluginRegistryMock = vi.hoisted(() => vi.fn());
 const loadPluginMetadataRegistrySnapshotMock = vi.hoisted(() => vi.fn());
+const loadPluginMetadataSnapshotMock = vi.hoisted(() => vi.fn());
 const resolveConfiguredChannelPluginIdsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../config/plugin-auto-enable.js", () => ({
@@ -29,6 +30,11 @@ vi.mock("../plugins/runtime.js", async (importOriginal) => {
 vi.mock("../plugins/runtime/metadata-registry-loader.js", () => ({
   loadPluginMetadataRegistrySnapshot: (...args: unknown[]) =>
     loadPluginMetadataRegistrySnapshotMock(...args),
+}));
+
+vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/plugin-metadata-snapshot.js")>()),
+  loadPluginMetadataSnapshot: (...args: unknown[]) => loadPluginMetadataSnapshotMock(...args),
 }));
 
 const { runSecurityAuditCore } = await import("./audit.js");
@@ -67,6 +73,7 @@ describe("security audit read-only plugin scope", () => {
     applyPluginAutoEnableMock.mockReset();
     getActivePluginRegistryMock.mockReset();
     loadPluginMetadataRegistrySnapshotMock.mockReset();
+    loadPluginMetadataSnapshotMock.mockReset();
     resolveConfiguredChannelPluginIdsMock.mockReset();
     getActivePluginRegistryMock.mockReturnValue(null);
     applyPluginAutoEnableMock.mockImplementation((params: { config: unknown }) => ({
@@ -76,6 +83,14 @@ describe("security audit read-only plugin scope", () => {
     }));
     loadPluginMetadataRegistrySnapshotMock.mockReturnValue({
       securityAuditCollectors: [],
+    });
+    loadPluginMetadataSnapshotMock.mockReturnValue({
+      index: {
+        plugins: [
+          { pluginId: "external-channel-plugin", enabled: true },
+          { pluginId: "audit-plugin", enabled: true },
+        ],
+      },
     });
     resolveConfiguredChannelPluginIdsMock.mockReturnValue([]);
   });
@@ -180,6 +195,7 @@ describe("security audit read-only plugin scope", () => {
     expect(report.findings.some((finding) => finding.checkId.startsWith("plugins."))).toBe(false);
     expect(getActivePluginRegistryMock).not.toHaveBeenCalled();
     expect(applyPluginAutoEnableMock).not.toHaveBeenCalled();
+    expect(loadPluginMetadataSnapshotMock).not.toHaveBeenCalled();
     expect(loadPluginMetadataRegistrySnapshotMock).not.toHaveBeenCalled();
   });
 
@@ -203,6 +219,7 @@ describe("security audit read-only plugin scope", () => {
 
     expect(getActivePluginRegistryMock).not.toHaveBeenCalled();
     expect(applyPluginAutoEnableMock).not.toHaveBeenCalled();
+    expect(loadPluginMetadataSnapshotMock).not.toHaveBeenCalled();
     expect(loadPluginMetadataRegistrySnapshotMock).not.toHaveBeenCalled();
   });
 });
