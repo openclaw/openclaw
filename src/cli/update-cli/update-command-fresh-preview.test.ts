@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
+import * as updateCheck from "../../infra/update-check.js";
 import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
@@ -58,6 +59,41 @@ function prepareGitPreviewFixture() {
 }
 
 describe("update command admission with fresh state", () => {
+  it.each(
+    [false, true].flatMap((json) =>
+      ["git-target-lookup-failed", "installation-mismatch"].map((reason) => ({ json, reason })),
+    ),
+  )(
+    "renders $reason through the command without creating state (JSON=$json)",
+    async ({ reason, json }) => {
+      const { git } = prepareGitPreviewFixture();
+      writeConfig({});
+      const before = git("rev-parse", "HEAD");
+      vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+        root: fixture.root,
+        version: "2026.9.3",
+      });
+      vi.spyOn(updateCheck, "resolveUpdateInstallIdentity").mockResolvedValue(
+        reason === "installation-mismatch"
+          ? { installKind: "package" }
+          : {
+              installKind: "git",
+              git: { branch: null, tag: null, error: "Git metadata unavailable" },
+            },
+      );
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+      await expect(updateCommand({ dryRun: true, json, restart: false })).rejects.toMatchObject({
+        code: 1,
+      });
+      if (json) expectJson({ status: "error", reason });
+      else
+        expect(log.mock.calls.flat().join("\n")).toContain(
+          reason === "installation-mismatch" ? "installation changed" : "Git metadata unavailable",
+        );
+      expect(git("rev-parse", "HEAD")).toBe(before);
+      expect(fs.existsSync(fixture.databasePath)).toBe(false);
+    },
+  );
   it("keeps explicit Git-to-package preview outside Git serving observation", async () => {
     const { git } = prepareGitPreviewFixture();
     const head = git("rev-parse", "HEAD");

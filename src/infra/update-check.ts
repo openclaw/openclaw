@@ -308,6 +308,25 @@ export async function resolveUpdateInstallIdentity(params: {
   return { ...identity, git };
 }
 
+/** A refreshed installation class must still belong to the admitted Git route. */
+export function requireGitUpdateIdentity(
+  identity: UpdateInstallIdentity,
+): NonNullable<UpdateInstallIdentity["git"]> {
+  if (identity.installKind !== "git") {
+    throw new UpdatePreMutationError(
+      "installation-mismatch",
+      "The Git installation changed during update inspection. Retry the update from the intended checkout.",
+    );
+  }
+  return (
+    identity.git ?? {
+      branch: null,
+      tag: null,
+      error: "Git identity could not be inspected. Retry the update.",
+    }
+  );
+}
+
 async function runUpdateGitCommand(root: string, args: string[], options: GitUpdateOptions) {
   // Keep cancellation non-throwing until parallel probes join. Public discovery
   // boundaries then raise the owner signal without leaving sibling Git processes behind.

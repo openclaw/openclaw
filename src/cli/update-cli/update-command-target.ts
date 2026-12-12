@@ -15,6 +15,7 @@ import {
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import {
   resolveUpdateInstallIdentity,
+  requireGitUpdateIdentity,
   resolveExtendedStablePackage,
   resolveNpmChannelTag,
 } from "../../infra/update-check.js";
@@ -288,12 +289,6 @@ export async function resolveUpdateCommandTarget(
               timeoutMs: updateStepTimeoutMs,
             })
           : undefined;
-      if (inferredIdentity && inferredIdentity.installKind !== "git") {
-        throw new UpdatePreMutationError(
-          "installation-mismatch",
-          "The Git installation changed during update inspection. Retry the update from the intended checkout.",
-        );
-      }
       const channel =
         (opts.sourceUpdate ? DEFAULT_GIT_CHANNEL : requestedChannel) ??
         storedChannel ??
@@ -303,11 +298,7 @@ export async function resolveUpdateCommandTarget(
             ? { gitTarget: { sha: opts.sha, tag: resolveGitReleaseTag(opts) } }
             : {}),
           installKind,
-          git: inferredIdentity
-            ? (inferredIdentity.git ?? {
-                error: "Git identity could not be inspected. Retry the update.",
-              })
-            : undefined,
+          git: inferredIdentity ? requireGitUpdateIdentity(inferredIdentity) : undefined,
         }).channel;
       if (channel === "extended-stable" && installKind === "git") {
         await refuseUpdate("unsupported_git_channel");

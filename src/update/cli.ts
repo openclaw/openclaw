@@ -28,7 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
-import { resolveUpdateInstallIdentity } from "../infra/update-check.js";
+import { requireGitUpdateIdentity, resolveUpdateInstallIdentity } from "../infra/update-check.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
@@ -802,21 +802,23 @@ async function updateWithoutGateway(
     install?.kind === "git" ? await readGitUpdateInstallation(opts.runningRoot) : undefined;
   const runningRoot = installation?.root ?? opts.runningRoot;
   const currentVersion = installation ? installation.version : VERSION;
-  const channel =
-    opts.channel ??
-    opts.storedChannel ??
-    resolveEffectiveUpdateChannel({
-      ...(installation
-        ? await resolveUpdateInstallIdentity({
-            root: runningRoot,
-            timeoutMs: requireUpdateBudget(deadline),
-          })
-        : (await resolveStartupInstallStatus(false, new AbortController().signal)).status),
+  const inferChannel = async () => {
+    const identity = installation
+      ? await resolveUpdateInstallIdentity({
+          root: runningRoot,
+          timeoutMs: requireUpdateBudget(deadline),
+        })
+      : (await resolveStartupInstallStatus(false, new AbortController().signal)).status;
+    return resolveEffectiveUpdateChannel({
+      ...identity,
+      ...(install?.kind === "git" ? { git: requireGitUpdateIdentity(identity) } : {}),
       currentVersion,
       ...(install?.kind === "git"
         ? { gitTarget: { sha: opts.sha, tag: opts.gitTag ?? resolveGitReleaseTag(opts) } }
         : {}),
     }).channel;
+  };
+  const channel = opts.channel ?? opts.storedChannel ?? (await inferChannel());
   requireUpdateBudget(deadline);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",

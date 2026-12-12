@@ -1715,3 +1715,18 @@ it.each([
     expect(createRun).toHaveBeenCalledOnce();
   },
 );
+
+it.each(["package", "unknown"] as const)(
+  "refuses local Git identity changing to %s before admission",
+  async (kind) => {
+    install.kind = kind;
+    for (const sha of [undefined, "a".repeat(40)]) {
+      await expect(
+        runReleaseUpdateCli({ json: true, restart: false, runningRoot: root, sha }),
+      ).rejects.toMatchObject({ reason: "installation-mismatch" });
+      expect(createRun).not.toHaveBeenCalled();
+      expect(prepared).toEqual([]);
+      expect(mutateConfig).not.toHaveBeenCalled();
+    }
+  },
+);

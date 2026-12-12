@@ -270,7 +270,10 @@ export async function withUpdateAdmissionReporting<T>(
         error instanceof UpdatePreMutationError &&
         (error.reason === "config-read-failed" ||
           error.reason === "invalid-config" ||
-          error.reason === "update-running")
+          error.reason === "update-running" ||
+          (!hasCommandProcessCleanupError(error) &&
+            (error.reason === "git-target-lookup-failed" ||
+              error.reason === "installation-mismatch")))
       ) &&
       !ownershipFailure
     ) {
