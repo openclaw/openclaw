@@ -327,6 +327,31 @@ struct ChatViewModelOlderHistoryTests {
         #expect(model.historyOlderCursor == nil)
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func `a complete replacement retires the old reader prefix`(hasMore: Bool) async {
+        let shared = historyRow("shared", id: "m2", seq: 2)
+        let expired = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: "off", windowReset: true)
+        let (_, reader) = self.fixture(
+            newest: [
+                historyPage([historyRow("old", id: "m1", seq: 1), shared], olderCursor: "page"),
+                historyPage([shared, historyRow("new", id: "m3", seq: 3)], olderCursor: hasMore ? "earlier" : nil),
+            ],
+            older: ["page": expired])
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let held = ChatReaderHistorySnapshot(
+            messages: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+
+        #expect(await !(reader.loadOlderHistory()))
+        #expect(Self.texts(reader) == ["shared", "new"])
+        #expect(reader.messages.first?.id == held.messages.last?.id)
+        let visible = held.presentation(
+            current: reader.transcriptMessages, deletionRevision: reader.readerHistoryDeletionRevision)
+        let before = hasMore ? held.messages.prefix(1).map(\.id) : []
+        #expect(visible.map(\.id) == before + reader.messages.map(\.id))
+    }
+
     @Test @MainActor
     func `newest page refresh keeps prepended rows and their boundary`() async {
         let (log, model) = self.fixture(

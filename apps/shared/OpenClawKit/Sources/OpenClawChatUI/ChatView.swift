@@ -656,6 +656,9 @@ extension OpenClawChatView {
         .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
+        .onChange(of: self.viewModel.readerHistoryDeletionRevision) { _, _ in
+            if self.readerHistorySnapshot != nil { self.captureReaderHistory() }
+        }
         .onChange(of: self.viewModel.timelineRevision) { [snapshot = self.readerHistorySnapshot] _, revision in
             // Sending can release pinned history in the same update. Only navigate using the
             // displayed rows if they still belong to this reader and timeline revision.
@@ -704,6 +707,13 @@ extension OpenClawChatView {
     }
 
     #if os(iOS)
+    private func captureReaderHistory() {
+        let revision = self.viewModel.readerHistoryDeletionRevision
+        guard self.readerHistorySnapshot?.deletionRevision != revision else { return }
+        self.readerHistorySnapshot = ChatReaderHistorySnapshot(
+            messages: self.viewModel.transcriptMessages, deletionRevision: revision)
+    }
+
     /// Older page from the reader's top sentinel or the retry row; the reading position stays put.
     private func loadOlderHistory() {
         self.olderHistory.load(self.viewModel, readingPosition: self.scroll.readingPosition)
@@ -719,11 +729,7 @@ extension OpenClawChatView {
         #endif
         if chatReaderScrollReleasesFollow(phase, keyboardTransition: keyboardTransition) {
             #if os(iOS)
-            if self.readerHistorySnapshot == nil {
-                self.readerHistorySnapshot = ChatReaderHistorySnapshot(
-                    messages: self.viewModel.transcriptMessages,
-                    deletionRevision: self.viewModel.readerHistoryDeletionRevision)
-            }
+            self.captureReaderHistory()
             #endif
             self.scrollCommand.cancel()
             self.scroll.isUserScrolling = true
