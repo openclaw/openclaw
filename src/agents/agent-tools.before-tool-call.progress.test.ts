@@ -1,7 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { AgentToolResult } from "./runtime/index.js";
-import { testing as controllerTesting } from "../sessions/session-controller.test-support.js";
-import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   resetDiagnosticEventsForTest,
@@ -18,8 +15,11 @@ import {
 } from "../logging/diagnostic-run-activity.js";
 import { classifySessionAttention } from "../logging/diagnostic-session-attention.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { testing as controllerTesting } from "../sessions/session-controller.test-support.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { createModelObserver } from "./embedded-agent-runner/run/attempt.model-diagnostic-observation.js";
+import type { AgentToolResult } from "./runtime/index.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 const STUCK_SESSION_ABORT_MS = 360_000;

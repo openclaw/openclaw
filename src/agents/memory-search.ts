@@ -221,12 +221,16 @@ function produceMemorySearchConfig(cfg: OpenClawConfig, agentId: string) {
       }
     : undefined;
   const model = overrides?.model ?? providerDefaults?.model ?? primaryAdapter?.defaultModel ?? "";
-  const inputType = overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined;
+  const inputType =
+    overrides?.inputType?.trim() || providerDefaults?.inputType?.trim() || undefined;
   const queryInputType =
     overrides?.queryInputType?.trim() || providerDefaults?.queryInputType?.trim() || undefined;
   const documentInputType =
-    overrides?.documentInputType?.trim() || providerDefaults?.documentInputType?.trim() || undefined;
-  const outputDimensionality = overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
+    overrides?.documentInputType?.trim() ||
+    providerDefaults?.documentInputType?.trim() ||
+    undefined;
+  const outputDimensionality =
+    overrides?.outputDimensionality ?? providerDefaults?.outputDimensionality;
   const multimodal = normalizeMemoryMultimodalSettings({
     enabled: overrides?.multimodal?.enabled ?? defaults?.multimodal?.enabled,
     modalities: overrides?.multimodal?.modalities ?? defaults?.multimodal?.modalities,

@@ -226,7 +226,6 @@ export async function promptAndConfigureOllama(params: {
     }
   }
 
-
   const {
     models,
     inspectedModels,
