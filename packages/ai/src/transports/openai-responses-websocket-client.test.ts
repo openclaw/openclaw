@@ -363,7 +363,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     ]);
   });
 
-  it.each(["after-output", "registered-hook", "active-hook"] as const)(
+  it.each(["after-output", "registered-hook", "active-hook", "no-fast"] as const)(
     "recovers tier rejection only before output: %s",
     async (shape) => {
       const onActiveResponse = vi.fn();
@@ -408,7 +408,13 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       };
       responsesServiceTierObserver.set(options, (observation) => observations.push(observation));
       const stream = await createStreamFn()(
-        { ...model, id: "gpt-6-astra" },
+        {
+          ...model,
+          id: "gpt-6-astra",
+          ...(shape === "no-fast" && {
+            compat: { supportedServiceTiers: ["default", "ultrafast"] },
+          }),
+        },
         history(user("hello", 1)),
         options,
       );
@@ -421,7 +427,9 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       } else {
         expect(result.stopReason).toBe("stop");
         expect(transport.sdkRequests).toHaveLength(1);
-        expect(transport.sdkRequests[0]?.service_tier).toBe("priority");
+        expect(transport.sdkRequests[0]?.service_tier).toBe(
+          shape === "no-fast" ? "default" : "priority",
+        );
         expect(observations).toContainEqual({ requestedTier: "ultrafast", rejected: true });
       }
     },
