@@ -347,6 +347,56 @@ it.each(["unchanged", "changed", "failed", "identity", "oversized"] as const)(
   },
 );
 
+it("keeps PDF bytes when a media notification republishes the same ticket", async () => {
+  const urls = stubObjectUrls();
+  urls.createObjectURL
+    .mockReturnValueOnce(`blob:${location.origin}/original`)
+    .mockReturnValue(`blob:${location.origin}/renewed`);
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("%PDF-1.7 original"))
+    .mockResolvedValueOnce(new Response("%PDF-1.7 renewed!"));
+  vi.stubGlobal("fetch", fetchMock);
+  let sourceChanged!: () => void;
+  let resolvedSrc = source;
+  let resolutions = 0;
+  const panel = await mountAttachment({
+    src: undefined,
+    sourceIdentity: "attachment:brief",
+    resolveSource: (onSourceChange) => {
+      sourceChanged = onSourceChange;
+      resolutions += 1;
+      return { status: "ready", src: resolvedSrc };
+    },
+  });
+  const query = (selector: string) => panel.querySelector(selector);
+  const readerSource = () => query("iframe")?.getAttribute("src")?.split("#", 1)[0];
+  await waitForSolid(() => expect(readerSource()).toBe(`blob:${location.origin}/original`));
+  const frame = query("iframe")!;
+  expect(fetchMock).toHaveBeenCalledOnce();
+
+  const beforeNotification = resolutions;
+  sourceChanged();
+  await waitForSolid(() => expect(resolutions).toBeGreaterThan(beforeNotification));
+  // The model object is republished, but the ticket values are unchanged.
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(query("iframe")).toBe(frame);
+  expect(readerSource()).toBe(`blob:${location.origin}/original`);
+  expect(urls.revokeObjectURL).not.toHaveBeenCalled();
+
+  resolvedSrc = "/__openclaw__/assistant-media?mediaTicket=renewed";
+  sourceChanged();
+  await waitForSolid(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    "/__openclaw__/assistant-media?mediaTicket=renewed",
+    expect.objectContaining({ credentials: "same-origin", redirect: "error" }),
+  );
+  await waitForSolid(() => expect(readerSource()).toBe(`blob:${location.origin}/renewed`));
+  expect(query("iframe")).toBe(frame);
+  expect(urls.createObjectURL).toHaveBeenCalledTimes(2);
+  expect(urls.revokeObjectURL).toHaveBeenCalledOnce();
+});
+
 it("previews a local Blob without bypassing the file download owner", async () => {
   const urls = stubObjectUrls();
   const fetcher = vi.fn<typeof fetch>();
