@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { SHARED_AUTH_STORE_STATE_KEY } from "../../agents/auth-profiles/path-resolve.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { writePersistedAuthProfileStoreRaw } from "../../agents/auth-profiles/sqlite.js";
@@ -11,6 +11,7 @@ import {
 import { getActiveSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { modelsAuthRefreshHandlers } from "./models-auth-refresh.js";
 import type { ModelAuthStatusResult } from "./models-auth-status.types.js";
 import {
   connectModelsReader,
@@ -19,6 +20,7 @@ import {
   startModelsGateway,
   writeAuthStoreExternally,
 } from "./models-integration.test-support.js";
+import type { GatewayRequestContext } from "./types.js";
 
 function tokenStore(provider: string, profile: string): AuthProfileStore {
   return {
@@ -108,6 +110,32 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
   );
   expect(getProviderRateLimitState(limitedModel, { apiKey: "tok" })).toBeDefined();
 
+  // Another provider's limit, with a send queued behind it, is not this agent's to release.
+  const otherModel = {
+    id: "m2",
+    provider: "other-provider",
+    baseUrl: "https://rate-limit-other.invalid/v1",
+  };
+  const otherWait = new AbortController();
+  const other = createProviderRateLimitRequest(otherModel, {
+    apiKey: "other-tok",
+    maxRetryDelayMs: 0,
+    signal: otherWait.signal,
+  });
+  other.observe?.(
+    buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: "429 Too Many Requests; Retry-After: 3600 seconds",
+    }),
+  );
+  let otherReleased = false;
+  const otherSettled = other.wait().then(
+    () => {
+      otherReleased = true;
+    },
+    () => {},
+  );
+
   // Normal refresh without the flag keeps transient cooldowns
   await expect(
     client.request("models.authRefresh", { agentId: "main", operation: "update" }),
@@ -130,14 +158,61 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
   expect(localPersisted?.usageStats?.[localProfileId]?.cooldownUntil).toBeUndefined();
   expect(getProviderRateLimitState(limitedModel, { apiKey: "tok" })).toBeUndefined();
   expect(localPersisted?.usageStats?.[localProfileId]?.disabledReason).toBe("billing");
+  expect(getProviderRateLimitState(otherModel, { apiKey: "other-tok" })).toBeDefined();
+  expect(otherReleased).toBe(false);
+  otherWait.abort();
+  await otherSettled;
 
-  let sharedPersisted: AuthProfileStore | null = null;
-  runOpenClawStateWriteTransaction((database) => {
-    sharedPersisted = loadPersistedAuthProfileStore(undefined, { database });
-  });
+  const sharedPersisted = runOpenClawStateWriteTransaction((database) =>
+    loadPersistedAuthProfileStore(undefined, { database }),
+  );
   expect(sharedPersisted?.usageStats?.[sharedProfileId]?.cooldownReason).toBeUndefined();
   expect(sharedPersisted?.usageStats?.[sharedProfileId]?.cooldownUntil).toBeUndefined();
   expect(sharedPersisted?.usageStats?.[sharedProfileId]?.disabledReason).toBe("billing");
+});
+
+it("does not clear cooldowns or gates for a request that already ended", async () => {
+  await using state = await createModelsTestState("models-auth-refresh-ended");
+  const cfg = modelsTestConfig(state, "auth-refresh-ended-token");
+  await state.writeConfig(cfg);
+  const profileId = "ended-provider:key";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profileId]: { type: "token", provider: "ended-provider", token: "ended-tok" } },
+    usageStats: {
+      [profileId]: { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
+    },
+  });
+  const model = {
+    id: "m1",
+    provider: "ended-provider",
+    baseUrl: "https://rate-limit-ended.invalid/v1",
+  };
+  createProviderRateLimitRequest(model, { apiKey: "ended-tok" }).observe?.(
+    buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: "429 Too Many Requests; Retry-After: 3600 seconds",
+    }),
+  );
+
+  const ended = new AbortController();
+  ended.abort();
+  const respond = vi.fn();
+  await modelsAuthRefreshHandlers["models.authRefresh"]?.({
+    req: { type: "req", id: "ended", method: "models.authRefresh" },
+    params: { agentId: "main", operation: "update", clearTransientCooldowns: true },
+    client: null,
+    isWebchatConnect: () => false,
+    signal: ended.signal,
+    respond,
+    context: { getRuntimeConfig: () => cfg } as GatewayRequestContext,
+  });
+
+  expect(respond).toHaveBeenCalledWith(false, undefined, expect.anything());
+  expect(
+    loadPersistedAuthProfileStore(state.agentDir())?.usageStats?.[profileId]?.cooldownReason,
+  ).toBe("rate_limit");
+  expect(getProviderRateLimitState(model, { apiKey: "ended-tok" })).toBeDefined();
 });
 
 it("publishes saved credentials and persisted removals before acknowledging an administrator", async () => {
