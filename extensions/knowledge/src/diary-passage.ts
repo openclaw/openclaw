@@ -33,10 +33,45 @@ export function diaryHeading(label: string): string {
   return normalized.replace(/^(\d{4}-\d{2}-\d{2})(?:,? at |, |T)/i, "$1 ").trim();
 }
 
+const narrativeOffsets: Readonly<Record<string, string>> = {
+  Z: "Z",
+  UTC: "Z",
+  GMT: "Z",
+  HST: "-10:00",
+  HAST: "-10:00",
+  HADT: "-09:00",
+  AKST: "-09:00",
+  AKDT: "-08:00",
+  PST: "-08:00",
+  PDT: "-07:00",
+  MST: "-07:00",
+  MDT: "-06:00",
+  CST: "-06:00",
+  CDT: "-05:00",
+  EST: "-05:00",
+  EDT: "-04:00",
+  AST: "-04:00",
+  ADT: "-03:00",
+};
+
 function diaryInstant(heading: string) {
-  return /(?:\dZ| [A-Z]{3,5}|[+-]\d{2}:?\d{2}|GMT[+-]\d{1,2}(?::\d{2})?)$/i.test(heading)
-    ? Date.parse(heading)
-    : Number.NaN;
+  const time =
+    /^(\d{4}-\d{2}-\d{2}) (\d{1,2})(:\d{2}(?::\d{2}(?:\.\d+)?)?)(?: (AM|PM))? ?(?:([A-Z]+)|(?:GMT|UTC)?([+-])(\d{1,2})(?::?(\d{2}))?)$/i.exec(
+      heading,
+    );
+  if (!time) {
+    return Number.NaN;
+  }
+  const [, day, hour, rest, period, zone, sign, hours, minutes] = time;
+  const offset = zone
+    ? narrativeOffsets[zone.toUpperCase()]
+    : `${sign}${hours!.padStart(2, "0")}:${minutes ?? "00"}`;
+  const h = Number(hour);
+  if (!offset || (period && (h < 1 || h > 12))) {
+    return Number.NaN;
+  }
+  const clockHour = period ? (h % 12) + (period.toUpperCase() === "PM" ? 12 : 0) : h;
+  return Date.parse(`${day}T${String(clockHour).padStart(2, "0")}${rest}${offset}`);
 }
 
 export function diaryHeadingMatch(left: string, right: string) {
@@ -76,9 +111,24 @@ export function diaryEntries(source: string): DiaryEntry[] {
     }
     lines = [];
   };
+  let inReport = false;
   for (let index = firstLine - 1; index < limit; index++) {
     const line = file[index]!;
     const marker = line.trim();
+    if (/^<!--\s*openclaw:dreaming:deep:start\s*-->$/.test(marker)) {
+      if (lines.at(-1)?.trim() === "## Deep Sleep") {
+        lines.pop();
+      }
+      finish();
+      inReport = true;
+    }
+    if (inReport) {
+      if (/^<!--\s*openclaw:dreaming:deep:end\s*-->$/.test(marker)) {
+        inReport = false;
+        firstLine = index + 2;
+      }
+      continue;
+    }
     const dated = /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:[,T\s][^*]*)?\*$/.test(
       marker,
     );
@@ -132,6 +182,9 @@ export function verifyDiaryBatch(
   const entries = diaryEntries(source),
     reviewed = new Set<number>();
   const observations: DiaryObservation[] = [];
+  if (!entries.length) {
+    throw new Error("The diary has no entries. Complete it with a noGroundedObservations reason.");
+  }
   for (const review of reviews) {
     const entry = entries[review.entry - 1];
     if (!entry || reviewed.has(review.entry)) {

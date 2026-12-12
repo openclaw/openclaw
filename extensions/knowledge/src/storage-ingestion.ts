@@ -510,13 +510,16 @@ export class StorageIngestion extends StorageLifecycle {
         db,
         getNodeSqliteKysely<StorageTables>(db)
           .selectFrom("mutations")
-          .select(["request", "state", "plan", "receipt"])
-          .where("scope", "=", scopeKey(access.scope))
-          .where("state", "!=", "published"),
+          .select(["scope", "request", "state", "plan", "receipt"])
+          .where("state", "!=", "published")
+          .limit(1),
       ),
     );
     if (!pending) {
       return;
+    }
+    if (pending.scope !== scopeKey(access.scope)) {
+      throw blocked();
     }
     const plan: JournalPlan = JSON.parse(pending.plan);
     const prior: Receipt = JSON.parse(pending.receipt);

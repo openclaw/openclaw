@@ -10,7 +10,7 @@ import { expect, it } from "vitest";
 import { verifyDiaryBatch } from "./diary-passage.js";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
-import { accessFor, toolContext } from "./test-support.js";
+import { accessFor, plainAccess, toolContext } from "./test-support.js";
 import {
   type ClaimRevision,
   createToolResultsFixture,
@@ -330,28 +330,57 @@ it("distinguishes a dated backfill from an identical timed entry on the same day
   });
 });
 
-it("preserves a withdrawal when the same instant is written in ISO format", async () => {
-  const { diaryPath, progress, tool, write } = selectDiary(await registered());
-  const quote = "The west gate stuck during rehearsal.";
-  writeFileSync(diaryPath, "*December 1, 2026 at 8:00 AM UTC*\n" + quote);
-  await progress(diaryReview(undefined, review(1, quote)));
-  const [claim] = (await tool("knowledge_grep", { query: "west gate", kind: "claim" })).hits;
-  await write("knowledge_withdraw", { ...fence(claim), reason: "Retire this observation." });
-  const source = "*2026-12-01T08:00:00Z*\n" + quote;
-  writeFileSync(diaryPath, source);
-  expect(await progress(diaryReview(sha(source), review(1, quote)))).toMatchObject({
-    saved: 0,
-    alreadyKnown: 1,
-    completed: ["DREAMS.md"],
-  });
-  const later = source + "\n*2026-12-01T09:00:00Z*\n" + quote;
-  writeFileSync(diaryPath, later);
-  expect(await progress(diaryReview(sha(later), review(1, quote), review(2, quote)))).toMatchObject(
-    {
+it.each([
+  ["8:00 AM UTC", "08", "09"],
+  ["8:00 AM HST", "18", "19"],
+  ["9:00 AM AKST", "18", "19"],
+  ["2:00 PM AST", "18", "19"],
+])(
+  "preserves a withdrawal when the same instant is written in ISO format (%s)",
+  async (time, hour, laterHour) => {
+    const { diaryPath, progress, tool, write } = selectDiary(await registered());
+    const quote = "The west gate stuck during rehearsal.";
+    writeFileSync(diaryPath, `*December 1, 2026 at ${time}*\n` + quote);
+    await progress(diaryReview(undefined, review(1, quote)));
+    const [claim] = (await tool("knowledge_grep", { query: "west gate", kind: "claim" })).hits;
+    await write("knowledge_withdraw", { ...fence(claim), reason: "Retire this observation." });
+    const source = `*2026-12-01T${hour}:00:00Z*\n` + quote;
+    writeFileSync(diaryPath, source);
+    expect(await progress(diaryReview(sha(source), review(1, quote)))).toMatchObject({
+      saved: 0,
+      alreadyKnown: 1,
+      completed: ["DREAMS.md"],
+    });
+    const later = source + `\n*2026-12-01T${laterHour}:00:00Z*\n` + quote;
+    writeFileSync(diaryPath, later);
+    expect(
+      await progress(diaryReview(sha(later), review(1, quote), review(2, quote))),
+    ).toMatchObject({
       saved: 1,
       alreadyKnown: 1,
-    },
+    });
+  },
+);
+
+it("excludes a standalone Deep Sleep report from diary evidence", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const quote = "Promoted 0 candidate(s) into MEMORY.md.";
+  const report =
+    "## Deep Sleep\n<!-- openclaw:dreaming:deep:start -->\n- " +
+    quote +
+    "\n<!-- openclaw:dreaming:deep:end -->\n";
+  writeFileSync(diaryPath, report);
+  await expect(progress(diaryReview(sha(report), review(1, quote)))).rejects.toThrow(
+    /noGroundedObservations/,
   );
+  expect((await progress({ operation: "check" })).completed).toEqual([]);
+  const observation = "The gate stuck.";
+  const mixed = report + "\n" + observation;
+  writeFileSync(diaryPath, mixed);
+  expect(await progress(diaryReview(sha(mixed), review(1, observation)))).toMatchObject({
+    saved: 1,
+    completed: ["DREAMS.md"],
+  });
 });
 
 it("reviews only the managed diary before a Deep Sleep report", async () => {
@@ -624,13 +653,17 @@ it.each([
   { attribution: "MEMORY.md", empty: false },
   { attribution: "MEMORY.md", empty: true },
   { attribution: "Planning memo", empty: true },
+  { attribution: "Conversation note", empty: true },
 ])(
   "recovers an accepted note at the diary write boundary only for a Memory source ($attribution, empty: $empty)",
   async ({ attribution, empty }) => {
     const { f, progress, diaryPath, tool } = selectDiary(await registered());
     const quote = empty ? "Nothing new." : "The west gate jammed.";
     writeFileSync(diaryPath, quote);
-    const access = accessFor(toolContext(f.api), true);
+    const conversation = attribution === "Conversation note";
+    const access = conversation
+      ? plainAccess({ visibility: "conversation", sessionId: randomUUID() })
+      : accessFor(toolContext(f.api), true);
     const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
       if (stage === "after-accept") {
         throw new Error("Interrupted note");
@@ -663,7 +696,9 @@ it.each([
         }
       : diaryReview(sha(quote), review(1, quote));
     if (attribution !== "MEMORY.md") {
-      await expect(progress(outcome)).rejects.toThrow(requestId);
+      await expect(progress(outcome)).rejects.toThrow(
+        conversation ? /publication pending/i : requestId,
+      );
       expect(interrupted.mutation(access, requestId).receipt?.state).toBe("accepted");
       expect((await progress({ operation: "check" })).completed).toEqual([]);
       return;
