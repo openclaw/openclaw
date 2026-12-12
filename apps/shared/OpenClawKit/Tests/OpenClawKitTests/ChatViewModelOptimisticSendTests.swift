@@ -71,6 +71,31 @@ struct ChatViewModelOptimisticSendTests {
         #expect(await transport.state.sentAttachmentFileNames == [["photo.jpg"]])
     }
 
+    @Test(arguments: [true, false])
+    func `one edit matching the recalled message survives a send`(live: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: live)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        vm.healthOK = live
+        vm.recordSuccessfulInput("x", sessionKey: key)
+        vm.input = "working draft"
+        try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        let send = try #require(vm.send())
+        try #require(vm.input.isEmpty)
+        vm.input = "x"
+        await send.value
+        await vm.persistComposerDraft()
+
+        #expect(await transport.state.sentMessages == (live ? ["x"] : []))
+        #expect(await store.loadCommands().map(\.text) == (live ? [] : ["x"]))
+        #expect(await store.loadComposerDraft(key: key)?.text == "x")
+    }
+
     @Test func `a send the queue refuses goes back above what was typed since`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
