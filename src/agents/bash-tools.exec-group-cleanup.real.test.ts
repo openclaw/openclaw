@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -11,7 +12,12 @@ import {
   withExecRequestOwners,
   withExecRequestTurn,
 } from "../infra/exec-request-context.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { getSpawnBroker } from "../process/spawn-broker/context.js";
+import {
+  bindInheritedNativeProcessOwner,
+  getInheritedNativeProcessOwner,
+} from "../process/supervisor/inherited-process-lineage.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -937,6 +943,129 @@ it.skipIf(process.platform === "win32")(
       }),
     );
   },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "ordinary Stop joins late retained adoption and can retry each failed child after the turn ends",
+  async () => {
+    const cwd = tempDirs.make("exec-stop-retry-");
+    const identity = { sessionKey: "agent:main:stop-retry" };
+    const blockedFile = path.join(cwd, "blocked.json");
+    const attemptsFile = path.join(cwd, "attempts.jsonl");
+    const nativeOwner = path.join(cwd, "native-owner.mjs");
+    const originalOwner = getInheritedNativeProcessOwner();
+    const ownerUrl =
+      originalOwner ?? resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor").href;
+    await fs.writeFile(blockedFile, "[]");
+    await fs.writeFile(attemptsFile, "");
+    await fs.writeFile(
+      nativeOwner,
+      `import { appendFileSync, readFileSync } from "node:fs";
+const blockedFile = ${JSON.stringify(blockedFile)};
+const attemptsFile = ${JSON.stringify(attemptsFile)};
+const kill = process.kill.bind(process);
+process.kill = (pid, signal) => {
+  if (signal === "SIGTERM" || signal === "SIGKILL") {
+    const denied = JSON.parse(readFileSync(blockedFile, "utf8")).includes(pid);
+    appendFileSync(attemptsFile, JSON.stringify({ owner: process.pid, pid, signal, denied }) + "\\n");
+    if (denied) throw Object.assign(new Error("denied"), { code: "EPERM" });
+  }
+  return kill(pid, signal);
+};
+await import(${JSON.stringify(ownerUrl)});`,
+    );
+    const restoreOwner = bindInheritedNativeProcessOwner(pathToFileURL(nativeOwner).href);
+    try {
+      await withEnvAsync(testEnv(cwd, "stop-retry"), async () => {
+        const unrelatedIdentity = { sessionKey: "agent:main:stop-retry-unrelated" };
+        let unrelatedStop: ReturnType<typeof captureExecRequestCancellation> | undefined;
+        const unrelatedResult = await withExecRequestTurn(
+          { identity: unrelatedIdentity },
+          async () => {
+            const launched = await hostExec(cwd, unrelatedIdentity.sessionKey).execute(
+              "unrelated",
+              {
+                command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+              },
+            );
+            unrelatedStop = captureExecRequestCancellation(unrelatedIdentity);
+            return launched;
+          },
+        );
+        const unrelated = firstPid(aggregated(unrelatedResult.details));
+        const blocked = new Set<number>();
+        const publishBlocked = () => fs.writeFile(blockedFile, JSON.stringify([...blocked]));
+        const spawnRun = supervisor.spawn.bind(supervisor);
+        const retry = async (first: boolean) => {
+          const stop = captureExecRequestCancellation(identity);
+          expect(stop.cancel()).toBe(first);
+          await stop.settle();
+        };
+        const unconfirmed = /cleanup could not be confirmed/;
+        let settlement: Promise<void> | undefined;
+        using spawnSpy = vi.spyOn(supervisor, "spawn");
+        spawnSpy.mockImplementationOnce(async (input) => {
+          const run = await spawnRun(input);
+          const wait = run.waitForSurvivors!;
+          run.waitForSurvivors = async () => {
+            const result = await wait();
+            if (result?.length) {
+              for (const child of result) {
+                blocked.add(child.pid);
+                started.push(child.pid);
+              }
+              await publishBlocked();
+              settlement = expect(retry(true)).rejects.toThrow(unconfirmed);
+            }
+            return result;
+          };
+          return run;
+        });
+        await withExecRequestTurn({ identity }, async () => {
+          const launch = `${sleeper} >/dev/null 2>&1 &`;
+          await hostExec(cwd, identity.sessionKey).execute("launch", {
+            command: `${launch} ${launch}`,
+          });
+          expect(blocked.size).toBe(2);
+          await settlement;
+        });
+        const [first, second] = [...blocked];
+        blocked.delete(first!);
+        await publishBlocked();
+        await expect(retry(false)).rejects.toThrow(unconfirmed);
+        expect(isPidAlive(first!)).toBe(false);
+        expect(isPidAlive(second!)).toBe(true);
+        blocked.clear();
+        await publishBlocked();
+        await retry(false);
+        expect(isPidAlive(second!)).toBe(false);
+        await retry(false);
+        expect(isPidAlive(unrelated)).toBe(true);
+        const attempts = (await fs.readFile(attemptsFile, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { owner: number; pid: number; denied: boolean });
+        expect(attempts.every((attempt) => attempt.owner !== process.pid)).toBe(true);
+        for (const pid of [first, second]) {
+          expect(attempts.some((attempt) => attempt.pid === pid && attempt.denied)).toBe(true);
+          expect(attempts.filter((attempt) => attempt.pid === pid && !attempt.denied)).toHaveLength(
+            1,
+          );
+        }
+        expect(attempts.some((attempt) => attempt.pid === unrelated)).toBe(false);
+        expect(unrelatedStop!.cancel()).toBe(true);
+        await unrelatedStop!.settle();
+        expect(isPidAlive(unrelated)).toBe(false);
+      });
+    } finally {
+      await fs.writeFile(blockedFile, "[]");
+      restoreOwner();
+      if (originalOwner) {
+        bindInheritedNativeProcessOwner(originalOwner);
+      }
+    }
+  },
+  60_000,
 );
 
 it.skipIf(process.platform === "win32")(
