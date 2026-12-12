@@ -15,7 +15,10 @@ import {
 } from "../../config/sessions/session-transcript-projection-rebuild.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
 import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
+import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import type { PortEndpoint } from "./port-types.js";
+
+const PORT_FTS_BATCH_MAX_BYTES = 256 * 1024;
 
 // Mirror jsonObjectFieldsForScan: validate before JSON enumeration and preserve exceptional raw text.
 const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
@@ -127,10 +130,34 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
       continue;
     }
     if (target.engine === "sqlite") {
-      const insertFts = createSessionTranscriptFtsInserter(target.db, sessionId);
+      const db = target.db;
+      const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
+      // The portable backup owns this offline target. Commit identities and FTS content
+      // together without holding the transaction open while reading the next batch.
+      const batch: TranscriptIndexEntry[] = [];
+      let bytes = 0;
+      const flush = () => {
+        if (!batch.length) {
+          return;
+        }
+        runSqliteImmediateTransactionSync(db, () => insertFts(batch), {
+          operationLabel: "agent-port.rebuild-transcript-fts",
+        });
+        batch.length = 0;
+        bytes = 0;
+      };
       for (const row of plan.ftsRows) {
-        insertFts([row]);
+        const size = Buffer.byteLength(row.text);
+        if (bytes + size > PORT_FTS_BATCH_MAX_BYTES) {
+          flush();
+        }
+        batch.push(row);
+        bytes += size;
+        if (batch.length === TRANSCRIPT_INSERT_BATCH_SIZE || bytes >= PORT_FTS_BATCH_MAX_BYTES) {
+          flush();
+        }
       }
+      flush();
     } else {
       // The port runs over the network, so each bounded batch costs one round trip, not one per row.
       let batch: TranscriptIndexEntry[] = [];
