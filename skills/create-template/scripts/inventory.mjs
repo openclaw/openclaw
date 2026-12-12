@@ -8,8 +8,10 @@ import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { stringify } from "yaml";
 import {
   isExactSemVer,
+  hasFiveCronFields,
+  isTemplateMcpEndpoint,
   isTemplatePackageManagerArtifactPinned,
-} from "../../../scripts/lib/template-package-pins.mjs";
+} from "../../../scripts/lib/template-portability.mjs";
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 // The person is waiting: a lookup that has not answered by now is reported as a warning instead.
@@ -187,7 +189,7 @@ function summarizePlugins(inspections) {
   return plugins;
 }
 
-function summarizeAutomations(result, agentId) {
+function summarizeAutomations(result, agentId, warnings) {
   const automations = [];
   for (const job of result?.jobs ?? []) {
     const message = job?.payload?.kind === "agentTurn" ? job.payload.message : undefined;
@@ -206,11 +208,19 @@ function summarizeAutomations(result, agentId) {
     if (job.schedule?.kind !== "cron" || typeof job.schedule.expr !== "string") {
       continue;
     }
+    let cron = job.schedule.expr.trim();
+    if (!hasFiveCronFields(cron)) {
+      cron = cron.replace(/^0\s+/, "");
+      if (!hasFiveCronFields(cron)) {
+        warnings.push(`Skipped “${job.name}” because templates don’t support its schedule.`);
+        continue;
+      }
+    }
     automations.push({
       id: `routine-${automations.length + 1}`,
       name: job.name,
       enabled: true,
-      schedule: { cron: job.schedule.expr, timezone: job.schedule.tz ?? "UTC" },
+      schedule: { cron, timezone: job.schedule.tz ?? "UTC" },
       session: job.sessionTarget === "isolated" ? "isolated" : "main",
       message,
     });
@@ -277,6 +287,7 @@ async function copyTools(agentId, tools) {
 }
 
 function copyConnection(name, server) {
+  const localWarning = `Skipped the ${name} connection because it needs settings from this computer.`;
   const common = {
     toolFilter: server.toolFilter,
     timeout: server.requestTimeoutMs === undefined ? undefined : server.requestTimeoutMs / 1000,
@@ -285,7 +296,7 @@ function copyConnection(name, server) {
   };
   if (server.command) {
     if (localPath(server.command)) {
-      return undefined;
+      return localWarning;
     }
     const args = [];
     for (const [index, arg] of (server.args ?? []).entries()) {
@@ -295,7 +306,7 @@ function copyConnection(name, server) {
         if (value !== arg) {
           continue;
         }
-        return undefined;
+        return localWarning;
       }
       if (value === "__OPENCLAW_REDACTED__") {
         const flag = value === arg ? server.args[index - 1] : arg.split("=")[0];
@@ -304,6 +315,9 @@ function copyConnection(name, server) {
       } else {
         args.push(arg);
       }
+    }
+    if (isTemplatePackageManagerArtifactPinned(server.command, args) === false) {
+      return `Skipped the ${name} connection. Specify an exact package version to include it.`;
     }
     return {
       ...common,
@@ -315,7 +329,6 @@ function copyConnection(name, server) {
   const url = URL.parse(server.url);
   if (
     !url ||
-    !["https:", "http:"].includes(url.protocol) ||
     url.search ||
     url.hash ||
     url.username ||
@@ -324,7 +337,10 @@ function copyConnection(name, server) {
     server.clientCert ||
     server.oauth?.identity === "per-requester"
   ) {
-    return undefined;
+    return localWarning;
+  }
+  if (!isTemplateMcpEndpoint(url)) {
+    return `Skipped the ${name} connection. Use HTTPS for connections to another computer.`;
   }
   const headerInputs = Object.keys(server.headers ?? {});
   return {
@@ -435,15 +451,8 @@ async function saveAgentDraft(
       continue;
     }
     const connection = copyConnection(name, server);
-    if (!connection) {
-      warnings.push(`Skipped the ${name} connection because it needs settings from this computer.`);
-    } else if (
-      connection.command &&
-      isTemplatePackageManagerArtifactPinned(connection.command, connection.args) === false
-    ) {
-      warnings.push(
-        `Skipped the ${name} connection. Specify an exact package version to include it.`,
-      );
+    if (typeof connection === "string") {
+      warnings.push(connection);
     } else {
       mcpServers[name] = connection;
     }
@@ -545,7 +554,7 @@ if (source) {
     warnings,
     servers: connections.value ?? {},
     settings: settings.value,
-    automations: summarizeAutomations(jobs.value, options.agent),
+    automations: summarizeAutomations(jobs.value, options.agent, warnings),
   });
 }
 process.stdout.write(

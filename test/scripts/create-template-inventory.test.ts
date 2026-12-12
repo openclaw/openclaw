@@ -89,7 +89,16 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         version: "2.1.3",
       },
     })),
-    "cron list": { jobs: [] },
+    "cron list": {
+      jobs: ["0 0 */3 * * *", "15 0 */3 * * *", "0 9 * * 1-5"].map((expr, i) => ({
+        agentId: "demo",
+        name: ["Brief", "Seconds", "Weekdays"][i],
+        enabled: true,
+        schedule: { kind: "cron", expr, tz: "Europe/Paris" },
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "Collect the field notes." },
+      })),
+    },
     "config get": {
       name: "Field notes",
       workspace: "/home/author/private",
@@ -101,6 +110,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         headers: { Authorization: "synthetic-private-value" },
         requestTimeoutMs: 45000,
       },
+      office: { url: "http://192.168.1.10:8080/mcp", transport: "streamable-http" },
       local: { command: "/home/author/only-on-this-machine" },
       loose: { command: "npx", args: ["-y", "@example/notes", "."] },
       pinned: { command: "pnpm", args: ["dlx", "@example/notes@1.2.3"] },
@@ -175,6 +185,8 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   expect(saved.warnings).toEqual(
     expect.arrayContaining([
       "Skipped the local connection because it needs settings from this computer.",
+      expect.stringMatching(/office.*HTTPS/),
+      expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),
     ]),
   );
@@ -184,7 +196,13 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       "CLAW.md",
     );
   expect(reviewedManifest(review)).toMatchObject({
-    value: { agent: { tools: { allow: ["read"], deny: ["exec"], fs: { workspaceOnly: true } } } },
+    value: {
+      agent: { tools: { allow: ["read"], deny: ["exec"], fs: { workspaceOnly: true } } },
+      automations: [
+        { name: "Brief", schedule: { cron: "0 */3 * * *", timezone: "Europe/Paris" } },
+        { name: "Weekdays", schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Paris" } },
+      ],
+    },
   });
   expect(review.items.filter((item) => item.kind === "mcp").map((item) => item.label)).toEqual([
     "notes",

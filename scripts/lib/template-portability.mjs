@@ -59,3 +59,14 @@ export function isTemplatePackageManagerArtifactPinned(command, args) {
     return separator > 0 && separator > scopedSlash && isExactSemVer(artifact.slice(separator + 1));
   });
 }
+
+export function isTemplateMcpEndpoint(url) {
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+  );
+}
+
+export function hasFiveCronFields(expression) {
+  return expression.trim().split(/\s+/).length === 5;
+}

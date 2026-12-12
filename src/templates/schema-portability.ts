@@ -7,8 +7,10 @@ import { isSupportedLocalAvatarExtension } from "../shared/avatar-policy.js";
 
 export {
   isExactSemVer,
+  hasFiveCronFields,
+  isTemplateMcpEndpoint,
   isTemplatePackageManagerArtifactPinned,
-} from "../../scripts/lib/template-package-pins.mjs";
+} from "../../scripts/lib/template-portability.mjs";
 
 const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const WINDOWS_INVALID_PATH_CHARS = /[<>:"|?*]/;
