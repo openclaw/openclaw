@@ -599,6 +599,13 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
             automations: [
               weeklyAutomations[0],
               { ...weeklyAutomations[1], enabled: true, message: longMessage },
+              {
+                name: "Proactive check",
+                schedule: "every 30m",
+                timezone: "timezone-independent",
+                enabled: true,
+                message: "Check the briefing.",
+              },
             ],
           },
         },
@@ -609,6 +616,8 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect((await gateway.getRequests("connect")).at(-1)).toMatchObject({
         params: { client: { timeZone: "America/Los_Angeles" } },
       });
+      const interval = detail.getByRole("button", { name: /Proactive check/ });
+      await interval.getByText("every 30m · Enabled", { exact: true }).waitFor();
       const row = detail.getByRole("button", { name: /Weekly brief/ });
       const dialog = page.getByRole("dialog", { name: weekly.name, exact: true });
       const close = dialog.getByRole("button", { name: "Close", exact: true });
