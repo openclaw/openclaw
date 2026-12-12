@@ -11,7 +11,10 @@ import {
   useLoadingFixture,
   captureWarningLogger,
 } from "./loading.test-support.js";
-import { loadWorkspaceSkillSourceEntries } from "./skill-root-loader.js";
+import {
+  loadExecutionSkillEntries,
+  loadWorkspaceSkillSourceEntries,
+} from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 
 vi.mock("./plugin-skills.js", async (importOriginal) => ({
@@ -366,4 +369,33 @@ describe.runIf(process.platform !== "win32")("symlink containment", () => {
       expect(names.includes(name)).toBe(allowed);
     },
   );
+});
+
+describe.runIf(process.platform !== "win32")("execution workspace skill root", () => {
+  it("loads workspace skills through two aliased ancestors while rejecting escaped links", async () => {
+    const root = await newDir();
+    for (const dir of [
+      "state",
+      "other-dir/skills/local",
+      "outside/foreign",
+      "plain",
+    ]) {
+      await fs.mkdir(path.join(root, dir), { recursive: true });
+    }
+    await link(path.join(root, "state"), path.join(root, ".openclaw"));
+    await link(path.join(root, "other-dir"), path.join(root, ".openclaw", "workspace"));
+    await link(path.join(root, "other-dir"), path.join(root, "plain", "workspace"));
+    await skill(path.join(root, "other-dir", "skills", "local"), "local", "Local fixture", "Local.");
+    await skill(path.join(root, "outside", "foreign"), "foreign", "Outside fixture", "Outside.");
+    await link(
+      path.join(root, "outside", "foreign"),
+      path.join(root, "other-dir", "skills", "foreign"),
+    );
+
+    const names = (p: string) =>
+      loadExecutionSkillEntries(path.join(root, p)).map((entry) => entry.skill.name);
+    expect(names("other-dir")).toEqual(["local"]);
+    expect(names("plain/workspace")).toEqual(["local"]);
+    expect(names(".openclaw/workspace")).toEqual(["local"]);
+  });
 });

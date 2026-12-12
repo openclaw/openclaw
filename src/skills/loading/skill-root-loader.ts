@@ -208,7 +208,7 @@ export function loadSkillRootRecords(
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
   const loadCandidate = (candidate: CandidateSkillDir, accept?: NameFilter) => {
     const record = loadContainedSkillRecord({
-      skillDir: candidate.skillDir,
+      skillDir: candidate.skillDirRealPath,
       rootRealPath: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,
@@ -216,7 +216,8 @@ export function loadSkillRootRecords(
       canonicalSkillDir:
         params.mode === "audit"
           ? candidate.skillDirRealPath
-          : canonicalSkillDirForSource(params.source, candidate.skillDirRealPath),
+          : (canonicalSkillDirForSource(params.source, candidate.skillDirRealPath) ??
+            candidate.skillDir),
       rejectHardlinks,
       onDiagnostic: params.onDiagnostic,
     });
