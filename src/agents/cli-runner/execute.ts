@@ -238,10 +238,11 @@ export async function executePreparedCliRun(
     const inherited = selectCliForkImages(prompt, current, forkImages);
     promptContext ??= {};
     let notice: string | undefined;
-    const imageFactIndexes = readRuntimePromptImageFactIndexes(forkImages);
-    if (historyImages || imageFactIndexes) {
+    const numberedImages = historyImages ?? context.forkImages ?? forkImages;
+    const imageFactIndexes = readRuntimePromptImageFactIndexes(numberedImages);
+    if (historyImages || imageFactIndexes || !numberedImages.length) {
       const numbers = (imageFactIndexes ?? []).flatMap((index, i) =>
-        index !== null && inherited.includes(forkImages[i]!) ? [index + 1] : [],
+        index !== null && inherited.includes(numberedImages[i]!) ? [index + 1] : [],
       );
       notice = `Attached screenshots in order: ${numbers.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
     } else if (inherited.length < (context.forkImages?.length ?? 0)) {

@@ -29,6 +29,7 @@ import {
   SUCCESS_RESULT,
 } from "./execute-plugin.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
+import { selectCliForkImages } from "./helpers.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
 
@@ -95,20 +96,22 @@ it.for([
     if (missing) {
       await fs.unlink(images[1]!.path);
     }
-    const history = await loadCliSessionPromptContext({
-      ...context.params,
-      ...target,
-      sessionTarget: target,
-      rawTranscriptReseedReason: "message-policy",
-      allowRawTranscriptReseed: true,
-      forkRequesterUserEntryId: opener,
-      liveForkRequester: { runId: run.runId },
-      forkImageInput: { workspaceDir: dir },
-      userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-        target: { ...target, sessionEntry: undefined },
-        input: { text: "Review the correction" },
-      }),
-    });
+    const load = () =>
+      loadCliSessionPromptContext({
+        ...context.params,
+        ...target,
+        sessionTarget: target,
+        rawTranscriptReseedReason: "message-policy",
+        allowRawTranscriptReseed: true,
+        forkRequesterUserEntryId: opener,
+        liveForkRequester: { runId: run.runId },
+        forkImageInput: { workspaceDir: dir },
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          target: { ...target, sessionEntry: undefined },
+          input: { text: "Review the correction" },
+        }),
+      });
+    const history = await load();
     const execute = vi.fn(async function* (_request: CliBackendExecuteContext) {
       yield SUCCESS_RESULT;
     });
@@ -116,7 +119,9 @@ it.for([
     context.backendResolved.bundleMcp = false;
     context.reusableCliSession = { mode: "none" };
     Object.assign(context, history);
-    await executePreparedCliRun(context, undefined, { forkImages: history.forkImages });
+    await executePreparedCliRun(context, undefined, {
+      forkImages: selectCliForkImages(context.params.prompt, [], history.forkImages ?? []),
+    });
     const request = execute.mock.lastCall?.[0];
     assert(request);
     const captions: unknown = JSON.parse(
@@ -134,6 +139,11 @@ it.for([
     );
     if (missing) {
       await Promise.all([fs.unlink(images[0]!.path), fs.unlink(images[2]!.path)]);
+      Object.assign(context, await load());
+      await executePreparedCliRun(context, undefined, { forkImages: context.forkImages });
+      expect(execute.mock.lastCall?.[0].promptContext?.appendContext).toContain(
+        "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
+      );
       Object.assign(
         context,
         await prepareCliSessionHistoryInput({
