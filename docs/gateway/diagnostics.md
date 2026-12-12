@@ -629,24 +629,43 @@ openclaw gateway call diagnostics.heapSnapshot --params '{"threadId":7,"reason":
 ```
 
 **Take worker snapshots in a quiet window too.** The worker's isolate pauses while
-it builds its snapshot. On Node, the Gateway main thread then serializes the
-returned stream, so it can also stall for seconds on a large worker heap (about
-1.6 seconds for a 500 MB snapshot in one measurement).
+it builds its snapshot. On Node, the worker also serializes the snapshot through
+the inspector relay, keeping the native snapshot inside its owning isolate. The
+Gateway main thread writes the received chunks and can stall during transfer.
+The relay has no backpressure to the worker. On a slow diagnostics volume, queued
+chunks can approach the serialized snapshot size in addition to V8's capture
+memory. Reserve that extra host-memory headroom; the heap guard is not a bound on
+total Gateway memory. Bun materializes the complete serialized snapshot as a
+string in the Gateway and emits it as one byte-buffer chunk. Reserve memory for
+both representations even when the diagnostics volume is fast.
 
 The file goes to the same `<state>/diagnostics/heap-<timestamp>.heapsnapshot`
 path with the same permissions, `operator.admin` scope, 6 GiB heap guard (checked against the
 worker's heap), overlap refusal, and 60-second cooldown, which main and worker
 snapshots share. The result adds `threadId` and the worker's `script` label, and
-`heapUsedBefore` and `heapUsedAfter` describe the worker's heap. Unlike a
-main-isolate snapshot, a worker capture stops when the request is cancelled or
-the connection closes, and stops with `capture-failed` if the worker exits
-mid-capture; partial files are removed.
+`heapUsedBefore` and `heapUsedAfter` describe the worker's heap. Cancellation or a
+closed connection stops accepting snapshot output and removes the partial file.
+It cannot interrupt native snapshot generation: the worker stays paused until
+that work finishes, and cleanup may still need to wait for it. A worker that exits
+mid-capture produces `capture-failed`. The worker statistics reads and capture
+share a 60-second deadline. Expiry stops accepting output and releases the capture
+slot after cleanup; Node inspector cleanup can wait another 60 seconds for the
+worker. Neither deadline interrupts native generation already running. These are
+event-loop deadlines, not hard wall-clock limits while the Gateway is blocked.
 
 On Node, a snapshot leaves V8 object-move tracking on in the captured isolate. After
 each worker capture the RPC turns it off in that worker, also when the capture
 fails or is cancelled. If it cannot (for example when the worker does not answer
 within 60 seconds), the RPC removes the file and reports `cleanup-failed` with
-`cleanupFailed: true`.
+`cleanupFailed: true`. Cleanup explicitly detaches every worker inspector session
+opened by the relay, including sessions for workers not selected for capture.
+Do not use an in-process profiler or snapshot inspector in any worker visible to
+Node's relay during capture, including nested workers. The relay attaches to those
+workers, and detaching its sessions can clear their heap-object IDs even when
+they were not selected for capture. These third-party sessions are not discoverable by the admission guards.
+The RPC also refuses Node captures when startup or current `NODE_DEBUG_NATIVE`
+settings enable inspector message logging, which could send unredacted heap
+chunks to service logs.
 
 Only live direct workers in the Gateway's worker registry can be captured. The
 RPC refuses other IDs with an `UNAVAILABLE` reason:

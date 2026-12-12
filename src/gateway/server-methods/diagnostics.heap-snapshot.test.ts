@@ -134,7 +134,7 @@ function expectUnavailable(respond: Awaited<ReturnType<typeof request>>, reason:
 const workers = new Set<import("node:worker_threads").Worker>();
 
 async function startWorker(source: string) {
-  const worker = createCpuTrackedWorker(source, { eval: true });
+  const worker = createCpuTrackedWorker(source, { eval: true, env: {} });
   workers.add(worker);
   const message = await new Promise<unknown>((resolve, reject) => {
     worker.once("message", resolve);
@@ -147,8 +147,17 @@ async function diagnosticsFiles() {
   return fs.readdir(path.join(stateDir, "diagnostics")).catch(() => []);
 }
 
-function runSnapshotScript(source: string, ownerUrl: URL, signal: AbortSignal, executable: string) {
+function runSnapshotScript(
+  source: string,
+  ownerUrl: URL,
+  signal: AbortSignal,
+  executable: string,
+  nativeDebug?: string,
+) {
   const env: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: stateDir };
+  if (nativeDebug !== undefined) {
+    env.NODE_DEBUG_NATIVE = nativeDebug;
+  }
   for (const key of ["PATH", "HOME", "TMPDIR", "TMP", "TEMP"]) {
     if (process.env[key]) {
       env[key] = process.env[key];
@@ -172,6 +181,7 @@ beforeEach(() => {
   stateDir = tempDirs.make("openclaw-heap-snapshot-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("NODE_OPTIONS", "");
+  vi.stubEnv("NODE_DEBUG_NATIVE", "");
   vi.stubEnv("NODE_V8_COVERAGE", "");
   vi.stubEnv("BUN_INSPECT", "");
   vi.stubEnv("BUN_INSPECT_CONNECT_TO", "");
@@ -243,7 +253,9 @@ describe("diagnostics.heapSnapshot", () => {
       undefined,
     );
     expect(path.dirname(result.path)).toBe(path.join(stateDir, "diagnostics"));
-    expect((await fs.stat(result.path)).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect((await fs.stat(result.path)).mode & 0o777).toBe(0o600);
+    }
     expectUnavailable(await request(), "cooldown");
     expect(native.write).toHaveBeenCalledTimes(1);
   });
@@ -337,13 +349,150 @@ describe("diagnostics.heapSnapshot", () => {
     expect(path.dirname(result.path)).toBe(path.join(stateDir, "diagnostics"));
     const metadata = await fs.stat(result.path);
     expect(metadata.size).toBe(result.sizeBytes);
-    expect(metadata.mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(metadata.mode & 0o777).toBe(0o600);
+    }
     const snapshot = JSON.parse(await fs.readFile(result.path, "utf8"));
     expect(snapshot.snapshot.node_count).toBeGreaterThan(0);
     expect(snapshot.strings).toContain("worker-retention-marker");
     expectUnavailable(await request({ params: { threadId: worker.threadId } }), "cooldown");
     expectUnavailable(await request(), "cooldown");
   });
+
+  it.skipIf(Boolean(process.versions.bun)).each([
+    { debug: "INSPECTOR_SERVER", refused: true },
+    { debug: "inspector", refused: true },
+    { debug: "fs,,net", refused: true },
+    { debug: "COMPILE_CACHE,", refused: false },
+  ])("protects worker heaps from native inspector logging: $debug", async ({ debug, refused }) => {
+    const { worker } = await startWorker(
+      "const { parentPort } = require('node:worker_threads');" +
+        "setInterval(() => {}, 1000); parentPort.postMessage('ready');",
+    );
+    vi.stubEnv("NODE_DEBUG_NATIVE", debug);
+    const respond = await request({ params: { threadId: worker.threadId } });
+    if (refused) {
+      expectUnavailable(respond, "conflict");
+      expect(await diagnosticsFiles()).toEqual([]);
+    } else {
+      expect(respond.mock.calls[0]?.[0]).toBe(true);
+    }
+  });
+
+  it(
+    "keeps startup native logging refusal after the environment changes",
+    { timeout: 30_000 },
+    async ({ signal }) => {
+      const ownerUrl = resolveRuntimeWorkerUrl(diagnosticProfileEntrypoints.snapshot);
+      const runtimeEnvUrl = new URL("../../../node-runtime-env.mjs", import.meta.url);
+      const source = `
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+await import(${JSON.stringify(runtimeEnvUrl.href)});
+delete process.env.NODE_DEBUG_NATIVE;
+const { captureDiagnosticHeapSnapshot } = await import(${JSON.stringify(ownerUrl.href)});
+const worker = new Worker("import {parentPort} from 'node:worker_threads'; setInterval(()=>{},1000); parentPort.postMessage('ready');", { eval: true });
+try {
+  await once(worker, 'message');
+  let inspected = false;
+  worker.getHeapStatistics = async () => { inspected = true; throw new Error('capture was admitted'); };
+  const result = await captureDiagnosticHeapSnapshot({
+    threadId: worker.threadId,
+    signal: new AbortController().signal,
+    hasAuthority: () => true,
+  });
+  assert.equal(result.status, 'unavailable');
+  assert.equal(result.reason, 'conflict', JSON.stringify(result));
+  assert.equal(inspected, false);
+} finally {
+  await worker.terminate();
+}
+`;
+      const result = await runSnapshotScript(
+        source,
+        ownerUrl,
+        signal,
+        resolveTestNodeExecPath(),
+        "INSPECTOR_SERVER",
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status, [result.stderr, result.stdout].join("\n")).toBe(0);
+      expect(await diagnosticsFiles()).toEqual([]);
+    },
+  );
+
+  it.each([1, 2])(
+    "bounds worker heap statistics read %s",
+    { timeout: 5_000 },
+    async (blockedRead) => {
+      const { worker } = await startWorker(
+        "const { parentPort } = require('node:worker_threads');" +
+          "setInterval(() => {}, 1000); parentPort.postMessage('ready');",
+      );
+      const deadline = new AbortController();
+      vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+      const statistics = worker.getHeapStatistics.bind(worker);
+      let reads = 0;
+      vi.spyOn(worker, "getHeapStatistics").mockImplementation(() => {
+        if (++reads === blockedRead) {
+          deadline.abort();
+          return new Promise<Awaited<ReturnType<typeof statistics>>>(() => {});
+        }
+        return statistics();
+      });
+      expectUnavailable(await request({ params: { threadId: worker.threadId } }), "capture-failed");
+      expect(await diagnosticsFiles()).toEqual([]);
+      clock += 120_000;
+      expect((await request()).mock.calls[0]?.[0]).toBe(true);
+    },
+  );
+
+  it("removes a worker snapshot when closing its file fails", async () => {
+    const { worker } = await startWorker(
+      "const { parentPort } = require('node:worker_threads');" +
+        "setInterval(() => {}, 1000); parentPort.postMessage('ready');",
+    );
+    const open = fs.open.bind(fs);
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[1] === "wx") {
+        const close = handle.close.bind(handle);
+        vi.spyOn(handle, "close").mockImplementation(async () => {
+          await close();
+          throw new Error("simulated close failure");
+        });
+      }
+      return handle;
+    });
+    const respond = await request({ params: { threadId: worker.threadId } });
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        details: { reason: "cleanup-failed", cleanupFailed: true },
+      }),
+    );
+    expect(await diagnosticsFiles()).toEqual([]);
+  });
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "releases the capture slot when a parked worker exceeds the command deadline",
+    { timeout: 5_000 },
+    async () => {
+      const { worker } = await startWorker(
+        "const { parentPort } = require('node:worker_threads');" +
+          "parentPort.postMessage('ready');" +
+          "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);",
+      );
+      vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
+      expectUnavailable(await request({ params: { threadId: worker.threadId } }), "capture-failed");
+      expect(await diagnosticsFiles()).toEqual([]);
+      clock += 120_000;
+      expect((await request()).mock.calls[0]?.[0]).toBe(true);
+    },
+  );
 
   it.each(["unknown", "exited", "nested", "retiring", "virtual"])(
     "refuses a %s thread id without writing a file",
@@ -404,21 +553,35 @@ describe("diagnostics.heapSnapshot", () => {
   });
 
   it.for([
-    { name: "after a completed capture", cancelled: false },
-    { name: "after a cancelled capture", cancelled: true },
+    { name: "after a completed capture", cancelled: false, exited: false, deadline: false },
+    { name: "after a cancelled capture", cancelled: true, exited: false, deadline: false },
+    { name: "after worker exit during capture", cancelled: false, exited: true, deadline: false },
+    { name: "after the capture deadline", cancelled: false, exited: false, deadline: true },
   ])(
-    "releases V8 object tracking in the captured worker $name",
+    "releases worker snapshot and inspector resources $name",
     { timeout: 30_000 },
-    async ({ cancelled }, { signal }) => {
+    async ({ cancelled, exited, deadline }, { signal }) => {
       const ownerUrl = resolveRuntimeWorkerUrl(diagnosticProfileEntrypoints.snapshot);
       const workerSource = `
 import { parentPort } from 'node:worker_threads';
 import { Session } from 'node:inspector/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+setFlagsFromString('--expose_gc');
+const collect = runInNewContext('gc');
 globalThis.marker = { label: 'worker-retention-marker' };
 const session = new Session();
 session.connect();
 let objectId;
-parentPort.on('message', async () => {
+parentPort.on('message', async (command) => {
+  if (command === 'relay') {
+    collect();
+    setImmediate(() => {
+      collect();
+      parentPort.postMessage(globalThis.relayProbe?.deref() === undefined);
+    });
+    return;
+  }
   const { heapSnapshotObjectId } = await session.post('HeapProfiler.getHeapObjectId', { objectId });
   parentPort.postMessage(heapSnapshotObjectId);
 });
@@ -430,35 +593,101 @@ session.post('Runtime.evaluate', { expression: 'globalThis.marker' }).then((eval
 `;
       const source = `
 import assert from 'node:assert/strict';
-import { readdirSync, statSync } from 'node:fs';
+import fsSync, { readdirSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
+import { Session } from 'node:inspector/promises';
 import { Worker } from 'node:worker_threads';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { captureDiagnosticHeapSnapshot } from ${JSON.stringify(ownerUrl.href)};
 assert.equal(process.versions.bun, undefined, 'V8 tracking regression requires real Node');
 const cancelled = ${JSON.stringify(cancelled)};
+const exited = ${JSON.stringify(exited)};
+const deadline = ${JSON.stringify(deadline)};
+const internalDeadline = new AbortController();
+if (deadline) AbortSignal.timeout = () => internalDeadline.signal;
+let writesAfterDeadline = 0;
+const write = fsSync.writeFileSync;
+fsSync.writeFileSync = (...args) => {
+  if (internalDeadline.signal.aborted && typeof args[0] === "number") writesAfterDeadline++;
+  return write(...args);
+};
+syncBuiltinESMExports();
+const controller = new AbortController();
+setFlagsFromString('--expose_gc');
+const collect = runInNewContext('gc');
+const connect = Session.prototype.connect;
+const post = Session.prototype.post;
+Session.prototype.connect = function() {
+  connect.call(this);
+  this.on('NodeWorker.attachedToWorker', ({ params }) => {
+    void this.post('NodeWorker.sendMessageToWorker', {
+      sessionId: params.sessionId,
+      message: JSON.stringify({
+        id: 99,
+        method: 'Runtime.evaluate',
+        params: {
+          expression: '(() => { const value = { retainedByRelay: true }; globalThis.relayProbe = new WeakRef(value); return value; })()',
+        },
+      }),
+    });
+  });
+};
+Session.prototype.post = function(method, params) {
+  const pending = post.call(this, method, params);
+  if (method === 'NodeWorker.sendMessageToWorker' &&
+      JSON.parse(params.message).method === 'HeapProfiler.takeHeapSnapshot') {
+    if (cancelled) queueMicrotask(() => controller.abort());
+    if (deadline) queueMicrotask(() => internalDeadline.abort());
+    if (exited) void worker.terminate();
+  }
+  return pending;
+};
 const diagnostics = path.join(process.env.OPENCLAW_STATE_DIR, 'diagnostics');
 const worker = new Worker(${JSON.stringify(workerSource)}, { eval: true });
 const reply = () => new Promise((resolve) => worker.once('message', resolve));
+let bystander;
+const getHeapSnapshot = worker.getHeapSnapshot.bind(worker);
+worker.getHeapSnapshot = (...args) => {
+  const pending = getHeapSnapshot(...args);
+  if (cancelled) queueMicrotask(() => controller.abort());
+  if (exited) void worker.terminate();
+  return pending;
+};
 try {
   assert.equal(await reply(), 'ready');
-  const check = async () => { const next = reply(); worker.postMessage('check'); return next; };
+  bystander = new Worker(${JSON.stringify(workerSource)}, { eval: true });
+  await new Promise((resolve) => bystander.once('message', resolve));
+  const check = async (command = 'check') => { const next = reply(); worker.postMessage(command); return next; };
   assert.equal(await check(), '0');
-  // Cancel as soon as the stream wrote bytes: the capture then stops before returning a result.
-  const written = () => { try { return readdirSync(diagnostics).some((name) => statSync(path.join(diagnostics, name)).size > 0); } catch { return false; } };
   const outcome = await captureDiagnosticHeapSnapshot({
     threadId: worker.threadId,
-    signal: new AbortController().signal,
-    hasAuthority: () => !(cancelled && written()),
+    signal: controller.signal,
+    hasAuthority: () => true,
   });
-  assert.equal(outcome.status, cancelled ? 'unavailable' : 'complete', JSON.stringify(outcome));
-  if (cancelled) {
-    assert.equal(outcome.reason, 'cancelled');
+  assert.equal(outcome.status, cancelled || exited || deadline ? 'unavailable' : 'complete', JSON.stringify(outcome));
+  if (cancelled || exited || deadline) {
+    assert.equal(outcome.reason, cancelled ? 'cancelled' : 'capture-failed');
     assert.deepEqual(readdirSync(diagnostics), []);
   }
-  assert.equal(await check(), '0', 'worker snapshot left V8 object-move tracking active');
-  console.log(JSON.stringify({ node: process.version, cancelled, status: outcome.status }));
+  if (!exited) assert.equal(await check(), '0', 'worker snapshot left V8 object-move tracking active');
+  const relayReleased = exited || await check('relay');
+  const bystanderReleased = await new Promise((resolve) => {
+    bystander.once('message', resolve);
+    bystander.postMessage('relay');
+  });
+  await Promise.all([worker.terminate(), bystander.terminate()]);
+  for (let i = 0; i < 3; i++) {
+    collect();
+    await new Promise(setImmediate);
+  }
+  assert.equal(relayReleased, true, 'snapshot relay retained worker objects after capture');
+  assert.equal(bystanderReleased, true, 'snapshot relay retained unrelated worker objects');
+  assert.equal(writesAfterDeadline, 0, 'snapshot chunks were written after the deadline');
+  console.log(JSON.stringify({ node: process.version, cancelled, exited, status: outcome.status }));
 } finally {
-  await worker.terminate();
+  await Promise.all([worker.terminate(), bystander?.terminate()]);
 }
 `;
       const result = await runSnapshotScript(source, ownerUrl, signal, resolveTestNodeExecPath());
@@ -511,7 +740,7 @@ try {
   assert.ok(result.sizeBytes > 0);
   assert.equal(result.sizeBytes, metadata.size);
   // Windows stat mode bits do not encode owner-only ACL permissions.
-  if (tracking || process.platform !== 'win32') assert.equal(metadata.mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(metadata.mode & 0o777, 0o600);
   assert.equal(path.dirname(result.path), path.join(process.env.OPENCLAW_STATE_DIR, 'diagnostics'));
   for (const value of [result.heapUsedBefore, result.heapUsedAfter, result.elapsedMs]) {
     assert.ok(Number.isFinite(value) && value >= 0);
