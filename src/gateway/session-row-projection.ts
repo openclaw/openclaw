@@ -40,6 +40,7 @@ import {
 } from "./session-row-projection-publication.js";
 import * as records from "./session-row-projection-record.js";
 import { createSessionRowRefresh } from "./session-row-projection-refresh.js";
+import { observeSessionRowProjectionRetention } from "./session-row-projection-retention.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import {
   createSessionRowTopology,
@@ -887,6 +888,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       records.snapshot(describe(query), metadata.current, options),
     dispose,
   };
+  stop.push(observeSessionRowProjectionRetention(rows, projection));
   return projection;
 }
 
