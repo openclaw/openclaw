@@ -26,6 +26,12 @@ import {
   MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
 } from "./session-accessor.sqlite-visible-cursor.js";
 import { TranscriptAnswerMatcher } from "./transcript-answer-matcher.js";
+import type { SessionRecentConversationTurn } from "./transcript-recent-text.types.js";
+
+export type {
+  SessionRecentConversationText,
+  SessionRecentConversationTurn,
+} from "./transcript-recent-text.types.js";
 
 function readPreferredUpstreamUserText(message: {
   __openclaw?: unknown;
@@ -36,23 +42,6 @@ function readPreferredUpstreamUserText(message: {
   }
   return meta?.mirrorOrigin ? null : undefined;
 }
-
-export type SessionRecentConversationText = {
-  id?: string;
-  role: "user" | "assistant";
-  text: string;
-  timestamp?: number;
-  sourceChannel?: string;
-};
-
-export type SessionRecentConversationTurn = SessionRecentConversationText & {
-  messageId?: string;
-  messageIds?: string[];
-  isCompletedAnswer?: true;
-  isAnswered?: true;
-  runId?: string;
-  steerTargetRunId?: string;
-};
 
 export type ReadRecentSessionConversationTextOptions = {
   beforeTimestampMs?: number;
@@ -225,7 +214,10 @@ export function readRecentTranscriptConversationText(
         (timestamp === undefined ||
           options.beforeTimestampMs === undefined ||
           timestamp < options.beforeTimestampMs);
-      const extracted = inWindow ? extractRecentConversationText(event.event, options) : undefined;
+      const extracted =
+        inWindow || (answers && message?.role === "user")
+          ? extractRecentConversationText(event.event, options)
+          : undefined;
       const entry = extracted?.entry;
       if (inWindow && message?.role === "assistant") {
         answers?.recordMessageToolCall(message);
@@ -241,7 +233,7 @@ export function readRecentTranscriptConversationText(
       ) {
         answers?.recordMessageToolResult(message);
       }
-      if (extracted && !seekingReplyOwner) {
+      if (inWindow && extracted && !seekingReplyOwner) {
         recent.push(extracted);
         if (extracted.entry.text && !extracted.entry.isAnswered) {
           visibleMessages++;
