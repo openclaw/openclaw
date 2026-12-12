@@ -1,4 +1,4 @@
-import { lazy, Loading, Show } from "solid-js";
+import { createMemo, lazy, Loading, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
@@ -7,7 +7,7 @@ import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
-import { formatUiErrorDetails } from "../../lib/format-error.ts";
+import { formatUiErrorDetails, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createToastDismissHandlers } from "../../lib/toast-dismiss-handlers.ts";
 import { ToastErrorFallback } from "../../lib/toast-host.tsx";
@@ -70,24 +70,30 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
+    const summary = createMemo(() => formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]);
+    const guidance = () => (stale() ? t("lazyView.staleSubtitle") : t("lazyView.errorTitle"));
     const dismissal = {
       get onDismiss() {
-        return props.error ? props.onDismissError : undefined;
+        return summary() ? props.onDismissError : undefined;
       },
     };
     const dismissHandlers = createToastDismissHandlers(dismissal);
     return (
       <ToastErrorFallback
-        message={stale() ? t("lazyView.staleSubtitle") : t("lazyView.errorTitle")}
+        class="chat-error"
+        message={summary() || guidance()}
         onDismiss={dismissal.onDismiss}
         dismissHandlers={dismissHandlers}
         dismissLabel={t("chat.actions.dismissError")}
         action={
-          <button class="app-toast__action" type="button" onClick={retry}>
+          <button class="app-toast__action chat-error__actions" type="button" onClick={retry}>
             {stale() ? t("common.reload") : t("common.retry")}
           </button>
         }
       >
+        <Show when={summary()}>
+          <span class="app-toast__description">{guidance()}</span>
+        </Show>
         <ErrorDetails
           error={error()}
           label={t("chat.errorDetails")}

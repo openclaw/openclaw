@@ -43,7 +43,7 @@ function mountNotices(initial: ChatViewNoticesProps) {
   return { ...view, publish };
 }
 
-it("keeps request failures out of loading diagnostics while preserving redaction and recovery", async () => {
+it("keeps request guidance visible and loading diagnostics separate during recovery", async () => {
   content.read
     .mockRejectedValueOnce(
       new Error("Chat details could not load\npassword=synthetic-renderer-secret"),
@@ -55,29 +55,25 @@ it("keeps request failures out of loading diagnostics while preserving redaction
   const message =
     "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.";
   const view = mountNotices({
-    error: message,
+    error: `${message} password=synthetic-summary-secret\nHidden request detail`,
     errorDetail: "Request detail with password=synthetic-request-secret",
   });
-  await waitForSolid(() =>
-    expect(view.container.querySelector(".app-toast__message")?.textContent).toBe(
-      "Couldn’t load this panel.",
-    ),
-  );
+  await waitForSolid(() => expect(view.getByText("Couldn’t load this panel.")).not.toBeNull());
   const expected = "Chat details could not load\npassword=[redacted]";
   expect(view.getByLabelText("Error details").textContent).toBe(expected);
-  expect(view.container.textContent).not.toContain(message);
-  expect(view.container.textContent).not.toMatch(
-    /synthetic-request-secret|synthetic-renderer-secret/,
-  );
+  expect(view.getByText(`${message} password=[redacted]`)).not.toBeNull();
+  expect(view.container.textContent).not.toMatch(/synthetic-|Hidden request detail/);
   view.container.querySelector("summary")!.click();
   view.getByRole("button", { name: "Copy error" }).click();
   await waitForSolid(() => expect(writeText).toHaveBeenCalledWith(expected));
 
   view.getByRole("button", { name: "Retry" }).click();
   await waitForSolid(() =>
-    expect(view.container.querySelector(".app-toast__message")?.textContent).toBe(
-      "Some interface files could not be downloaded. Check your connection, then reload.",
-    ),
+    expect(
+      view.getByText(
+        "Some interface files could not be downloaded. Check your connection, then reload.",
+      ),
+    ).not.toBeNull(),
   );
   expect(view.getByRole("button", { name: "Reload" })).not.toBeNull();
   notifyBrowserAuthRestored();
@@ -153,6 +149,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   flush();
   expect(view.container.querySelector(".app-toast")).toBe(card);
   expect(view.queryByRole("button", { name: "Dismiss error" })).toBeNull();
+  expect(card.textContent).not.toContain(next.error);
   expect(details.open).toBe(true);
   card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 

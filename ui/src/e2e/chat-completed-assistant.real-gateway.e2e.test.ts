@@ -171,8 +171,10 @@ suite.define(() => {
             )
             .waitFor();
           expect(await topbar.locator(".lazy-view-error").count()).toBe(0);
-          expect(await notice.locator(".app-toast__message").textContent()).not.toMatch(
-            /ArrowUp|full prompt/i,
+          const dismiss = notice.getByRole("button", { name: "Dismiss error", exact: true });
+          expect(await dismiss.evaluate((button) => getComputedStyle(button).opacity)).toBe("1");
+          expect(await notice.locator(".app-toast__message").textContent()).toBe(
+            "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
           );
           const recoveryBox = await notice.boundingBox();
           const bubbleBox = await pane.locator(".chat-group.user .chat-bubble").boundingBox();
@@ -182,7 +184,7 @@ suite.define(() => {
           expect(await composer.inputValue()).toBe(draft);
           await composer.fill("Keep editing offline.");
           expect(await composer.inputValue()).toBe("Keep editing offline.");
-          await notice.getByRole("button", { name: "Dismiss error", exact: true }).click();
+          await dismiss.click();
           await notice.waitFor({ state: "detached" });
         } finally {
           await client.stopAndWait();

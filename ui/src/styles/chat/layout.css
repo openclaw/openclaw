@@ -481,7 +481,7 @@ openclaw-pending-session-create {
   ~ :where(.sidebar-region__primary)
   :is(.chat-gutter-stack, .chat-main__conversation-column > .chat-topbar-notices),
 .sidebar-region__header:has(.chat-pane__connection)
-  > .chat-topbar-notices:has(> .app-toast:not(.chat-error)) {
+  > .chat-topbar-notices:has(.chat-error__actions) {
   padding-top: 38px;
 }
 
@@ -1677,8 +1677,8 @@ openclaw-chat-video-player {
   transform: none;
 }
 
-:not(.chat-gutter-header) > .chat-topbar-notices:has(> .app-toast:not(.chat-error)),
-.chat-gutter-stack:has(.app-toast:not(.chat-error)) {
+:not(.chat-gutter-header) > .chat-topbar-notices:has(.chat-error__actions),
+.chat-gutter-stack:has(.chat-error__actions) {
   position: static;
   transform: none;
   flex: none;

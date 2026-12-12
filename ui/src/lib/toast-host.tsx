@@ -8,6 +8,7 @@ import { toastOwnerFor, type ToastProperties, type ToastMethods } from "./toast.
 const ToastView = lazy(() => import("./toast-view.tsx"), { export: "ToastView" });
 
 export function ToastErrorFallback(props: {
+  class?: string;
   message: string;
   action: Element;
   children?: Element;
@@ -17,7 +18,7 @@ export function ToastErrorFallback(props: {
 }) {
   return (
     <div
-      class="app-toast app-toast--error app-toast--action"
+      class={["app-toast app-toast--error app-toast--action", props.class]}
       data-depth="0"
       data-active="true"
       role="alert"

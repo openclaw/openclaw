@@ -1561,6 +1561,7 @@
   "ui/src/pages/chat/chat-inline-command-presentation.ts",
   "ui/src/pages/chat/chat-live-events.runtime.ts",
   "ui/src/pages/chat/chat-live-events.ts",
+  "ui/src/pages/chat/chat-live-tool-output-demand.ts",
   "ui/src/pages/chat/chat-message-recovery.ts",
   "ui/src/pages/chat/chat-mobile-people-mentions.ts",
   "ui/src/pages/chat/chat-mobile-people.ts",
