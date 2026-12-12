@@ -1035,8 +1035,6 @@ final class ChatImageViewerPageController: UIViewController {
             if self.image == nil { self.showUnavailable() }
             return
         }
-        self.unavailableLabel?.removeFromSuperview()
-        self.unavailableLabel = nil
         let hadImage = self.image != nil
         self.hasDecodedImage = true
         self.image = decoded
@@ -1060,8 +1058,6 @@ final class ChatImageViewerPageController: UIViewController {
         }
     }
 
-    private var unavailableLabel: UILabel?
-
     fileprivate func removeImage() {
         self.image = nil
         self.shareImage = nil
@@ -1072,11 +1068,11 @@ final class ChatImageViewerPageController: UIViewController {
     }
 
     private func showUnavailable(_ message: String = String(localized: "Couldn’t load image.")) {
-        if let label = self.unavailableLabel { label.text = message
+        if let label = self.placeholder as? UILabel {
+            label.text = message
             return
         }
         let label = UILabel()
-        self.unavailableLabel = label
         label.text = message
         label.font = OpenClawChatTypography.bodyUIFont
         label.adjustsFontForContentSizeCategory = true
