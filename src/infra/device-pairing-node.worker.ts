@@ -261,6 +261,24 @@ export const nodePairingOperations = {
       });
     },
   ),
+  "node.rebindPersonalOwner": devicePairingMutation(
+    (input: { fromProfileIds: string[]; toProfileId: string }, { database }) =>
+      mutatePairedDevices(database, (paired) => {
+        const rebound: string[] = [];
+        for (const device of Object.values(paired)) {
+          const node = device.tokens?.node;
+          const owner = node?.person?.profileId;
+          if (node && owner && input.fromProfileIds.includes(owner)) {
+            device.tokens = {
+              ...device.tokens,
+              node: { ...node, person: { profileId: input.toProfileId } },
+            };
+            rebound.push(device.deviceId);
+          }
+        }
+        return { value: rebound, persist: rebound.length > 0 };
+      }),
+  ),
   "node.recordConnection": devicePairingMutation(
     (input: {
       nodeId: string;

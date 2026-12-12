@@ -320,6 +320,15 @@ export async function recordPairedNodeDisconnection(params: {
   };
 }
 
+export function rebindPersonalNodeOwners(params: {
+  fromProfileIds: string[];
+  toProfileId: string;
+  baseDir?: string;
+}): Promise<string[]> {
+  const { baseDir, ...input } = params;
+  return executeDevicePairingMutation({ type: "node.rebindPersonalOwner", input }, { baseDir });
+}
+
 export function renamePairedNode(
   nodeId: string,
   displayName: string,

@@ -121,7 +121,14 @@ Personal enrollment is not capability consent:
   shared node such a link still goes to the `node-<nodeId>` session, as before.
 
 Ownership is retained in the existing device-pairing record across Gateway
-restarts and node-token rotation. Self-service cannot reactivate an explicitly
+restarts and node-token rotation. When an administrator merges the owner's
+profile into another (`users.merge`, or `users.linkEmail` when it merges the
+old holder), the device moves to the surviving profile, together with devices
+of profiles merged earlier into the source. Merges made at sign-in (GitHub or
+OpenClaw ID) move the device when it next connects as the surviving profile.
+If moving the device fails after a merge, the merge stays done, the owner sees
+the device again after its next connection, and other ordinary accounts are
+still refused. Self-service cannot reactivate an explicitly
 revoked node token or adopt an existing shared node. To change a personal device
 into a shared node, an administrator must remove its node role and use ordinary
 administrator-approved enrollment.

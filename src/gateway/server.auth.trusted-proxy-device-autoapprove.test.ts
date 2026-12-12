@@ -20,6 +20,7 @@ import {
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { approveNodePairing, listNodePairing } from "../infra/device-pairing-node.js";
+import * as devicePairingNode from "../infra/device-pairing-node.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import {
   ensureDeviceToken,
@@ -1443,4 +1444,446 @@ test("keeps operator.pairing management over another person's personal node", as
     );
   });
   expect(await getPairedDevice(identity.deviceId)).toBeNull();
+});
+
+test("keeps a personal node with its owner after the owner's profile is merged", async () => {
+  await closeSharedProxyGateway();
+  const roles: GatewayConfig["roles"] = {
+    default: "member",
+    definitions: {
+      member: {
+        scopes: ["operator.read", "operator.write"],
+        agents: "*",
+        sessions: { others: "none" },
+      },
+      admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "none" } },
+    },
+  };
+  const { identityPath, identity } = await prepareAutoApproval([...READ_WRITE, "operator.admin"], {
+    allowUsers: [
+      "operator@example.com",
+      "second@example.com",
+      "admin@example.com",
+      "member@example.com",
+    ],
+    roles,
+  });
+  const port = await sharedProxyPort();
+  const native = { ...NATIVE_UI_CLIENT, id: GATEWAY_CLIENT_IDS.IOS_APP, platform: "iOS" };
+  const nodeClient = { ...native, mode: GATEWAY_CLIENT_MODES.NODE };
+  const headersFor = (user: string) => {
+    const headers: Record<string, string> = { ...trustedProxyHeaders(), "x-forwarded-user": user };
+    delete headers.origin;
+    return headers;
+  };
+  const profileOf = async (user: string, scopes: string[]) => {
+    const path = deviceIdentityPath(user);
+    const deviceId = loadOrCreateDeviceIdentity({ path }).deviceId;
+    return withBrowserWs(port, headersFor(user), async (ws) => {
+      const connected = await connectReq(ws, {
+        skipDefaultAuth: true,
+        client: native,
+        scopes,
+        deviceIdentityPath: path,
+      });
+      expect(connected.ok, JSON.stringify(connected)).toBe(true);
+      const id = listSystemPresence().find((entry) => entry.deviceId === deviceId)?.user?.id;
+      expect(id).toEqual(expect.any(String));
+      return { id: id!, path };
+    });
+  };
+  await withBrowserWs(port, headersFor("operator@example.com"), async (operator) => {
+    expect(
+      (
+        await connectReq(operator, {
+          skipDefaultAuth: true,
+          client: native,
+          scopes: READ_WRITE,
+          deviceIdentityPath: identityPath,
+        })
+      ).ok,
+    ).toBe(true);
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "node",
+      scopes: [],
+    });
+    expect(
+      (
+        await rpcReq(operator, "device.pair.approvePersonal", {
+          requestId: pending.request.requestId,
+        })
+      ).ok,
+    ).toBe(true);
+  });
+  const profileA = (await getPairedDevice(identity.deviceId))?.tokens?.node?.person?.profileId;
+  expect(profileA).toEqual(expect.any(String));
+  const profileB = await profileOf("second@example.com", READ_WRITE);
+  const admin = await profileOf("admin@example.com", READ_WRITE);
+  await setCanonicalUserProfileRole(admin.id, "admin");
+  const observed: Record<string, unknown> = { profileA, profileB: profileB.id };
+  const brief = (res: { ok: boolean; error?: unknown; payload?: unknown }) => ({
+    ok: res.ok,
+    error: res.error,
+    auth: (res.payload as { auth?: unknown } | undefined)?.auth,
+  });
+  await withBrowserWs(port, headersFor("admin@example.com"), async (ws) => {
+    expect(
+      (
+        await connectReq(ws, {
+          skipDefaultAuth: true,
+          client: native,
+          scopes: ["operator.admin"],
+          deviceIdentityPath: deviceIdentityPath("admin-after-role"),
+        })
+      ).ok,
+    ).toBe(true);
+    observed.merge = brief(
+      await rpcReq(ws, "users.merge", {
+        sourceProfileId: profileA,
+        targetProfileId: profileB.id,
+      }),
+    );
+  });
+  observed.storedOwnerAfterMerge = (
+    await getPairedDevice(identity.deviceId)
+  )?.tokens?.node?.person?.profileId;
+  await withBrowserWs(port, headersFor("operator@example.com"), async (operator) => {
+    observed.ownerOperatorReconnect = brief(
+      await connectReq(operator, {
+        skipDefaultAuth: true,
+        client: native,
+        scopes: READ_WRITE,
+        deviceIdentityPath: identityPath,
+      }),
+    );
+    observed.ownerProfileAfterMerge = listSystemPresence().find(
+      (entry) => entry.deviceId === identity.deviceId,
+    )?.user?.id;
+    await withBrowserWs(port, headersFor("operator@example.com"), async (node) => {
+      observed.nodeProxyReconnect = brief(
+        await connectReq(node, {
+          skipDefaultAuth: true,
+          client: nodeClient,
+          role: "node",
+          scopes: [],
+          deviceIdentityPath: identityPath,
+        }),
+      );
+      const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(
+        operator,
+        "node.list",
+        {},
+      );
+      observed.ownerSeesNode = inventory.payload?.nodes.some(
+        (entry) => entry.nodeId === identity.deviceId,
+      );
+    });
+  });
+  await withBrowserWs(port, headersFor("second@example.com"), async (operator) => {
+    expect(
+      (
+        await connectReq(operator, {
+          skipDefaultAuth: true,
+          client: native,
+          scopes: READ_WRITE,
+          deviceIdentityPath: profileB.path,
+        })
+      ).ok,
+    ).toBe(true);
+    const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(operator, "node.list", {});
+    observed.mergedTargetSeesNode = inventory.payload?.nodes.some(
+      (entry) => entry.nodeId === identity.deviceId,
+    );
+  });
+  const member = await profileOf("member@example.com", READ_WRITE);
+  await withBrowserWs(port, headersFor("member@example.com"), async (operator) => {
+    expect(
+      (
+        await connectReq(operator, {
+          skipDefaultAuth: true,
+          client: native,
+          scopes: READ_WRITE,
+          deviceIdentityPath: member.path,
+        })
+      ).ok,
+    ).toBe(true);
+    const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(operator, "node.list", {});
+    observed.memberSeesNode = inventory.payload?.nodes.some(
+      (entry) => entry.nodeId === identity.deviceId,
+    );
+  });
+  await withBrowserWs(port, headersFor("member@example.com"), async (node) => {
+    observed.unrelatedNodeReconnect = brief(
+      await connectReq(node, {
+        skipDefaultAuth: true,
+        client: nodeClient,
+        role: "node",
+        scopes: [],
+        deviceIdentityPath: identityPath,
+      }),
+    );
+  });
+  const rotated = await rotateDeviceToken({ deviceId: identity.deviceId, role: "node" });
+  observed.rotate = rotated.ok;
+  observed.storedOwnerAfterRotate = (
+    await getPairedDevice(identity.deviceId)
+  )?.tokens?.node?.person?.profileId;
+  await closeSharedProxyGateway();
+  await writeGatewayAuthConfig({ mode: "token", roles });
+  if (rotated.ok) {
+    await withBrowserWs(await sharedProxyPort(), {}, async (node) => {
+      observed.nodeTokenReconnectAfterRestart = brief(
+        await connectReq(node, {
+          token: rotated.entry.token,
+          client: nodeClient,
+          role: "node",
+          scopes: [],
+          deviceIdentityPath: identityPath,
+        }),
+      );
+      observed.nodePresenceProfileAfterRestart = listSystemPresence().find(
+        (entry) => entry.deviceId === identity.deviceId && entry.roles?.includes("node"),
+      )?.user?.id;
+    });
+  }
+  expect(observed.merge).toMatchObject({ ok: true });
+  expect(observed.storedOwnerAfterMerge).toBe(profileB.id);
+  expect(observed.unrelatedNodeReconnect).toMatchObject({
+    ok: false,
+    error: { message: "personal node belongs to another account" },
+  });
+  expect(observed.ownerOperatorReconnect).toMatchObject({ ok: true });
+  expect(observed.nodeProxyReconnect).toMatchObject({ ok: true });
+  expect(observed.memberSeesNode).toBe(false);
+  expect(observed.ownerSeesNode).toBe(true);
+  expect(observed.mergedTargetSeesNode).toBe(true);
+  expect(observed.nodeTokenReconnectAfterRestart).toMatchObject({ ok: true });
+  expect(observed.nodePresenceProfileAfterRestart).toBe(profileB.id);
+});
+
+async function preparePersonalMergeGateway(users: {
+  owner: string;
+  others: string[];
+  admin: string;
+}) {
+  await closeSharedProxyGateway();
+  const roles: GatewayConfig["roles"] = {
+    default: "member",
+    definitions: {
+      member: {
+        scopes: ["operator.read", "operator.write"],
+        agents: "*",
+        sessions: { others: "none" },
+      },
+      admin: { scopes: ["operator.admin"], agents: "*", sessions: { others: "none" } },
+    },
+  };
+  const { identityPath, identity } = await prepareAutoApproval([...READ_WRITE, "operator.admin"], {
+    allowUsers: [users.owner, ...users.others, users.admin],
+    roles,
+  });
+  const port = await sharedProxyPort();
+  const native = { ...NATIVE_UI_CLIENT, id: GATEWAY_CLIENT_IDS.IOS_APP, platform: "iOS" };
+  const nodeClient = { ...native, mode: GATEWAY_CLIENT_MODES.NODE };
+  const headersFor = (user: string) => {
+    const headers: Record<string, string> = { ...trustedProxyHeaders(), "x-forwarded-user": user };
+    delete headers.origin;
+    return headers;
+  };
+  const connectAs = (ws: WebSocket, path: string, scopes: string[]) =>
+    connectReq(ws, { skipDefaultAuth: true, client: native, scopes, deviceIdentityPath: path });
+  const profileOf = async (user: string) => {
+    const path = deviceIdentityPath(user);
+    const deviceId = loadOrCreateDeviceIdentity({ path }).deviceId;
+    const id = await withBrowserWs(port, headersFor(user), async (ws) => {
+      expect((await connectAs(ws, path, READ_WRITE)).ok).toBe(true);
+      return listSystemPresence().find((entry) => entry.deviceId === deviceId)?.user?.id;
+    });
+    expect(id).toEqual(expect.any(String));
+    return id!;
+  };
+  await withBrowserWs(port, headersFor(users.owner), async (operator) => {
+    expect((await connectAs(operator, identityPath, READ_WRITE)).ok).toBe(true);
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "node",
+      scopes: [],
+    });
+    expect(
+      (
+        await rpcReq(operator, "device.pair.approvePersonal", {
+          requestId: pending.request.requestId,
+        })
+      ).ok,
+    ).toBe(true);
+  });
+  await setCanonicalUserProfileRole(await profileOf(users.admin), "admin");
+  const storedOwner = async () =>
+    (await getPairedDevice(identity.deviceId))?.tokens?.node?.person?.profileId;
+  return {
+    identity,
+    identityPath,
+    nodeClient,
+    roles,
+    storedOwner,
+    profileOf,
+    merge: (sourceProfileId: string, targetProfileId: string) =>
+      withBrowserWs(port, headersFor(users.admin), async (ws) => {
+        const path = deviceIdentityPath(`${users.admin}-after-role`);
+        expect((await connectAs(ws, path, ["operator.admin"])).ok).toBe(true);
+        return rpcReq(ws, "users.merge", { sourceProfileId, targetProfileId });
+      }),
+    nodeConnect: (user: string) =>
+      withBrowserWs(port, headersFor(user), (ws) =>
+        connectReq(ws, {
+          skipDefaultAuth: true,
+          client: nodeClient,
+          role: "node",
+          scopes: [],
+          deviceIdentityPath: identityPath,
+        }),
+      ),
+    seesNode: (user: string) =>
+      withBrowserWs(port, headersFor(user), async (ws) => {
+        expect((await connectAs(ws, deviceIdentityPath(user), READ_WRITE)).ok).toBe(true);
+        const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(ws, "node.list", {});
+        return inventory.payload?.nodes.some((entry) => entry.nodeId === identity.deviceId);
+      }),
+  };
+}
+
+test.each(["trusted-proxy", "token"] as const)(
+  "heals a personal node on %s reconnect when the owner rebind after a merge failed",
+  async (mode) => {
+    const user = (name: string) => `heal-${name}-${mode}@example.com`;
+    const [owner, target, member, admin] = [
+      user("owner"),
+      user("target"),
+      user("member"),
+      user("admin"),
+    ];
+    const gateway = await preparePersonalMergeGateway({ owner, others: [target, member], admin });
+    const profileA = await gateway.storedOwner();
+    const profileB = await gateway.profileOf(target);
+    const memberProfile = await gateway.profileOf(member);
+    expect(new Set([profileA, profileB, memberProfile]).size).toBe(3);
+    const rebind = vi
+      .spyOn(devicePairingNode, "rebindPersonalNodeOwners")
+      .mockRejectedValueOnce(new Error("injected rebind failure"));
+    expect((await gateway.merge(profileA!, profileB)).ok).toBe(true);
+    expect(rebind).toHaveBeenCalledTimes(1);
+    rebind.mockRestore();
+    expect(await gateway.storedOwner()).toBe(profileA);
+    expect(await gateway.nodeConnect(member)).toMatchObject({
+      ok: false,
+      error: { message: "personal node belongs to another account" },
+    });
+    expect(await gateway.seesNode(member)).toBe(false);
+    expect(await gateway.storedOwner()).toBe(profileA);
+    if (mode === "trusted-proxy") {
+      const readAuthority = profileAuthority.prepareUserProfileRoleAuthority;
+      const unavailable = vi
+        .spyOn(profileAuthority, "prepareUserProfileRoleAuthority")
+        .mockImplementation((...args: Parameters<typeof readAuthority>) =>
+          args[0] === profileA
+            ? Promise.reject(new Error("injected profile storage failure"))
+            : readAuthority(...args),
+        );
+      try {
+        const refused = await gateway.nodeConnect(owner);
+        expect(refused, JSON.stringify(refused)).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: expect.stringContaining("Authenticated profile verification is unavailable"),
+          },
+        });
+      } finally {
+        unavailable.mockRestore();
+      }
+      expect(await gateway.storedOwner()).toBe(profileA);
+      const failedHeal = vi
+        .spyOn(devicePairingNode, "rebindPersonalNodeOwners")
+        .mockRejectedValueOnce(new Error("injected heal rebind failure"));
+      try {
+        const refused = await gateway.nodeConnect(owner);
+        expect(refused, JSON.stringify(refused)).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: expect.stringContaining("Authenticated profile verification is unavailable"),
+          },
+        });
+        expect(failedHeal).toHaveBeenCalledTimes(1);
+      } finally {
+        failedHeal.mockRestore();
+      }
+      expect(await gateway.storedOwner()).toBe(profileA);
+      const healed = await gateway.nodeConnect(owner);
+      expect(healed.ok, JSON.stringify(healed)).toBe(true);
+      expect(await gateway.seesNode(target)).toBe(true);
+    } else {
+      const rotated = await rotateDeviceToken({
+        deviceId: gateway.identity.deviceId,
+        role: "node",
+      });
+      assert(rotated.ok);
+      expect(rotated.entry.person?.profileId).toBe(profileA);
+      await closeSharedProxyGateway();
+      await writeGatewayAuthConfig({ mode: "token", roles: gateway.roles });
+      await withBrowserWs(await sharedProxyPort(), {}, async (node) => {
+        const healed = await connectReq(node, {
+          token: rotated.entry.token,
+          client: gateway.nodeClient,
+          role: "node",
+          scopes: [],
+          deviceIdentityPath: gateway.identityPath,
+        });
+        expect(healed.ok, JSON.stringify(healed)).toBe(true);
+        expect(
+          listSystemPresence().find(
+            (entry) =>
+              entry.deviceId === gateway.identity.deviceId && entry.roles?.includes("node"),
+          )?.user?.id,
+        ).toBe(profileB);
+      });
+    }
+    expect(await gateway.storedOwner()).toBe(profileB);
+    const before = (await getPairedDevice(gateway.identity.deviceId))?.tokens;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(
+        devicePairingNode.rebindPersonalNodeOwners({
+          fromProfileIds: [profileA!],
+          toProfileId: profileB,
+        }),
+      ).resolves.toEqual([]);
+    }
+    expect((await getPairedDevice(gateway.identity.deviceId))?.tokens).toStrictEqual(before);
+  },
+);
+
+test("moves a personal node of an earlier merged profile when its merge head is merged", async () => {
+  const user = (name: string) => `chain-${name}@example.com`;
+  const [owner, middle, target, admin] = [
+    user("owner"),
+    user("middle"),
+    user("target"),
+    user("admin"),
+  ];
+  const gateway = await preparePersonalMergeGateway({ owner, others: [middle, target], admin });
+  const profileC = await gateway.storedOwner();
+  const profileA = await gateway.profileOf(middle);
+  const profileB = await gateway.profileOf(target);
+  const rebind = vi
+    .spyOn(devicePairingNode, "rebindPersonalNodeOwners")
+    .mockRejectedValueOnce(new Error("injected rebind failure"));
+  expect((await gateway.merge(profileC!, profileA)).ok).toBe(true);
+  rebind.mockRestore();
+  expect(await gateway.storedOwner()).toBe(profileC);
+  expect((await gateway.merge(profileA, profileB)).ok).toBe(true);
+  expect(await gateway.storedOwner()).toBe(profileB);
+  expect(await gateway.seesNode(target)).toBe(true);
 });
