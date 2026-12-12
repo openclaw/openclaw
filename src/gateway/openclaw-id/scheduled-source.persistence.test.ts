@@ -190,6 +190,7 @@ it.each([
   { kind: "owner", target: "main", reset: false, direct: false },
   { kind: "member", target: "isolated", reset: true, direct: false },
   { kind: "member", target: "isolated", reset: true, direct: true },
+  { kind: "member", target: "isolated", reset: true, direct: true, alternateRoute: true },
   { kind: "member", target: "isolated", reset: true, direct: true, directAdmin: true },
   { kind: "member", target: "isolated", reset: true, direct: true, editor: "sibling" },
   { kind: "member", target: "isolated", reset: false, direct: true },
@@ -214,11 +215,12 @@ it.each([
     originalRevoked: true,
   },
 ] as const)(
-  "keeps OCID $kind condition authority (target=$target reset=$reset directEdit=$direct directAdmin=$directAdmin editor=$editor originalRevoked=$originalRevoked)",
+  "keeps OCID $kind condition authority (target=$target reset=$reset directEdit=$direct directAdmin=$directAdmin editor=$editor originalRevoked=$originalRevoked alternateRoute=$alternateRoute)",
   async (scenario) => {
     const { kind, target, reset, direct } = scenario;
     const directAdmin = "directAdmin" in scenario && scenario.directAdmin;
     const editor = "editor" in scenario ? scenario.editor : undefined;
+    const alternateRoute = "alternateRoute" in scenario && scenario.alternateRoute;
     const originalRevoked = "originalRevoked" in scenario && scenario.originalRevoked;
     await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const config = {
@@ -294,6 +296,19 @@ it.each([
       });
       fixture.context.getRuntimeConfig = () => config;
       fixture.context.resolveGatewayContext = () => fixture.context;
+      const routeSessionKey = alternateRoute
+        ? "agent:main:dashboard:alternate-route"
+        : fixture.target.sessionKey;
+      if (alternateRoute) {
+        await replaceSessionEntry(
+          { sessionKey: routeSessionKey },
+          {
+            ...fixture.entry,
+            sessionId: "alternate-session",
+            lifecycleRevision: "alternate",
+          },
+        );
+      }
       const disposition = vi.fn();
       const effect = vi.fn(async () => jsonResult({ observed: true }));
       let observed: AdmittedRunOperatorAuthority | undefined;
@@ -348,7 +363,7 @@ it.each([
             enabled: true,
             schedule: { kind: "every", everyMs: 3_600_000 },
             sessionTarget: target,
-            ...(target === "isolated" ? { sessionKey: fixture.target.sessionKey } : {}),
+            ...(target === "isolated" ? { sessionKey: routeSessionKey } : {}),
             wakeMode: "now",
             payload: { kind: "agentTurn", message: "Must not run", toolsAllow: ["probe"] },
             trigger: { script: "return {fire:false}" },
@@ -408,6 +423,16 @@ it.each([
             role: "operator",
             authMethod: "trusted-proxy",
           });
+          if (alternateRoute) {
+            await dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: job.id, patch: { description: "Dashboard metadata renewal" } },
+              { client, context: fixture.context, hasCurrentClientAuthority: () => true },
+            );
+            expect(cron.getJob(job.id)?.sourceConversation?.sessionKey).toBe(
+              fixture.target.sessionKey,
+            );
+          }
           await expect(
             dispatchGatewayRequestInProcess(
               "cron.update",
@@ -444,6 +469,27 @@ it.each([
                 }
               : job.sourceConversation,
           );
+          if (alternateRoute) {
+            const explicitRoute = "agent:main:dashboard:explicit-route";
+            await replaceSessionEntry(
+              { sessionKey: explicitRoute },
+              {
+                ...fixture.entry,
+                sessionId: "explicit-session",
+                lifecycleRevision: "explicit",
+              },
+            );
+            await dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: job.id, patch: { sessionKey: explicitRoute } },
+              { client, context: fixture.context, hasCurrentClientAuthority: () => true },
+            );
+            expect(cron.getJob(job.id)?.sourceConversation).toEqual({
+              sessionKey: explicitRoute,
+              sessionId: "explicit-session",
+              lifecycleRevision: "explicit",
+            });
+          }
           expect(cron.getJob(job.id)?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
             fixture.snapshot.openclawIdPrincipal,
           );

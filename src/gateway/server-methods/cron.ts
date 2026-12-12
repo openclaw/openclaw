@@ -309,6 +309,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
     }
     const touchesToolRuntime = patch.payload !== undefined || Object.hasOwn(patch, "trigger");
+    const replacesToolCap =
+      patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow");
     const narrowsTrustedJob = cronUpdateNarrowsTrustedJob(currentJob, patch, callerScope);
     let adoptPersonalOwner: CronUpdateOptions["adoptPersonalOwner"];
     if (
@@ -438,7 +440,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed &&
         !currentJob.ownerTransferPending &&
         currentJob.ownerProfileId === nextJob.ownerProfileId &&
-        !touchesToolRuntime &&
+        !replacesToolCap &&
         cronJobControlInputsEqual(currentJob, nextJob)
       ) {
         capture = undefined;
@@ -550,7 +552,15 @@ export const cronHandlers: GatewayRequestHandlers = {
                 resolveCronOperatorExecutionRevision(currentJob)
                 ? true
                 : undefined,
-            executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
+            executionParent:
+              currentJob.sourceConversation &&
+              currentJob.agentId === nextJob.agentId &&
+              currentJob.sessionKey === nextJob.sessionKey &&
+              currentJob.sessionTarget === nextJob.sessionTarget
+                ? currentJob
+                : personalEdit
+                  ? (currentJob.owner ?? adoptPersonalOwner)
+                  : undefined,
             // A legacy dashboard job need not borrow the editor’s conversation to retain
             // the verified human’s own bounded Gateway source.
             captureIndependentOperatorSource:

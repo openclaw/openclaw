@@ -69,6 +69,7 @@ const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
 const accountId = "work";
 const cfg: OpenClawConfig = {
+  cron: { triggers: { enabled: true } },
   agents: { entries: { main: { model: "openai/gpt-4.1" } } },
   commands: { ownerAllowFrom: ["discord:owner-1", "telegram:owner-1", "slack:owner-1"] },
 };
@@ -166,6 +167,7 @@ function createFixture() {
   const storePath = path.join(expectDefined(stateDir, "test state"), "cron", "jobs.json");
   const service = createReadService({
     storePath,
+    cronConfig: cfg.cron,
     cronEnabled: false,
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
@@ -311,10 +313,19 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
 
 it.each(
   (["empty", "different"] as const).flatMap((surface) =>
-    (["resume", "reschedule", "metadata"] as const).map((control) => ({ surface, control })),
+    (
+      [
+        "resume",
+        "reschedule",
+        "metadata",
+        "resend-trigger",
+        "change-trigger",
+        "replace-tools",
+      ] as const
+    ).map((control) => ({ surface, control })),
   ),
 )(
-  "retains a sealed runtime envelope on $control with a $surface current surface",
+  "applies $control to a sealed runtime envelope with a $surface current surface",
   async ({ surface, control }) => {
     const { service, context, makeJob } = createFixture();
     const author = await recoveryFixture(
@@ -333,18 +344,33 @@ it.each(
         ? undefined
         : {
             ...runtimeAuthority,
-            payload: { apps: [{ id: "mail" }] },
+            payload: {
+              apps: [{ id: control === "replace-tools" ? "calendar-refreshed" : "mail" }],
+            },
           };
     const patch: CronJobPatch =
       control === "resume"
         ? { enabled: true }
         : control === "reschedule"
           ? { schedule: { kind: "every", everyMs: 7_200_000 } }
-          : { description: "Timing control metadata" };
+          : control === "resend-trigger"
+            ? {
+                schedule: { kind: "every", everyMs: 7_200_000 },
+                trigger: { script: "return {fire:false};" },
+              }
+            : control === "change-trigger"
+              ? { trigger: { script: "return {fire:true};" } }
+              : control === "replace-tools"
+                ? { payload: { kind: "agentTurn", toolsAllow: ["calendar_search"] } }
+                : { description: "Timing control metadata" };
+    const changesAuthority = control === "change-trigger" || control === "replace-tools";
     const job = await service.add(
       makeJob({
         enabled: false,
         owner: { agentId: "main", sessionKey, accountId },
+        ...(control === "resend-trigger" || control === "change-trigger"
+          ? { trigger: { script: "return {fire:false};" } }
+          : {}),
         payload: {
           kind: "agentTurn",
           message: "Use the saved app",
@@ -367,7 +393,8 @@ it.each(
       async (identity, management, capability) => {
         const client = createSyntheticPluginRuntimeClient({
           operatorRunAuthority: createTestOperatorAuthority({
-            profileId: "gateway-owner",
+            profileId: changesAuthority ? author.snapshot.profileId : "gateway-owner",
+            ...(changesAuthority ? { recoverySnapshot: author.snapshot } : {}),
             scopes: ["operator.admin"],
             channelOwner: { channelId: "discord", accountId, senderId: "owner-1" },
           }),
@@ -392,8 +419,11 @@ it.each(
       { origin: { kind: "local" } },
     );
     const saved = expectDefined(await service.readJob(job.id), "saved control");
-    expect(saved).toMatchObject({ ...patch, runtimeAuthority });
-    expect(saved.operatorSource?.source).toEqual(job.operatorSource?.source);
+    expect(saved).toMatchObject(patch);
+    expect(saved.runtimeAuthority).toEqual(changesAuthority ? replacement : runtimeAuthority);
+    if (!changesAuthority) {
+      expect(saved.operatorSource?.source).toEqual(job.operatorSource?.source);
+    }
     expect(saved.operatorSource?.executionRevision).toBe(
       resolveCronOperatorExecutionRevision(saved),
     );
