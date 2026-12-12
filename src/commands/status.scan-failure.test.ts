@@ -60,12 +60,17 @@ it.each([
 ] as const)(
   "preserves schema refusal (%s, service inspection unavailable=%s)",
   async (mode, unavailable) => {
+    using clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const timeoutMs = mode === "fast JSON" ? 2345 : undefined;
     const original = new Error(
       "OpenClaw agent database /state/agents/main/agent.sqlite uses schema version 19; stop active agents and run openclaw doctor --fix to upgrade it to schema version 32 before using it.",
     );
-    mocks.scan.mockRejectedValue(original);
-    mocks.overview.mockRejectedValue(original);
+    const refuse = async () => {
+      clock.mockReturnValue(345);
+      throw original;
+    };
+    mocks.scan.mockImplementation(refuse);
+    mocks.overview.mockImplementation(refuse);
     if (unavailable) {
       mocks.gateway.mockRejectedValue(new Error("native service inspection unavailable"));
     } else {
@@ -85,7 +90,7 @@ it.each([
     await expect(result).rejects.toBe(original);
     expect(mocks.gateway).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
-      expect.objectContaining({ timeoutMs: timeoutMs ?? 5000 }),
+      expect.objectContaining({ timeoutMs: timeoutMs === undefined ? 5000 : 2000 }),
     );
     expect(mocks.node).not.toHaveBeenCalled();
     expect(runtime.log).not.toHaveBeenCalled();
@@ -96,3 +101,15 @@ it.each([
     }
   },
 );
+
+it("preserves the deep status error without another service check after expiry", async () => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const original = new Error("The Gateway is still starting.");
+  mocks.scan.mockImplementationOnce(async () => {
+    clock.mockReturnValue(1500);
+    throw original;
+  });
+  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+  await expect(statusCommand({ deep: true, timeoutMs: 1500 }, runtime)).rejects.toBe(original);
+  expect(mocks.gateway).not.toHaveBeenCalled();
+});

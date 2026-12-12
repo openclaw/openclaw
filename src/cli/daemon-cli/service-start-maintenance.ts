@@ -1,8 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { createConfigReadError, isConfigReadFailure } from "../../config/io.invalid-config.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { assertServiceInspectionFallbackAllowed } from "../../daemon/service-inspection-error.js";
+import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
 import {
+  StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "../../infra/gateway-state-owner-errors.js";
@@ -13,16 +17,78 @@ import { formatCliCommand } from "../command-format.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
+type StartupReadAction = "start" | "repair" | "status";
+
 type StartupReadOptions = {
   json?: boolean;
   signal?: AbortSignal;
   remainingMs?: () => number | undefined;
 };
 
+type StartupMaintenance = InstanceType<
+  typeof StateDatabaseOfflineMaintenanceError | typeof StateDatabaseAdmissionPendingError
+>;
+
+function isStartupMaintenance(
+  error: unknown,
+  action: StartupReadAction,
+): error is StartupMaintenance {
+  return (
+    error instanceof StateDatabaseOfflineMaintenanceError ||
+    (action !== "repair" && error instanceof StateDatabaseAdmissionPendingError)
+  );
+}
+
+function inspectStartupHolder(
+  refusal: StartupMaintenance,
+  servicePid: number,
+  attributed: boolean,
+): "managed" | "retry" | undefined {
+  let held = refusal;
+  if (
+    refusal instanceof StateDatabaseAdmissionPendingError &&
+    refusal.holderPid !== undefined &&
+    refusal.localHolder === undefined
+  ) {
+    try {
+      assertStateDatabaseAccessAllowed(refusal.databasePath);
+      return "retry";
+    } catch (error) {
+      if (!isStartupMaintenance(error, "start") || error.databasePath !== refusal.databasePath) {
+        throw error;
+      }
+      held = error;
+    }
+  }
+  if (!held.holderPid) {
+    return attributed && held instanceof StateDatabaseAdmissionPendingError ? "retry" : undefined;
+  }
+  if (!held.localHolder) {
+    return undefined;
+  }
+  if (held.holderPid === servicePid) {
+    return "managed";
+  }
+  if (held instanceof StateDatabaseAdmissionPendingError) {
+    try {
+      const ancestry = readProcessAncestry(held.holderPid, { throughPid: servicePid });
+      if (ancestry === null) {
+        return "retry";
+      }
+      if (ancestry.stoppedBy === "through-pid") {
+        return "managed";
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 /** Retry a refused state read after the managed Gateway releases its startup maintenance. */
 export async function readServiceStartupState<T>(
   read: () => T | Promise<T>,
-  action: "start" | "repair",
+  action: StartupReadAction,
   snapshotOf?: (value: T) => ConfigFileSnapshot,
   options?: StartupReadOptions,
 ): Promise<T> {
@@ -34,7 +100,7 @@ export async function readServiceStartupState<T>(
       snapshot && !snapshot.valid && isConfigReadFailure(snapshot)
         ? createConfigReadError(snapshot).cause
         : undefined;
-    if (cause instanceof StateDatabaseOfflineMaintenanceError) {
+    if (isStartupMaintenance(cause, action)) {
       throw cause;
     }
     return result;
@@ -42,7 +108,7 @@ export async function readServiceStartupState<T>(
   try {
     return await readState();
   } catch (error) {
-    if (error instanceof StateDatabaseOfflineMaintenanceError) {
+    if (isStartupMaintenance(error, action)) {
       // An admitted read may itself return undefined (no Gateway owner).
       const result = await waitForServiceStartupMaintenance(
         error,
@@ -71,80 +137,121 @@ export async function waitForServiceRepairState(): Promise<void> {
 }
 
 async function waitForServiceStartupMaintenance<T extends object>(
-  held: InstanceType<typeof StateDatabaseOfflineMaintenanceError>,
-  action: "start" | "repair",
+  held: StartupMaintenance,
+  action: StartupReadAction,
   retryRead?: () => Promise<T>,
   options?: StartupReadOptions,
 ): Promise<T | undefined> {
-  if (!held.localHolder || !held.holderPid) {
+  if (held.localHolder === false || !held.holderPid) {
     return undefined;
   }
   const ordinaryStart = resolveGatewayStartupTiming();
   const timing =
-    action === "start"
+    action !== "repair"
       ? ordinaryStart
       : resolveGatewayStartupTiming(process.platform, {
           migrationLeaseMs: (await import("../../infra/startup-migration-checkpoint.js"))
             .STARTUP_MIGRATION_LEASE_TTL_MS,
         });
   const workSignal = getAsyncWorkSignal();
-  const deadline = createGatewayRestartDeadline({
-    timeoutMs: Math.min(timing.deadlineMs, options?.remainingMs?.() ?? Infinity),
-    signal:
-      workSignal && options?.signal
-        ? AbortSignal.any([workSignal, options.signal])
-        : (options?.signal ?? workSignal),
-    timeoutError: new Error(
-      `Timed out checking the Gateway service during startup maintenance. Run ${formatCliCommand("openclaw gateway status --deep")}.`,
-    ),
+  const timeoutError = new Error(
+    `Timed out checking the Gateway service during startup maintenance. Run ${formatCliCommand("openclaw gateway status --deep")}.`,
+  );
+  const signal =
+    workSignal && options?.signal
+      ? AbortSignal.any([workSignal, options.signal])
+      : (options?.signal ?? workSignal);
+  const remainingMs = options?.remainingMs?.() ?? timing.deadlineMs;
+  let deadline = createGatewayRestartDeadline({
+    timeoutMs: action === "status" ? remainingMs : Math.min(timing.deadlineMs, remainingMs),
+    signal,
+    timeoutError,
   });
+  let attributed = false;
   try {
     const { resolveGatewayService } = await import("../../daemon/service.js");
-    const runtime = await deadline.run(() =>
-      resolveGatewayService().readRuntime(process.env, {
-        timeoutMs: Math.min(ordinaryStart.deadlineMs, deadline.remainingMs()),
-      }),
-    );
-    if (runtime.status !== "running" || runtime.pid !== held.holderPid) {
+    const runtime = await deadline
+      .run(() =>
+        resolveGatewayService().readRuntime(process.env, {
+          timeoutMs: Math.min(ordinaryStart.deadlineMs, deadline.remainingMs()),
+        }),
+      )
+      .catch((error: unknown) => {
+        if (action !== "status") {
+          throw error;
+        }
+        signal?.throwIfAborted();
+        assertServiceInspectionFallbackAllowed(error);
+        return undefined;
+      });
+    if (runtime?.status !== "running" || !runtime.pid) {
       return undefined;
     }
+    const holder = inspectStartupHolder(held, runtime.pid, false);
+    if (!holder) {
+      return undefined;
+    }
+    const previous =
+      action === "start" ? getGatewayServiceStartContext(runtime.pid)?.deadlineAt : undefined;
+    if (previous !== undefined) {
+      deadline.dispose();
+      deadline = createGatewayRestartDeadline({
+        timeoutMs: Math.max(0, Math.min(previous, deadline.deadlineMs) - performance.now()),
+        signal,
+        timeoutError,
+      });
+    }
+    attributed = holder === "managed";
     for (;;) {
       deadline.signal.throwIfAborted();
       try {
         try {
           assertStateDatabaseAccessAllowed(held.databasePath);
         } catch (error) {
-          if (!(error instanceof StateDatabaseAdmissionPendingError)) {
+          if (action !== "repair" || !(error instanceof StateDatabaseAdmissionPendingError)) {
             throw error;
           }
-          // Ordinary read admission owns transient schema leases.
         }
         // Normal validation owns its lifetime once admitted. If this read encounters
         // the next migration, the original deadline still bounds further waiting.
-        return await retryRead?.();
+        const result = await retryRead?.();
+        const start =
+          action === "start" && attributed ? getGatewayServiceStartContext() : undefined;
+        if (start) {
+          start.maintenancePid = runtime.pid;
+          start.deadlineAt = deadline.deadlineMs;
+        }
+        return result;
       } catch (error) {
-        if (
-          !(error instanceof StateDatabaseOfflineMaintenanceError) ||
-          !error.localHolder ||
-          error.holderPid !== held.holderPid ||
-          error.databasePath !== held.databasePath
-        ) {
+        if (!isStartupMaintenance(error, action) || error.databasePath !== held.databasePath) {
           throw error;
         }
+        const next = inspectStartupHolder(error, runtime.pid, attributed);
+        if (!next) {
+          throw error;
+        }
+        attributed ||= next === "managed";
       }
       await deadline.read("startup maintenance", () =>
         delay(250, undefined, { signal: deadline.signal }),
       );
     }
   } catch (error) {
-    // Only report still-starting after the native PID and the maintenance holder matched.
-    if (action === "start" && deadline.expiredPhase === "startup maintenance") {
+    if (action === "status" && error === timeoutError) {
+      if (!attributed) {
+        return undefined;
+      }
+      throw new StateDatabaseAccessError("The Gateway is still starting. Try again in a moment.", {
+        cause: error,
+      });
+    }
+    if (action === "start" && attributed && error === timeoutError) {
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({
         action: "start",
         json: options?.json ?? isJsonOutputModeActive(process.argv),
       }).fail(
-        `Gateway service (pid ${held.holderPid}) is still preparing its state.`,
+        "The Gateway is still starting.",
         [formatCliCommand("openclaw gateway status --deep")],
         "still-starting",
       );

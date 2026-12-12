@@ -51,7 +51,7 @@ export async function runStatusJsonCommand(params: {
       ),
     )
     .catch((error: unknown) =>
-      reportStatusScanFailureUnlessInterrupted(error, params.runtime, opts.timeoutMs),
+      reportStatusScanFailureUnlessInterrupted(error, params.runtime, opts),
     );
   if (!scan) {
     return;
@@ -92,7 +92,7 @@ export async function runStatusJsonCommand(params: {
         }
       : {}),
   }).catch((error: unknown) =>
-    reportStatusScanFailureUnlessInterrupted(error, params.runtime, opts.timeoutMs),
+    reportStatusScanFailureUnlessInterrupted(error, params.runtime, opts),
   );
   if (!snapshot) {
     return;

@@ -51,6 +51,8 @@ type ServiceTarget = {
   service: GatewayService;
 };
 
+type StartReadinessTarget = "started" | "already-running" | "missing-entrypoint";
+
 type StartPostCheckContext = Pick<
   ReturnType<typeof createDaemonActionContext>,
   "stdout" | "warnings" | "fail"
@@ -213,7 +215,7 @@ export async function runServiceStart(params: {
   ) => Promise<ServiceRecoveryResult<"started"> | null>;
   /** Verifies readiness before start reports success, including an already-running process. */
   postStartCheck?: (
-    ctx: StartPostCheckContext & { runningPid?: number },
+    ctx: StartPostCheckContext & { target: StartReadinessTarget; runningPid?: number },
   ) => Promise<void | { pid?: number } | { exitedPort: number }>;
   expectedPort?: number;
 }) {
@@ -225,8 +227,9 @@ export async function runServiceStart(params: {
   });
   const warn = json ? (message: string) => warnings.push(message) : undefined;
   let postCheckFailed = false;
-  const checkReadiness = (runningPid?: number) =>
+  const checkReadiness = (target: StartReadinessTarget, runningPid?: number) =>
     params.postStartCheck?.({
+      target,
       runningPid,
       json,
       stdout,
@@ -242,7 +245,7 @@ export async function runServiceStart(params: {
     message?: string;
     reportedWarnings?: readonly string[];
   }) => {
-    await checkReadiness();
+    await checkReadiness("started");
     if (postCheckFailed) {
       return;
     }
@@ -350,13 +353,15 @@ export async function runServiceStart(params: {
         process.platform === "darwin" && params.repairLoadedService
           ? startResult.issues.find((issue) => issue.missingEntrypoint)?.missingEntrypoint
           : undefined;
-      let health = entry ? await checkReadiness(startResult.state.runtime?.pid) : undefined;
+      let health = entry
+        ? await checkReadiness("missing-entrypoint", startResult.state.runtime?.pid)
+        : undefined;
       if (entry && health && "exitedPort" in health) {
         if (await tryRepair(startResult, { entry, port: health.exitedPort })) {
           return;
         }
         // A successor may have started before we took the lock. Verify it without retrying repair.
-        health = await checkReadiness();
+        health = await checkReadiness("started");
       }
       if (startResult.issues.length > 0) {
         // Only services with a repair callback can rebuild their definition during restart.
@@ -368,7 +373,7 @@ export async function runServiceStart(params: {
         }
       }
       if (!entry) {
-        health = await checkReadiness();
+        health = await checkReadiness("already-running", startResult.state.runtime?.pid);
       }
       if (postCheckFailed) {
         return;

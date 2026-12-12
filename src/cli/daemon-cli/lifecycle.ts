@@ -29,6 +29,7 @@ import {
   formatGatewayPidList,
   signalVerifiedGatewayPidSync,
 } from "../../infra/gateway-processes.js";
+import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
 import { captureStalledGatewayStartup } from "../../infra/gateway-startup-owner.js";
 import {
   isGatewayExternallySupervised,
@@ -296,13 +297,17 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
       }
       return result;
     },
-    postStartCheck: async ({ fail, warnings, runningPid }) => {
+    postStartCheck: async ({ fail, warnings, runningPid, target }) => {
+      const preflight =
+        target === "already-running" ? getGatewayServiceStartContext(runningPid) : undefined;
+      const watchReplacedPid = target === "missing-entrypoint" ? runningPid : undefined;
+      let waitingForStartupProbe = runningPid !== undefined && preflight !== undefined;
       const { deadlineMs } = resolveGatewayStartupTiming();
       const { port } = context;
-      const deadlineAt = performance.now() + deadlineMs;
+      const deadlineAt = preflight?.deadlineAt ?? performance.now() + deadlineMs;
       const attempts = Math.ceil(deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS);
       const healthDeadline = createGatewayRestartDeadline({
-        timeoutMs: deadlineMs,
+        timeoutMs: Math.max(0, deadlineAt - performance.now()),
         signal: getAsyncWorkSignal(),
       });
       const healthCheck = withCommandProcessScope(
@@ -315,9 +320,12 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
             timeoutMs: deadlineMs,
             deadline: healthDeadline,
             deadlineOutcome: "snapshot",
-            watchReplacedPid: runningPid,
-            requireOwnedListener: Boolean(runningPid),
-            requireRunningService: Boolean(runningPid),
+            watchReplacedPid,
+            requireOwnedListener: Boolean(watchReplacedPid),
+            requireRunningService: Boolean(watchReplacedPid),
+            onObservation: () => {
+              waitingForStartupProbe = false;
+            },
             env: context.env,
             config: context.config ?? {},
             supervisorKeepsAlive: process.platform === "darwin",
@@ -326,7 +334,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
         healthDeadline.signal,
       ).finally(() => healthDeadline.dispose());
       // The old process can serve HTTP until it exits. Check HTTP on the selected generation.
-      if (runningPid) {
+      if (watchReplacedPid) {
         const observed = await healthCheck;
         if (
           observed.waitOutcome === "stopped-free" &&
@@ -362,6 +370,18 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           }
         }
         return { pid: health.runtime?.pid };
+      }
+      if (
+        waitingForStartupProbe &&
+        health.waitOutcome === "timeout" &&
+        healthDeadline.timeout &&
+        readiness.readyz === null
+      ) {
+        return fail(
+          "The Gateway is still starting.",
+          [formatCliCommand("openclaw gateway status --deep")],
+          "still-starting",
+        );
       }
       warnings.push(...renderRestartDiagnostics(health));
       warnings.push(

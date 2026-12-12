@@ -171,11 +171,18 @@ export async function collectStatusScanOverview(params: {
   setProgressLabel("loadingConfig");
   const { snapshot } = await measureCliCommandStartup(
     "status.config",
-    async () =>
-      (await import("../cli/command-config-snapshot.js")).readCommandConfigSnapshot({
-        observe: false,
-        skipPluginValidation: true,
-      }),
+    async () => {
+      const [{ readCommandConfigSnapshot }, { readServiceStartupState }] = await Promise.all([
+        import("../cli/command-config-snapshot.js"),
+        import("../cli/daemon-cli/service-start-maintenance.js"),
+      ]);
+      return readServiceStartupState(
+        () => readCommandConfigSnapshot({ observe: false, skipPluginValidation: true }),
+        "status",
+        (read) => read.snapshot,
+        { remainingMs: () => resolveStatusGatewayProbeTimeoutMs(params.opts) },
+      );
+    },
     { env },
   );
   const testRuntime =
