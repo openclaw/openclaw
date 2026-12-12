@@ -1,6 +1,7 @@
 import path from "node:path";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { isPluginInPackageBundledRoots } from "./bundled-dir.js";
 import type { PluginRuntimeRecovery } from "./loader-types.js";
 /** Binds selected artifacts and completed registration to their loaded runtime record. */
 import type { OpenClawPackageManifest } from "./manifest.js";
@@ -116,6 +117,25 @@ export function getPluginLoadedEntry(
   return selection?.runtimeRegistrationComplete
     ? selection.runtimeEntry
     : (selection?.setupEntry ?? selection?.runtimeEntry);
+}
+
+/** A bundled origin label alone is not proof of the executable's physical owner. */
+export function hasHostDistributedToolEntry(record: PluginRecord): boolean {
+  const entry = getPluginLoadedEntry(record);
+  const instance = getPluginInstance(record);
+  if (!entry || !instance || instance.hasModuleSource(entry.source) === false) {
+    return false;
+  }
+  const rootDir = pluginCacheRealpathSync(entry.rootDir, true);
+  const source = pluginCacheRealpathSync(entry.source, true);
+  const packageRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  return Boolean(
+    rootDir &&
+    source &&
+    packageRoot &&
+    isPathInside(rootDir, source) &&
+    isPluginInPackageBundledRoots({ rootDir, packageRoot, directChild: true }),
+  );
 }
 
 /** Only the loaded runtime owner can authorize the matching UI-origin distribution. */

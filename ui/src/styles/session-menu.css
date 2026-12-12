@@ -4,6 +4,9 @@
 }
 
 .session-menu__panel {
+  /* Fade without moving a submenu trigger away from a stationary pointer. */
+  --oc-overlay-enter-scale: 1;
+
   min-width: 220px;
   max-width: min(264px, calc(100dvw - 16px));
 }

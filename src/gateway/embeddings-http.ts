@@ -36,6 +36,7 @@ import {
   resolveAgentIdForRequest,
 } from "./http-utils.js";
 import { type OpenAiCompatError, resolveOpenAiCompatError } from "./openai-compat-errors.js";
+import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
 
 type OpenAiEmbeddingsHttpOptions = GatewayHttpRequestAuthOptions & {
   maxBodyBytes?: number;
@@ -204,6 +205,14 @@ export async function handleOpenAiEmbeddingsHttpRequest(
     }
     throw err;
   }
+  const agentAuth = authorizeGatewaySessionCreation(
+    { cfg, agentId, profileId: handled.requestAuth.personProfileId },
+    { policy: handled.requestAuth.operatorRolePolicy },
+  );
+  if (agentAuth) {
+    sendJson(res, 403, { error: { message: agentAuth.message, type: "forbidden" } });
+    return true;
+  }
   const agentDir = resolveAgentDir(cfg, agentId);
   const memorySearch = resolveMemorySearchConfig(cfg, agentId);
   const configuredProvider = memorySearch?.provider ?? "openai";
@@ -269,10 +278,6 @@ export async function handleOpenAiEmbeddingsHttpRequest(
         requestedProviderNeedsCleanup || isLocalEmbeddingProvider(cfg, createdProvider.id),
     );
     try {
-      if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-        await handled.requestAuth.revalidate?.();
-        return true;
-      }
       const usage = { prompt_tokens: 0, total_tokens: 0 };
       let completeUsage = true;
       const embeddings = await provider.embedBatch(texts, {

@@ -6,6 +6,17 @@ import {
 } from "./runtime-model-policy.js";
 
 describe("shared runtime model policy", () => {
+  it.each([
+    ["ollama/ollama/team-vision:latest", "ollama/team-vision:latest"],
+    ["ollama/team-vision:latest", "ollama/ollama/team-vision:latest"],
+  ])("allows only the configured Ollama tag %s", (allowed, other) => {
+    const policy = resolveAuthorityModelPolicy({ allowedCompletionModels: [allowed] });
+    const check = (resolvedModelRef: string) =>
+      assertAllowedCompletionModel({ resolvedModelRef, authorityPolicy: policy });
+    expect(() => check(allowed)).not.toThrow();
+    expect(() => check(other)).toThrow("not allowlisted");
+  });
+
   it.each(["completion", "override"] as const)(
     "intersects independent host/plugin %s restrictions, including wildcard grants",
     (kind) => {

@@ -5,6 +5,7 @@ import { FilePreviewModal } from "../../components/file-preview-modal.tsx";
 import { ModalDialog } from "../../components/modal-dialog.tsx";
 import { registerTemplatesEnglish } from "../../i18n/locales/en-templates.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
+import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { loadPluginCatalog, loadPluginDiscoveryDetail } from "../../lib/plugins/index.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -26,30 +27,40 @@ import {
 } from "./templates-catalog-client.ts";
 import type { TemplatesCatalogViewProps } from "./templates-catalog-view-props.ts";
 import { TemplatesCatalogView } from "./templates-catalog-view.tsx";
-import { TemplatesExplore } from "./templates-explore.tsx";
+import { TemplatesExplore, type TemplatesExploreSelection } from "./templates-explore.tsx";
 
 registerEnglishCatalog(registerTemplatesEnglish);
 
 type TemplatesDialogProps = {
   onClose?: () => void;
-  initialPackageName?: string;
-  initialVersion?: string;
-  modal?: boolean;
-};
+} & (
+  | { initialPackageName: string; initialVersion?: string; modal?: boolean; explore?: never }
+  | {
+      initialPackageName?: never;
+      initialVersion?: never;
+      modal?: never;
+      explore: {
+        selection: Readonly<TemplatesExploreSelection>;
+        onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
+      };
+    }
+);
+
+function pluginReleaseKey(ref: string, version: string) {
+  return `${ref}@${version}`;
+}
 
 class TemplatesCatalogModel {
   selected: TemplateCatalogEntry | null = null;
   detail: TemplateCatalogDetail | null = null;
   preview: {
-    kind: "instruction" | "skill";
     name: string;
     content: string | null;
     request: Promise<void>;
   } | null = null;
-  installedPluginPackages: ReadonlySet<string> = new Set();
-  pluginPresentation: Record<string, TemplatePluginPresentation> = {};
+  pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
   /** Why the last Add of a Template left nothing behind; shown with that Template. */
-  addFailure: Pick<TemplateAddFailure, "entry" | "message"> | null = null;
+  addFailure: TemplatesCatalogViewProps["addFailure"] = null;
   applying = false;
   /** ClawHub's audit of the selected release, awaiting the user's decision. */
   consentWarning: string | null = null;
@@ -78,8 +89,10 @@ class TemplatesCatalogModel {
     this.cancelDetailRead();
     this.closePreview();
     this.detailRevision += 1;
-    this.installedPluginPackages = new Set();
-    this.pluginPresentation = {};
+    // A retained detail keeps settled names; retired reads cannot finish pending labels.
+    this.pluginPresentations = new Map(
+      [...this.pluginPresentations].filter(([, presentation]) => presentation !== null),
+    );
     this.applying = false;
     this.consentWarning = null;
     this.riskAcknowledged = false;
@@ -109,8 +122,7 @@ class TemplatesCatalogModel {
     }
     const revision = ++this.detailRevision;
     this.detail = null;
-    this.installedPluginPackages = new Set();
-    this.pluginPresentation = {};
+    this.pluginPresentations = new Map();
     const source = { packageName, ...(version ? { version } : {}) };
     this.presentDetailRequest(
       new Promise((resolve, reject) => {
@@ -121,9 +133,7 @@ class TemplatesCatalogModel {
             if (this.gateway.isCurrent(scope) && revision === this.detailRevision) {
               this.selected = detail;
               this.detail = detail;
-              if (detail.contents.integrations.some((item) => item.kind === "plugin")) {
-                void this.loadInstalledPlugins(revision);
-              }
+              void this.loadPluginPresentations(detail, scope, revision);
               resolve(detail);
             }
           },
@@ -137,59 +147,78 @@ class TemplatesCatalogModel {
     );
   }
 
-  private async loadInstalledPlugins(revision: number) {
-    const scope = this.gateway.capture();
-    if (!scope) {
+  private async loadPluginPresentations(
+    detail: TemplateCatalogDetail,
+    scope: GatewayConnectionScope,
+    revision: number,
+  ) {
+    const releases = new Map(
+      detail.contents.integrations.flatMap((item) =>
+        item.kind === "plugin" && item.source === "clawhub"
+          ? [[pluginReleaseKey(item.ref, item.version), item] as const]
+          : [],
+      ),
+    );
+    if (releases.size === 0) {
       return;
     }
-    try {
-      const result = await loadPluginCatalog(scope.client).catch(() => null);
-      if (!this.gateway.isCurrent(scope) || revision !== this.detailRevision) {
-        return;
-      }
-      this.installedPluginPackages = new Set(
-        (result?.plugins ?? []).flatMap((plugin) =>
-          plugin.installed && plugin.clawhubPackage && plugin.version
-            ? [`${plugin.clawhubPackage}@${plugin.version}`]
-            : [],
-        ),
-      );
-      await Promise.all(
-        (this.detail?.contents.integrations ?? []).map(async (item) => {
-          if (item.kind !== "plugin" || item.source !== "clawhub") {
-            return;
-          }
-          const local = result?.plugins.find(
-            (plugin) => plugin.installed && plugin.clawhubPackage === item.ref,
-          );
-          let presentation: TemplatePluginPresentation;
-          if (local) {
-            presentation = { name: local.name, ...(local.hasIcon ? { pluginId: local.id } : {}) };
-          } else {
-            const id =
-              "ch_" + btoa(item.ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-            const remote = await loadPluginDiscoveryDetail(
-              scope.client,
-              id,
-              undefined,
-              item.version,
-            ).catch(() => null);
-            if (!remote || remote.detail.packageName !== item.ref || remote.detail.remoteError) {
-              return;
-            }
+    this.pluginPresentations = new Map([...releases.keys()].map((key) => [key, null]));
+    const isCurrent = () =>
+      !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision;
+    const result = await loadPluginCatalog(scope.client).catch(() => null);
+    if (!isCurrent()) {
+      return;
+    }
+    const installed = new Map(
+      (result?.plugins ?? []).flatMap((plugin) =>
+        plugin.installed && plugin.clawhubPackage && plugin.version
+          ? [[pluginReleaseKey(plugin.clawhubPackage, plugin.version), plugin] as const]
+          : [],
+      ),
+    );
+    await Promise.all(
+      [...releases].map(async ([key, item]) => {
+        const local = installed.get(key);
+        let presentation: TemplatePluginPresentation | undefined;
+        if (local) {
+          presentation = {
+            name: local.name,
+            installed: true,
+            pluginId: local.hasIcon ? local.id : undefined,
+          };
+        } else {
+          const id =
+            "ch_" + btoa(item.ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+          const remote = await loadPluginDiscoveryDetail(
+            scope.client,
+            id,
+            undefined,
+            item.version,
+          ).catch(() => null);
+          const catalog = remote?.plugin?.catalog;
+          if (
+            remote?.detail?.packageName === item.ref &&
+            !remote.detail.remoteError &&
+            remote.detail.selectedRelease?.version === item.version &&
+            catalog?.name
+          ) {
             presentation = {
-              name: remote.plugin.catalog.name,
-              imageUrl: remote.plugin.catalog.imageUrl,
+              name: catalog.name,
+              imageUrl: catalog.imageUrl,
             };
           }
-          if (this.gateway.isCurrent(scope) && revision === this.detailRevision) {
-            this.pluginPresentation = { ...this.pluginPresentation, [item.name]: presentation };
+        }
+        if (isCurrent()) {
+          const next = new Map(this.pluginPresentations);
+          if (presentation) {
+            next.set(key, presentation);
+          } else {
+            next.delete(key);
           }
-        }),
-      );
-    } catch {
-      // Contents remain available when optional plugin presentation cannot load.
-    }
+          this.pluginPresentations = next;
+        }
+      }),
+    );
   }
 
   private resetSelection(selected: TemplateCatalogEntry | null = null) {
@@ -200,8 +229,7 @@ class TemplatesCatalogModel {
     this.selected = selected;
     this.detail = null;
     this.presentDetailRequest(undefined);
-    this.installedPluginPackages = new Set();
-    this.pluginPresentation = {};
+    this.pluginPresentations = new Map();
     this.addFailure = null;
     this.consentWarning = null;
     this.riskAcknowledged = false;
@@ -211,12 +239,12 @@ class TemplatesCatalogModel {
     this.loadDetail();
   }
 
-  async addEntry(entry: TemplateCatalogEntry) {
+  async addEntry(entry: TemplateCatalogEntry, catalogShelf: string) {
     if (this.applying || !entry.latestVersion || !this.canAdd()) {
       return;
     }
     this.resetSelection(entry);
-    await this.add();
+    await this.add(catalogShelf);
   }
 
   /** The Gateway undid an Add and returned the user here; false when another Template is shown. */
@@ -265,7 +293,7 @@ class TemplatesCatalogModel {
     }
   }
 
-  private async add() {
+  private async add(catalogShelf?: string) {
     const entry = this.selected;
     const scope = this.gateway.capture();
     if (!entry || !scope || !this.canAdd() || this.applying) {
@@ -290,17 +318,18 @@ class TemplatesCatalogModel {
         {
           entry,
           source,
+          catalogShelf,
           agentId: detail?.agentId ?? entry.packageName.split("/").at(-1) ?? "template",
           ...(detail?.agentName ? { agentName: detail.agentName } : {}),
           ...(!detail ? { resolveAgent: () => readTemplateDetail(scope.client, source) } : {}),
         },
         this.riskAcknowledged,
       ).catch((error: unknown) => {
-        showToast({ severity: "error", message: formatUiError(error), durationMs: 12_000 });
+        showToast({ severity: "error", message: formatUiError(error) });
       });
     } catch (error) {
       if (isCurrent()) {
-        this.addFailure = { entry, message: formatUiError(error) };
+        this.addFailure = { entry, message: formatUiError(error), catalogShelf };
       }
     } finally {
       if (isCurrent()) {
@@ -331,7 +360,7 @@ class TemplatesCatalogModel {
     const receipt = Promise.withResolvers<void>();
     this.cancelPreviewRead = receipt.resolve;
     void receipt.promise.catch(() => {});
-    this.preview = { kind, name, content: null, request: receipt.promise };
+    this.preview = { name, content: null, request: receipt.promise };
     if (!source || !scope) {
       receipt.reject(new UserFacingError(t("templatesCatalog.unavailable")));
       return;
@@ -366,14 +395,17 @@ class TemplatesCatalogModel {
   }
 
   view(): Omit<TemplatesCatalogViewProps, "readDetail" | "detailRequest"> {
+    const presentations = this.pluginPresentations;
     return {
       basePath: this.context.basePath,
       selected: this.selected,
       detail: this.detail,
       preview: this.preview,
       onClosePreview: () => this.closePreview(),
-      installedPluginPackages: this.installedPluginPackages,
-      pluginPresentation: this.pluginPresentation,
+      readPluginPresentation: (item) =>
+        item.kind === "plugin" && item.source === "clawhub"
+          ? presentations.get(pluginReleaseKey(item.ref, item.version))
+          : undefined,
       addFailure: this.addFailure,
       applying: this.applying,
       canAdd: this.canAdd(),
@@ -463,24 +495,10 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     revision();
     return model.preview;
   });
-  const readInventory = createMemo(() => (preview()?.kind === "skill" ? preview()?.request : null));
   const readFile = createMemo(() => preview()?.request ?? null);
-  const previewPath = () => (preview()?.kind === "skill" ? "SKILL.md" : (preview()?.name ?? ""));
-  const files = () => {
-    const current = preview();
-    if (!current) {
-      return [];
-    }
-    if (current.kind === "instruction") {
-      return (model.detail?.contents.instructions ?? []).map((file) => ({
-        path: file.name,
-        size: "",
-        contents: file.name === current.name ? (current.content ?? "") : "",
-      }));
-    }
-    return current.content === null
-      ? []
-      : [{ path: previewPath(), size: "", contents: current.content }];
+  const skillFiles = () => {
+    const content = preview()?.content;
+    return content == null ? [] : [{ path: "SKILL.md", size: "", contents: content }];
   };
   const content = (
     <TemplatesCatalogView
@@ -499,13 +517,17 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
       <Show
         when={props.initialPackageName || view().consentWarning}
         fallback={
-          <TemplatesExplore
-            onSelect={(entry) => model.openDetails(entry)}
-            onAdd={(entry) => void model.addEntry(entry)}
-            addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
-            addDisabled={!view().canAdd || view().applying}
-            addFailure={view().addFailure}
-          />
+          props.explore && (
+            <TemplatesExplore
+              onSelect={(entry) => model.openDetails(entry)}
+              onAdd={(entry, shelf) => void model.addEntry(entry, shelf)}
+              addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
+              addDisabled={!view().canAdd || view().applying}
+              addFailure={view().addFailure}
+              selection={props.explore.selection}
+              onSelectionChange={props.explore.onSelectionChange}
+            />
+          )
         }
       >
         <Show when={props.modal} fallback={content}>
@@ -528,24 +550,15 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
       <Show when={!props.modal && preview()}>
         {(current) => (
           <FilePreviewModal
-            label={
-              current().kind === "instruction"
-                ? t("templatesCatalog.workspaceFiles")
-                : current().name
-            }
-            files={files()}
-            activePath={previewPath()}
+            label={current().name}
+            files={skillFiles()}
+            activePath="SKILL.md"
             layout="document"
-            readInventory={readInventory}
-            inventoryRequest={() => (current().kind === "skill" ? current().request : undefined)}
+            readInventory={readFile}
+            inventoryRequest={() => current().request}
             readFile={readFile}
             fileRequest={() => current().request}
-            onFile-preview-select={(event: CustomEvent<string>) => {
-              if (current().kind === "instruction" && event.detail !== current().name) {
-                void model.openPreview("instruction", event.detail);
-              }
-            }}
-            onFile-preview-retry={() => void model.openPreview(current().kind, current().name)}
+            onFile-preview-retry={() => void model.openPreview("skill", current().name)}
             onFile-preview-close={() => model.closePreview()}
           />
         )}

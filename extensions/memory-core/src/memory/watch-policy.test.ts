@@ -15,14 +15,35 @@ afterEach(async () => {
 const p = (...parts: string[]) => state.path(...parts);
 const observe = (owner: MemoryWatchPolicy) => owner.observations(new AbortController().signal);
 type ExtraPaths = ConstructorParameters<typeof MemoryWatchPolicy>[1]["extraPaths"];
-function policy(extraPaths: ExtraPaths = [], media = false, workspace = state.workspaceDir) {
+function policy(
+  extraPaths: ExtraPaths = [],
+  media = false,
+  workspace = state.workspaceDir,
+  excludePaths: string[] = [],
+) {
   const modalities: ("image" | "audio")[] = media ? ["image", "audio"] : [];
   return new MemoryWatchPolicy(workspace, {
     extraPaths,
+    excludePaths,
     multimodal: { enabled: media, modalities, maxFileBytes: 10485760 },
     sync: { watchDebounceMs: 0 },
   });
 }
+
+it("does not observe generated dreaming reports but still selects adjacent memory", async () => {
+  const memoryDir = path.join(state.workspaceDir, "memory");
+  await fs.mkdir(path.join(memoryDir, "dreaming", "light"), { recursive: true });
+  await fs.writeFile(path.join(memoryDir, "current.md"), "Current truth");
+  const owner = policy();
+  const group = (await observe(owner)).find((entry) =>
+    entry.selections.some((selection) => selection.lexical === memoryDir),
+  )!;
+  const relative = (name: string) => path.relative(group.root.rootDir, path.join(memoryDir, name));
+  expect(owner.exclude(group, { path: relative("dreaming"), kind: "directory" })).toBe(true);
+  expect(owner.select(group, relative("dreaming/light/report.md"), false)).toBeUndefined();
+  expect(owner.exclude(group, { path: relative("current.md"), kind: "file" })).toBe(false);
+  expect(owner.select(group, relative("current.md"), false)).toBeDefined();
+});
 
 it("observes root-entry links without following sources the indexer rejects", async () => {
   await fs.mkdir(p("target"));
@@ -76,6 +97,10 @@ it.each([false, true])("retains pinned roots when later admission fails: %s", as
   await fs.rename(p("first"), p("first-old"));
   await fs.mkdir(p("first/missing/notes"), { recursive: true });
   await expect(observe(owner)).rejects.toBeDefined();
+  const recovered = await observe(owner);
+  expect(recovered.flatMap((group) => group.selections.map((s) => s.resolved))).toContain(
+    p("first/missing/notes"),
+  );
 });
 
 it("selects configured patterns and multimodal files while pruning unrelated descendants", async () => {
@@ -96,4 +121,20 @@ it("selects configured patterns and multimodal files while pruning unrelated des
   }
   expect(owner.exclude(group, { path: relative("..notes"), kind: "directory" })).toBe(false);
   expect(owner.exclude(group, { path: relative("nested-link"), kind: "symlink" })).toBe(true);
+});
+
+it("bounds an extra path's watched tree by its pattern depth", async () => {
+  const owner = policy([
+    { path: p("shallow"), pattern: "*/MASTER.md" },
+    { path: p("deep"), pattern: "notes/**/*.md" },
+  ]);
+  const depths = new Map(
+    (await observe(owner)).flatMap((group) =>
+      owner
+        .scopes(group)
+        .map((scope) => [path.resolve(group.root.rootDir, scope.path), scope.depth] as const),
+    ),
+  );
+  expect(depths.get(p("shallow"))).toBe(2);
+  expect(depths.get(p("deep"))).toBe(128);
 });

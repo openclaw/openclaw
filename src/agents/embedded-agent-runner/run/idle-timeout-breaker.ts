@@ -1,5 +1,5 @@
 // Survives profile/auth retries so a stalled provider cannot fan out paid calls
-// across every fallback profile (#76293). Partial billed tokens are not progress.
+// across every fallback profile. Partial billed tokens are not progress.
 export const MAX_CONSECUTIVE_IDLE_TIMEOUTS_BEFORE_OUTPUT = 5;
 
 export type IdleTimeoutBreakerState = {

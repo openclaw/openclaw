@@ -32,7 +32,10 @@ the existing hashed service identity, with exact versioned `value_json` and
 reports an error instead of treating them as unpinned. The single-row
 `daemon_runtime_pin_migration` receipt records version 1, the source state path,
 `copied` or `complete`, and its update time. A pending receipt is never unpinned.
-Profile setup and Gateway startup record the completed no-work receipt when shared
+The additive `launchd_operator_disables` table records operator stops by native
+launchd service target. The daemon creates it on the first explicit disable;
+older stores without the table have no recorded operator stops. It shares the
+daemon service lock and local store with runtime selection. Profile setup and Gateway startup record the completed no-work receipt when shared
 state has no legacy runtime pins, before the Gateway serves. They preserve existing
 receipts, including interrupted copies and receipts for another source.
 
@@ -81,9 +84,11 @@ The background-process registry owns `durable_background_processes` in the share
 state database for Linux Gateway execution with systemd 250 or newer. Each row contains its opaque `id` primary key and registry-owned `record_json`.
 The typed record binds the systemd unit to
 an agent, session key, and exact session ID. It retains a generic command
-summary, working directory, log path, start and end times, terminal status, exit code,
-signal and reason, notification policy and settlement, cancellation intent, and the
-captured output and result-retention bounds. Environment values, command arguments,
+summary and an optional display title, working directory, log path, start and end times, terminal status, exit code,
+signal and reason, notification policy and settlement, cancellation intent, the
+captured output and result-retention bounds, and the requester's saved operator source
+(the same bounded value a queued message keeps), which the exit admits again against
+current access. Older rows have no source. Environment values, command arguments,
 output, credentials, requester continuations, and approval grants are never stored
 in this table. Process output is a separate named log artifact under the state directory.
 
@@ -98,8 +103,8 @@ rollback, or upgrade again to recover their handles. No automatic command replay
 
 On Gateway startup the registry consumes these facts through the shared read worker,
 reconciles each recorded unit, and records its real terminal or lost outcome before
-releasing unit metadata. Units use `ExitType=cgroup`, so a root exit with live
-descendants remains a running process. It never restores requester authority; completion is a new
+releasing unit metadata. The outcome is the root command's exit; a unit that still holds
+processes the command left running is released once they end. It never restores requester authority; completion is a new
 system input admitted under the owning session's current principal. Finished rows and
 their logs follow the registry's bounded result retention and explicit removal. A
 session reset invalidates completion eligibility through the recorded session ID.
@@ -112,6 +117,23 @@ the command exits while the Gateway runs. On startup the registry reports each r
 row as lost through the same completion path, then deletes it. The Gateway boot record
 tells it whether the previous Gateway shut down or crashed while the command ran. An older binary reads such a row as a durable process with a missing unit
 and reports it as lost, which remains accurate.
+
+### Session inbox
+
+`session_inbox` in the shared state database is the single record of work owed to
+a session: a subagent completion, a final reply, a scheduled-run notice or a
+cross-session message. Each row names the target agent and session key, its kind, a
+producer-derived `idempotency_key` (unique, so a repeated producer commit adds
+nothing), the payload as JSON, and its state: `pending`, `appended` (the content
+is in the target's history) or `delivered`. `send_started_at` is reserved to mark a
+channel send that may have reached the platform; `attempts`, `next_attempt_at` and
+`last_error` are reserved for retries.
+
+The owner installs the STRICT table and its open-row index on first write; reads of
+absent storage create nothing. This additive table leaves state schema version 42
+unchanged, and PostgreSQL receives the equivalent first-use fragment. Older binaries
+on the same version ignore the table. Producers insert in their own write
+transaction inside the shared state worker. No producer writes rows yet.
 
 ### Linux database page cache
 
@@ -335,8 +357,7 @@ allowing unchanged metadata writes to drift. Explicit Doctor shared-state
 repair rebuilds all derived totals
 atomically, preserving event JSON text, identifiers, timestamps, and sequence.
 Repair does not prune history. The next ordinary session write applies the
-existing caps and eviction order, so corrected Unicode history may trim sooner
-and use transcript fallback when loaded.
+existing caps and eviction order, so corrected Unicode history may trim sooner.
 
 Normal runtime opens and automatic startup schema preparation leave existing
 accounting columns unchanged, including after the application version changes. If
@@ -870,12 +891,43 @@ generations before drain. Status and preview do not adopt the policy or migrate
 the control database. The inventory does not enable collection, disk-space
 reclamation, or host-maintenance deletion.
 
+### Session usage totals
+
+SQLite agent stores keep four usage tables beside the existing `cache_entries` rollup storage.
+The usage refresh creates them on first use; they do not change the numeric agent schema version,
+and builds that do not know them ignore them:
+
+- `session_usage_sources` maps each unique rollup key to a source ID, pricing fingerprint, and rollup update time.
+- `session_usage_quarters` stores token, cost, message, tool, error, latency, and timed-usage totals per source and quarter-hour.
+- `session_usage_models` stores model call counts and token and cost totals per source, quarter-hour, provider, and model.
+- `session_usage_tools` stores tool call counts per source, quarter-hour, and tool name.
+
+A quarter time of `-1` represents usage without timestamps. Empty provider and model strings represent missing values.
+The usage refresh writes a source's rows in the same transaction as its rollup and partitions, replacing only the
+months it rewrites. A source's rows count only while `rollup_updated_at` equals the `updated_at` of its
+`session-cost-usage-rollup-v3` cache row; the refresh rebuilds missing or mismatched rows (first use, or a rollup
+rewritten by an older build) from the stored partitions without a transcript scan. Pruning a rollup deletes its rows.
+A port skips the tables; a SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no
+usage tables: PostgreSQL admission requires the generated agent catalog, so a new table needs a schema step there,
+and PostgreSQL usage reports keep reading the stored quarter partitions.
+
+With the tables, the usage refresh creates one index on `session_nodes`: `session_nodes_usage_creator` on
+`session_key` and an expression over `entry_json` that holds the session ID, update time, created actor, delivery,
+model fields and family session IDs the Usage overview reads. The expression is NULL for an entry whose JSON or
+identity is invalid, so every write of `entry_json` succeeds, also from older builds, which keep the index current.
+The overview reads these fields from the index only, never the entry. Before the write transaction that creates the
+index, the refresh reads the same entries without holding a lock, so appends never wait for a cold build. The index
+adds no column and is not unique, so the schema check of current and older builds accepts it, and `min_reader` is
+unchanged. A port does not copy it; a SQLite destination creates it with the tables.
+
 ### Usage-ranked tool index
 
 Agent schema 42 adds `agent_tool_usage(tool_id, score, updated_at)` in the
 executing agent's database. It stores only aggregate successful-call scores and
 last-success timestamps. The existing `cache_entries` owner holds import coverage
-boundaries and a reset generation; it does not retain per-call IDs or payloads.
+boundaries, a reset generation, and the time the agent first offered each tool to
+a ranked prompt; it does not retain per-call IDs or payloads. Reset keeps the
+first-seen times so existing tools do not become new again.
 
 The opt-in Labs feature reads at prompt boundaries. Run admission and accumulated
 counts share the existing transcript actor's transaction and authority grant when

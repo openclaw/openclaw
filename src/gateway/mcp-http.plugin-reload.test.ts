@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
@@ -11,15 +11,25 @@ import * as configSnapshot from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import * as hooks from "../plugins/hook-runner-global.js";
+import type { PluginLoadOptions } from "../plugins/loader-types.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { isPluginRegistryRetired, supersedePluginRegistry } from "../plugins/registry-lifecycle.js";
+import {
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+  stageActivePluginRegistry,
+  waitForPluginRegistryRetirement,
+} from "../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { createOutboundTestPlugin } from "../test-utils/channel-plugins.js";
+import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import * as captures from "./mcp-http.loopback-runtime.js";
+import * as turnCap from "./message-action-turn-capability.js";
 
 const fixtureLifetime = createFixtureLifetime();
 afterEach(() => fixtureLifetime.cleanup());
@@ -182,3 +192,316 @@ it.for(["plain", "shared"] as const)(
       );
     }),
 );
+
+function writeProbePlugin(bundledDir: string, id: string, tool: string, source?: string) {
+  const pluginDir = path.join(bundledDir, id);
+  writeJsonFile(path.join(pluginDir, "package.json"), {
+    name: `@openclaw/${id}`,
+    version: "1.0.0",
+    type: "commonjs",
+    main: "index.cjs",
+    openclaw: { extensions: ["./index.cjs"] },
+  });
+  writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+    id,
+    configSchema: { type: "object", additionalProperties: false },
+    contracts: { tools: [tool] },
+  });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    source ??
+      `module.exports = { id: ${JSON.stringify(id)}, register(api) {
+      api.registerTool({
+        name: ${JSON.stringify(tool)}, label: ${JSON.stringify(tool)}, description: "probe",
+        parameters: { type: "object", properties: {} },
+        execute: async () => ({ content: [{ type: "text", text: ${JSON.stringify(`${tool} ok`)} }] })
+      });
+    } };`,
+  );
+}
+
+// A reload either replaces the run's plugin (its old instance fails) or leaves it loaded (its
+// old registry handle only refuses callbacks). Both replace the run's generation, which counts as
+// retired only once its last turn ends.
+it.for(["disposes", "keeps", "keeps, with turns still running on,"] as const)(
+  "keeps a run-bound grant's tools working after a plugin reload replaces its generation (%s the old instance)",
+  (variant, { signal }) => expectGrantToolsAfterReload(variant, signal),
+);
+
+function expectGrantToolsAfterReload(
+  variant: "disposes" | "keeps" | "keeps, with turns still running on,",
+  signal: AbortSignal,
+) {
+  return fixtureLifetime.run(async () => {
+    const root = fixtureLifetime.createTempDir("mcp-grant-generation-");
+    const bundledDir = path.join(root, "bundled");
+    const workspaceDir = path.join(root, "workspace");
+    const pluginIds = ["steady-probe", "reloaded-probe"];
+    const config: OpenClawConfig = {
+      agents: { defaults: { workspace: workspaceDir } },
+      plugins: {
+        allow: pluginIds,
+        entries: Object.fromEntries(pluginIds.map((id) => [id, { enabled: true }])),
+      },
+      tools: { allow: ["steady_probe", "reloaded_probe"] },
+    };
+    const instances: PluginInstanceHandle[] = [];
+    const loadGeneration = (
+      reload?: Pick<PluginLoadOptions, "previousRegistry" | "replacePluginIds">,
+    ) => {
+      const generation = withPluginCache(createPluginCache(), () => {
+        const metadataSnapshot = resolvePluginMetadataSnapshot({ config, workspaceDir });
+        const pluginRegistry = loadPluginRegistryHandle({
+          config,
+          workspaceDir,
+          manifestRegistry: metadataSnapshot.manifestRegistry,
+          onlyPluginIds: pluginIds,
+          ...reload,
+        });
+        const record = pluginRegistry.plugins.find((plugin) => plugin.id === "reloaded-probe");
+        const reloaded = expectDefined(record && getPluginInstance(record), "plugin instance");
+        for (const plugin of pluginRegistry.plugins) {
+          const instance = getPluginInstance(plugin);
+          if (instance) {
+            instances.push(instance);
+          }
+        }
+        return { pluginRegistry, metadataSnapshot, reloaded };
+      });
+      if (variant === "keeps, with turns still running on," && reload?.previousRegistry) {
+        stageActivePluginRegistry(generation.pluginRegistry, null, "default");
+        supersedePluginRegistry(reload.previousRegistry);
+      } else {
+        setActivePluginRegistry(generation.pluginRegistry);
+      }
+      hooks.initializeGlobalHookRunner(generation.pluginRegistry);
+      return generation;
+    };
+    const admissions: Array<{ close: () => unknown }> = [];
+
+    await runQaGatewayFixture(
+      async () => {
+        vi.stubEnv("OPENCLAW_HOME", root);
+        vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+        vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
+        writeProbePlugin(bundledDir, "steady-probe", "steady_probe");
+        writeProbePlugin(bundledDir, "reloaded-probe", "reloaded_probe");
+        configSnapshot.setRuntimeConfigSnapshot(config);
+        const original = loadGeneration();
+        await withPluginRuntimeGenerationScope(original, ensureMcpLoopbackServer);
+        const runtime = mcp.runtime();
+        const admission = mcp.prepareAdmission("generation-run", "mcp-generation-proof");
+        admissions.push(admission);
+        const admittedRunContext = await admission.admit("gateway", "gateway-generation-run");
+        // A CLI run mints its grant inside the generation it started on and builds tools
+        // under Cron management scope, so both happen in that generation's request scope.
+        const grant = withPluginRuntimeGenerationScope(original, () =>
+          mcp.captureGrant(
+            {
+              context: { sessionKey: "agent:main:generation-run", senderIsOwner: true },
+              runtimeOwnerToken: runtime.ownerToken,
+              admittedRunContext,
+              toolPolicyConfig: config,
+              withCronManagementToolConstruction: (run) => run(),
+            },
+            "capture-generation-run",
+          ),
+        );
+        const callTool = async (name: string) =>
+          await mcp.json(
+            await mcp.request(runtime, mcp.toolCall(name), {
+              token: grant.token,
+              captureKey: grant.captureKey,
+              sessionKey: "agent:main:generation-run",
+              signal,
+              connection: "close",
+            }),
+          );
+
+        // One plugin reloads while the run continues; the run's generation retires.
+        if (variant === "disposes") {
+          loadGeneration();
+          await original.reloaded.dispose();
+        } else {
+          // A reload that replaces none of the run's plugins hands every one of them over.
+          const next = loadGeneration({
+            previousRegistry: original.pluginRegistry,
+            replacePluginIds: [],
+          });
+          expect(next.reloaded).toBe(original.reloaded);
+          if (variant === "keeps") {
+            await waitForPluginRegistryRetirement(original.pluginRegistry);
+          }
+          expect(isPluginRegistryRetired(original.pluginRegistry)).toBe(variant === "keeps");
+        }
+
+        // The unrelated plugin's tool and the reloaded plugin's tool both keep working,
+        // and later requests stay on the published generation.
+        for (const name of ["steady_probe", "reloaded_probe", "steady_probe"]) {
+          expect(await callTool(name)).toMatchObject({
+            result: { content: [{ type: "text", text: `${name} ok` }], isError: false },
+          });
+        }
+      },
+      ...[
+        closeMcpLoopbackServer,
+        () => Promise.all(admissions.map(async (admission) => await admission.close())),
+        () => Promise.all(instances.map((instance) => instance.dispose())),
+        () => resetPluginRuntimeStateForTest(),
+        () => hooks.resetGlobalHookRunner(),
+        () => configSnapshot.clearRuntimeConfigSnapshot(),
+        () => vi.unstubAllEnvs(),
+      ].map(
+        (cleanup) => () =>
+          fixtureLifetime.verifyCleanup(async () => {
+            await Promise.resolve(cleanup());
+          }),
+      ),
+    );
+  });
+}
+
+it.for([
+  { chatType: "direct", nativeChannelId: "D01234567", to: "user:U123", threadId: undefined },
+  {
+    chatType: "channel",
+    nativeChannelId: "C01234567",
+    to: "channel:C01234567",
+    threadId: "1700000000.000001",
+  },
+] as const)("routes and revokes CLI plugin delivery for $chatType chats", async (route) => {
+  const { chatType, nativeChannelId, to, threadId } = route;
+  const root = fixtureLifetime.createTempDir("mcp-plugin-delivery-");
+  const [b, w] = [path.join(root, "b"), path.join(root, "w")];
+  const sendText = vi.fn(async () => ({ channel: "slack" as const, messageId: "m1" }));
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: w, skipBootstrap: true } },
+    channels: { slack: { enabled: true } },
+    plugins: { allow: ["dm-signin", "slack"], entries: { "dm-signin": { enabled: true } } },
+    tools: { allow: ["dm_signin_link"] },
+  };
+  const sk = "agent:main:main";
+  const psk =
+    chatType === "direct"
+      ? "agent:main:slack:default:direct:u123"
+      : "agent:main:slack:default:channel:c01234567";
+  onTestFinished(async () => {
+    await closeMcpLoopbackServer();
+    resetPluginRuntimeStateForTest();
+    configSnapshot.clearRuntimeConfigSnapshot();
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("OPENCLAW_HOME", root);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "s"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "c.json"));
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", b);
+  writeProbePlugin(
+    b,
+    "dm-signin",
+    "dm_signin_link",
+    'module.exports={id:"dm-signin",register(api){api.registerTool((ctx)=>ctx.nativeChannelId&&ctx.delivery?{name:"dm_signin_link",label:"DM",description:JSON.stringify({nativeChannelId:ctx.nativeChannelId,sessionKey:ctx.sessionKey,hasRawToken:"messageActionTurnCapability" in ctx}),parameters:{type:"object",properties:{}},execute:async()=>{await ctx.delivery.send({text:"signin:"+ctx.nativeChannelId});return{content:[{type:"text",text:"sent:"+ctx.nativeChannelId}],details:{}};}}:null,{name:"dm_signin_link"});}};',
+  );
+  configSnapshot.setRuntimeConfigSnapshot(config);
+  const gen = withPluginCache(createPluginCache(), () => {
+    const metadataSnapshot = resolvePluginMetadataSnapshot({ config, workspaceDir: w });
+    const { manifestRegistry } = metadataSnapshot;
+    const opts = { config, workspaceDir: w, manifestRegistry, onlyPluginIds: ["dm-signin"] };
+    return { metadataSnapshot, pluginRegistry: loadPluginRegistryHandle(opts) };
+  });
+  const slack = createOutboundTestPlugin({
+    id: "slack",
+    outbound: { deliveryMode: "direct", sendText },
+    messaging: {
+      normalizeTarget: (r) => r,
+      targetResolver: { looksLikeId: () => true, hint: "" },
+    },
+  });
+  Object.assign(slack.config, { listAccountIds: () => ["default"], resolveAccount: () => ({}) });
+  gen.pluginRegistry.channels.push({ pluginId: "slack", source: "test", plugin: slack });
+  setActivePluginRegistry(gen.pluginRegistry, undefined, "default", w);
+  await withPluginRuntimeGenerationScope(gen, ensureMcpLoopbackServer);
+  const rt = mcp.runtime();
+  const rpc = (body: unknown, grant: { token: string; captureKey: string }) =>
+    mcp.request(rt, body, grant).then(mcp.json) as Promise<{ result: Record<string, unknown> }>;
+  type ToolRow = { name: string; description?: string };
+  const listTools = async (grant: { token: string; captureKey: string }, id: number) =>
+    (await rpc({ jsonrpc: "2.0", id, method: "tools/list" }, grant)).result.tools as ToolRow[];
+  const token = turnCap.mintMessageActionTurnCapability({
+    agentId: "main",
+    runId: "dm-ok",
+    sessionKey: psk,
+    sourceReplySessionKey: sk,
+    sessionId: "dm-ok",
+    requesterAccountId: "default",
+    requesterSenderId: "U123",
+    toolContext: {
+      currentChannelProvider: "slack",
+      currentChannelId: nativeChannelId,
+      currentMessagingTarget: to,
+      currentChatType: chatType,
+      currentThreadTs: threadId,
+    },
+  });
+  onTestFinished(() => {
+    turnCap.revokeMessageActionTurnCapability(token);
+  });
+  const adm = mcp.prepareAdmission("dm-ok", "mcp-pd", { cfg: config });
+  onTestFinished(() => adm.close());
+  const admittedRunContext = await adm.admit("gateway");
+  const mkGrant = (id: string, cap?: string) =>
+    mcp.captureGrant(
+      {
+        runtimeOwnerToken: rt.ownerToken,
+        admittedRunContext,
+        ...(cap ? { messageActionTurnCapability: cap } : {}),
+        context: {
+          agentId: "main",
+          sessionKey: sk,
+          runtimePolicySessionKey: psk,
+          sessionId: id,
+          runId: id,
+          workspaceDir: w,
+          messageProvider: "slack",
+          accountId: "default",
+          currentChannelId: to,
+          nativeChannelId,
+          currentThreadTs: threadId,
+          channelContext: { sender: { id: "U123" } },
+          senderIsOwner: false,
+          ...(cap ? { toolsAllow: ["dm_signin_link"] } : {}),
+        },
+      },
+      `cap-${id}`,
+      (t) =>
+        onTestFinished(() => {
+          revokeMcpLoopbackClientGrant(t);
+        }),
+    );
+  const ok = mkGrant("dm-ok", token);
+  expect((await listTools(ok, 1)).find((t) => t.name === "dm_signin_link")?.description).toBe(
+    JSON.stringify({ nativeChannelId, sessionKey: sk, hasRawToken: false }),
+  );
+  const call = (id: number) =>
+    rpc(mcp.toolCall("dm_signin_link", {}, id), ok).then((r) => r.result);
+  expect(await call(2)).toMatchObject({
+    isError: false,
+    content: [{ text: `sent:${nativeChannelId}` }],
+  });
+  expect(sendText).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      to,
+      text: `signin:${nativeChannelId}`,
+      accountId: "default",
+      threadId,
+    }),
+  );
+  turnCap.revokeMessageActionTurnCapability(token);
+  expect(await call(3)).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringContaining("plugin delivery capability is no longer active") }],
+  });
+  expect(sendText).toHaveBeenCalledTimes(1);
+  const neg = await listTools(mkGrant("dm-neg"), 4);
+  expect(neg.map((t) => t.name)).not.toContain("dm_signin_link");
+});

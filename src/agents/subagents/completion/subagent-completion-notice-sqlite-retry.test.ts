@@ -1,0 +1,266 @@
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { useSqliteWorkerFault } from "../../../../test/helpers/sqlite-worker-fault.js";
+import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
+import { createGatewayRequestContext } from "../../../gateway/server-request-context.js";
+import { makeContextParams } from "../../../gateway/server-request-context.test-support.js";
+import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import { mutateRequesterSettleWakeBatch } from "../registry/subagent-registry-requester-wake-mutation.js";
+import { settleSubagentCompletionInHistory } from "./subagent-completion-admission.store.js";
+import {
+  armRequesterWake,
+  records,
+  requesterWakeDriver,
+  seedSubagentCompletionOwner,
+  withSubagentCompletionWorkerState,
+} from "./subagent-completion-admission.test-helpers.js";
+
+// mock-isolation: The test driver owns registry lifecycle and must not install the global registry.
+vi.mock("../registry/subagent-registry.js", () => ({ resumeSubagentRun: vi.fn() }));
+
+const transcriptFault = useSqliteWorkerFault(
+  ["subagent-completion", "subagent-completion-notice"].map((customType, index) => ({
+    name: `reject_child_status_${index}`,
+    match: /^insert into transcript_events\b/iu,
+    sql: `CREATE TEMP TRIGGER reject_child_status_${index} BEFORE INSERT ON main.transcript_events
+      WHEN json_extract(NEW.event_json, '$.customType') = '${customType}'
+      BEGIN SELECT RAISE(ABORT, 'transient child status write failure'); END`,
+  })),
+);
+
+it.each(["subagent-completion", "subagent-completion-notice"] as const)(
+  "retries a failed SQLite %s write without redelivering or losing the result",
+  async (failedType) => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = armRequesterWake(records());
+      const scope = {
+        agentId: "main",
+        sessionKey: input.subagent.requesterSessionKey,
+        sessionId: "notice-retry-requester",
+        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
+      };
+      await replaceSessionEntry(scope, {
+        sessionId: scope.sessionId,
+        lifecycleRevision: "original",
+        updatedAt: Date.now(),
+      });
+      Object.assign(input.subagent, {
+        requesterStorePath: scope.storePath,
+        cleanup: "delete",
+        retireAfterSettle: true,
+      });
+      seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
+      using driver = requesterWakeDriver([input]);
+      const transport = vi.fn();
+      driver.wake.mockImplementation(async (params) => {
+        transport();
+        await params.completeBatch([params.settledEntry], 1, {
+          delivered: false,
+          path: "none",
+          disposition: "permanent_failure",
+          error: "requester failed",
+        });
+        return true;
+      });
+      const rows = async (customType: string) =>
+        (await loadTranscriptEvents(scope)).filter(
+          (event) => event.type === "custom_message" && event.customType === customType,
+        );
+      try {
+        transcriptFault.enable(failedType === "subagent-completion" ? 0 : 1);
+        await driver.run();
+        expect(transport).toHaveBeenCalledOnce();
+        expect(subagentRuns.get(input.subagent.runId)?.requesterSettleWake).toBeDefined();
+        expect(await rows("subagent-completion")).toHaveLength(
+          failedType === "subagent-completion" ? 0 : 1,
+        );
+        expect(await rows("subagent-completion-notice")).toHaveLength(0);
+        transcriptFault.disable();
+        await driver.sweep();
+        await driver.sweep();
+        expect(transport).toHaveBeenCalledOnce();
+        const status = await rows("subagent-completion");
+        expect(status).toHaveLength(1);
+        expect(status[0]).toMatchObject({
+          display: false,
+          content: expect.stringContaining("canonical result"),
+        });
+        expect(await rows("subagent-completion-notice")).toHaveLength(1);
+        expect(subagentRuns.get(input.subagent.runId)?.requesterSettleWake).toBeUndefined();
+      } finally {
+        transcriptFault.disable();
+      }
+    });
+  },
+);
+
+it.each([
+  "requester reset",
+  "run replaced",
+  "run retired",
+  "gateway revoked",
+  "gateway revoked after status",
+] as const)(
+  "does not write a stale child result when %s happens before the append",
+  async (change) => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = armRequesterWake(records());
+      const scope = {
+        agentId: "main",
+        sessionKey: input.subagent.requesterSessionKey,
+        sessionId: "original-requester",
+        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
+      };
+      await replaceSessionEntry(scope, {
+        sessionId: scope.sessionId,
+        lifecycleRevision: "original",
+        updatedAt: Date.now(),
+      });
+      input.subagent.requesterStorePath = scope.storePath;
+      input.subagent.retireAfterSettle = true;
+      let ownerActive = true;
+      const gateway = createGatewayRequestContext(makeContextParams());
+      bindGatewayContextResolver(input.subagent, () => (ownerActive ? gateway : undefined));
+      seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
+      using driver = requesterWakeDriver([input]);
+      const entered = createDeferred();
+      const release = createDeferred();
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      let writeCount = 0;
+      using _hold = vi
+        .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+        .mockImplementation(async (...args) => {
+          writeCount += 1;
+          if (writeCount === (change === "gateway revoked after status" ? 2 : 1)) {
+            entered.resolve();
+            await release.promise;
+          }
+          return append(...args);
+        });
+      const pending = mutateRequesterSettleWakeBatch(
+        driver.controller,
+        [input.subagent],
+        1,
+        {
+          kind: "settle",
+          outcome: { delivered: false, path: "none", error: "requester failed" },
+        },
+        captureOpenClawStateWorkerContext(),
+        {},
+      );
+      try {
+        await awaitGateBeforeSettlement(
+          entered.promise,
+          pending,
+          "No transcript append was attempted",
+        );
+        if (change === "requester reset") {
+          await replaceSessionEntry(scope, {
+            sessionId: "replacement-requester",
+            lifecycleRevision: "replacement",
+            updatedAt: Date.now(),
+          });
+        } else if (change === "run replaced") {
+          subagentRuns.set(input.subagent.runId, {
+            ...input.subagent,
+            generation: (input.subagent.generation ?? 0) + 1,
+          });
+        } else if (change === "run retired") {
+          subagentRuns.delete(input.subagent.runId);
+        } else {
+          ownerActive = false;
+        }
+        release.resolve();
+        const result = await Promise.allSettled([pending]);
+        expect(result[0]).not.toEqual({ status: "fulfilled", value: true });
+        const original = await loadTranscriptEvents(scope);
+        const custom = original.filter((event) => event.type === "custom_message");
+        if (change === "gateway revoked after status") {
+          expect(custom).toHaveLength(1);
+          expect(custom[0]).toMatchObject({ customType: "subagent-completion", display: false });
+        } else {
+          expect(custom).toEqual([]);
+        }
+        if (change === "requester reset") {
+          const replacement = await loadTranscriptEvents({
+            ...scope,
+            sessionId: "replacement-requester",
+          });
+          expect(replacement.filter((event) => event.type === "custom_message")).toEqual([]);
+        }
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+      }
+    });
+  },
+);
+
+it.each(["run replaced", "run retired", "gateway revoked"] as const)(
+  "keeps a legacy suspended result when %s precedes its history append",
+  async (change) => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = records();
+      const scope = {
+        agentId: "main",
+        sessionKey: input.subagent.requesterSessionKey,
+        sessionId: "legacy-requester",
+        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
+      };
+      await replaceSessionEntry(scope, {
+        sessionId: scope.sessionId,
+        lifecycleRevision: "original",
+        updatedAt: Date.now(),
+      });
+      input.subagent.requesterStorePath = scope.storePath;
+      input.subagent.delivery = { status: "suspended", suspendedAt: 1, suspendedReason: "expiry" };
+      let ownerActive = true;
+      const gateway = createGatewayRequestContext(makeContextParams());
+      bindGatewayContextResolver(input.subagent, () => (ownerActive ? gateway : undefined));
+      seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
+      const entered = createDeferred();
+      const release = createDeferred();
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      using _hold = vi
+        .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+        .mockImplementationOnce(async (...args) => {
+          entered.resolve();
+          await release.promise;
+          return append(...args);
+        });
+      const pending = settleSubagentCompletionInHistory({ subagent: input.subagent });
+      try {
+        await awaitGateBeforeSettlement(
+          entered.promise,
+          pending,
+          "No legacy status append was attempted",
+        );
+        if (change === "run replaced") {
+          subagentRuns.set(input.subagent.runId, {
+            ...input.subagent,
+            generation: (input.subagent.generation ?? 0) + 1,
+          });
+        } else if (change === "run retired") {
+          subagentRuns.delete(input.subagent.runId);
+        } else {
+          ownerActive = false;
+        }
+        release.resolve();
+        const result = await Promise.allSettled([pending]);
+        expect(result[0]).not.toEqual({ status: "fulfilled", value: true });
+        const events = await loadTranscriptEvents(scope);
+        expect(events.filter((event) => event.type === "custom_message")).toEqual([]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
+      }
+    });
+  },
+);

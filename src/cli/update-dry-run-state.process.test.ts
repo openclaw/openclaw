@@ -137,13 +137,13 @@ function runUpdateProcess(
 }
 
 async function expectUnrecordedPreview(root: string, before: string[]): Promise<void> {
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 
   const status = await runUpdateProcess(root, ["update", "status", "--timeout", "1", "--json"]);
   expect(status.code, status.stderr).toBe(0);
   const { activeRun, lastRun } = JSON.parse(status.stdout);
   expect([activeRun, lastRun]).toEqual([undefined, undefined]);
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 }
 
 async function expectImmutableRefusal(
@@ -302,7 +302,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
 });
 `,
       );
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
       const result = await runUpdateProcess(
         root,
         [
@@ -338,7 +338,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       if (initialized) {
         await expectUnrecordedPreview(root, before);
       } else {
-        expect(await snapshotTree(root)).toEqual(before);
+        expect(await snapshotTree(root, true)).toEqual(before);
       }
     },
   );
@@ -353,7 +353,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     const legacyStore = path.join(stateDir, "tasks", "runs.sqlite");
     await writeFixture(`${legacyStore}.migrated`, "legacy migration marker\n");
     await writeFixture(`${legacyStore}-wal`, "legacy WAL marker\n");
-    const treeBefore = await snapshotTree(root);
+    const treeBefore = await snapshotTree(root, true);
     const result = await runPreview(root, "--update");
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -571,7 +571,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         type: "session",
         id: sessionId,
       });
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
 
       const result = await runUpdateProcess(root, [
         "update",
@@ -582,7 +582,9 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         "--json",
       ]);
 
-      await expectImmutableRefusal(root, before, result, /--timeout must be a positive integer/iu);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("--timeout must be a positive integer");
+      expect(await snapshotTree(root, true)).toEqual(before);
     },
   );
 

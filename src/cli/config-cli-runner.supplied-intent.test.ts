@@ -55,11 +55,7 @@ vi.mock("../gateway/config-diff.js", () => ({ diffConfigPaths: () => [] }));
 vi.mock("../gateway/config-reload-plan.js", () => ({
   buildGatewayReloadPlan: () => ({ restartGateway: false, hotReasons: [] }),
 }));
-vi.mock("../gateway/config-reload-settings.js", () => ({
-  resolveGatewayReloadSettings: () => ({ mode: "hybrid" }),
-}));
 vi.mock("../globals.js", () => ({ info: (s: string) => s, danger: (s: string) => s }));
-vi.mock("../infra/errors.js", () => ({ formatErrorMessage: String }));
 vi.mock("../runtime.js", () => ({
   ExitError: class ExitError extends Error {},
   writeRuntimeJson: vi.fn(),
@@ -75,28 +71,9 @@ vi.mock("./config-set-dryrun.js", () => ({
   printConfigDryRunResult: vi.fn(),
 }));
 vi.mock("./one-shot-exit.js", () => ({ exitCliAfterOutput: vi.fn() }));
-vi.mock("./command-format.js", () => ({ formatCliCommand: (s: string) => s }));
 // Keep roster functions real, isolating only their workspace services.
-vi.mock("../config/legacy.default-agent-owner-state.js", () => ({
-  getRetainedLegacyDefaultAgentId: vi.fn(),
-}));
-vi.mock("../config/model-policy-allowlist-migration.js", () => ({
-  hasExplicitModelPolicyAllow: vi.fn(),
-}));
 vi.mock("../agents/agent-dir-registry.js", () => ({ registerResolvedAgentDir: vi.fn() }));
 vi.mock("../agents/workspace-default.js", () => ({ resolveDefaultAgentWorkspaceDir: vi.fn() }));
-vi.mock("../routing/session-key.js", async () => ({
-  ...(await import("@openclaw/normalization-core/agent-id")),
-  LEGACY_IMPLICIT_AGENT_ID: "main",
-}));
-vi.mock("../config/legacy.default-agent-owner.js", () => ({
-  retainLegacyDefaultAgentId: vi.fn(),
-  tryGetLegacyDefaultAgentId: vi.fn(),
-}));
-vi.mock("../config/legacy.default-agent-roles.js", () => ({
-  materializeLegacyDefaultAgentRoles: vi.fn(),
-  resolveLegacyFirstAgentWorkspacePin: vi.fn(),
-}));
 vi.mock("../utils.js", async () => ({
   ...(await import("../infra/plain-object.js")),
   resolveUserPath: vi.fn(),

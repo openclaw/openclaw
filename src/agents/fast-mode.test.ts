@@ -7,7 +7,7 @@ import {
   resolveFastModeState,
 } from "./fast-mode.js";
 
-function resolve(options: Partial<Parameters<typeof resolveFastModeState>[0]> = {}) {
+function resolve(options: Partial<Parameters<typeof resolveFastModeState>[0]>) {
   return resolveFastModeState({ cfg: {}, provider: "openai", model: "gpt-5.5", ...options });
 }
 function modelConfig(
@@ -107,6 +107,30 @@ it.each([
     enabled,
     source,
   });
+});
+
+it.each([
+  { provider: "openai", model: "gpt-5.5", expected: "ultrafast", source: "session" },
+  { provider: "openai", model: "openai/gpt-5.5", expected: "ultrafast", source: "session" },
+  { provider: "openai", model: "gpt-5.5-mini", expected: false, source: "default" },
+  { provider: "clawrouter", model: "openai/gpt-5.5", expected: false, source: "default" },
+  { provider: "clawrouter", model: "openai/gpt-5.5-mini", expected: true, source: "config" },
+] as const)("applies only route-local saved speed on $provider/$model", (testCase) => {
+  const sessionEntry = { fastMode: "ultrafast" } as const;
+  expect(
+    resolve({
+      sessionModel: { provider: "openai", model: "gpt-5.5" },
+      cfg: modelConfig({ fastMode: true }, "clawrouter/openai/gpt-5.5-mini"),
+      provider: testCase.provider,
+      model: testCase.model,
+      sessionEntry,
+    }),
+  ).toMatchObject({
+    mode: testCase.expected,
+    requestMode: testCase.expected,
+    source: testCase.source,
+  });
+  expect(sessionEntry.fastMode).toBe("ultrafast");
 });
 
 it("uses configured auto seconds as the elapsed threshold", () => {

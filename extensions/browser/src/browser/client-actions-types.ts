@@ -30,6 +30,7 @@ export type BrowserActionPathResult = {
   path: string;
   targetId: string;
   url?: string;
+  viewport?: { width: number; height: number };
   labels?: boolean;
   labelsCount?: number;
   labelsSkipped?: number;

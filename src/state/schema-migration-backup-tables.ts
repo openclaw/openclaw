@@ -49,6 +49,14 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     42: ["agent_tool_usage"],
     // Pending input columns and legacy retirement facts change together.
     43: ["session_pending_inputs"],
+    44: ["session_members"],
+    // Only the node definition changes; existing nodes are not rewritten.
+    45: ["session_nodes"],
+    // PostgreSQL-only transcript trigger replacement; SQLite advances metadata only.
+    46: [],
+    // PostgreSQL search-only migration; SQLite advances metadata only.
+    47: [],
+    48: ["trajectory_archive_runs", "trajectory_archive_state"],
   },
   state: {
     [CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION]: [
@@ -108,5 +116,6 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     39: ["worker_environments"],
     40: ["worker_environments"],
     41: ["operator_approvals"],
+    42: ["worker_session_placements"],
   },
 };

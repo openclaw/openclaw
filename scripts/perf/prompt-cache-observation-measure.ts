@@ -27,19 +27,18 @@ import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { fingerprintMessage } from "../../src/agents/embedded-agent-runner/prompt-cache-history.js";
-import { applyRuntimeContextCarrierRetention } from "../../src/agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   createToolResultPromptProjectionState,
   recordToolResultPromptProjection,
 } from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
 import { bindToolResultPromptProjectionKeys } from "../../src/agents/embedded-agent-runner/tool-result-projection-key.js";
-import { projectToolResultMessages } from "../../src/agents/embedded-agent-runner/tool-result-truncation.js";
 import { convertToLlm } from "../../src/agents/sessions/messages.js";
 import { normalizeTranscriptJsonValue } from "../../src/config/sessions/transcript-json-normalize.js";
 import { isOwnedTranscriptPayload } from "../../src/config/sessions/transcript-json.js";
 import { cloneTranscriptView } from "../../src/config/sessions/transcript-snapshot.js";
 import type { Message } from "../../src/llm/types.js";
 import { isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -84,14 +83,25 @@ const {
       ? pathToFileURL(values["observer-owner"]).href
       : "../../src/agents/embedded-agent-runner/prompt-cache-request-observer.js"
   );
-const {
-  normalizeMessagesForLlmBoundary,
-}: typeof import("../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js") =
-  await import(
-    values["boundary-owner"]
-      ? pathToFileURL(values["boundary-owner"]).href
-      : "../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js"
-  );
+const boundary:
+  | typeof import("../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js")
+  | undefined =
+  values.envelopes === "projected" || values["boundary-owner"] !== undefined
+    ? await import(
+        values["boundary-owner"]
+          ? pathToFileURL(values["boundary-owner"]).href
+          : "../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js"
+      )
+    : undefined;
+const projection =
+  values.envelopes === "projected" && boundary
+    ? {
+        normalizeMessagesForLlmBoundary: boundary.normalizeMessagesForLlmBoundary,
+        projectToolResultMessages: (
+          await import("../../src/agents/embedded-agent-runner/tool-result-truncation.js")
+        ).projectToolResultMessages,
+      }
+    : undefined;
 
 function fixture(index: number): AgentMessage {
   const text = `Synthetic transcript ${index}: ${"sample text ".repeat(100)}`;
@@ -208,9 +218,9 @@ function hydrate(session: ReturnType<typeof createSession>) {
     session.retainedMessages = messages;
   }
   session.messages = convertToLlm(
-    values.envelopes === "projected"
-      ? normalizeMessagesForLlmBoundary(
-          projectToolResultMessages({
+    projection
+      ? projection.normalizeMessagesForLlmBoundary(
+          projection.projectToolResultMessages({
             messages: bindToolResultPromptProjectionKeys(
               messages,
               createToolResultPromptProjectionState(session.projections),
@@ -218,11 +228,10 @@ function hydrate(session: ReturnType<typeof createSession>) {
             // Replay the admitted bytes without advancing the session's pruning state.
             projectionState: createToolResultPromptProjectionState(session.projections),
           }).messages,
-          { sessionVersion: 4, appendOnlyRuntimeContext: true, includeTimestamp: false },
+          { sessionVersion: 4, includeTimestamp: false },
         )
       : messages,
   );
-  applyRuntimeContextCarrierRetention(session.messages, true);
 }
 async function observe(session: ReturnType<typeof createSession>, refresh = true) {
   const cpu = process.cpuUsage();
@@ -304,12 +313,7 @@ const shapes = countShapes(sessions[0]!.messages);
 await collect();
 const inspector = values.measure === "allocation" ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 512,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 512);
 }
 if (values.measure === "snapshot") {
   assert.ok(values.output);

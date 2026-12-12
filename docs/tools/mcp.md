@@ -42,13 +42,16 @@ openclaw mcp doctor <name> --probe
 Saving a definition proves nothing about reachability — the check does. With Gateway hot reload enabled, changed or removed servers retire immediately and the next turn's discovery uses the new definition. Unchanged servers keep their connections and cached tools, including for runs already in progress. Requester sign-in tools refresh on the next message after runtime replacement.
 
 For a server configuration and authentication scope already listed in this Gateway,
-a new session uses the last successfully listed catalog while its own connection
-refreshes in the background. Later turns receive the refreshed catalog. Only
-first-time discovery waits for listing, with the existing 10-second default
-catalog deadline (or the server’s explicit request timeout). If it fails, the
-turn receives a server-unavailable notice with a recovery step, and the tool
-inventory shows the diagnostic. Catalogs are bounded in memory and survive reload
-for unchanged server identities; Gateway restart clears them. They never grant execution access.
+a new session uses the last successfully listed catalog. For a remote server, the
+session's own connection refreshes it in the background. A stdio server starts a
+session's own process only on that session's first call; until then, when the shared
+catalog is older than 10 minutes, one short-lived process refreshes it in the
+background. Later turns receive the refreshed catalog. Only first-time discovery
+waits for listing, with the existing 10-second default catalog deadline (or the
+server’s explicit request timeout). If it fails, the turn receives a
+server-unavailable notice with a recovery step, and the tool inventory shows the
+diagnostic. Catalogs are bounded in memory and survive reload for unchanged server
+identities; Gateway restart clears them. They never grant execution access.
 
 If a connected server exits or its connection must be replaced, OpenClaw keeps
 its last successfully listed tools and utilities in the session's model-facing
@@ -72,6 +75,7 @@ When OpenClaw's built-in MCP client cannot start a server, it retries with expon
 Native OAuth authorization failures wait for a credential change instead of a
 timer. The Gateway remembers the failure across sessions, logs it once, and hides
 that server's tools while retaining the sign-in guidance in its catalog diagnostic.
+If a previous OAuth refresh has an uncertain outcome, sign in again to restore the server's tools.
 Signing in, updating that credential, changing the server configuration, or
 explicitly reloading MCP allows discovery again. Other users' credential changes
 do not clear the failure. Inspect `openclaw mcp status --verbose` or
@@ -144,6 +148,8 @@ MCP bridge as `<server>__<tool>`, including when `tools.exec.host` is `"node"`.
 The Gateway owns the server connections, so Claude does not start duplicate
 stdio servers. Node execution does not change that mode's native Bash or user
 settings. See [CLI backend MCP overlays](/gateway/cli-backends#bundle-mcp-overlays).
+Native ACP chats, such as Antigravity, get the same tools inside the turn's
+`openclaw` server; see [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
 
 ## Interactive apps and plugin extensions
 
@@ -210,7 +216,7 @@ Agents sharing a native OAuth credential can reuse a fresh stored access token c
 
 **Authentication saved** means credentials were saved on the Gateway selected when sign-in started. It does not prove the server is reachable or its tools work; run a check or use the server next. Changing the selected Gateway or agent closes the dialog. A Gateway restart ends an unfinished browser sign-in, but does not remove saved credentials.
 
-Browser sign-in requires Settings on the Gateway's own HTTPS address (including an operator-managed reverse proxy or Tailscale Serve route), its local loopback address, or its published Tailscale address. A separately hosted UI cannot receive the Gateway's callback. Older Gateways and unsupported addresses keep the terminal instructions. Servers with an existing auth-profile mapping or per-requester identity use that account's sign-in path instead; Settings does not create a second credential for them.
+Browser sign-in requires Settings on the Gateway's own HTTPS address (including an operator-managed reverse proxy or Tailscale Serve route), its local loopback address, its published Tailscale address, or the linked claw's address when reached through [OpenClaw ID](/gateway/remote#openclaw-id-alongside-existing-access). A separately hosted UI cannot receive the Gateway's callback. Older Gateways and unsupported addresses keep the terminal instructions. Servers with an existing auth-profile mapping or per-requester identity use that account's sign-in path instead; Settings does not create a second credential for them.
 
 An unfinished CLI attempt can leave a client registration for the CLI callback. When no credentials have been saved, browser sign-in registers its own callback automatically. Registrations associated with saved credentials are retained so refresh tokens remain usable.
 
@@ -225,6 +231,12 @@ Follow the printed authorization URL. With a running Gateway, the provider redir
 Online CLI login supports both configured and plugin-declared shared OAuth servers. With the Gateway stopped, the CLI keeps its local loopback flow for `mcp.servers` entries; use its printed `--code` instructions if that callback cannot reach the terminal.
 
 To sign out of a plugin-declared server, open the plugin's page and select **Accounts** → **Sign out**. OpenClaw removes the saved credentials on the Gateway; the plugin's tools need a new sign-in before their next call. Uninstalling the plugin also removes the saved sign-ins for its servers, so a reinstall starts signed out. A server under `mcp.servers` with the same name and URL keeps its credentials.
+
+### A stdio server needs a new sign-in
+
+A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation. OpenClaw declares URL mode on every connection. When a tool call, resource read, or prompt retrieval sends a URL request, or fails with a URL elicitation error (`-32042`), the owner sees a sign-in button for that address in a direct chat: **Sign in** on a card below the reply in the Control UI, with the destination domain shown on the card, or a `Connect <server>` button on the reply in other channels. OpenClaw never opens the address itself, and the address stays out of the model's text. The request is answered `cancel` at once because the button arrives with the reply. After signing in, ask again. Group chats and other senders get no button.
+
+With the [MCP Apps host](/cli/mcp/apps) enabled, a server can ask you to fill in a form while your agent calls a tool, reads a resource, or retrieves a prompt. Answer in the same chat to let the server continue. When you receive a form, the question card shows the server’s message above the fields so you can see what your answer applies to.
 
 ### Changes do not reach an active agent
 

@@ -1,9 +1,10 @@
+import { validRange } from "semver";
 import { parseReleaseVersion } from "../lib/release-version.mjs";
 import { GitHubDiffDataError } from "./guard-shared.mjs";
 import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
 
 /**
- * @typedef {{ path: string, fields: string[], previousPath?: string, releaseVersionOnly?: boolean }} DependencyManifestChange
+ * @typedef {{ path: string, fields: string[], previousPath?: string, maintainerUpdateOnly?: boolean }} DependencyManifestChange
  */
 
 const dependencyManifestFields = [
@@ -49,9 +50,44 @@ function stableJson(value) {
   return JSON.stringify(sorted);
 }
 
-function isReleaseVersionOnly(path, baseManifest, headManifest, fields) {
+function registryDependencySource(specifier) {
+  if (typeof specifier !== "string") {
+    return null;
+  }
+  const alias = /^npm:((?:@[^/@]+\/)?[^/@]+)@(.+)$/u.exec(specifier);
+  return validRange(alias ? alias[2] : specifier) === null
+    ? null
+    : alias
+      ? `npm:${alias[1]}`
+      : "registry";
+}
+
+function isDependencyUpdateOrRemoval(base = {}, head = {}) {
+  if (
+    !base ||
+    typeof base !== "object" ||
+    Array.isArray(base) ||
+    !head ||
+    typeof head !== "object" ||
+    Array.isArray(head)
+  ) {
+    return false;
+  }
+  return Object.entries(head).every(([name, version]) => {
+    if (!Object.hasOwn(base, name)) {
+      return false;
+    }
+    if (base[name] === version) {
+      return true;
+    }
+    const source = registryDependencySource(base[name]);
+    return source !== null && source === registryDependencySource(version);
+  });
+}
+
+function isMaintainerUpdateOnly(path, baseManifest, headManifest, fields) {
   const { isReleaseManifest } = loadSecurityReviewPolicy();
-  if (!baseManifest || !headManifest || !isReleaseManifest(path)) {
+  if (!baseManifest || !headManifest) {
     return false;
   }
   return fields.every((field) => {
@@ -59,6 +95,7 @@ function isReleaseVersionOnly(path, baseManifest, headManifest, fields) {
     const head = headManifest[field];
     if (field === "version") {
       return (
+        isReleaseManifest(path) &&
         typeof base === "string" &&
         typeof head === "string" &&
         parseReleaseVersion(base) !== null &&
@@ -66,17 +103,11 @@ function isReleaseVersionOnly(path, baseManifest, headManifest, fields) {
       );
     }
     if (
-      path.startsWith("extensions/") &&
-      (field === "devDependencies" || field === "peerDependencies")
+      ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].includes(
+        field,
+      )
     ) {
-      return (
-        [base?.openclaw, head?.openclaw].every(
-          (value) =>
-            typeof value === "string" &&
-            value.startsWith(">=") &&
-            parseReleaseVersion(value.slice(2)) !== null,
-        ) && stableJson({ ...base, openclaw: null }) === stableJson({ ...head, openclaw: null })
-      );
+      return isDependencyUpdateOrRemoval(base, head);
     }
     return false;
   });
@@ -168,9 +199,9 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
       changes.push({
         path: headPath,
         fields,
-        releaseVersionOnly:
+        maintainerUpdateOnly:
           basePath === headPath &&
-          isReleaseVersionOnly(headPath, baseManifest, headManifest, fields),
+          isMaintainerUpdateOnly(headPath, baseManifest, headManifest, fields),
         ...(basePath !== headPath ? { previousPath: basePath } : {}),
       });
     }

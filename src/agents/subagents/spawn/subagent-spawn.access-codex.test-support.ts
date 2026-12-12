@@ -62,7 +62,7 @@ export async function installSpawnAccessCodex(
   };
   bound.cfg.plugins = { entries: { codex: { enabled: true, config: pluginConfig } } };
   expectDefined(
-    bound.cfg.agents?.defaults?.models?.["openai/gpt-6.1-sol"],
+    bound.cfg.agents?.defaults?.models?.["openai/synthetic-access-model"],
     "configured child model",
   ).agentRuntime = { id: "codex" };
   setRuntimeConfigSnapshot(bound.cfg);

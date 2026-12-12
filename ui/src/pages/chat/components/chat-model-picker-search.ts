@@ -5,9 +5,13 @@ export type ChatModelSearchRow = {
   key: string;
   list?: string;
   name: string;
+  catalogName?: string;
   keywords?: string;
   providerLabel: string;
   reference: string;
+  /** Cross-provider tie-break for equally strong text matches; browse order is unchanged. */
+  preference?: "favorite" | "recommended" | "snapshot";
+  modelId?: string;
   disabled: boolean;
   selected: boolean;
   /** Rows without global shortcuts still consume digit positions. */
@@ -27,6 +31,7 @@ export type ChatModelSearchCatalog = {
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 export type ChatModelSearchView = {
   focusSearch(): void;
+  focusOnRowMount(key: string): void;
   onPickerKeydown(event: KeyboardEvent): void;
   rowRef(readKey: () => string): (node: HTMLElement) => HTMLElement;
   matches(): SearchMatch[];

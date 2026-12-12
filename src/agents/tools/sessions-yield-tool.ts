@@ -1,5 +1,7 @@
 import { Type } from "typebox";
+import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
 import { normalizeToolPolicyName } from "../tool-policy-shared.js";
 import { readToolResultDetails, readToolResultStatus } from "../tool-result-error.js";
@@ -11,6 +13,9 @@ const NO_PENDING_CHILD_COMPLETION_MESSAGE =
 
 const WAIT_FOR_NOT_APPLIED_NOTE =
   'waitFor: "message" was not applied: this turn yielded for its own pending child completions or background commands, which resume this session. Omit waitFor when yielding for them.';
+
+const EXEC_EXITED_MESSAGE =
+  "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
 
 /**
  * A harness runtime's yield claim: true when this turn owns a pending completion,
@@ -24,7 +29,12 @@ export type SessionsYieldClaimResult =
   | { schedulerOwned: true }
   // The run's owner resumes it in its current operation after awaited commands exit.
   | { resumesInPlace: true }
+  // The claim armed background commands whose exit resumes this session.
+  | { execWakeArmed: true }
   | { messageWaitRegistered: boolean }
+  | {
+      exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
+    }
   | { error: string };
 export type SessionsYieldIntent = { waitFor?: "message"; acknowledgment?: string };
 export type SessionsYieldCallback = (
@@ -36,6 +46,8 @@ export type SessionsYieldCallback = (
     terminal?: import("../agent-tools.abort.js").ToolTurnHandoff;
     /** End the turn but keep the reply operation open for the run's in-place resume. */
     resumesInPlace?: true;
+    /** This yield armed background commands whose exit resumes the session. */
+    execWakeArmed?: true;
   },
 ) => Promise<void> | void;
 
@@ -130,7 +142,7 @@ export function createSessionsYieldTool(opts?: {
   ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
   onYield?: SessionsYieldCallback;
 }): AnyAgentTool {
-  return {
+  const tool: AnyAgentTool = {
     label: "Yield",
     name: "sessions_yield",
     // Turn-lifecycle contract: spawn flows instruct the model to yield, so the
@@ -185,6 +197,20 @@ export function createSessionsYieldTool(opts?: {
           pendingChildren: claim.pendingChildren,
         });
       }
+      if (typeof claim === "object" && "exitedExecs" in claim) {
+        return attachInternalToolResultAcknowledgement(
+          jsonResult({
+            status: "exec_exited",
+            message: EXEC_EXITED_MESSAGE,
+            results: claim.exitedExecs.map((exec) => ({ ...exec.details, output: exec.text })),
+          }),
+          () => {
+            for (const exec of claim.exitedExecs) {
+              exec.acknowledge();
+            }
+          },
+        );
+      }
       if (typeof claim === "object" && "error" in claim) {
         return jsonResult({ status: "error", error: claim.error });
       }
@@ -203,8 +229,15 @@ export function createSessionsYieldTool(opts?: {
         typeof claim === "object" && "messageWaitRegistered" in claim
           ? claim.messageWaitRegistered
           : undefined;
-      await (typeof claim === "object" && "resumesInPlace" in claim
-        ? opts.onYield(message, acknowledgment, messageWaitRegistered, { resumesInPlace: true })
+      const resumesInPlace = typeof claim === "object" && "resumesInPlace" in claim;
+      const requesterExecWake = typeof claim === "object" && "execWakeArmed" in claim;
+      // Both claims arm background commands whose exit resumes this session.
+      const execWakeArmed = resumesInPlace || requesterExecWake;
+      await (execWakeArmed
+        ? opts.onYield(message, acknowledgment, messageWaitRegistered, {
+            ...(resumesInPlace ? { resumesInPlace: true as const } : {}),
+            execWakeArmed: true,
+          })
         : opts.onYield(message, acknowledgment, messageWaitRegistered));
       return jsonResult({
         status: "yielded",
@@ -214,10 +247,18 @@ export function createSessionsYieldTool(opts?: {
           ? {
               note: "Turn ended. The scheduler delivers child output under the job's delivery policy.",
             }
-          : waitFor === "message" && claim === true
+          : waitFor === "message" && (claim === true || requesterExecWake)
             ? { note: WAIT_FOR_NOT_APPLIED_NOTE }
             : {}),
       });
     },
   };
+  if (!opts?.onYield) {
+    // No yield owner: every call would answer "Yield not supported in this context".
+    bindAgentToolExecutionLocation(tool, {
+      kind: "gateway",
+      unavailableReason: "this run has no yield owner",
+    });
+  }
+  return tool;
 }

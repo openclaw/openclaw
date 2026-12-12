@@ -16,7 +16,8 @@ when a new version can restart each process. Part of the [Updating](/install/upd
 Long-running packaged headless nodes update automatically by default. This
 includes foreground `openclaw node run` and installed node services. After its
 first authenticated connection, the node checks for a newer release and repeats
-the check hourly. It prepares a separate copy of its program
+the check hourly. Each later reconnect to the Gateway starts the next check
+early, unless a check is already running. It prepares a separate copy of its program
 files and dependencies, and activates it only when the node is idle. The global
 CLI package and any Gateway using that package are not replaced by a node update.
 
@@ -36,6 +37,9 @@ The replacement process reconnects with the same identity, pairing, settings,
 and launch options. The separate runtime changes program files, not the node's
 state directory. Activation requires the candidate to reconnect successfully;
 if startup fails, the launcher falls back to the previous runtime.
+When a node starts, it keeps its own runtime, the selected runtime, one earlier
+version for rollback, and any newer staged runtime under
+`node-runtime/releases`, and removes older runtimes.
 
 With Node.js on macOS and Linux, packages that advertise `byte-pipe-v1` use a private,
 length-prefixed JSON stream between the launcher and node. This channel carries
@@ -58,6 +62,13 @@ repair is deferred with instructions to use the normal
 state without running shared Doctor or startup repairs. The normal update
 workflow owns those repairs, migration, and rollback, including coordination
 with a Gateway sharing the state directory.
+
+If shared state or client credentials later need repair, for example after a
+restored state database, the managed node refuses to start and names the
+installation that owns the state. Run `openclaw doctor --fix` with that
+installation; the managed node retries automatically. An optional credential
+metadata upgrade does not block the managed node; the owning installation
+applies it the next time it starts or runs Doctor.
 
 Native app nodes and private worker processes continue to use their existing
 update owners. Source checkouts and `dev` installs also remain owner-managed.
@@ -94,9 +105,11 @@ through the old entrypoint logs a warning when automatic updates are enabled.
 
 Look in the foreground node's stderr or its service logs for update preparation,
 busy deferral, activation, and fallback messages. If an update is deferred for
-schema migration or repair, run `openclaw update` on the node machine. Then
-restart its service with `openclaw node restart`, or relaunch the foreground
-`openclaw node run` command.
+schema migration or repair, stop the node with `openclaw node stop` (or end
+the foreground `openclaw node run` command), run `openclaw update` on the node
+machine, then start it again with `openclaw node start` or relaunch
+`openclaw node run`. A running node keeps the state database open, so
+`openclaw update` refuses while its service runs.
 
 If the launcher reports a stale `node-runtime/activation.lock`, confirm that no
 node update is running before removing the exact lock path from the message.

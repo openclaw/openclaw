@@ -3,28 +3,6 @@ import { en } from "./en.ts";
 
 // Memory views register their English fallback when loaded, keeping this copy off startup.
 const enMemoryImport = {
-  onboarding: {
-    memoryImport: {
-      title: en.onboarding.memoryImport.title,
-      body: "OpenClaw found memory from other coding agents. Import it into your agent’s workspace?",
-      plannedCount: "{count} ready to import",
-      alreadyImported: "Conflicts: {count}",
-      sourceUnavailable: "Source path unavailable",
-      import: "Import",
-      skip: "Skip for now",
-      reviewDetails: "Review details",
-      importingProvider: "Importing…",
-      providerResult: "Imported {migrated}, skipped {skipped}",
-      providerIncomplete:
-        "Imported {migrated}, skipped {skipped}, {errors} failed, {conflicts} conflicts",
-      providerError: "Couldn’t import memory. Continue setup, then try importing again.\n{error}",
-      connectionChanged:
-        "Import skipped because the Gateway connection changed. Reconnect and try again.",
-      unknownError: "No error details available.",
-      doneTitle: "Memory import finished",
-      doneBody: "Imported {migrated}, skipped {skipped}. Continue setting up OpenClaw.",
-    },
-  },
   memoryImport: {
     unknownCollection: "Memory collection",
     claudeCode: "Claude Code",
@@ -33,6 +11,8 @@ const enMemoryImport = {
     alreadyImported: "Conflicts: {count}",
     ready: "Ready",
     existing: "Conflict",
+    destinationExists: "An item with this name already exists at the destination.",
+    destinationNotFile: "Something else with this name is already there and can't be replaced.",
     importComplete: "Import complete",
     importIncomplete: "Import incomplete",
     importedCount: "{count} files imported",
@@ -61,21 +41,43 @@ const enMemoryImport = {
     disconnected: "Reconnect to import memory.",
     adminRequired: "You need admin access to import memory.",
     loadFailed: "Couldn’t load memory imports. Try again.",
-    importFailed: "Couldn’t import memory. Try again.",
-    backfillFailed: "Couldn’t import session memory. Try again.",
     errorDetailsUnavailable: "No error details available.",
-    backfillNotAdvancing: "The import stopped making progress. Try again.",
-    backfillIncomplete: "Some sessions still need to be imported. Try again.",
+    actionToast: {
+      importForbidden: "You don’t have permission to import memory.",
+      rollbackForbidden: "You don’t have permission to roll back session memory.",
+      checkAccess: "Ask a Gateway admin to check your access.",
+      importRejected: "The Gateway rejected the memory import request.",
+      reviewImportPlan:
+        "Cancel, choose Refresh, and review the destination agent and selected files.",
+      importUnconfirmed: "Couldn’t confirm the memory import.",
+      checkImportDestination:
+        "Check the destination workspace or migration report before starting another import.",
+      backfillRejected: "The Gateway rejected the session memory import request.",
+      reviewBackfillRange: "Review the destination agent and session date range.",
+      backfillStopped: "Session memory import stopped.",
+      backfillPartialAccess:
+        "Earlier batches were processed. Ask a Gateway admin to check your access.",
+      backfillPartialReview:
+        "Earlier batches were processed. Review the destination agent and session date range.",
+      backfillStalled: "Session memory import stopped making progress.",
+      backfillCompletionUnverified: "Couldn’t verify that the session memory import finished.",
+      backfillUnconfirmed: "Couldn’t confirm the session memory import.",
+      rollbackRejected: "The Gateway rejected the session memory rollback request.",
+      reviewRollbackAgent: "Cancel, choose Refresh, and review the destination agent.",
+      rollbackUnconfirmed: "Couldn’t confirm the session memory rollback.",
+      checkShortTermMemory: "Check this agent’s short-term memory before making more changes.",
+    },
     title: "Import agent memory",
     subtitle:
       "Review Codex consolidated memory and Claude Code auto-memory before copying it into OpenClaw.",
     agent: "Destination agent",
+    chooseAgent: "Choose an agent",
     replaceExisting: "Replace existing files",
     replaceHint: "Existing destination files are backed up before replacement.",
     backfill: {
       title: "From past sessions",
       subtitle:
-        "Stage trusted memories from earlier agent sessions. Dreaming promotes the useful ones into long-term memory.",
+        "Import messages into short-term memory. Dreaming can keep useful details in long-term memory.",
       dateRange: "Session date range",
       dateRangeHint: "Leave both dates blank to scan the full available range.",
       from: "From",
@@ -90,20 +92,22 @@ const enMemoryImport = {
       previewTruncated:
         "This preview shows the first bounded batch. Apply continues through the remaining candidates.",
       candidateCount: "Candidates: {count}",
+      legacyMatches:
+        "OpenClaw left out some messages to avoid duplicates. It couldn’t tell whether they’d already been imported.",
       noCandidates: "No new trusted session candidates were found.",
-      progress: "Processed {days} days · {staged} staged",
+      progress: "Processed {days} days · {staged} added to short-term memory",
       processedCandidates: "{count} session candidates processed",
       processedDayCountOne: "{count} day processed",
       processedDayCount: "{count} days processed",
-      complete: "{count} staged; promotion happens via dreaming",
+      complete: "Added to short-term memory: {count}",
       rollbackConfirmTitle: "Rollback session backfill?",
       rollbackConfirmDescription:
-        "Remove diary entries and staged memories created by session backfill for this agent.",
+        "Remove diary entries that session or REM backfill added to DREAMS.md in this workspace. Also remove memories staged only by these backfills.",
       rollbackWarning:
         "Session backfill cursors are rewound, so the same candidates can be staged again.",
       rollbackComplete: "Session backfill rolled back",
       rollbackCounts: "{diary} diary entries and {staged} staged entries removed",
-      unavailable: "Session backfill is unavailable on this Gateway.",
+      unavailable: "Importing from past sessions isn’t available on this Gateway.",
     },
   },
 } satisfies TranslationMap;
@@ -111,7 +115,6 @@ const enMemoryImport = {
 export const registerMemoryImportEnglish = Object.assign(
   () => {
     en.memoryImport = enMemoryImport.memoryImport;
-    Object.assign(en.onboarding.memoryImport, enMemoryImport.onboarding.memoryImport);
   },
   { catalog: enMemoryImport },
 );

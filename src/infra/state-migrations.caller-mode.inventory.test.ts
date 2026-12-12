@@ -5,7 +5,7 @@ import { withDoctorSqliteMaintenanceLock } from "../commands/doctor-sqlite-maint
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { prepareLivePluginDoctorStateMigrationInventory } from "../plugins/doctor-contract-preparation.js";
-import { listPluginDoctorStateMigrationEntries } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { clearPluginDoctorContractRegistryCache } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndexSync } from "../plugins/installed-plugin-index-store.js";
@@ -264,7 +264,13 @@ it.each([
     clearPluginDoctorContractRegistryCache();
     if (inventory === "staging-unavailable") {
       // Invalidate an ordinary read before testing artifact-preserving discovery.
-      expect(listPluginDoctorStateMigrationEntries({ config: cfg, env })).toHaveLength(1);
+      expect(
+        await readPluginDoctorContracts({
+          config: cfg,
+          env,
+          surface: "stateMigrations",
+        }),
+      ).toHaveLength(1);
       clearPluginDoctorContractRegistryCache();
     }
     let stagingFaultArmed = false;

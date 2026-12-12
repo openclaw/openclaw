@@ -63,7 +63,7 @@ async function listenOrigin(server: Server, path = "") {
   };
 }
 
-async function startOrigin(responseBody = "ok") {
+async function startOrigin(responseBody = "ok", responseHeaders?: Record<string, string>) {
   let receivedBody = "";
   let requests = 0;
   const server = createHttpServer((req, res) => {
@@ -72,7 +72,7 @@ async function startOrigin(responseBody = "ok") {
     req.on("data", (chunk) => {
       receivedBody += chunk;
     });
-    req.on("end", () => respond(res, responseBody));
+    req.on("end", () => respond(res, responseBody, responseHeaders));
   });
   return {
     ...(await listenOrigin(server, "/capture")),
@@ -82,10 +82,11 @@ async function startOrigin(responseBody = "ok") {
   };
 }
 
-function respond(res: ServerResponse, body: string) {
+function respond(res: ServerResponse, body: string, headers?: Record<string, string>) {
   res.writeHead(200, {
     "content-length": Buffer.byteLength(body),
     "content-type": "text/plain; charset=utf-8",
+    ...headers,
   });
   res.end(body);
 }
@@ -109,6 +110,7 @@ async function startResponseErrorOrigin() {
 }
 
 type ProxyClientOptions = {
+  headers?: Record<string, string>;
   abortAfterBytes?: number;
   abortWithReset?: boolean;
   signal?: AbortSignal;
@@ -132,6 +134,7 @@ async function getThroughProxy(
             "content-length": Buffer.byteLength(requestBody),
             "content-type": "text/plain; charset=utf-8",
           }),
+      ...options.headers,
     },
   });
   const chunks: Buffer[] = [];
@@ -288,6 +291,42 @@ afterEach(async () => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("startDebugProxyServer", () => {
+  it("masks a short request credential only in its exchange's stored previews and headers", async () => {
+    // The preview ends two bytes into the second occurrence.
+    const padding = ".".repeat(8192 - "mint".length - 2);
+    const origin = await startOrigin(`mint${padding}mint tail`, { "x-backend-note": "color mint" });
+    const { proxy, captured } = await startProxy();
+    const requestBody = "select mint";
+    for (const flow of ["credential", "ordinary"]) {
+      const response = await getThroughProxy(proxy.proxyUrl, `${origin.url}/${flow}`, requestBody, {
+        headers: {
+          "x-trace-id": "trace mint",
+          "content-type": "text/plain; id=mint",
+          ...(flow === "credential" ? { authorization: "Bearer mint" } : {}),
+        },
+      });
+      expect(response.body).toBe(origin.responseBody);
+    }
+    expect(origin.receivedRequestBody()).toBe(requestBody.repeat(2));
+
+    const events = await captured();
+    for (const [flow, value, suffix] of [
+      ["credential", "***", "***"],
+      ["ordinary", "mint", "mi"],
+    ]) {
+      const rows = events.filter((event) => event.path === `/capture/${flow}`);
+      const request = rows.find((event) => event.kind === "request");
+      expect(JSON.parse(String(request?.headersJson))).toMatchObject({
+        "x-trace-id": `trace ${value}`,
+        "content-type": `text/plain; id=${value}`,
+      });
+      expect(request?.dataText).toBe(`select ${value}`);
+      const response = rows.find((event) => event.kind === "response");
+      expect(response?.dataText).toBe(`${value}${padding}${suffix}`);
+      expect(JSON.parse(String(response?.headersJson))["x-backend-note"]).toBe(`color ${value}`);
+    }
+  });
+
   it.each(["127.0.0.1", "::1"])("forwards and captures UTF-8 on %s", async (host) => {
     const origin = await startOrigin(`${"r".repeat(8191)}😀tail`);
     const { proxy, captured } = await startProxy(host);
@@ -554,13 +593,18 @@ describe("debug proxy managed-proxy direct upstream policy", () => {
     "rejects CONNECT to %s under managed proxy policy after parsing the target",
     async (target) => {
       process.env["OPENCLAW_PROXY_ACTIVE"] = "true";
-      const { proxy } = await startProxy();
+      const { proxy, captured } = await startProxy();
       const response = await requestRawThroughProxy(
         proxy.proxyUrl,
-        `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`,
+        `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nX-Trace-Id: trace mint\r\nProxy-Authorization: Bearer mint\r\n\r\n`,
       );
       expectForbidden(response);
       expect(response).not.toContain("400 Bad Request");
+      const connect = (await captured()).find((event) => event.kind === "connect");
+      expect(JSON.parse(String(connect?.headersJson))).toMatchObject({
+        "proxy-authorization": "[REDACTED]",
+        "x-trace-id": "trace ***",
+      });
     },
   );
 

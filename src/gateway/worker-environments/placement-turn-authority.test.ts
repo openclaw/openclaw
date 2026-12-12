@@ -183,7 +183,7 @@ it("retains worker-parent source predicates through tool execution and rejects a
         agentId: SESSION.agentId,
         sessionKey: SESSION.sessionKey,
         sessionTarget: target,
-        promptCacheContext: { boundaryCount: 0 },
+        promptCacheContext: {},
         assertSourceCurrent: source,
         runtimeInstanceId: active.environmentId,
         placements: store,
@@ -501,7 +501,7 @@ it("rolls back claim fencing and never revives a retained approval after same-ID
     );
     expect(validate({ ...identity })).toBe(false);
     expect(validate(delayedIdentity)).toBe(false);
-    await expect(capability.run(() => "stale")).rejects.toThrow("worker turn authority changed");
+    await expect(capability.run(() => "stale")).rejects.toThrow("worker turn ended");
     expect(validateAgentRunDelegatedAuthority(delegated)).toBe(true);
     const next = await nextOwner.capability.run((owner) =>
       createAgentRuntimeIdentity({
@@ -541,7 +541,7 @@ it("rejects a prepared reader reply after an identical claim was released and re
     await store.releaseTurn(claim);
     const replacement = await store.claimTurn(input);
     resume.resolve();
-    await expect(preparing).rejects.toThrow("turn claim authority changed");
+    await expect(preparing).rejects.toThrow("turn ended");
     const current = await store.prepareTurnClaimAuthority(replacement);
     expect(current.isCurrent()).toBe(true);
     current.release();
@@ -588,13 +588,11 @@ it.each(["preparing", "bound", "final source check"] as const)(
         const { capability, takeFinishingOutcome } = await binding;
         await store.releaseTurn(claim);
         assertSourceCurrent.mockClear();
-        expect(capability.receiptAuthority).toThrow("worker turn authority changed");
-        expect(() => takeFinishingOutcome("synthetic-credential")).toThrow(
-          "worker turn authority changed",
-        );
+        expect(capability.receiptAuthority).toThrow("worker turn ended");
+        expect(() => takeFinishingOutcome("synthetic-credential")).toThrow("worker turn ended");
       } else {
         await expect(binding).rejects.toThrow(
-          phase === "preparing" ? "worker turn authority changed" : "run closed during binding",
+          phase === "preparing" ? "worker turn ended" : "run closed during binding",
         );
       }
       expect(getWorkerTurnExecutionIdentityCapability(store, claim)).toBeUndefined();
@@ -617,7 +615,6 @@ it("retains original requester, transcript, and prompt cache facts while claim a
   };
   const requested = { ...expected };
   const promptCacheContext = {
-    boundaryCount: 2,
     promptCacheKey: "gateway-cache",
     fastMode: true,
     fastModeStartedAtMs: 123,
@@ -647,7 +644,6 @@ it("retains original requester, transcript, and prompt cache facts while claim a
     bundleHash: "synthetic-bundle-hash",
     credentialExpiresAtMs: 1,
   });
-  promptCacheContext.boundaryCount = 99;
   promptCacheContext.promptCacheKey = "replacement-cache";
   promptCacheContext.fastMode = false;
   promptCacheContext.fastModeStartedAtMs = 456;
@@ -671,7 +667,6 @@ it("retains original requester, transcript, and prompt cache facts while claim a
       expect(Object.isFrozen(identity.requesterOrigin)).toBe(true);
     });
     expect(readWorkerTurnPromptCacheContext(connection)).toEqual({
-      boundaryCount: 2,
       promptCacheKey: "gateway-cache",
       fastMode: true,
       fastModeStartedAtMs: 123,
@@ -731,7 +726,7 @@ it.each(["binding replacement", "run admission"] as const)(
           agentId: SESSION.agentId,
           sessionKey: SESSION.sessionKey,
           sessionTarget,
-          promptCacheContext: { boundaryCount: 0 },
+          promptCacheContext: {},
           assertSourceCurrent,
           runtimeInstanceId: active.environmentId,
           placements: store,
@@ -746,11 +741,7 @@ it.each(["binding replacement", "run admission"] as const)(
             preparedRunAdmission: admission,
           },
         }),
-      ).rejects.toThrow(
-        phase === "run admission"
-          ? "turn claim authority changed"
-          : "worker turn authority changed",
-      );
+      ).rejects.toThrow(phase === "run admission" ? "turn ended" : "worker turn ended");
       if (phase === "binding replacement") {
         const successor = getWorkerTurnExecutionIdentityCapability(store, claim);
         if (!successor) {

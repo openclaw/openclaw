@@ -53,6 +53,32 @@ describe("model-authored details blocks", () => {
     expect(details?.querySelector("code.language-ts")?.textContent).toContain("const value = 1;");
   });
 
+  it.each([false, true])(
+    "formats inline labels without exposing raw HTML (streaming=%s)",
+    (streaming) => {
+      const label =
+        "<strong>Attachments</strong> <b>Paste</b> <em>Drag</em> <i>Drop</i> <code>file.txt</code> **Media** `<b>`";
+      const { details } = renderDetails(
+        "<details><summary>" + label + "</summary><strong>body</strong></details>",
+        streaming,
+      );
+      const summary = details?.querySelector("summary");
+      expect(summary?.innerHTML).toBe(
+        "<strong>Attachments</strong> <strong>Paste</strong> <em>Drag</em> <em>Drop</em> <code>file.txt</code> <strong>Media</strong> <code>&lt;b&gt;</code>",
+      );
+      expect(details?.querySelector("p")?.textContent).toBe("<strong>body</strong>");
+    },
+  );
+
+  it("keeps unsafe or unpaired summary tags literal", () => {
+    const literal =
+      '<strong title="note">text</strong> <script>inert</script> <img onerror="invalid"> <em>unclosed';
+    const { details } = renderDetails("<details><summary>" + literal + "</summary>body</details>");
+    const summary = details?.querySelector("summary");
+    expect(summary?.textContent).toBe(literal);
+    expect(summary?.childElementCount).toBe(0);
+  });
+
   it("renders a compact details block while escaping HTML in its body", () => {
     const { fragment } = renderDetails(
       "<details><summary>More</summary>**bold** <script>nope</script></details>",
@@ -244,26 +270,6 @@ describe("multi-token details shapes", () => {
     expect(details?.querySelector("summary")?.textContent).toBe("More");
     expect(details?.querySelector("strong")?.textContent).toBe("one");
     expect(details?.querySelectorAll("p")).toHaveLength(2);
-  });
-
-  it("renders a summary authored after a blank line", () => {
-    const { details } = renderDetails(
-      "<details>\n\n<summary>Authored label</summary>\n\nbody\n</details>",
-    );
-
-    expect(details?.querySelector("summary")?.textContent).toBe("Authored label");
-    expect(details?.textContent).toContain("body");
-  });
-
-  it("renders details when body text follows the summary without a blank line", () => {
-    const { html, details } = renderDetails(
-      "<details>\n<summary>More</summary>\nfirst line\n\nsecond paragraph\n</details>",
-    );
-
-    expect(details?.querySelector("summary")?.textContent).toBe("More");
-    expect(details?.textContent).toContain("first line");
-    expect(details?.textContent).toContain("second paragraph");
-    expect(html).not.toContain("&lt;details");
   });
 
   it("renders markdown following a closed details block from the same token", () => {

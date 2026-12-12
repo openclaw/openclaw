@@ -26,9 +26,15 @@ const loaders = {
     ),
   sessionUpstream: () =>
     import("../sessions/session-upstream-links.worker.js").then((m) => m.sessionUpstreamOperations),
+  sessionInbox: () =>
+    import("../sessions/session-inbox.worker.js").then((m) => m.sessionInboxOperations),
   subagents: () =>
     import("../agents/subagents/registry/subagent-registry.store.worker.js").then(
       (m) => m.subagentRegistryOperations,
+    ),
+  templateClawHub: () =>
+    import("../secrets/store/secret-store-clawhub-template.worker.js").then(
+      (m) => m.templateClawHubWriteOperations,
     ),
   secrets: () =>
     import("../secrets/store/secret-store.worker.js").then((m) => m.secretStoreOperations),

@@ -13,7 +13,6 @@ import {
   resolveReactionMessageId,
   handleWhatsAppAction,
   normalizeWhatsAppTarget,
-  readStringOrNumberParam,
   readStringParam,
   sendMessageWhatsApp,
   type OpenClawConfig,
@@ -183,15 +182,14 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
     readStringParam(params.params, "messageId", { required: true });
   }
   const messageId = String(messageIdRaw);
-  const explicitMessageId = readStringOrNumberParam(params.params, "messageId");
+  // Only the current inbound message has a known sender; scopedContext excludes other chats.
+  const targetsCurrentMessage =
+    scopedContext?.currentMessageId != null && messageId === String(scopedContext.currentMessageId);
   const emoji = readStringParam(params.params, "emoji", { allowEmpty: true });
-  const remove = typeof params.params.remove === "boolean" ? params.params.remove : undefined;
   const explicitParticipant = readStringParam(params.params, "participant");
   const inferredParticipant =
     explicitParticipant ||
-    explicitMessageId != null ||
-    !isWhatsAppSource ||
-    isCrossChat ||
+    !targetsCurrentMessage ||
     !isWhatsAppGroupJid(explicitTarget ?? params.toolContext?.currentChannelId ?? "")
       ? undefined
       : typeof params.requesterSenderId === "string" && params.requesterSenderId.trim().length > 0
@@ -205,10 +203,10 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
         readStringParam(params.params, "to", { required: true }),
       messageId,
       emoji,
-      remove,
+      remove: params.params.remove,
       participant: explicitParticipant ?? inferredParticipant,
       accountId: params.accountId ?? undefined,
-      fromMe: typeof params.params.fromMe === "boolean" ? params.params.fromMe : undefined,
+      fromMe: params.params.fromMe,
     },
     params.cfg,
   );

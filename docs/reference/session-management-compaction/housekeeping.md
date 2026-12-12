@@ -25,16 +25,19 @@ monitors session context usage, and once it crosses a soft threshold below the
 compaction threshold, it sends a silent "write memory now" directive using the
 exact silent token `NO_REPLY` so the user sees nothing.
 
+The flush runs after the reply has been delivered, so it never delays the
+user's answer. Because its threshold sits below the compaction threshold, the
+flush normally runs in the turn before the one that compacts.
+
 Memory flushing runs against a private, detached view of the conversation. Its
 internal prompts and replies never enter the original transcript, including when
-a new user message interrupts it. Memory-file writes remain durable. Required
-preflight excludes the already-admitted waiting user; post-reply flushing includes
-the completed turn. Any compaction inside the flush affects only its private view;
-the original conversation has a separate compaction step.
+a new user message interrupts it. Memory-file writes remain durable. The flush
+includes the completed turn. Any compaction inside the flush affects only its
+private view; the original conversation has a separate compaction step.
 
 When a provider rejects an oversized prompt, the reply owner also attempts this
-checkpoint before recovery compaction, unless preflight already attempted it in
-the same turn. It uses the active session model and the same context budget. This
+checkpoint once per turn before recovery compaction. It uses the active session
+model and the same context budget. This
 recovery checkpoint disables automatic SDK, provider-native, and overflow-recovery
 compaction: if the conversation does not fit, it fails and recovery continues. Gateway logs record completed,
 skipped, and failed checkpoint outcomes before compaction.

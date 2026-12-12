@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient, GatewayEventFrame, GatewayHelloOk } from "../../api/gateway.ts";
-import type { CronCompactJob, CronJobsListResult } from "../../api/types.ts";
+import type { CronCompactJob, CronJobsListResult, CronRunLogEntry } from "../../api/types.ts";
 import { page as cronRoute } from "../../pages/cron/route.tsx";
 import {
   createApplicationGateway,
@@ -47,23 +47,30 @@ const page = (
 ): CronJobsListResult<CronCompactJob> => ({ ...cronJobsListResponse(), jobs, total: jobs.length });
 const changed: GatewayEventFrame = { type: "event", event: "cron.inventory.changed" };
 const clients: GatewayBrowserClient[] = [];
-function fixture(request = createGatewayRequestMock(async () => page()), advertised = true) {
+function fixture(request = createGatewayRequestMock(async () => page())) {
   const client = createTestGatewayClient(request);
   clients.push(client);
-  bindCronInventory(client, advertised ? hello : { ...hello, features: { events: [] } });
+  bindCronInventory(client, hello);
   return { client, request };
 }
 function runtime(
   jobId: string,
   action: "started" | "finished",
   updatedAtMs: number,
+  options: Pick<
+    CronRunLogEntry,
+    "deliveryStatus" | "deliveryError" | "deliverySuppressionReason"
+  > & { previousRunAtMs?: number } = {},
 ): GatewayEventFrame {
+  const { previousRunAtMs, ...delivery } = options;
   return {
     type: "event",
     event: "cron",
     payload: {
       jobId,
       action,
+      runAtMs: updatedAtMs,
+      ...delivery,
       job: {
         id: jobId,
         name: "Held automation",
@@ -72,7 +79,7 @@ function runtime(
         updatedAtMs,
         state:
           action === "started"
-            ? { runningAtMs: updatedAtMs }
+            ? { runningAtMs: updatedAtMs, lastRunAtMs: previousRunAtMs }
             : { lastRunAtMs: updatedAtMs, lastRunStatus: "ok" },
       },
     },
@@ -86,7 +93,6 @@ afterEach(() => {
 function routeLoad(
   client: GatewayBrowserClient,
   options: {
-    advertised?: boolean;
     search?: string;
     cause?: "navigation" | "preload";
     signal?: AbortSignal;
@@ -96,7 +102,7 @@ function routeLoad(
     createApplicationGatewaySnapshot({
       client,
       phase: "connected",
-      hello: options.advertised === false ? { ...hello, features: { events: [] } } : hello,
+      hello,
     }),
   ).gateway;
   return cronRoute.loader!(
@@ -124,20 +130,6 @@ it("starts the default Cron inventory during navigation and shares it with the p
   controller.abort();
   response.resolve(cronJobsListResponse([fullJob]));
   await loaded;
-  expect(state.cronJobs).toEqual([fullJob]);
-  expect(request).toHaveBeenCalledTimes(1);
-});
-
-it("keeps one page-owned read on Gateways without shared inventory support", async () => {
-  const { client, request } = fixture(
-    createGatewayRequestMock(async () => cronJobsListResponse([fullJob])),
-    false,
-  );
-  expect(routeLoad(client, { advertised: false })).toBe("");
-  expect(request).not.toHaveBeenCalled();
-  const state = createInitialCronState({ client, connected: true });
-  state.cronAgentId = "ops";
-  await loadCronJobsPage(state, { tableFilters: true });
   expect(state.cronJobs).toEqual([fullJob]);
   expect(request).toHaveBeenCalledTimes(1);
 });
@@ -251,7 +243,21 @@ it.each(["runtime", "definition"] as const)(
     await entered.promise;
     const definition = change === "definition";
     const updatedAt = fullJob.updatedAtMs + 1;
-    receiveCronInventoryEvent(client, definition ? changed : runtime("0", "started", updatedAt));
+    if (definition) {
+      receiveCronInventoryEvent(client, changed);
+    } else {
+      receiveCronInventoryEvent(
+        client,
+        runtime("0", "finished", updatedAt, {
+          deliveryStatus: "not-delivered",
+          deliveryError: "Destination unavailable",
+        }),
+      );
+      receiveCronInventoryEvent(
+        client,
+        runtime("0", "started", updatedAt + 1, { previousRunAtMs: updatedAt }),
+      );
+    }
     second.resolve(
       definition
         ? page([])
@@ -266,7 +272,10 @@ it.each(["runtime", "definition"] as const)(
     await vi.advanceTimersByTimeAsync(50);
     const result = await read;
     expect(result.total).toBe(definition ? 0 : 201);
-    expect(result.jobs[0]?.runningAtMs).toBe(definition ? undefined : updatedAt);
+    expect(result.jobs[0]?.runningAtMs).toBe(definition ? undefined : updatedAt + 1);
+    expect(result.jobs[0]?.lastDeliveryError).toBe(
+      definition ? undefined : "Destination unavailable",
+    );
     expect(request).toHaveBeenCalledTimes(definition ? 3 : 2);
   },
 );
@@ -301,10 +310,44 @@ it("ignores unrelated run churn and keeps known runtime facts without rereads", 
   }
   receiveCronInventoryEvent(client, runtime("held", "started", 61));
   expect((await readCronInventory(client, query)).jobs[0]?.runningAtMs).toBe(61);
-  receiveCronInventoryEvent(client, runtime("held", "finished", 62));
+  receiveCronInventoryEvent(
+    client,
+    runtime("held", "finished", 62, {
+      deliveryStatus: "not-delivered",
+      deliveryError: "Destination unavailable",
+    }),
+  );
   const finished = (await readCronInventory(client, query)).jobs[0];
   expect(finished?.runningAtMs).toBeUndefined();
   expect(finished?.lastRunStatus).toBe("ok");
+  expect(finished?.lastDeliveryError).toBe("Destination unavailable");
+  // The manual request finished, but its condition did not fire another payload run.
+  receiveCronInventoryEvent(client, {
+    type: "event",
+    event: "cron",
+    payload: {
+      jobId: "held",
+      action: "finished",
+      status: "skipped",
+      runAtMs: 63,
+      triggerFired: false,
+      deliveryStatus: "not-requested",
+      job: { ...fullJob, updatedAtMs: 63, state: { lastRunAtMs: 62, lastRunStatus: "ok" } },
+    },
+  });
+  expect((await readCronInventory(client, query)).jobs[0]?.lastDeliveryStatus).toBe(
+    "not-delivered",
+  );
+  receiveCronInventoryEvent(
+    client,
+    runtime("held", "finished", 64, {
+      deliveryStatus: "not-delivered",
+      deliverySuppressionReason: "empty",
+    }),
+  );
+  const quiet = (await readCronInventory(client, query)).jobs[0];
+  expect(quiet?.lastDeliveryError).toBeUndefined();
+  expect(quiet?.deliverySuppressionReason).toBe("empty");
   expect(request).toHaveBeenCalledTimes(1);
 });
 
@@ -334,11 +377,22 @@ it("derives runtime-filtered pages from complete admitted membership without a l
     payload: {
       action: "finished",
       jobId: "second",
-      job: { ...second, updatedAtMs: 2, state: { lastRunStatus: "ok", nextRunAtMs: 1 } },
+      runAtMs: 2,
+      deliveryStatus: "not-delivered",
+      deliveryError: "Destination unavailable",
+      job: {
+        ...second,
+        updatedAtMs: 2,
+        state: { lastRunAtMs: 2, lastRunStatus: "ok", nextRunAtMs: 1 },
+      },
     },
   });
   const updated = await readCronInventory(client, filtered);
   expect(updated.jobs.map((job) => job.id)).toEqual(["second"]);
+  expect(updated.jobs[0]).toMatchObject({
+    lastDeliveryError: "Destination unavailable",
+    state: { lastDeliveryStatus: "not-delivered", lastDeliveryError: "Destination unavailable" },
+  });
   expect(updated.total).toBe(2);
   expect(
     (await readCronInventory(client, { ...filtered, offset: 1 })).jobs.map((job) => job.id),
@@ -416,6 +470,26 @@ it("lets one consumer cancel without cancelling a sibling's inventory", async ()
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+it("replaces the last cancelled reader without letting its rejection retire the new inventory", async () => {
+  const oldResponse = Promise.withResolvers<CronJobsListResult<CronCompactJob>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(oldResponse.promise)
+    .mockResolvedValue(page([]));
+  const { client } = fixture(request);
+  const controller = new AbortController();
+  const cancelled = readCronInventory(client, query, { signal: controller.signal });
+  const rejected = expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+  controller.abort();
+  const replacement = readCronInventory(client, query);
+  await rejected;
+  expect((await replacement).jobs).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(2);
+  oldResponse.reject(new Error("Cancelled read settled late"));
+  await vi.waitFor(() => expect(request.mock.calls[0]?.[2]?.signal?.aborted).toBe(true));
+  expect((await readCronInventory(client, query)).jobs).toEqual([]);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("retires late responses and cached results with the connection's admitted hello", async () => {
   const response = Promise.withResolvers<CronJobsListResult<CronCompactJob>>();
   const request = createGatewayRequestMock()
@@ -429,17 +503,4 @@ it("retires late responses and cached results with the connection's admitted hel
   await rejected;
   expect((await readCronInventory(client, query)).jobs).toEqual([]);
   expect(request).toHaveBeenCalledTimes(2);
-});
-
-it("retains uncached reads and legacy palette invalidation on unadvertised Gateways", async () => {
-  const { client, request } = fixture(undefined, false);
-  await readCronInventory(client, query);
-  await readCronInventory(client, query);
-  expect(request).toHaveBeenCalledTimes(2);
-  await readCronInventory(client, query, { legacyCache: true });
-  await readCronInventory(client, query, { legacyCache: true });
-  expect(request).toHaveBeenCalledTimes(3);
-  receiveCronInventoryEvent(client, runtime("unknown", "started", 1));
-  await readCronInventory(client, query, { legacyCache: true });
-  expect(request).toHaveBeenCalledTimes(4);
 });

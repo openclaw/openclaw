@@ -1,3 +1,7 @@
+import type {
+  RecordDeferredShellOutcome,
+  ShellCallReceipt,
+} from "../config/sessions/transcript-shell-receipt.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals.js";
@@ -6,22 +10,37 @@ import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
-import type { ExecApprovalFollowupOutcome } from "./bash-tools.exec-result.types.js";
+import type {
+  ExecApprovalFollowupOutcome,
+  ExecToolApprovalReview,
+} from "./bash-tools.exec-result.types.js";
 import type { ExecToolRoutingDefaults } from "./bash-tools.exec-routing.types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import type { EmbeddedFullAccessBlockedReason } from "./embedded-agent-runner/types.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { ExecReviewerConfig } from "./exec-auto-reviewer.js";
 import type { PreparedGitHubToolEnvironment } from "./github-tool-identity.types.js";
+import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
 
 /** Restart notification policy captured only for a durable launch. */
 export type DurableExecOptions = { notifyOnExit: boolean; notifyOnExitEmptySuccess: boolean };
 
 export type ExecToolDefaults = ExecToolRoutingDefaults & {
+  spillOwner?: SpillOwner;
+  /** Host-stamped participation context, never a tool argument. */
+  participation?: boolean;
+  /** Installed only by the managed embedded session that owns restart recovery. */
+  admitShellCall?: (callId: string) => Promise<ShellCallReceipt>;
+  /** Host-owned starting-directory boundary; this does not sandbox command arguments. */
+  participationRoot?: string;
+  /** Retained participant allowlist misses cannot be reopened by a host approval. */
+  participationDenyMisses?: boolean;
   /** Stable checkout owner, independent of a command's selected working directory. */
   scratchRoot?: string;
   hasCronTool?: boolean;
   mode?: ExecMode;
+  /** Explicit session consent retained by effective tool-policy preparation. */
+  sessionFullAccessConsent?: boolean;
   bypassHostApprovalFloors?: boolean;
   trigger?: string;
   pathPrepend?: string[];
@@ -34,10 +53,14 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   config?: OpenClawConfig;
   /** Host-prepared non-secret environment and store projection exclusions. */
   preparedRunEnvironment?: PreparedGitHubToolEnvironment;
+  /** Public tool inputs prepared by the owner of this execution host. */
+  preparedLocalToolEnv?: Readonly<Record<string, string>>;
   /** An explicit snapshot, including an empty one, replaces local store access. */
   preparedStoreEnvironment?: Readonly<SecretStoreExecEnvironment>;
   /** Host-prepared routing hint; remote workers have no Gateway session database. */
   preparedSubagentExecution?: boolean;
+  /** Internal provider-attested worker fact; not an exec argument or environment override. */
+  workerMemoryBoundary?: "sandbox";
   autoReviewer?: ExecAutoReviewer;
   createApprovalTransport?: (toolCallId: string, signal?: AbortSignal) => ExecApprovalTransport;
   /** Reads current attempt context only when a command needs review. */
@@ -104,12 +127,15 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
 
 /** Request and approval context shared by Gateway and node execution hosts. */
 export type ExecHostCommandParams = {
+  admitShellDispatch?: () => Promise<RecordDeferredShellOutcome | undefined>;
+  spillOwner?: SpillOwner;
   approvalTransport?: ExecApprovalTransport;
   command: string;
   env: Record<string, string>;
   requestedEnv?: Record<string, string>;
   timeoutSec?: number;
   defaultTimeoutSec: number;
+  participationDenyMisses?: boolean;
   security: ExecSecurity;
   ask: ExecAsk;
   bypassHostApprovalFloors?: boolean;
@@ -121,7 +147,9 @@ export type ExecHostCommandParams = {
   trigger?: string;
   agentId?: string;
   sessionKey?: string;
+  runId?: string;
   toolCallId?: string;
+  onApprovalReview?: (review: ExecToolApprovalReview) => void;
   /** Session UUID active when the approval was requested; pins the followup. */
   sessionId?: string;
   /** Session-store template, so the direct/denied followup can detect a rebind. */

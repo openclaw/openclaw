@@ -2187,5 +2187,3 @@ it("restores the old owner and rolls back a network replacement when unsubscribe
   await expectLiveThread(client, "thread-old");
   await expect(consumeThread(client, "thread-new")).resolves.toBeUndefined();
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

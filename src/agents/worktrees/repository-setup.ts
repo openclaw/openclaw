@@ -7,7 +7,6 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import type { WorktreeAllocationGuard } from "./allocation.js";
 import { logWorktreeBase, resolveWorktreeCreationBase } from "./base-ref.js";
 import {
-  directorySizeBytes,
   estimateWorktreeGitBytes,
   requireAllocationSpace,
   WORKTREE_SETUP_HEADROOM_BYTES,
@@ -65,6 +64,10 @@ export async function completeRepositoryWorktreeSetup(
             workerAuthority: current.workerAuthority,
           });
         });
+  const { prepareCheckout } = params;
+  if (prepareCheckout) {
+    await withWorktreeSource(params, (current) => prepareCheckout(worktreePath, current));
+  }
   if (runRepositorySetup) {
     await requireAllocationSpace(params, env, worktreePath, repository, setupBytes);
     await timeWorktreePreparationPhase("setup", () =>
@@ -175,15 +178,8 @@ export async function materializeRepositoryWorktree(
     !(await worktreePathExists(path.join(repository.sourceRoot, ".worktreeinclude")))
       ? params.onPromptReady
       : undefined;
-  const setupBytes = runRepositorySetup
-    ? Math.max(
-        WORKTREE_SETUP_HEADROOM_BYTES,
-        await directorySizeBytes(repository.sourceRoot, {
-          signal: params.signal,
-          assertCurrent: params.commitGuard,
-        }),
-      )
-    : 0;
+  const setupBytes = () =>
+    runRepositorySetup ? Math.max(WORKTREE_SETUP_HEADROOM_BYTES, gitBytes + provisionedBytes) : 0;
   params.signal?.throwIfAborted();
   params.commitGuard?.();
   const gitBase = params.profiles?.length ? base.commit : base.gitOperand;
@@ -241,7 +237,7 @@ export async function materializeRepositoryWorktree(
           env,
           worktreePath,
           repository,
-          (cloneBytes ?? 2 * gitBytes) + 2 * provisionedBytes + setupBytes,
+          (cloneBytes ?? 2 * gitBytes) + 2 * provisionedBytes + setupBytes(),
         ),
       signal: params.signal,
       commitGuard: () => params.commitGuard?.(),
@@ -258,9 +254,11 @@ export async function materializeRepositoryWorktree(
     worktreePath,
     recordBase: base.recordRef,
     provisionedBytes,
-    setupBytes,
+    setupBytes: setupBytes(),
     runRepositorySetup,
-    warmPool: added.warmPool,
+    // A cached-base fallback is usable for this checkout, but it must not arm the
+    // idle default-branch refresher to repeat the same failed transfer unattended.
+    warmPool: base.fetchSucceeded === false ? undefined : added.warmPool,
   };
 }
 

@@ -30,9 +30,9 @@ OpenClaw serializes inbound auto-reply runs (all channels) through a tiny in-pro
 
 ## Defaults
 
-When unset, all inbound channel surfaces use:
+When unset, inbound channel surfaces use:
 
-- `mode: "steer"`
+- `mode: "steer"`, except Slack DMs default to `"followup"` so a second message gets its own turn.
 - `allowCollaborativeSteering: true`
 - a built-in 500ms debounce for steer, followup, and collect batching
 - `cap: 20`
@@ -46,12 +46,14 @@ Same-conversation collaborative steering is enabled by default on other inbound 
 
 `/queue` controls what normal inbound messages do while a session already has an active run:
 
-- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish, and parallel batches never skip calls for steering. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
+- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish. A parallel batch that launched before the steer arrived is never skipped; a batch that would launch while a steer is already waiting runs sequentially, so only its first executable call starts. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
 - `followup`: do not steer. Enqueue each message for a later agent turn after the current run ends.
 - `collect`: do not steer. Coalesce compatible queued messages into a **single** followup turn after the quiet window. Messages must share routing, authorization, and execution settings and must not have distinct exclusive admission lifecycles.
 - `interrupt`: abort the active run for that session, then run the newest message. This cancellation does not resume the old turn through Gateway restart recovery.
 
 Messages from channels using durable ingress admission, including Discord and Telegram, keep separate followup turns: `collect` behaves like `followup` there. Each message owns an exclusive admission lifecycle so one source cannot commit before another rejects a combined turn. Compatible Gateway `chat.send` inputs use non-exclusive lifecycles and can still collect.
+
+Slack’s [inbound debounce](/concepts/messages#inbound-debouncing) still combines compatible messages before they enter the reply queue when enabled. An explicit queue mode overrides the Slack DM default.
 
 For runtime-specific timing and dependency behavior, see [Steering queue](/concepts/queue-steering). For the explicit `/steer <message>` command, see [Steer](/tools/steer).
 
@@ -100,16 +102,16 @@ are still validated.
 Per-session `/queue` options apply to queued delivery. The `debounce` option also sets the Codex steering quiet window in `steer` mode:
 
 - `debounce`: quiet window before draining queued followups or collect batches; in Codex `steer` mode, quiet window before sending batched `turn/steer`. Bare numbers are milliseconds; units `ms`, `s`, `m`, `h`, and `d` are accepted.
-- `cap`: max queued messages per session. Values below `1` are ignored.
-- `drop: "summarize"` (default): drop the oldest queued entries as needed, keep compact summaries, and inject them as a synthetic followup prompt. Each summarized entry keeps its own sender and conversation context.
-- `drop: "old"`: drop the oldest queued entries as needed, without preserving summaries.
+- `cap`: max queued messages per session that run as their own turns. Values below `1` are ignored.
+- `drop: "summarize"` (default): move the oldest queued messages out of the cap and run them together as one combined turn, under the same `[Queued messages while agent was busy]` header that `collect` uses. Each message keeps its full text and its own sender and conversation context. The cap decides how many turns a backlog gets, never which text the model reads. A large flood therefore enters one large turn; compaction bounds the context.
+- `drop: "old"`: drop the oldest queued entries as needed. The model never reads their text. The agent is told instead: OpenClaw queues one system notice per session, such as `Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Ana".` The next turn that runs, including the next queued message, receives it. Later drops before that turn update the count. The notice contains no message text and is lost if the Gateway restarts before the next turn.
 - `drop: "new"`: reject the newest message when the queue is already full.
 
 Messages discarded by `old` or `new` reach a terminal queue-policy outcome.
 Durable channel ingress records that outcome and does not replay the discarded
 message. If every queued entry is protected, capacity rejection remains retryable
-backpressure. Summarized entries retain their source receipts until the summary
-is adopted or discarded.
+backpressure. Messages moved by `summarize` keep their source receipts until the
+combined turn is adopted or discarded.
 
 At capacity, optional ambient room events yield to user requests before these drop
 policies apply; incoming room events cannot evict user requests. With `summarize`,
@@ -187,9 +189,9 @@ the input queue, without adding an agent reply. Other clients and channels retai
 a textual acknowledgment. If the message starts
 immediately, its start notice appears when execution starts, before the answer.
 Rejected outcomes are reported separately, including when `drop:new` refuses a
-`/followup`. Ordinary overflow drops stay silent on durable channels, where the
-ingress ledger records the outcome; surfaces without that ledger retain their
-queue-full feedback. A refused `/followup` reports that it was not queued, without
+`/followup`. Ordinary overflow drops stay silent to the sender on durable channels,
+where the ingress ledger records the outcome; surfaces without that ledger retain
+their queue-full feedback. A refused `/followup` reports that it was not queued, without
 asking the sender to retry. Queue capacity, overflow, and cancellation rules still
 apply. Gateway-backed chat and the local embedded TUI support this
 command. See [Steer](/tools/steer#one-message-as-a-new-turn) for the contrast with
@@ -211,8 +213,8 @@ cancellation authority, even when the conversation's assigned owner changes.
 While a prompt sits in the followup/collect queue (for example a TUI or
 webchat `chat.send` arriving while another turn is active), Gateway keeps a
 **Gateway-owned cancel identity** for that client `runId` until the queued
-content runs or is dropped. The identity follows content folded into an
-overflow summary.
+content runs or is dropped. The identity follows a message moved into a
+combined overflow turn.
 
 Once compatible inputs are admitted as one collected turn, the latest cancelable
 input owns client cancellation. Canceling an older input no longer stops the
@@ -238,7 +240,7 @@ access cancels the collected turn and blocks further effects.
   do not own active-run timeout semantics; only the active phase does.
 - A queued request that expires or is cancelled before execution settles only
   that request. Its saved input stays marked cancelled; it does not end the
-  active turn, pause its goal, or add an active-run failure to the conversation.
+  active turn or add an active-run failure to the conversation.
 - Removing a specific queued message in Control UI also hides that pending
   prompt and its attachments. The cancellation record prevents replay after
   reconnect. Stop and timeout cancellations keep their recovery messages.
@@ -309,6 +311,15 @@ Queued channel input is adopted only after the session owner accepts durable
 input and recovery custody. Preparation failures before acceptance keep ingress retryable;
 failures after acceptance produce a terminal error reply without replaying the
 input. Entering the session controller alone does not complete ingress.
+One exception covers a busy native thread: when the agent harness certifies that it
+refused before sending a native turn because another run still holds the session's
+thread, and no attempt in the run has reached native work, the same run waits and
+retries (2 seconds, doubling up to 60 seconds, for at most 10 minutes). The input is
+then answered once the thread frees. Stop ends the wait. If the thread stays busy,
+the reply says the message was not processed so the sender can send it again.
+Only harnesses that certify the busy refusal get this wait; the bundled Codex
+harness does. Other refusals still end the run at once, while a certified busy
+refusal can take up to 10 minutes to reach its final reply.
 Repeated preparation errors stop renewing the waiting heartbeat, allowing the
 existing ingress watchdog to apply its retry and dead-letter policy. Normal
 capacity waits keep their heartbeat.
@@ -343,7 +354,7 @@ The Control UI **System busyness** overlay and `diagnostics.lanes` report plugin
 
 - If commands seem stuck, enable verbose logs and look for "queued for ...ms" lines to confirm the queue is draining.
 - In `lane wait exceeded`, `activeAhead` counts active tasks when the entry was queued; `activeNow` counts them immediately before it starts. `activeAhead=1 activeNow=0` can mean the preceding task just finished, even after a long wait. It does not establish a leaked slot. Admission failures and completed tasks release their slots and drain queued successors even when diagnostics throw; `lane task diagnostics failed after settlement` identifies a task whose completion logging failed after its caller settled.
-- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
+- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A tool that settles counts as progress whether it succeeded or failed, so a long command that times out or is killed does not leave the turn past its stall deadline while a context engine prepares the next model request; an aborted tool does not count. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
 - When diagnostics are enabled, sessions that remain in `processing` past the built-in warning threshold with no observed reply, tool, status, block, or ACP progress are classified by current activity:
   - Completing a message dispatch does not make an active run idle. A steer handed to a running tool leaves the session `processing`; the tool remains visible as `activeWorkKind=tool_call` until it finishes.
   - Active work with recent progress logs as `session.long_running`. Owned silent model calls also stay `session.long_running` until the built-in abort threshold so slow or non-streaming providers are not reported as stalled too early.

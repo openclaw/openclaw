@@ -303,8 +303,9 @@ it.each(["chat", "new-session"] as const)(
   "keeps reverse Tab native with slash suggestions in %s",
   async (surface) => {
     const view = surface === "chat" ? renderComposerFixture() : renderNewSession();
-    const before = document.createElement("button");
-    before.textContent = "Before composer";
+    // A text field stays in the native tab order when macOS skips buttons.
+    const before = document.createElement("input");
+    before.setAttribute("aria-label", "Before composer");
     document.body.append(before, view.container);
     onTestFinished(() => before.remove());
     const textarea = view.container.querySelector("textarea")!;
@@ -312,7 +313,9 @@ it.each(["chat", "new-session"] as const)(
     await expect.element(page.getByRole("listbox")).toBeVisible();
     await userEvent.tab({ shift: true });
     expect(textarea.value).toBe("/to");
-    expect(document.activeElement).not.toBe(textarea);
-    expect(document.activeElement).not.toBe(document.body);
+    // Chromium can stop at the scrollable suggestions before reaching the text field.
+    expect(document.activeElement?.compareDocumentPosition(textarea)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   },
 );

@@ -18,8 +18,9 @@ supports OpenClaw text commands.
 Native execution, control, and host-wide inspection require an owner or an
 `operator.admin` Gateway client. This includes binding or resuming threads,
 sending or stopping turns, changing model, fast-mode, or permission state,
-compacting or reviewing, detaching a binding, and inspecting account details,
-host status, native threads, paired-node sessions, MCP servers, or skills.
+compacting or reviewing, detaching a binding, inspecting account details,
+host status, native threads, paired-node sessions, MCP servers, or skills, and
+checking or installing Codex Computer Use.
 Other authorized senders retain help, model listings, and read-only inspection
 of their current conversation's binding, model, permissions, Fast mode, and
 native goal. Host-wide reads are restricted because they can expose other

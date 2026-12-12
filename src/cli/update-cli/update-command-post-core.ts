@@ -328,6 +328,10 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
       params.opts.fullIntegrityCheck && options.has("--full-integrity-check"),
     );
   }
+  // The fresh process runs Doctor repair and cannot copy itself. Once it will launch, and
+  // before its tentative plugin index, copy the originals (a no-op if this run already did).
+  await params.opts.run?.captureOriginal?.();
+  authority.assertCurrent();
 
   const argv = [
     entryPath,
@@ -393,7 +397,7 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
     await writePostCoreSourceConfigFile(sourceConfigPath, params.preUpdateConfig);
     await writeJson(path.join(resultDir, "handoff.json"), handoff, { dirMode: 0o700 });
     const jsonMode = params.opts.json === true;
-    // Windows descendants must not retain console handles after the updater exits (#78445).
+    // Windows descendants must not retain console handles after the updater exits.
     const childStdio = process.platform === "win32" || jsonMode ? "pipe" : "inherit";
     const handoffEnv = mergeProcessEnv([
       baseEnv,

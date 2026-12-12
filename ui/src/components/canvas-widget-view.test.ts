@@ -43,11 +43,60 @@ import {
   setupCanvasWidgetTests,
 } from "./canvas-widget-view.test-support.ts";
 import { CanvasWidgetView, type OpenClawCanvasWidgetView } from "./canvas-widget-view.tsx";
-import { WIDGET_PROMPT_EVENT } from "./mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "./mcp-app-pane-events.ts";
 
 setupCanvasWidgetTests();
 
 describe("Canvas widget view", () => {
+  it("keeps a transient frame while input grows, parks hidden updates, and loads only the final document", async () => {
+    const view = mount(client, "input:call", document.body, ["operator.read"], {
+      title: "Survey",
+      html: "<p>First",
+    });
+    view.allowScripts = false;
+    const frame = await frameFor(view);
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    for (const height of [240, 120, 360]) {
+      message(frame, { type: "openclaw:widget-size", height }, [], "null");
+      await settle(view);
+      expect(Number.parseFloat(frame.style.height)).toBe(Math.max(240, height));
+    }
+    message(frame, { type: "openclaw:widget-input-ready" }, [], "null");
+    await settle(view);
+    expect(client.request).not.toHaveBeenCalled();
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    view.inputPreview = { title: "Survey", html: "<p>First complete</p>" };
+    await settle(view);
+    expect(view.querySelector("iframe")).toBe(frame);
+    expect(post.mock.calls.filter(([data]) => data.type === "openclaw:widget-input")).toHaveLength(
+      2,
+    );
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle(view);
+    post.mockClear();
+    view.inputPreview = { title: "Survey", html: "<p>First complete</p><p>Latest" };
+    await settle(view);
+    expect(post).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle(view);
+    expect(post.mock.calls.filter(([data]) => data.type === "openclaw:widget-input")).toHaveLength(
+      1,
+    );
+    view.inputPreview = undefined;
+    view.allowScripts = true;
+    view.docId = "cv_final";
+    await settle(view);
+    const finalFrame = await frameFor(view);
+    expect(finalFrame).not.toBe(frame);
+    message(finalFrame, { type: "openclaw:widget-size", height: 180 });
+    await settle(view);
+    expect(finalFrame.style.height).toBe("180px");
+    expectRead(client, "cv_final");
+    expect(client.request).toHaveBeenCalledOnce();
+  });
+
   it("hands the linked claw shell only to its own bootstrap frame", async () => {
     const origin = "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz";
     const shell = "<p>Trusted shell</p>";
@@ -148,6 +197,7 @@ describe("Canvas widget view", () => {
     message(frame, ready, [], "https://attacker.example");
     message(frame, { ...ready, params: { sandboxUrl: `${frame.src}&stale=1` } });
     expect(post).not.toHaveBeenCalled();
+    Object.defineProperty(frame, "clientWidth", { configurable: true, value: 668 });
     message(frame, ready);
     await expect
       .poll(() =>
@@ -157,7 +207,11 @@ describe("Canvas widget view", () => {
     expect(post).toHaveBeenCalledWith(
       expect.objectContaining({
         method: "ui/notifications/sandbox-resource-ready",
-        params: { html: documentView.html, renderId: expect.any(String) },
+        params: {
+          html: documentView.html,
+          renderId: expect.any(String),
+          slotWidth: 668,
+        },
       }),
       "http://gateway.example:8444",
     );
@@ -462,15 +516,6 @@ describe("Canvas widget view", () => {
     expect(events.size).toBe(0);
   });
 
-  it("preserves a loaded full-access frame when a result commits", async () => {
-    const { view, frame } = await loaded();
-    expect(gateways.get(view)!.eventListeners.size).toBe(0);
-    commitWidget(view);
-    await settle(view);
-    expect(view.querySelector("iframe")).toBe(frame);
-    expect(client.request).toHaveBeenCalledOnce();
-  });
-
   it("binds guest retry events before each lookup and releases unresolved bindings", async () => {
     const pending = createDeferred<CanvasDocumentViewResult>();
     const listenersAtLookup: number[] = [];
@@ -727,6 +772,8 @@ describe("Canvas widget view", () => {
   it("does not wake the agent for offline or resource-download errors", async () => {
     const { view, frame } = await loaded("cv_network_error");
     message(frame, { type: "openclaw:widget-runtime-error", message: "Failed to fetch" });
+    await settle(view);
+    expect(notice(view)).toContain("Couldn’t load this widget.");
     connection(view, "reconnecting");
     message(frame, { type: "openclaw:widget-runtime-error", message: "d3 is not defined" });
     await settle(view);
@@ -777,7 +824,7 @@ describe("Canvas widget view", () => {
         sessionKey: view.sessionKey,
         text: `Inline widget "${expectedTitle}" (${docId}) threw a script error after rendering: ${expectedMessage}, line 12, column 7. Fix the script and show the widget again; if show_widget is unavailable in this turn, reply with the corrected widget code and show it on the next turn.`,
       });
-      expect(notice(view)).toBe(`Couldn’t run this widget. Try again. ${expectedMessage}`);
+      expect(notice(view)).toBe(`Widget script error: ${expectedMessage}`);
       expect(view.querySelector("iframe")).toBe(frame);
       view.remove();
       const remount = await frameFor(mount(client, docId));
@@ -818,7 +865,7 @@ describe("Canvas widget view", () => {
       const frame = await frameFor(view);
       message(frame, { type: "openclaw:widget-runtime-error", message: "Missing element" });
       await view.updateComplete;
-      expect(notice(view)).toBe("Couldn’t run this widget. Try again. Missing element");
+      expect(notice(view)).toBe("Widget script error: Missing element");
       expect(client.request.mock.calls.filter(([method]) => method === "wake")).toHaveLength(0);
       expect(view.querySelector("iframe")).toBe(frame);
     },

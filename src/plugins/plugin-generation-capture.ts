@@ -51,7 +51,7 @@ import {
   type PluginPackageCapture,
   type PluginModuleCapture,
   isPluginPackageFile as inPackage,
-  findPluginCapturedPackage,
+  createPluginCapturedPackages,
 } from "./plugin-package-metadata-capture.js";
 import {
   createPluginSourceDirectoryCapture,
@@ -119,12 +119,11 @@ export function* createPluginGenerationArtifactSteps(
   }
   const sourceCapture = retained?.source.sourceCapture ?? createPluginSourceCapture();
   const directory = sourceCapture.directory;
-  const packages = new Map<
-    string,
+  const packages = createPluginCapturedPackages<
     PluginPackageCapture & { materializeSteps(entry?: string): Generator<void, void, void> }
-  >();
-  const packageForFile = (filename: string) =>
-    findPluginCapturedPackage(packages, filename, directory)?.owner;
+  >(directory);
+  const packageForFile = (filename: string) => packages.find(filename)?.owner;
+  const capturedModuleRoots = new Map<string, string>();
   const capturedPaths = new Map<string, string>();
   const capturedDirectories = new Set(retained?.source.directories);
   const hostModuleLinks = new Set<string>();
@@ -196,16 +195,24 @@ export function* createPluginGenerationArtifactSteps(
     const packageMap = createPluginPackageMapReferences();
     const packageKind = packages.size === 0 ? "package" : "dependency";
     const packageId = `package-${packages.size}`;
-    const moduleRoot = path.join(directory, packageId, "node_modules");
     const parentName = path.basename(path.dirname(boundary));
     const sourceModuleRoot = parentName.startsWith("@")
       ? path.dirname(path.dirname(boundary))
       : path.dirname(boundary);
+    const moduleRoot =
+      capturedModuleRoots.get(sourceModuleRoot) ?? path.join(directory, packageId, "node_modules");
     const destination = path.join(
       moduleRoot,
       parentName.startsWith("@") ? parentName : "",
       path.basename(boundary),
     );
+    if (path.basename(sourceModuleRoot) === "node_modules") {
+      capturedModuleRoots.set(sourceModuleRoot, moduleRoot);
+      capturedModuleRoots.set(
+        path.join(root, "node_modules"),
+        path.join(destination, "node_modules"),
+      );
+    }
     sourceAliases[root] = destination;
     receipt.marker(`${packageId}\0`);
     const owner: PluginPackageCapture & {
@@ -213,7 +220,6 @@ export function* createPluginGenerationArtifactSteps(
     } = {
       capturedRoot: destination,
       sourceRoot: boundary,
-      links: new Set<string>(),
       state: "metadata",
       captureTarget(filename) {
         const source = path.join(boundary, path.relative(destination, filename));
@@ -254,7 +260,7 @@ export function* createPluginGenerationArtifactSteps(
         throw error;
       }
     }
-    packages.set(root, owner);
+    packages.add(root, owner);
     const sourceLinks = createPluginSourceLinkCapture();
     const copy = createPluginGenerationFileCapture({
       boundary,
@@ -311,8 +317,11 @@ export function* createPluginGenerationArtifactSteps(
           ? path.dirname(moduleRoot)
           : destination;
       const link = path.join(lookupDirectory, "node_modules", name);
+      if (link === captured) {
+        return;
+      }
+      packages.link(dependency.root, link);
       const dependencyPackage = packages.get(dependency.root)!;
-      dependencyPackage.links.add(link);
       try {
         if (linkPluginGenerationDependency(link, captured)) {
           additions.add(link);
@@ -537,7 +546,7 @@ export function* createPluginGenerationArtifactSteps(
       };
       moduleCaptures.set(target, moduleCapture);
       // Only Bun previews need deferred-code facts without acquiring unresolved references.
-      if (inspected || (entry && !executableEntry) || process.versions.bun) {
+      if (inspected || (entry && !executableEntry && !directoryAncestors) || process.versions.bun) {
         const inspection = yield* referenceCapture.inspect(
           () => readPluginCapturedCode(target, capturedDirectories.has(target)),
           captureFileSteps,
@@ -629,9 +638,10 @@ export function* createPluginGenerationArtifactSteps(
       resolution,
       inspectedModules,
       capturedDirectories,
+      capturedModuleRoots,
     ];
     const clearCaptures = () => captures.forEach((capture) => capture.clear());
-    const sourceLookup = createPluginGenerationSourceLookup({
+    const { recoveryInput, ...sourceLookup } = createPluginGenerationSourceLookup({
       rootDir,
       sourceRoot,
       capturedRoot: root,
@@ -641,6 +651,11 @@ export function* createPluginGenerationArtifactSteps(
       hardlinkedSources,
       assertModuleAvailable,
       captureNativeRecovery: () => nativeAdmission.captureRecovery(initialReceipt, sourceAliases),
+    });
+    const custodyFacts = <T>(capture: () => T) => ({
+      ...sourceFacts.captureCustody(capture),
+      packageManifests: metadataCapture.snapshot(directory),
+      modules: new Map(inspectedModules),
     });
     return {
       sourceRoot,
@@ -670,11 +685,10 @@ export function* createPluginGenerationArtifactSteps(
           }
         : {}),
       ...sourceLookup,
-      retainSourceCustody: markPluginSourceCaptureOperation(() => ({
-        ...sourceFacts.captureCustody(sourceLookup.captureRecoverySource),
-        packageManifests: metadataCapture.snapshot(directory),
-        modules: new Map(inspectedModules),
-      })),
+      retainSourceCustody: markPluginSourceCaptureOperation(() =>
+        custodyFacts(sourceLookup.captureRecoverySource),
+      ),
+      describeSourceCustody: () => custodyFacts(recoveryInput),
       ...createPluginGenerationModuleLookup({
         capturedPaths,
         capturedDirectories,

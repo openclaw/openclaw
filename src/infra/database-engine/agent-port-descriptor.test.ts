@@ -12,6 +12,7 @@ import {
   USAGE_COST_PARTITION_SCOPE,
   usageCostPartitionKey,
 } from "../session-cost-usage-partitions.js";
+import { repairDoctorSessionWindowOrphans } from "../state-migrations.session-window-repair.js";
 import { loadAgentPortDescriptor } from "./agent-port-descriptor.js";
 import { inspectDatabasePort, migrateDatabasePortSource } from "./port.worker.js";
 import { admitStoreSearch } from "./search-admission.js";
@@ -19,6 +20,30 @@ import { loadSqliteVecExtension } from "./sqlite-vec.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const cacheRow = (scope: string, key: string, value_json: string) => ({ scope, key, value_json });
+
+it.each(["port", "orphan-window repair"])(
+  "names safe recovery when schema markers disagree during %s",
+  async (operation) => {
+    const descriptor = await loadAgentPortDescriptor();
+    using db = openNodeSqliteDatabase(":memory:");
+    db.exec(`${descriptor.sqlite}
+      PRAGMA user_version = ${currentVersion};
+      INSERT INTO schema_meta VALUES ('primary', 'agent', ${currentVersion - 1}, 'main', NULL, 1, 1);`);
+    await expect(
+      Promise.resolve().then(async () =>
+        operation === "port"
+          ? descriptor.inspectSqliteSource!(db)
+          : repairDoctorSessionWindowOrphans(db, "retained.sqlite", () => {}),
+      ),
+    ).rejects.toThrow(
+      /Agent schema markers disagree.*stop the Gateway.*preserve the state directory.*openclaw backup restore <archive\.tar\.gz> --target <fresh-directory>.*repair-and-recovery#agent-schema-markers-disagree/,
+    );
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(currentVersion);
+    expect(db.prepare("SELECT schema_version FROM schema_meta").get()?.schema_version).toBe(
+      currentVersion - 1,
+    );
+  },
+);
 
 it("backs up a schema-36 store without requiring the later cold archive chunk table", async () => {
   const descriptor = await loadAgentPortDescriptor(36);
@@ -64,11 +89,27 @@ it.each([37, 38])(
   },
 );
 
-it.each([39, 40, 41, 42, 43])(
+it.each([39, 40, 41, 42, 43, 44, 45])(
   "keeps companion tables and deletion indexes at schema %s",
   async (version) => {
     const descriptor = await loadAgentPortDescriptor(version);
     const usage = "agent_tool_usage";
+    expect(
+      descriptor.tables
+        .find(({ name }) => name === "session_nodes")
+        ?.columns.some(({ name }) => name === "archive_undo_marker"),
+    ).toBe(version >= 45);
+    expect(
+      descriptor.tables
+        .find(({ name }) => name === "session_members")
+        ?.columns.some(({ name }) => name === "access"),
+    ).toBe(version >= 44);
+    expect(descriptor.preData.includes('"access" text COLLATE "C",')).toBe(version >= 44);
+    expect(
+      descriptor.expectedCatalog.find(
+        (fact) => fact.table === "session_members" && fact.kind === "checks",
+      )?.value,
+    ).toBe(version >= 44 ? 1 : 0);
     for (const column of ["end_cause", "origin_source_json"]) {
       expect(descriptor.preData.includes(`"${column}"`)).toBe(version >= 43);
       expect(descriptor.sqlite.includes(`${column} TEXT`)).toBe(version >= 43);
@@ -265,4 +306,16 @@ it("ports retained cold navigation without decoding absent payloads", async () =
   const inspected = await inspectDatabasePort({ engine: "sqlite", db: source }, descriptor);
   expect(inspected.tables.session_transcript_active_events?.rows).toBe(1);
   expect(inspected.tables.session_transcript_active_event_facts).toBeUndefined();
+});
+
+it.each([45, 47, currentVersion])("projects the archive catalog at schema %i", async (version) => {
+  const descriptor = await loadAgentPortDescriptor(version);
+  const expected = version === currentVersion;
+  for (const name of ["trajectory_archive_runs", "trajectory_archive_state"]) {
+    expect(descriptor.tables.some((table) => table.name === name)).toBe(expected);
+    expect(descriptor.expectedCatalog.some((fact) => fact.table === name)).toBe(expected);
+    expect(descriptor.preData.includes(name)).toBe(expected);
+    expect(descriptor.sqlite.includes(name)).toBe(expected);
+  }
+  expect(descriptor.postData.includes("idx_agent_trajectory_archive_cursor")).toBe(expected);
 });

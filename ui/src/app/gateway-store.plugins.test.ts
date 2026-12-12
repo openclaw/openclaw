@@ -31,6 +31,11 @@ function capabilities(
   };
 }
 
+const READER_HELLO = {
+  ...GATEWAY_STORE_TEST_HELLO,
+  auth: { role: "operator", scopes: ["operator.read"] },
+};
+
 describe("plugin capabilities", () => {
   let gateway: ReturnType<typeof createGatewayStoreTestStore>["gateway"];
   let current: ReturnType<typeof createGatewayStoreTestStore>["current"];
@@ -46,7 +51,7 @@ describe("plugin capabilities", () => {
   });
 
   it("refreshes plugin methods and surfaces on the existing connection", async () => {
-    current().testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
+    current().testOptions.onHello?.({ ...READER_HELLO });
     const sessionKey = gateway.snapshot.sessionKey;
     const before = gateway.snapshot;
     const publications = new Map<number, boolean>();
@@ -91,7 +96,7 @@ describe("plugin capabilities", () => {
     { boundary: "replacement", event: "plugins.changed" },
     { boundary: "same-client reconnect", event: "plugins.controlUi.changed" },
   ])("discards a $event capability response after $boundary", async ({ boundary, event }) => {
-    current().testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
+    current().testOptions.onHello?.({ ...READER_HELLO });
     const pending = createDeferred<unknown>();
     current().request.mockReturnValue(pending.promise);
     current().testOptions.onEvent?.(
@@ -108,15 +113,27 @@ describe("plugin capabilities", () => {
     } else {
       current().testOptions.onClose?.({ code: 1006, reason: "disconnected", willRetry: true });
     }
-    current().testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
+    current().testOptions.onHello?.({ ...READER_HELLO });
     pending.resolve(capabilities(7, { methods: ["plugin.retired.read"] }));
     await vi.dynamicImportSettled();
     expect(gateway.snapshot.pluginCapabilities).toBeNull();
     expect(gateway.snapshot.hello?.features?.methods).toBeUndefined();
   });
 
+  it("leaves plugin capabilities alone for session-only connections", async () => {
+    current().testOptions.onHello?.({
+      ...GATEWAY_STORE_TEST_HELLO,
+      auth: { role: "operator", scopes: ["operator.sessions.write"] },
+    });
+    current().testOptions.onEvent?.(
+      createGatewayEvent("plugins.controlUi.changed", { revision: "a".repeat(64) }),
+    );
+    await vi.dynamicImportSettled();
+    expect(current().request).not.toHaveBeenCalledWith("plugins.uiDescriptors", {});
+  });
+
   it("ignores malformed plugin change events", async () => {
-    current().testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
+    current().testOptions.onHello?.({ ...READER_HELLO });
     const pending: ReturnType<typeof createDeferred<unknown>>[] = [];
     current().request.mockImplementation(() => {
       const request = createDeferred<unknown>();

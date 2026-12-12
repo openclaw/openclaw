@@ -378,18 +378,17 @@ describe("buildAttemptSystemPrompt", () => {
             expect(JSON.stringify(payload.messages)).toContain(context);
           } else {
             for (const rule of [
-              "## Your Role",
-              "Focus: assigned task only.",
-              "## Output Format",
-              "No automations/persistent state.",
+              "## Rules",
+              "Your final reply is the task result.",
+              "Schedule only when tasked and allowed.",
               kind === "leaf"
-                ? "Leaf worker: cannot spawn. Assigned task only."
-                : "May delegate descendants for parallel/complex work. Decide local vs child ownership.",
-              `- You are not ${kind === "leaf" ? "parent orchestrator" : "main agent"}.`,
+                ? "You are a leaf worker and cannot spawn children."
+                : "You may delegate parallel or complex work to descendants.",
+              `You are not the ${kind === "leaf" ? "parent orchestrator" : "main agent"}.`,
             ]) {
               expect(system).toContain(rule);
             }
-            expect(system.includes("4. Ephemeral: termination after completion is normal.")).toBe(
+            expect(system.includes("This session may end once you finish; that is normal.")).toBe(
               spawnMode === "run",
             );
             expect(system).not.toContain("apply only to this turn");
@@ -501,12 +500,12 @@ describe("buildAttemptSystemPrompt", () => {
     });
     expectText(prepared.systemPromptText, [
       "Current model identity: openai/gpt-5.6-luna.",
-      "Web search is supported but not configured.",
+      "`web_search` is unavailable until web search is configured",
       "openclaw configure --section web",
     ]);
     missing = false;
     expect(await refreshSystemPrompt(prepared.systemPromptText, [read])).not.toContain(
-      "Web search is supported but not configured.",
+      "`web_search` is unavailable until web search is configured",
     );
   });
 
@@ -675,7 +674,7 @@ describe("buildAttemptSystemPrompt", () => {
     const fixture = await preparePermissionPrompt();
     const { attempt, capabilityToolNames, prepared, read, refreshSystemPrompt, write } = fixture;
     const initialPrompt = prepared.systemPromptText;
-    expectText(initialPrompt, ["- exec:", "Approval-pending:"]);
+    expectText(initialPrompt, ["- exec:", "## Exec Approvals"]);
 
     attempt.permissionMode = "workspace";
     capabilityToolNames.delete("exec");
@@ -705,7 +704,7 @@ describe("buildAttemptSystemPrompt", () => {
         "Current runtime addition",
         "permissions to read-only",
       ],
-      ["- write:", "- exec:", "Approval-pending:", "permissions to workspace"],
+      ["- write:", "- exec:", "## Exec Approvals", "permissions to workspace"],
     );
     expect(refreshed.match(/## Permission change/g)).toHaveLength(1);
     expect(await refreshSystemPrompt(refreshed, [read])).toBe(refreshed);
@@ -863,6 +862,19 @@ describe("embedded session prompt delivery", () => {
       );
     },
   );
+
+  it("lets a tool-less turn return a result without asking for a send or reaction", async () => {
+    const { prepared } = await preparePermissionPrompt({
+      attemptOverrides: {
+        sourceReplyDeliveryMode: "message_tool_only",
+        requireExplicitMessageTarget: true,
+        messageToolFinalByDefault: false,
+      },
+    });
+    const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+    expect(guidance).toMatch(/final response/);
+    expect(guidance).not.toMatch(/message\(action=|target required|final=true|user gets nothing/);
+  });
 
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {
     const shared = {

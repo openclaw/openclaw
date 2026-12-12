@@ -7,6 +7,7 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOpenAIServiceTier } from "../llm/providers/openai-fast-mode.js";
 import { type FastModeSource, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
+import { sameModelRoute } from "../shared/model-key.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
 
@@ -36,9 +37,11 @@ type FastModeState = {
 export function resolveFastModeState(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
-  model: string;
+  /** Undefined before a model is chosen; session, agent and global settings still apply. */
+  model: string | undefined;
   agentId?: string;
   sessionEntry?: Pick<SessionEntry, "fastMode"> | undefined;
+  sessionModel?: { provider: string; model: string };
 }): FastModeState {
   const { defaultParams, modelParams, agentModelParams, agentParams } =
     resolveModelExtraParamSources({
@@ -51,7 +54,8 @@ export function resolveFastModeState(params: {
     ...params,
     modelParamSources: [agentModelParams, modelParams],
   });
-  let mode = normalizeFastMode(params.sessionEntry?.fastMode);
+  const sameRoute = !params.sessionModel || sameModelRoute(params, params.sessionModel);
+  let mode = sameRoute ? normalizeFastMode(params.sessionEntry?.fastMode) : undefined;
   let source: FastModeSource = "session";
   if (mode === undefined) {
     const agent =

@@ -1,5 +1,7 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { expect, it, onTestFinished } from "vitest";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { claimConversationProviderState } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import { createResponsesLoopbackServer } from "./openai-responses-loopback.test-support.js";
 import { createModel } from "./openai-responses-prompt-observer.test-support.js";
@@ -14,16 +16,9 @@ import {
 const uncachedModel = (compat?: Model["compat"]) =>
   createModel({ id: "gpt-6.2-astra", reasoning: true, ...(compat ? { compat } : {}) });
 
-const compaction = { type: "compaction", id: "cmp_1", encrypted_content: "opaque-checkpoint" };
-
-async function runTurns(
-  model: Model,
-  prompts: Array<string | undefined>,
-  compactAfterTurn?: number,
-) {
+async function runTurns(model: Model, prompts: Array<string | undefined>) {
   const server = await createResponsesLoopbackServer((turn) => {
-    const message = wireMessage(`msg_${turn}`, `answer ${turn}`);
-    const output = turn === compactAfterTurn ? [compaction, message] : [message];
+    const output = [wireMessage(`msg_${turn}`, `answer ${turn}`)];
     return [
       ...output.flatMap((item, index) => [
         outputItem("added", item, index),
@@ -44,6 +39,7 @@ async function runTurns(
       {
         apiKey: "synthetic-key",
         sessionId: "uncached-instructions",
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState("uncached-instructions"),
         transport: "sse",
         onPayload: (payload: unknown) => ({ ...(payload as object), store: true }),
       } as never,
@@ -88,21 +84,6 @@ it("sends an uncached-instructions prompt once as a developer item and replays w
   expect(changed).not.toHaveProperty("instructions");
   expect(systemTexts(changed)).toEqual(["Prompt B"]);
   expect((changed?.input as WireItem[] | undefined)?.[0]).toMatchObject({ role: "developer" });
-});
-
-it("places the developer item right after the compaction item", async () => {
-  const requests = await runTurns(
-    uncachedModel({ cachesInstructions: false }),
-    ["Prompt A", "Prompt B"],
-    1,
-  );
-  const replay = requests[1];
-  expect(replay).not.toHaveProperty("previous_response_id");
-  const input = replay?.input as WireItem[];
-  expect(input[0]).toMatchObject({ type: "compaction", id: "cmp_1" });
-  expect(input[1]).toMatchObject({ type: "message", role: "developer" });
-  expect(replay).not.toHaveProperty("instructions");
-  expect(systemTexts(replay)).toEqual(["Prompt B"]);
 });
 
 it("restarts the stored chain when the prompt is removed or added", async () => {

@@ -147,12 +147,13 @@ it(
       ).resolves.toMatchObject({ status: "completed" });
       const planHeading = "# Plan Mode (Conversational)";
       expect(JSON.stringify(captures[0]?.input)).toContain(planHeading);
+      const siblingInstructions = "Native supervision proof";
       const sibling = assertCodexThreadStartResponse(
         await old.request(
           "thread/start",
           buildCodexThreadConfiguration(params, {
             appServer,
-            developerInstructions: "Native supervision proof",
+            developerInstructions: siblingInstructions,
             preserveNativeCollaboration: true,
           }),
         ),
@@ -243,7 +244,12 @@ it(
         await expect(fenced).rejects.toBe(cancelled);
         expect(old.getCloseError()).toBeUndefined();
         expect(providerRequests).toBe(3);
-        expect(JSON.stringify(captures[2]?.input)).toContain("# Collaboration Mode: Default");
+        const siblingInput = JSON.stringify(captures[2]?.input);
+        expect(siblingInput).toContain(siblingInstructions);
+        expect(siblingInput).not.toContain(planHeading);
+        expect(siblingInput).not.toContain(handoff);
+        // Codex 0.174.0 emits bundled Default instructions on the return from Plan.
+        expect(siblingInput).not.toContain("# Collaboration Mode: Default");
       } finally {
         stop.abort();
         await Promise.allSettled([fenced]);

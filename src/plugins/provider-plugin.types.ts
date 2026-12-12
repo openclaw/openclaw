@@ -1,7 +1,8 @@
 import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types.js";
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
-import type { FailoverReason } from "../agents/failover/signal.js";
+import type { ProviderFailoverReason } from "../agents/failover/signal.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ModelProviderConfig } from "../config/types.js";
@@ -94,7 +95,7 @@ import type {
   ProviderReconcileLocalServiceContext,
 } from "./provider-transport.types.js";
 
-export type ProviderPlugin = {
+export type ProviderPlugin = ProviderModelProfilePolicy & {
   id: string;
   pluginId?: string;
   /** Loader-owned dependency root, shared by lightweight and full registration. */
@@ -319,6 +320,7 @@ export type ProviderPlugin = {
    * wrapper around the normal `streamSimple` path.
    */
   createStreamFn?: (ctx: ProviderCreateStreamFnContext) => StreamFn | null | undefined;
+  transportIgnoresBaseUrl?: boolean;
   /**
    * Opt custom streams into the internal stable/dynamic system-prompt boundary.
    * The transport must consume the boundary before sending its provider payload.
@@ -429,13 +431,22 @@ export type ProviderPlugin = {
    * overflow shape that generic heuristics would miss.
    */
   matchesContextOverflowError?: (ctx: ProviderFailoverErrorContext) => boolean | undefined;
+  /** Opt in to matching the code from the primary API error envelope, independently of prose. */
+  matchesPrimaryResponseContextOverflow?: (code: string) => boolean;
   /**
    * Provider-owned failover error classification.
    *
    * Return a failover reason when the provider recognizes a provider-specific
    * raw error shape. Return undefined to fall back to generic classification.
    */
-  classifyFailoverReason?: (ctx: ProviderFailoverErrorContext) => FailoverReason | null | undefined;
+  classifyFailoverReason?: (
+    ctx: ProviderFailoverErrorContext,
+  ) => ProviderFailoverReason | null | undefined;
+  /**
+   * Return safe, user-facing copy for a recognized provider error.
+   * Return undefined to use OpenClaw's default copy. Never return a raw error body.
+   */
+  formatUserFacingError?: (ctx: ProviderFailoverErrorContext) => string | undefined;
   /**
    * Provider-owned cache TTL eligibility.
    *
@@ -616,6 +627,11 @@ export type ProviderPlugin = {
    * effective config; prefer it over reading global runtime config.
    */
   refreshOAuth?: (cred: OAuthCredential, config?: OpenClawConfig) => Promise<OAuthCredential>;
+  /** Optional local prerequisite check for status and Doctor. Never refresh or probe here. */
+  isOAuthRefreshConfigured?: (
+    profile: Pick<OAuthCredential, "tokenEndpoint">,
+    config?: OpenClawConfig,
+  ) => boolean;
   /**
    * Provider-owned auth-doctor hint.
    *

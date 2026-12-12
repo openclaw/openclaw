@@ -1,14 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { SandboxConfig } from "../../agents/sandbox/types.js";
 import type { WorktreeAllocationGuard } from "../../agents/worktrees/allocation.js";
 import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
+import type { WorktreeFilesystemOptions } from "../../agents/worktrees/filesystem-backend.types.js";
 import {
   nativeWorktreeFilesystem,
   prepareWorktreeFilesystemMutation,
 } from "../../agents/worktrees/filesystem-native.js";
 import { commandError, gitEnvironment, requireGit, runGit } from "../../agents/worktrees/git.js";
 import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import type { TemplateManifest } from "../../agents/worktrees/template-registry-async.js";
 import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
 import {
   composeSessionSourceAssertion,
@@ -18,6 +19,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
+import { openCommandStdinFile } from "../../process/command-stdin-file.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { idleIoPriorityArgv } from "../../process/idle-io-priority.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
@@ -29,6 +31,16 @@ import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
 
 const RECONCILE_PHASE = "attempt.setup.sandbox.workspace_selection.prepare.reconcile";
+
+export type LocalWorkspaceTemplateCloneOptions = {
+  source: string;
+  baseCommit: string;
+  temporaryRoot: string;
+  branch: string;
+  destination: string;
+  guard: WorktreeFilesystemOptions &
+    Pick<WorktreeAllocationGuard, "requireDiskSpace"> & { signal: AbortSignal };
+};
 
 type CheckoutAuthority = {
   signal: AbortSignal;
@@ -197,8 +209,8 @@ export async function prepareLocalWorkspaceCheckout(
         "--object-format=" + (params.baseCommit.length === 40 ? "sha1" : "sha256"),
       ]);
     }
-    const input = await fs.open(pack, "r");
-    try {
+    {
+      await using input = await openCommandStdinFile(pack);
       await prepare();
       current();
       const result = await withGitProcessOperation(
@@ -210,7 +222,7 @@ export async function prepareLocalWorkspaceCheckout(
               params.idleIoPriority,
             ),
             {
-              stdinFileDescriptor: input.fd,
+              stdinFile: input.stdinFile,
               baseEnv: gitEnvironment(cleanEnv),
               signal,
               timeoutMs: 300_000,
@@ -225,8 +237,6 @@ export async function prepareLocalWorkspaceCheckout(
       if (result.code !== 0 || result.termination !== "exit") {
         throw commandError("git index-pack", result);
       }
-    } finally {
-      await input.close();
     }
     await prepare();
     current();
@@ -279,12 +289,21 @@ export async function initializeLocalWorkspaceProjection(
     projectionPath: string;
     baseCommit: string;
     buildCacheInputs: () => Promise<string[]>;
-    dependencies?: { sandbox: SandboxConfig; allocation?: WorktreeAllocationGuard };
+    dependencies?: {
+      allocation?: WorktreeAllocationGuard;
+      template?: {
+        record: { sourceCommit: string };
+        clone: (
+          options: LocalWorkspaceTemplateCloneOptions,
+        ) => Promise<false | (TemplateManifest & { clonedDevice?: bigint })>;
+      };
+    };
   },
 ): Promise<{
   rawManifest: string;
   manifestRef: string;
   projectionFingerprints?: Buffer | null;
+  clonedDevice?: bigint;
   buildCacheInputs: string[];
   preparedDirectories?: string[];
 }> {
@@ -340,16 +359,10 @@ export async function initializeLocalWorkspaceProjection(
     const buildCacheInputs = await params.buildCacheInputs();
     phases.mark(`${RECONCILE_PHASE}.template`);
     const cloned =
-      dependencies?.allocation &&
-      (await (
-        await import("./local-workspace-template.js")
-      ).cloneLocalWorkspaceTemplate({
+      dependencies?.template &&
+      dependencies.allocation &&
+      (await dependencies.template.clone({
         ...checkout,
-        buildCacheInputs,
-        repoRoot: params.owner.worktree.repoRoot,
-        templateRoot: path.dirname(parent),
-        env: params.owner.env ?? process.env,
-        sandbox: dependencies.sandbox,
         guard: {
           ...dependencies.allocation,
           signal: dependencies.allocation.signal
@@ -381,7 +394,7 @@ export async function initializeLocalWorkspaceProjection(
     if (!cloned) {
       phases.mark(`${RECONCILE_PHASE}.checkout`);
       await timeWorktreePreparationPhase("checkout", () => prepareLocalWorkspaceCheckout(checkout));
-    } else {
+    } else if (dependencies?.template?.record.sourceCommit === checkout.baseCommit) {
       // A retained template may predate the fetch defaults; its key remains source-owned.
       await configureProjectionFetch(checkout, checkoutGitEnvironment(temporary));
     }

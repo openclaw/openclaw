@@ -1,3 +1,9 @@
+import {
+  execRequestAbortSignal,
+  readExecRequestOwners,
+  retainExecRequestProcess,
+  withExecRequestOwners,
+} from "../infra/exec-request-context.js";
 import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -8,6 +14,7 @@ import {
   createProcessSession,
   listRunningSessions,
   markExited,
+  markCancellationRequested,
   type ProcessSession,
 } from "./bash-process-registry.js";
 
@@ -67,7 +74,10 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
 }
 
 function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
+  const requestOwners = readExecRequestOwners(parent);
+  const owners = parent.accessLossOwners ?? requestOwners;
   const session = createProcessSession({
+    ...withExecRequestOwners({}, requestOwners),
     id: createProcessSessionId(),
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
@@ -88,38 +98,57 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     exited: false,
     truncated: false,
     backgrounded: true,
+    accessLossOwners: parent.accessLossOwners,
     cursorKeyMode: "normal",
     pid: survivor.pid,
     processActivity: { resultSettled: false, lastOutputAtMs: Date.now() },
   });
-  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () =>
+  const signal = execRequestAbortSignal(owners);
+  const cancel = () => {
+    session.requestCancelled = true;
+    markCancellationRequested(session);
+    retainExecRequestProcess(
+      owners,
+      session.adopted!.stop().then(() => {}),
+    );
+  };
+  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
+    signal?.removeEventListener("abort", cancel);
+    session.cleanupUncertain = false;
     markExited(
       session,
       null,
       null,
       "completed",
       session.cancellationRequested ? "manual-cancel" : "exit",
-    ),
-  );
+    );
+  });
   if (!adopted) {
     return undefined;
   }
+  let stopping: ReturnType<typeof adopted.stop> | undefined;
   session.adopted = {
-    stop: async () => {
-      const outcome = await adopted.stop();
-      session.cleanupUncertain = outcome.status === "uncertain";
-      if (outcome.status === "uncertain") {
-        session.cleanupUncertain = true;
-        appendOutput(
-          session,
-          "stderr",
-          `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
-        );
-      }
-      return outcome;
-    },
+    stop: () =>
+      (stopping ??= (async () => {
+        const outcome = await adopted.stop();
+        if (outcome.status === "uncertain") {
+          session.cleanupUncertain = true;
+          appendOutput(
+            session,
+            "stderr",
+            `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
+          );
+        }
+        return outcome;
+      })().finally(() => {
+        stopping = undefined;
+      })),
   };
   addSession(session);
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) {
+    cancel();
+  }
   return session;
 }
 
@@ -133,12 +162,13 @@ export function adoptExecSurvivors(
   parent: ProcessSession,
   survivors: readonly ReleasedProcess[],
 ): string[] {
-  return survivors.flatMap((survivor) => {
+  const adopted = survivors.flatMap((survivor) => {
     const session = adoptSurvivor(parent, survivor);
-    return session
-      ? [
-          `${formatProcess(survivor)} keeps running as background session ${session.id}: process list shows it and process kill ${session.id} stops it. Its later output to this command's stdout/stderr is discarded; redirect it to a file to keep it.`,
-        ]
-      : [];
+    return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
+  return adopted.length > 0
+    ? [
+        `Still running: ${adopted.join(", ")}. process kill <session> stops one; their later output is discarded.`,
+      ]
+    : [];
 }

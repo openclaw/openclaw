@@ -145,8 +145,7 @@ export function* loadRuntimePluginCandidate(params: {
   const clearMismatchedQuarantineAfterLoad =
     enableState.enabled && Boolean(degradedPluginForId) && !degradedPlugin;
   if (enableState.enabled && degradedPlugin) {
-    // Startup verification owns this boot-stable quarantine. Return before
-    // artifact resolution so no top-level plugin code can execute this boot.
+    // Return before artifact resolution: only explicit reload re-verifies an in-place repair.
     yield;
     recordPluginConfiguredUnavailable({
       registry,
@@ -621,6 +620,10 @@ export function* loadRuntimePluginCandidate(params: {
       }
     }
     if (params.validateOnly) {
+      const ownedDefinition = instance?.wrap(definition) ?? definition;
+      for (const collector of ownedDefinition?.securityAuditCollectors ?? []) {
+        params.registryBuilder.registerSecurityAuditCollector(record, collector);
+      }
       finish();
       return;
     }

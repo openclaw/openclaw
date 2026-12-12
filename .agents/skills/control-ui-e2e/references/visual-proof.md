@@ -37,6 +37,11 @@ Keep final captures separate from the evolving gallery; allocate them with the
 - For PR evidence, follow the shared [visual-proof workflow and comparison layout](../../openclaw-pr-maintainer/references/media.md#pr-visual-proof).
   Pair captures with focused Vitest E2E assertions. Reuse that run; a second mock
   app, gallery, or recording is not required for screenshot proof.
+- For ordinary composer captures, use a matching model ID, provider, and catalog
+  name (for example, `anthropic`, `claude-opus-5-5`, `Claude Opus 5.5`). Let the
+  UI render `Opus 5.5` beside the mark; keep the full name for search and
+  accessibility. Show deliberately long custom names separately as truncation
+  stress cases, not as the representative screenshot.
 - Shared suite disables Chromium partial rasterization + GPU rasterization to avoid observed paint-history-dependent edge pixels. Exact repeat comparisons still required before claiming reproducibility.
 - Transient states such as **Saved**: install `page.clock` before fixture; pause with `pauseVirtualClock`; advance only fixture work needed to enter state. `setFixedTime` alone does not pause timers. Capture readiness uses native layout delivery without advancing fixture clock.
 - Stills: `takeControlUiScreenshotFrame` from `ui/src/test-helpers/control-ui-e2e-screenshot.ts`, explicit semantic content + `animations: "disabled"`. Pass viewport changes/intended scroll target through `viewport`/`scrollTo`; verifies retained centering, viewport/scroll-clip intersection, settled layout/fonts/visible images.
@@ -49,13 +54,7 @@ Keep final captures separate from the evolving gallery; allocate them with the
 
 ### Annotate the captured frame
 
-Inside an existing `ui/src/e2e` test, after reaching the asserted state, use the
-same frame for clean and annotated output. Here `suite` is the existing E2E
-suite, `page` its page, `surface` the visible region, and `target` the element
-that explains the change. The agent selects `label`, `labelAt`, and an accent
-`color` (`#RRGGBB`) after inspecting the composition and theme; coordinates are
-viewport CSS pixels. Use matching stage names
-(`before` and `after`) in separate artifact directories for the two revisions.
+After asserting the state in `ui/src/e2e`, use the existing `suite` and `page`. Identify the visible `surface` and explanatory `target`. Inspect composition and theme to choose `label`, `labelAt` (viewport CSS pixels), and `color` (`#RRGGBB`). Save `before` and `after` in separate revision directories.
 
 ```ts
 import { writeFile } from "node:fs/promises";
@@ -87,10 +86,7 @@ const annotated = await rasterizeProofAnnotations(suite.browser, {
 await writeFile(path.join(suite.artifactDir, `${stage}-annotated.png`), annotated);
 ```
 
-This reuses the suite's browser and measured bounds; it does not recapture the
-app or launch a browser per image. For more targets, pass them together in
-`elements`. For cropped frames, other mark types, or re-rendering from the saved
-PNG/JSON without rerunning the app, use [annotations](../../proof-video/references/annotations.md).
+Pass multiple targets together in `elements`. For crops, other marks, or rerendering saved PNG/JSON without recapture, see [annotations](../../proof-video/references/annotations.md).
 
 ## Standalone Recording
 

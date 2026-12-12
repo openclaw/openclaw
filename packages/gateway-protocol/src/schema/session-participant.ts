@@ -1,12 +1,12 @@
 import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
 /** Released v4 wire bound for the compact session-row participant summary. */
 export const SESSION_PARTICIPANT_LIMIT = 4;
 
-/** Storage and expanded-projection bound for one session's retained participant identities. */
-export const SESSION_EXPANDED_PARTICIPANT_LIMIT = 32;
+export { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../session-limits.js";
 
 /** Product identity, independent of display metadata and authorization. */
 export const SessionParticipantIdentitySchema = Type.Union([
@@ -42,6 +42,11 @@ export const SessionParticipantSchema = closedObject({
 
 export type SessionParticipantIdentity = Static<typeof SessionParticipantIdentitySchema>;
 export type SessionParticipant = Static<typeof SessionParticipantSchema>;
+
+/** Source-only readers also run in the frozen PR wrapper, without build artifacts. */
+export function isSessionParticipantIdentity(value: unknown): value is SessionParticipantIdentity {
+  return Value.Check(SessionParticipantIdentitySchema, value);
+}
 
 export const SessionPersonSchema = closedObject({
   identity: closedObject({ type: Type.Literal("profile"), id: NonEmptyString }),

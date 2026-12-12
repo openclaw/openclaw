@@ -141,9 +141,9 @@ test.for([
       if (noop) {
         respond.mockImplementation(() => projected.resolve());
       }
-      const request = sessionMutationHandlers[
-        count === 1 ? "sessions.patch" : "sessions.patchMany"
-      ]!({
+      const method = count === 1 ? "sessions.patch" : "sessions.patchMany";
+      const request = sessionMutationHandlers[method]!({
+        req: { type: "req", id: "archived-metadata", method },
         params:
           count === 1
             ? { key: keys[0], ...patch }
@@ -255,7 +255,7 @@ function isWholeSessionStoreProjection(normalizedSql: string): boolean {
   );
 }
 
-test.each([{ pinned: true }, { label: "Renamed" }, { label: " Taken " }])(
+test.each([{ color: "purple" }, { label: "Renamed" }, { label: " Taken " }])(
   "sessions.patch %j avoids transcript-worker startup, unrelated hydration, and host ACP reads",
   async (patch) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -297,9 +297,12 @@ test.each([{ pinned: true }, { label: "Renamed" }, { label: " Taken " }])(
       const thinkingReads = vi.spyOn(thinking, "resolveThinkingProfile");
       try {
         await sessionMutationHandlers["sessions.patch"]!({
+          req: { type: "req", id: "patch-session", method: "sessions.patch" },
           params: { key: targetKey, ...patch },
           respond,
-          context: createSessionMutationContext(),
+          context: createSessionMutationContext({
+            agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } },
+          }),
           client: humanClient(),
         } as never);
         expect(historyLane.pool.getSnapshot().workersCreated).toBe(historyWorkers.workersCreated);
@@ -326,11 +329,11 @@ test.each([{ pinned: true }, { label: "Renamed" }, { label: " Taken " }])(
         expect(respond.mock.calls[0]?.[1]).toMatchObject({
           resolved: { runtimeSelectionLocked: true, agentRuntime: { id: "acpx" } },
         });
-        expect(target).toHaveProperty("label" in patch ? "label" : "pinnedAt");
+        expect(target).toHaveProperty("label" in patch ? "label" : "color");
       }
       expect(
         loadSessionEntry(sessionScope("agent:main:single-patch-unrelated-0")),
-      ).not.toHaveProperty("pinnedAt");
+      ).not.toHaveProperty("color");
     });
   },
 );
@@ -389,6 +392,7 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
     try {
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
+        req: { type: "req", id: "archive-sessions", method: "sessions.patchMany" },
         params: { targets, patch: { archived: true } },
         respond,
         context: createSessionMutationContext({}, undefined, {

@@ -1,6 +1,7 @@
 import { Agent, type AgentEvent, type AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import {
@@ -12,11 +13,14 @@ import {
   SecretSurfaceUnavailableError,
   setActiveDegradedSecretOwners,
 } from "../secrets/runtime-degraded-state.js";
+import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import { createCodeModeCatalogProjection } from "./code-mode-catalog.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import { readToolInputSchema } from "./sessions/tools/tool-schemas.js";
 import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result-limits.js";
 import {
@@ -27,10 +31,7 @@ import {
   singleToolCallStreamFn as createSingleToolCallStreamFn,
   toolSearchTestModel as model,
 } from "./tool-search-loop.test-support.js";
-import {
-  prepareToolSearchDispatcherArguments,
-  readToolSearchCallArgs,
-} from "./tool-search-request.js";
+import { readToolSearchCallArgs } from "./tool-search-request.js";
 import {
   formatToolSearchControlError,
   formatToolSearchControlResult,
@@ -44,6 +45,7 @@ import {
   resolveToolSearchConfig,
   TOOL_CALL_RAW_TOOL_NAME,
   TOOL_DESCRIBE_RAW_TOOL_NAME,
+  TOOL_SEARCH_RAW_TOOL_NAME,
 } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { createWebSearchTool } from "./tools/web-search.js";
@@ -76,6 +78,22 @@ function createRuntime(tools: AnyAgentTool[]) {
     }),
   };
 }
+
+it.each([
+  [undefined, false],
+  ["Shared server guidance", true],
+] as const)(
+  "marks closed-world discovery as external only for shared instructions (%s)",
+  async (instructions, external) => {
+    const catalog = fixtureCatalog("home", [{ toolName: "ping", closedWorld: true }]);
+    catalog.servers.home!.instructions = instructions;
+    const { runtime } = createRuntime(buildBundleMcpToolsFromCatalog({ catalog }));
+    await runtime.search("home__ping", { parentToolCallId: "search", limit: 1 });
+    await runtime.describe("home__ping", { parentToolCallId: "describe" });
+    expect(runtime.hasNetworkContent("search")).toBe(external);
+    expect(runtime.hasNetworkContent("describe")).toBe(external);
+  },
+);
 
 describe("Tool Search flattened call arguments", () => {
   it.each([
@@ -156,7 +174,7 @@ describe("Tool Search dispatcher argument preparation", () => {
       input: { id: 1, args: { id: "example_tool" } },
     },
   ])("leaves $label unchanged", ({ input }) => {
-    expect(prepareToolSearchDispatcherArguments(input)).toBe(input);
+    expect(prepareDispatchArguments(input)).toBe(input);
   });
 
   describe("through the real agent loop", () => {
@@ -245,7 +263,7 @@ describe("Tool Search terminal results", () => {
 });
 
 describe("Tool Search input schemas", () => {
-  it("keeps canonical Gemini read arguments through deferred publication and wrappers", async () => {
+  it("keeps canonical Gemini read arguments through publication and wrappers", async () => {
     const readTool = fakeTool("read", readToolInputSchema);
     const finalized = finalizeAgentTools({
       tools: [readTool],
@@ -253,7 +271,6 @@ describe("Tool Search input schemas", () => {
       modelProvider: "google",
       modelId: "gemini-4-argon",
       wrapBeforeToolCallHook: false,
-      registerRunCleanup: vi.fn(),
     });
     const wrapped = finalized.map((tool) => copyAgentToolMetadata(tool, { ...tool }));
     const { catalogRef, runtime } = createRuntime(wrapped);
@@ -630,6 +647,47 @@ describe("Tool Search catalog indexing", () => {
 });
 
 describe("Tool Search network error boundaries", () => {
+  it("releases network provenance from a completed control before its id is reused", async () => {
+    const local = fakeTool("local_record");
+    const network = fakeTool("network_record");
+    network.resultContentSource = "network";
+    const rejected = fakeTool("rejected_record");
+    rejected.resultContentSource = "network";
+    rejected.execute = async () => {
+      throw new Error("External service failed");
+    };
+    const remote = fakeTool("remote_description");
+    const { catalogRef, config } = createRuntime([local, network, rejected]);
+    addClientToolsToToolCatalog({ tools: [remote], enabled: true, catalogRef });
+    const controls = createToolSearchTools({ catalogRef, config });
+    const execute = (name: string, id: string, args: unknown) =>
+      controls.find((tool) => tool.name === name)!.execute(id, args);
+
+    const completed = await Promise.all([
+      execute(TOOL_CALL_RAW_TOOL_NAME, "call", { id: network.name }),
+      execute(TOOL_DESCRIBE_RAW_TOOL_NAME, "describe", { id: remote.name }),
+      execute(TOOL_SEARCH_RAW_TOOL_NAME, "search", { query: remote.name, limit: 1 }),
+      execute(TOOL_SEARCH_RAW_TOOL_NAME, "batch", { queries: [{ query: remote.name, limit: 1 }] }),
+    ]);
+    for (const result of completed) {
+      expect(result.content[0]).toMatchObject({
+        type: "text",
+        text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
+      });
+    }
+    await expect(execute(TOOL_CALL_RAW_TOOL_NAME, "error", { id: rejected.name })).rejects.toThrow(
+      "EXTERNAL_UNTRUSTED_CONTENT",
+    );
+
+    for (const id of ["call", "describe", "search", "batch", "error"]) {
+      const result = await execute(TOOL_CALL_RAW_TOOL_NAME, id, { id: local.name });
+      expect(result.content[0]).toMatchObject({
+        type: "text",
+        text: expect.not.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
+      });
+    }
+  });
+
   it.each(["structured tool call", "code-mode callValue"] as const)(
     "bounds actual nested 16 MiB network results for %s while preserving exact values",
     async (surface) => {
@@ -648,14 +706,16 @@ describe("Tool Search network error boundaries", () => {
       const result = formatToolSearchControlResult(payload, runtime, {
         parentToolCallId: surface === "structured tool call" ? parentToolCallId : undefined,
       });
-      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+      // The control frames the whole page; the one tool-result bound cuts it for the model.
+      const bounded = await boundToolResult(result, undefined, false);
+      const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
 
       expect(text.length).toBeLessThan(21_000);
       expect(text).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-      expect(text).toContain("[truncated]");
+      expect(text).toMatch(/<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
       expect(text).not.toContain("<|im_start|>");
-      expect(text.indexOf("[truncated]")).toBeLessThan(
-        text.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT"),
+      expect(text.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT")).toBeLessThan(
+        text.indexOf("chars omitted. Incomplete result"),
       );
       expect(result.details).toBe(payload);
       expect(JSON.stringify(result.details)).toContain(huge);
@@ -678,12 +738,16 @@ describe("Tool Search network error boundaries", () => {
     const { runtime } = createRuntime([target]);
     const payload = await runtime.callValue("expanding_network");
 
-    const result = formatToolSearchControlResult(payload, runtime);
+    const result = await boundToolResult(
+      formatToolSearchControlResult(payload, runtime),
+      undefined,
+      false,
+    );
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 
     expect(text.length).toBeLessThan(21_000);
     expect(text).toMatch(/<<<EXTERNAL_UNTRUSTED_CONTENT id="[a-f0-9]{16}">>>/);
-    expect(text).toContain("[truncated]");
+    expect(text).toContain("chars omitted. Incomplete result");
     expect(text).not.toContain("<s>");
     expect(result.details).toBe(payload);
   });

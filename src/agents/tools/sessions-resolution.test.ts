@@ -268,7 +268,7 @@ describe("resolveSessionReference", () => {
       missing: true,
       requesterOwned: false,
     });
-    // The key's own agent is implied; the probe must not repeat it (#164847).
+    // The key's own agent is implied; the probe must not repeat it.
     expect(callGatewayMock).toHaveBeenCalledWith({
       method: "sessions.resolve",
       params: {

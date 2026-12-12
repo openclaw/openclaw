@@ -109,6 +109,11 @@ describe("renderPluginCatalogResults", () => {
       "disabled",
     );
 
+    update(container, { ...props, inventory: [{ ...installed, state: "needs-setup" }] });
+    await waitForSolid(() =>
+      expect(card?.querySelector(".settings-status--warn")?.textContent).toBe("Needs setup"),
+    );
+
     update(container, { ...props, inventory: [{ ...installed, enabled: true, state: "enabled" }] });
     await waitForSolid(() =>
       expect(card?.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
@@ -123,6 +128,60 @@ describe("renderPluginCatalogResults", () => {
     );
     expect(card?.querySelector("[data-plugin-state]")).toBeNull();
     expect(container.querySelector('[data-plugin-id="catalog"]')).toBe(card);
+  });
+
+  it("offers Sign in on an installed card until its account connects", async () => {
+    const installed: PluginCatalogItem = {
+      id: "installed",
+      name: "Installed plugin",
+      catalogId: "catalog",
+      installed: true,
+      enabled: true,
+      state: "enabled",
+      mcpAuth: [{ serverName: "docs", state: "requires-authorization" }],
+    };
+    const onSignIn = vi.fn();
+    const props = baseProps({
+      query: "catalog",
+      result: { items: [plugin("catalog")] },
+      inventory: [installed],
+      onSignIn,
+    });
+    const { container } = await mount(props);
+    const card = container.querySelector('[data-plugin-id="catalog"]')!;
+    const signIn = () => card.querySelector<HTMLButtonElement>(".plugin-catalog-card__install");
+    expect(signIn()?.textContent).toBe("Sign in");
+    expect(card.querySelector("[data-plugin-state]")).toBeNull();
+    signIn()!.click();
+    expect(onSignIn).toHaveBeenCalledExactlyOnceWith("installed", "docs");
+
+    // Operators who cannot sign in, and disabled or failing plugins, keep the plain status.
+    update(container, { ...props, onSignIn: undefined });
+    await waitForSolid(() => expect(card.querySelector("[data-plugin-state]")).not.toBeNull());
+    expect(signIn()).toBeNull();
+    for (const state of ["disabled", "error"] as const) {
+      update(container, {
+        ...props,
+        inventory: [{ ...installed, enabled: state === "error", state }],
+      });
+      await waitForSolid(() =>
+        expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
+          state,
+        ),
+      );
+      expect(signIn()).toBeNull();
+    }
+
+    update(container, {
+      ...props,
+      inventory: [{ ...installed, mcpAuth: [{ serverName: "docs", state: "authorized" }] }],
+    });
+    await waitForSolid(() =>
+      expect(card.querySelector("[data-plugin-state]")?.getAttribute("data-plugin-state")).toBe(
+        "enabled",
+      ),
+    );
+    expect(signIn()).toBeNull();
   });
 
   it("shows placeholders when the first browse starts after the initial render", async () => {
@@ -195,6 +254,50 @@ describe("renderPluginCatalogResults", () => {
     ui.all(".plugin-catalog-card").toHaveLength(3);
   });
 
+  it.each(["exhausted", "failed"])(
+    "retains its loaded card when the preview ends (%s)",
+    async (outcome) => {
+      const partial = Promise.withResolvers<PluginDiscoveryResult>();
+      const last = Promise.withResolvers<PluginDiscoveryResult>();
+      const categories = [{ ...baseProps().categories[1]!, previewCursor: "more" }];
+      const request = createGatewayRequestMock()
+        .mockReturnValueOnce(Promise.resolve({ items: [], categories }))
+        .mockReturnValueOnce(partial.promise)
+        .mockReturnValueOnce(last.promise);
+      const client = createTestGatewayClient(request);
+      const { container } = mountSolid(() => {
+        const [revision, publish] = createSignal(0);
+        const discovery = createPluginDiscovery(
+          { getClient: () => client, isConnected: () => true },
+          () => publish((n) => n + 1),
+        );
+        const props = () => {
+          revision();
+          return { ...baseProps(), ...discovery.read() };
+        };
+        onSettled(() => {
+          void discovery.refresh();
+        });
+        return <PluginCatalogResults {...props()} />;
+      });
+      const placeholders = () =>
+        container.querySelectorAll('[data-catalog-section="tools"] .plugin-catalog-card--skeleton');
+      await waitForSolid(() => expect(placeholders()).toHaveLength(8));
+      partial.resolve({ items: [plugin("known")], nextCursor: "last" });
+      await waitForSolid(() => expect(placeholders()).toHaveLength(7));
+      const known = container.querySelector('[data-plugin-id="known"]');
+      expect(known).not.toBeNull();
+      if (outcome === "failed") {
+        last.reject(new Error("registry unavailable"));
+      } else {
+        last.resolve({ items: [] });
+      }
+      await waitForSolid(() => expect(placeholders()).toHaveLength(0));
+      expect(container.querySelector('[data-plugin-id="known"]')).toBe(known);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    },
+  );
+
   it("presents independent owner reads, retries failures, and retains cards during refresh and pagination", async () => {
     const categories = Array.from({ length: 2 }, () =>
       Promise.withResolvers<{ categories: PluginDiscoveryCategory[] }>(),
@@ -226,7 +329,7 @@ describe("renderPluginCatalogResults", () => {
       };
       onSettled(() => {
         void discovery.ensureCategories();
-        void discovery.selectCategory("tools");
+        void discovery.select({ intent: "all", category: "tools" });
       });
       return <PluginCatalogResults {...props()} />;
     });
@@ -234,8 +337,7 @@ describe("renderPluginCatalogResults", () => {
     const ui = catalogProbe(container);
     const retry = () =>
       container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
-    const more = () =>
-      container.querySelector<HTMLButtonElement>(".plugin-catalog-load-more button")!;
+
     await waitForSolid(() => {
       ui.node(".plugin-catalog-chip--skeleton").not.toBeNull();
       ui.node(".plugin-catalog-results__body").toBeNull();
@@ -261,7 +363,7 @@ describe("renderPluginCatalogResults", () => {
       ui.node(".plugin-catalog-grid--skeleton").not.toBeNull();
       ui.node('[role="alert"]').toBeNull();
     });
-    reads[1]!.resolve({ items: [plugin("tool")], nextCursor: "page-2" });
+    reads[1]!.resolve({ items: [plugin("tool")] });
     await waitForSolid(() => ui.node('[data-plugin-id="tool"]').not.toBeNull());
     const card = container.querySelector('[data-plugin-id="tool"]');
     const refreshing = discovery.refresh();
@@ -273,14 +375,13 @@ describe("renderPluginCatalogResults", () => {
     });
     await refreshing;
     await waitForSolid(() => expect(card?.textContent).toContain("Updated tool"));
-    more().click();
-    await waitForSolid(() => expect(more().disabled).toBe(true));
+    await waitForSolid(() => expect(browseIndex).toBe(4));
     ui.node('[data-plugin-id="tool"]').toBe(card);
     reads[3]!.reject(new Error("Pagination unavailable"));
     await waitForSolid(() => ui.content('[role="alert"]').toContain("Pagination unavailable"));
     retry();
     await waitForSolid(() => {
-      expect(more().disabled).toBe(true);
+      expect(browseIndex).toBe(5);
       ui.node('[role="alert"]').toBeNull();
     });
     ui.node('[data-plugin-id="tool"]').toBe(card);
@@ -297,7 +398,7 @@ describe("renderPluginCatalogResults", () => {
     expect(document.activeElement === search).toBe(false);
   });
 
-  it("does not rescan the large catalog for unrelated feedback updates", async () => {
+  it("groups the catalog once and does not rescan it for unrelated feedback updates", async () => {
     let categoryReads = 0;
     const items = Array.from({ length: 300 }, (_, index) => {
       const entry = plugin(`audit-${index}`);
@@ -312,6 +413,7 @@ describe("renderPluginCatalogResults", () => {
     });
     const props = baseProps({ result: { items }, featured: [], trending: [] });
     const { container, ui } = await mount(props);
+    expect(categoryReads).toBe(items.length);
     const row = container.querySelector('[data-plugin-id="audit-0"]');
     const search = container.querySelector<HTMLInputElement>("input")!;
     search.focus();
@@ -468,12 +570,7 @@ describe("renderPluginCatalogResults", () => {
         for (const [index, entries] of [official, community].entries()) {
           expect(cardIds(sections[index]!)).toEqual(entries.map((entry) => entry.id));
         }
-        const loadMore = container.querySelectorAll<HTMLButtonElement>(
-          ".plugin-catalog-load-more button",
-        );
-        expect(loadMore).toHaveLength(1);
-        loadMore[0]!.click();
-        expect(onLoadMore).toHaveBeenCalledOnce();
+        await waitForSolid(() => expect(onLoadMore).toHaveBeenCalledOnce());
       } else {
         ui.all(".plugin-catalog-grid--results .plugin-catalog-card").toHaveLength(
           kind === "empty" ? 0 : 1,
@@ -541,24 +638,38 @@ describe("renderPluginCatalogResults", () => {
     const props = baseProps({
       featured: [],
       trending: [],
-      categories: categories.map((slug, order) => ({
-        slug,
-        label: slug,
-        description: slug,
-        icon: "package",
-        order,
-      })),
+      categories: [...categories, "other"]
+        .map((slug, order) => ({
+          slug,
+          label: slug,
+          description: slug,
+          icon: "package",
+          order,
+        }))
+        .toReversed(),
       result: {
         items: ids.toReversed().map((id) =>
           plugin(id, {
             catalog: {
-              categories: categories.filter((category) => membership[category]!.includes(id)),
+              categories: [
+                "other",
+                ...categories.filter((category) => membership[category]!.includes(id)),
+              ],
             },
           }),
         ),
       },
     });
     const { container } = await mount(props);
+    const chipLabels = [...container.querySelectorAll(".plugin-catalog-chip")].map((chip) =>
+      chip.textContent?.trim(),
+    );
+    expect(chipLabels).toEqual(["All", "Featured", "Trending", ...categories]);
+    expect(
+      [...container.querySelectorAll<HTMLElement>("[data-catalog-section]")].map(
+        (section) => section.dataset.catalogSection,
+      ),
+    ).toEqual(categories);
     for (const [shelf, members] of Object.entries(membership)) {
       const section = container.querySelector(`[data-catalog-section="${shelf}"]`);
       expect(cardIds(section!)).toEqual(members);
@@ -583,6 +694,77 @@ describe("renderPluginCatalogResults", () => {
     expect(onCategoryChange).toHaveBeenCalledWith("tools");
     expect(cardIds(tools)).toEqual(["pin", ...items.slice(0, 7).map((item) => item.id)]);
   });
+
+  it("keeps shown category cards in their slots while arrivals fill vacated ones", async () => {
+    const ranked = (id: string, downloads: number) => plugin(id, { catalog: { downloads } });
+    const [first, second, third] = [ranked("first", 30), ranked("second", 20), ranked("third", 10)];
+    const props = baseProps({ result: { items: [first, second, third] } });
+    const { container } = await mount(props);
+    const tools = () => container.querySelector('[data-catalog-section="tools"]')!;
+    expect(cardIds(tools())).toEqual(["first", "second", "third"]);
+    update(container, {
+      ...props,
+      result: { items: [ranked("top", 100), ranked("next", 90), first, third] },
+    });
+    await waitForSolid(() => expect(cardIds(tools())).toEqual(["first", "top", "third", "next"]));
+  });
+
+  it.each(["channels", "tools"])(
+    "keeps installed %s pins only in the pinned category and View all",
+    async (shelf) => {
+      const channels = ["channels", "tools"];
+      const installed = {
+        present: true,
+        installed: true,
+        enabled: false,
+        state: "disabled",
+        action: "manage",
+      } as const;
+      const first = plugin("pinned-first", {
+        catalog: { categories: channels, categoryRanks: { [shelf]: 0 }, official: false },
+        local: installed,
+      });
+      const second = plugin("pinned-second", {
+        catalog: { categories: channels, categoryRanks: { [shelf]: 1 } },
+      });
+      const tail = plugin("popular", { catalog: { categories: channels, downloads: 100_000 } });
+      const hidden = plugin("unpinned", { catalog: { categories: channels }, local: installed });
+      const props = baseProps({
+        result: { items: [tail, hidden, second, first] },
+        inventory: [
+          {
+            id: "second",
+            name: "Second",
+            catalogId: second.id,
+            kind: ["channel"],
+            origin: "bundled",
+            installed: true,
+            enabled: true,
+            state: "enabled",
+          },
+        ],
+        trending: [first, tail],
+      });
+      const { container } = await mount(props);
+      const section = (id: string) => container.querySelector(`[data-catalog-section="${id}"]`)!;
+      expect(cardIds(section(shelf))).toEqual([first.id, second.id, tail.id]);
+      expect(cardIds(section(shelf === "channels" ? "tools" : "channels"))).toEqual([tail.id]);
+      expect(cardIds(section("trending"))).toEqual([tail.id]);
+      update(container, {
+        ...props,
+        category: shelf,
+        result: { items: [first, second, tail, hidden] },
+      });
+      await waitForSolid(() => {
+        expect(cardIds(container)).toEqual([first.id, second.id, tail.id]);
+        expect(
+          [...container.querySelectorAll("[data-plugin-state]")].map(
+            (status) => status.textContent,
+          ),
+        ).toEqual(["Installed", "Installed"]);
+      });
+    },
+  );
 
   it("keeps the curated Featured lineup while other browse shelves omit installed plugins", async () => {
     const local = { present: true, installed: true, enabled: true, state: "enabled" } as const;

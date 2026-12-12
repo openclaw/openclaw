@@ -111,7 +111,7 @@ describe("buildOpenAIProvider", () => {
     >;
     expect(openaiModels.length).toBeGreaterThan(0);
     // Transport selection is runtime-owned; a manifest row pinning api/baseUrl
-    // would bypass route policy (the original #91710 regression).
+    // would bypass route policy.
     for (const entry of openaiModels) {
       expect(entry.api, `catalog row ${String(entry.id)} must not pin api`).toBeUndefined();
       expect(entry.baseUrl, `catalog row ${String(entry.id)} must not pin baseUrl`).toBeUndefined();
@@ -316,6 +316,39 @@ describe("buildOpenAIProvider", () => {
       expect(result.outcomes).toEqual([{ provider: "openai", status: "unavailable" }]);
     },
   );
+
+  it("enriches only the listed GPT-6.3 Astra ID when the account supplies no metadata", async () => {
+    const { provider } = await runCatalogWithFetchGuard({
+      auth: { mode: "api_key", apiKey: "openai-test-astra", source: "env" },
+      fetchGuard: async ({ url }) => ({
+        response: Response.json(
+          url.endsWith("/v1/models")
+            ? { data: [{ id: "gpt-6.3-astra" }, { id: "gpt-6.3-astra-test" }] }
+            : { models: [] },
+        ),
+        finalUrl: url,
+        release: async () => {},
+      }),
+    });
+    expect(provider.models[0]?.compat).not.toHaveProperty("supportedReasoningEfforts");
+    expect(provider.models[0]).not.toHaveProperty("contextWindows");
+    expect(provider.models).toMatchObject([
+      {
+        id: "gpt-6.3-astra",
+        name: "GPT-6.3 Astra",
+        contextWindow: 1_050_000,
+        contextTokens: 272_000,
+        maxTokens: 128_000,
+        input: ["text", "image"],
+        compat: {
+          supportedServiceTiers: ["default", "priority"],
+          supportsTopP: false,
+          cachesInstructions: false,
+        },
+      },
+      { id: "gpt-6.3-astra-test", name: "gpt-6.3-astra-test", input: ["text"] },
+    ]);
+  });
 
   registerOpenAIServiceTierCatalogTests({
     runCatalogWithFetchGuard,
@@ -869,9 +902,7 @@ describe("buildOpenAIProvider", () => {
       transport: "sse",
     });
     expect(result.payload.store).toBe(true);
-    expect(result.payload.context_management).toEqual([
-      { type: "compaction", compact_threshold: 140_000 },
-    ]);
+    expect(result.payload).not.toHaveProperty("context_management");
     expect(result.payload.service_tier).toBe("priority");
     expect(result.payload.text).toEqual({ verbosity: "low" });
     expect(result.payload.reasoning).toEqual({ effort: "none" });
@@ -1209,5 +1240,3 @@ describe("OpenAI model materialization", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

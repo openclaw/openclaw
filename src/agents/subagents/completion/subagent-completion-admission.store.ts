@@ -1,29 +1,46 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { appendSessionTranscriptReport } from "../../../config/sessions/session-accessor.js";
-import { captureSessionEntryCurrentCheckAsyncInternal } from "../../../config/sessions/session-entry-current-check.js";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  appendSessionTranscriptReport,
+  readLatestSessionTranscriptReport,
+  type SessionAccessScope,
+  type SessionTranscriptWriteScope,
+} from "../../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
+import { withSessionTranscriptWriteAssertion } from "../../../config/sessions/transcript-write-context.js";
+import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
-import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
-import type { OpenClawStateDatabaseOptions } from "../../../state/openclaw-state-db.js";
+import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
+import { classifyFailoverReasonCore } from "../../failover/classify-core.js";
+import type { FailoverReason } from "../../failover/signal.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
 import { retireSubagentCompletionControllerInput } from "../registry/subagent-controller-inputs.js";
-import { ensureDeliveryState } from "../registry/subagent-delivery-state.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import {
+  ensureDeliveryState,
+  getDeliveryLastError,
+  hasConsumedRequesterInput,
+} from "../registry/subagent-delivery-state.js";
+import {
+  SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
+} from "../registry/subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
 import {
   getSubagentRunsForChildSession,
   subagentRuns,
 } from "../registry/subagent-registry-memory.js";
 import {
+  assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
   runSubagentRegistryWorkerWrite,
   SubagentRegistryMutationRejectedError,
@@ -32,24 +49,23 @@ import {
 import { isCanonicalSubagentRunRecord } from "../registry/subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import {
-  buildRequesterSettleWakeIdentity,
-  sameRequesterSettleRunIdentity,
   captureRequesterSettleWakeProgress,
+  sameRequesterSettleRunIdentity,
 } from "../registry/subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentRunOwner,
 } from "../registry/subagent-run-generation.js";
 import { retiredCancellationEndedAt } from "./subagent-completion-mutation.kernel.js";
 import type {
-  BlockSubagentCompletionRequest,
   RequesterWakeCommittedWrite,
   RequesterWakeMutation,
   SubagentCompletionMutation,
   SubagentCompletionMutationResult,
   SubagentCompletionRecord,
 } from "./subagent-completion-mutation.types.js";
-import { buildSubagentCompletionFailureNotice } from "./subagent-completion-notice-text.js";
+import { resolveSubagentCompletionResultText } from "./subagent-completion-result.js";
 
 export class SubagentCompletionSourceChangedError extends SubagentRegistryMutationRejectedError {}
 class SubagentRequesterWakeProgressChangedError extends SubagentCompletionSourceChangedError {}
@@ -58,144 +74,233 @@ type AdmissionReceipt =
   SessionDeliveryWorkerOperations["sessionDelivery.admitSubagentCompletion"]["output"];
 type MutationReceipt = SubagentCompletionMutationResult & { writeId: string };
 
-export async function recordRequiredCompletionNotice(
-  entry: SubagentRunRecord,
-  reason: string,
-  batch: readonly SubagentRunRecord[] = [entry],
-  kind: "failed" | "delayed" | "result" = "failed",
-  isSourceCurrent?: () => boolean,
+const CHILD_STATUS_CUSTOM_TYPE = "subagent-completion";
+// Chat-only line for an idle requester; the model reads the status entry, not this line.
+const CHILD_STATUS_NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
+const MAX_CHILD_STATUS_CHARS = 8_000;
+const MAX_STATUS_CHARS = 32_000;
+const PLAIN_DELIVERY_FAILURES: Partial<Record<FailoverReason, string>> = {
+  rate_limit: "the AI service reached its usage limit",
+  billing: "the AI service reported a billing problem",
+  overloaded: "the AI service is busy",
+  auth: "OpenClaw couldn't sign in to the AI service",
+  auth_permanent: "OpenClaw couldn't sign in to the AI service",
+};
+const NEXT_ACTION =
+  "If you still need this work, resume it with sessions_send or start a new child with sessions_spawn.";
+
+/** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
+async function formatChildStatus(child: SubagentRunRecord, budget: number) {
+  const pauseNotice = isSubagentPausedByYield(child)
+    ? child.requesterSettleWake?.pauseNotice
+    : undefined;
+  const outcome = child.execution.outcome;
+  const ended = subagentWorkerOutcomeStatus(child.endedReason, outcome);
+  const killed = ended === "killed";
+  const status = pauseNotice
+    ? "waiting for instructions"
+    : killed
+      ? "killed"
+      : ended === "interrupted"
+        ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
+        : ended === "ok"
+          ? "completed"
+          : ended === "timeout"
+            ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
+            : ended === "error"
+              ? outcome?.error === "Gateway stopped"
+                ? "interrupted by Gateway restart"
+                : `failed: ${outcome?.error || "unknown error"}`
+              : "ended with unknown status";
+  const label = child.label?.trim() || child.task?.trim() || "child task";
+  const nextAction = pauseNotice
+    ? "Reply to the child with sessions_send to continue its task."
+    : killed || ended === "interrupted" || ended === "ok"
+      ? ""
+      : NEXT_ACTION;
+  // Every rendered part, its "\n\n" joins and the truncation note count against `budget`.
+  const actionChars = nextAction ? nextAction.length + 2 : 0;
+  const header = truncateUtf16Safe(
+    `Child "${truncateUtf16Safe(label, 200)}" (session ${child.childSessionKey}, run ${child.runId}): ${status}`,
+    Math.max(0, Math.min(1_000, budget - actionChars)),
+  );
+  const resultBudget = Math.max(0, budget - header.length - actionChars - 2);
+  // A retired or replaced row keeps its frozen captured result.
+  const result = pauseNotice
+    ? (pauseNotice.acknowledgment ?? "")
+    : killed
+      ? ""
+      : ((await readSubagentRunAnnounceResult(child).then(
+          (prepared) => prepared.text,
+          () => resolveSubagentCompletionResultText(child),
+        )) ?? "");
+  const shownText = result.trim();
+  // sessions_history caps each text block, so a kept child itself is the reader for the rest;
+  // delete cleanup removes the child session, leaving no reader to name.
+  const note =
+    child.cleanup === "delete"
+      ? "\n[Result truncated.]"
+      : `\n[Result truncated. Ask the child for the rest with sessions_send to ${child.childSessionKey}.]`;
+  const shownResult =
+    shownText.length <= resultBudget
+      ? shownText
+      : resultBudget > note.length
+        ? `${truncateUtf16Safe(shownText, resultBudget - note.length)}${note}`
+        : "";
+  return {
+    content: [header, shownResult, nextAction].filter(Boolean).join("\n\n"),
+    noticeLabel:
+      pauseNotice || ended !== "ok" || shownText ? `"${truncateUtf16Safe(label, 80)}"` : undefined,
+  };
+}
+
+function childStatusId(shown: readonly SubagentRunRecord[]) {
+  const runIds = shown
+    .map(
+      (child) =>
+        `${child.runId}:${child.delivery?.generation ?? 1}${isSubagentPausedByYield(child) ? ":pause" : ""}`,
+    )
+    .toSorted();
+  return buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
+}
+
+type ChildStatusTarget = SessionTranscriptWriteScope & { sessionId: string };
+
+export function childStatusTarget(
+  requester: SessionAccessScope,
+  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision">,
+): ChildStatusTarget {
+  return {
+    ...requester,
+    sessionId: entry.sessionId,
+    expectedLifecycleRevision: entry.lifecycleRevision,
+  };
+}
+
+async function prepareChildStatus(shown: readonly SubagentRunRecord[]) {
+  const runId = childStatusId(shown);
+  const budget = Math.min(
+    MAX_CHILD_STATUS_CHARS,
+    Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
+  );
+  const reports = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
+  const content = reports.map((report) => report.content).join("\n\n");
+  const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
+  return { runId, content, noticeLabels, waiting: shown.some(isSubagentPausedByYield) };
+}
+
+function matchesChildStatus(
+  latest: { customType: string; details?: unknown; content: unknown } | undefined,
+  runId: string,
+  content: string,
+) {
+  return (
+    isRecord(latest?.details) &&
+    latest.details.runId === runId &&
+    typeof latest.content === "string" &&
+    (latest.customType === CHILD_STATUS_NOTICE_CUSTOM_TYPE
+      ? latest.content.startsWith(content) || /^Child(?:ren)? "/u.test(latest.content)
+      : latest.content === content)
+  );
+}
+
+async function appendChildStatusToRequester(
+  batch: readonly SubagentRunRecord[],
+  reason: string | undefined,
+  assertCurrent: () => void,
 ): Promise<void> {
-  const wake = entry.requesterSettleWake;
-  if (
-    kind !== "result" &&
-    subagentRuns.get(entry.runId)?.delivery?.status === "delivered" &&
-    (kind === "delayed" || !wake?.requesterYieldBatch)
-  ) {
+  const shown = batch.filter(
+    (child) =>
+      child.expectsCompletionMessage !== false &&
+      child.execution.status === "terminal" &&
+      (!isSubagentPausedByYield(child) || Boolean(child.requesterSettleWake?.pauseNotice)) &&
+      !hasConsumedRequesterInput(child) &&
+      child.delivery?.status !== "delivered",
+  );
+  const first = shown[0];
+  if (!first) {
     return;
   }
-  subagentRegistryLog.warn(`Subagent completion delivery ${kind}`, {
-    runId: entry.runId,
-    requesterSessionKey: entry.requesterSessionKey,
-    reason,
-  });
-  if (
-    entry.expectsCompletionMessage !== true ||
-    entry.execution.status !== "terminal" ||
-    entry.pauseReason === "sessions_yield"
-  ) {
-    return;
-  }
-  // Share the yielded requester's failure identity with its lifecycle settlement.
-  const noticeId =
-    wake?.requesterYieldBatch || batch.length > 1
-      ? (wake?.requesterRunId ??
-        buildAnnounceIdempotencyKey(
-          `${
-            buildRequesterSettleWakeIdentity({
-              requesterSessionKey: entry.requesterSessionKey,
-              requesterAgentId: entry.requesterAgentId,
-              batchRunIds: wake?.batchRunIds ?? batch.map((member) => member.runId),
-              rearmGeneration: wake?.rearmGeneration,
-            }).batchKey
-          }:delivery-failure`,
-        ))
-      : `subagent-delivery-failure:${entry.taskRunId ?? entry.runId}:${entry.delivery?.generation ?? 1}`;
-  // Independently admitted partitions contain different saved results, even within one wake.
-  const runId =
-    kind === "result"
-      ? buildAnnounceIdempotencyKey(
-          `${noticeId}:result:${batch
-            .map((child) => child.runId)
-            .toSorted()
-            .join(",")}`,
-        )
-      : noticeId;
-  // Report delivery state without borrowing its retired execution authority.
-  // Address the current chat, including a compaction successor; deletion and Stop get no notice.
   const requester = {
-    agentId: entry.requesterAgentId,
-    sessionKey: entry.requesterSessionKey,
-    storePath: entry.requesterStorePath,
+    agentId: first.requesterAgentId,
+    sessionKey: first.requesterSessionKey,
+    storePath: first.requesterStorePath,
   };
   const current = await readSessionEntryReadOnlyInWorker(requester);
-  if (!current?.sessionId || current.status === "killed") {
+  assertCurrent();
+  if (!current?.sessionId) {
     return;
   }
-  const customType =
-    kind === "delayed"
-      ? "subagent-delivery-delayed"
-      : kind === "result"
-        ? "subagent-completion"
-        : "run-failed-before-reply";
-  const findings =
-    kind === "result"
-      ? (
-          await Promise.all(
-            batch.map(async (child) => {
-              const outcome = child.execution.outcome;
-              return [
-                `Child ${child.childSessionKey} (run ${child.runId})`,
-                outcome?.status === "error"
-                  ? outcome.error === "Gateway stopped"
-                    ? "Interrupted by Gateway restart; not resumed."
-                    : outcome.error
-                  : outcome?.status,
-                (await readSubagentRunAnnounceResult(child)).text,
-              ]
-                .filter(Boolean)
-                .join("\n\n");
-            }),
-          )
-        ).join("\n\n")
-      : buildSubagentCompletionFailureNotice(batch, kind);
-  const source = isSourceCurrent
-    ? await captureSessionEntryCurrentCheckAsyncInternal({
-        ...requester,
-        agentId: requester.agentId ?? resolveAgentIdFromSessionKey(requester.sessionKey),
-        isActive: isSourceCurrent,
-        errorMessage: "Subagent expiry notice owner changed",
-      })
-    : undefined;
-  try {
-    if (
-      source &&
-      (!source.entryCurrent ||
-        source.entry?.sessionId !== current.sessionId ||
-        source.entry.lifecycleRevision !== current.lifecycleRevision)
-    ) {
-      throw new Error("Subagent expiry notice owner changed");
-    }
-    const result = await runWithoutOwnedSessionTranscriptWrites(() =>
-      appendSessionTranscriptReport(
-        {
-          ...requester,
-          sessionId: current.sessionId,
-          expectedLifecycleRevision: current.lifecycleRevision,
-        },
-        {
-          kind: "custom",
-          customTypes: [customType],
-          selectReport: (latest) =>
-            isRecord(latest?.details) && latest.details.runId === runId
-              ? undefined
-              : {
-                  customType,
-                  display: true,
-                  excludeFromContext:
-                    kind !== "failed" ||
-                    batch.every((child) => child.delivery?.requesterDelivery?.state === "consumed"),
-                  content: findings,
-                  details: { runId, childRunId: entry.runId, error: reason },
-                },
-        },
-        source ? { sessionEntryCurrent: source.entryCurrent } : undefined,
-      ),
+  const target = childStatusTarget(requester, current);
+  const status = await prepareChildStatus(shown);
+  const { runId, content } = status;
+  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+    withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
+      appendSessionTranscriptReport(target, {
+        kind: "custom",
+        customTypes: [CHILD_STATUS_CUSTOM_TYPE],
+        selectReport: (latest) =>
+          matchesChildStatus(latest, runId, content)
+            ? undefined
+            : {
+                customType: CHILD_STATUS_CUSTOM_TYPE,
+                display: false,
+                content,
+                details: { runId, childRunIds: shown.map((child) => child.runId) },
+              },
+      }),
+    ),
+  );
+  if (!result.ok) {
+    throw new Error(
+      `Child status could not be appended to requester history: ${result.error.code}`,
     );
-    if (!result.ok) {
-      throw new Error(`Child result failure notice could not be appended: ${result.error.code}`);
-    }
-  } finally {
-    source?.release();
+  }
+  subagentRegistryLog.info("Subagent status appended to requester history", {
+    requesterSessionKey: first.requesterSessionKey,
+    runIds: shown.map((child) => child.runId),
+    ...(reason ? { deliveryError: reason } : {}),
+  });
+  await appendChildStatusNotice(target, status, reason, assertCurrent);
+}
+
+async function appendChildStatusNotice(
+  target: ChildStatusTarget,
+  { runId, noticeLabels, waiting }: Awaited<ReturnType<typeof prepareChildStatus>>,
+  reason: string | undefined,
+  assertCurrent: () => void,
+) {
+  if (!noticeLabels.length || isSessionRunActive(target.sessionId)) {
+    return;
+  }
+  const labels = noticeLabels.join(", ");
+  const one = noticeLabels.length === 1;
+  const failoverReason = reason ? classifyFailoverReasonCore(reason) : null;
+  const plainReason = failoverReason ? PLAIN_DELIVERY_FAILURES[failoverReason] : undefined;
+  const delivery = `Couldn't deliver ${one ? `the automatic follow-up from ${labels}` : `automatic follow-ups from ${noticeLabels.length} helpers`}`;
+  const notice = waiting
+    ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here. Send a message to continue.`
+    : `${delivery}${plainReason ? ` because ${plainReason}` : ""}. ${one ? "Its status is" : "Their statuses are"} saved for the next turn.`;
+  const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
+    withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
+      appendSessionTranscriptReport(target, {
+        kind: "custom",
+        customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
+        selectReport: (latest) =>
+          matchesChildStatus(latest, runId, waiting ? notice : delivery)
+            ? undefined
+            : {
+                customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
+                display: true,
+                excludeFromContext: true,
+                content: notice,
+                details: { runId },
+              },
+      }),
+    ),
+  );
+  if (!shownNotice.ok) {
+    throw new Error(`Child status notice could not be appended: ${shownNotice.error.code}`);
   }
 }
 
@@ -356,7 +461,6 @@ export async function admitSubagentCompletionDelivery(params: {
 
 type CompletionMutationOptions = {
   context?: OpenClawStateWorkerContext;
-  databaseOptions?: OpenClawStateDatabaseOptions;
   assertCurrent?: () => void;
 };
 
@@ -415,12 +519,7 @@ async function mutateCompletion(
   } = {},
 ): Promise<CompletionMutationPublication> {
   const runIds = entries.map((entry) => entry.runId);
-  const context =
-    options.context ??
-    captureOpenClawStateWorkerContext({
-      path: options.databaseOptions?.database?.path ?? options.databaseOptions?.path,
-      env: options.databaseOptions?.env,
-    });
+  const context = options.context ?? captureOpenClawStateWorkerContext();
   const result = await mutateSubagentRuns(
     runIds,
     (rows) => {
@@ -535,17 +634,91 @@ export async function settleSubagentCompletionDelivery(
   );
 }
 
-export async function blockSubagentCompletionDelivery(
-  params: BlockSubagentCompletionRequest &
-    CompletionMutationOptions & { requesterBatch?: readonly SubagentRunRecord[] },
+/** A delivery that never reached the requester's turn settles by appending its status. */
+export async function settleSubagentCompletionInHistory(
+  params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
 ): Promise<boolean> {
-  const {
-    context: _context,
-    databaseOptions: _databaseOptions,
-    assertCurrent: _assertCurrent,
-    requesterBatch: _requesterBatch,
-    ...request
-  } = params;
+  const context = params.context ?? captureOpenClawStateWorkerContext();
+  const assertCurrent = () => {
+    assertSubagentRegistryWriteSourceCurrent(context);
+    params.assertCurrent?.();
+    const current = currentCompletionOwner(subagentRuns, params.subagent);
+    const resolveGateway = getGatewayContextResolver(params.subagent);
+    if (resolveGateway && !resolveGateway()) {
+      throw new SubagentCompletionSourceChangedError("Subagent completion Gateway owner is closed");
+    }
+    if ((current.delivery?.generation ?? 1) !== (params.subagent.delivery?.generation ?? 1)) {
+      throw new SubagentCompletionSourceChangedError(
+        "Subagent completion delivery generation changed",
+      );
+    }
+  };
+  // The history entry must commit before the row can retire its result.
+  await appendChildStatusToRequester(
+    [params.subagent],
+    getDeliveryLastError(params.subagent),
+    assertCurrent,
+  );
+  return settleSavedChildStatus({ ...params, context, assertCurrent });
+}
+
+export async function restoreSavedChildStatuses(
+  target: ChildStatusTarget,
+  pending: readonly SubagentRunRecord[],
+  assertCurrent: () => void,
+) {
+  const owed = pending.filter(
+    (child) =>
+      child.execution.status === "terminal" &&
+      child.expectsCompletionMessage === true &&
+      (child.delivery?.status === "pending" || child.delivery?.status === "in_progress") &&
+      !hasConsumedRequesterInput(child) &&
+      !isSubagentPausedByYield(child),
+  );
+  if (!owed.length) {
+    return;
+  }
+  const report = await readLatestSessionTranscriptReport(target, [CHILD_STATUS_CUSTOM_TYPE]);
+  if (!report.ok) {
+    throw new Error(`Could not read saved child status: ${report.error.code}`);
+  }
+  const latest = report.value;
+  const details = latest?.details;
+  if (!isRecord(details) || !Array.isArray(details.childRunIds)) {
+    return;
+  }
+  const saved = details.childRunIds.map((id: unknown) =>
+    typeof id === "string" ? subagentRuns.get(id) : undefined,
+  );
+  if (
+    !saved.every((child) => child !== undefined) ||
+    !saved.every(
+      (child) =>
+        child.requesterSessionKey === target.sessionKey &&
+        child.requesterAgentId === target.agentId &&
+        (!child.requesterStorePath || child.requesterStorePath === target.storePath),
+    )
+  ) {
+    return;
+  }
+  const matched = owed.filter((child) => saved.includes(child));
+  if (!matched.length) {
+    return;
+  }
+  const status = await prepareChildStatus(saved);
+  if (!matchesChildStatus(latest, status.runId, status.content)) {
+    return;
+  }
+  assertCurrent();
+  await appendChildStatusNotice(target, status, getDeliveryLastError(matched[0]!), assertCurrent);
+  for (const subagent of matched) {
+    await settleSavedChildStatus({ subagent, assertCurrent });
+  }
+}
+
+async function settleSavedChildStatus(
+  params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
+): Promise<boolean> {
   const result = await mutateCompletion(
     [params.subagent],
     (rows) => {
@@ -555,31 +728,17 @@ export async function blockSubagentCompletionDelivery(
           "Subagent completion delivery generation changed",
         );
       }
-      return { kind: "block", params: { ...request, subagent: current }, now: Date.now() };
+      return { kind: "settleInHistory", subagent: current, now: Date.now() };
     },
     {
       ...params,
       onPublished(applied) {
-        if (
-          applied === true &&
-          (params.suspendedReason ||
-            params.operatorAuthorityUnavailable ||
-            params.disposition === "permanent_failure")
-        ) {
-          // The durable outcome precedes releasing the completion input.
+        if (applied === true) {
           retireSubagentCompletionControllerInput(params.subagent);
         }
       },
     },
   );
-  if (result.applied && (params.suspendedReason || params.disposition === "permanent_failure")) {
-    await recordRequiredCompletionNotice(
-      params.subagent,
-      params.reason,
-      params.requesterBatch,
-      params.suspendedReason === "expiry" ? "delayed" : "failed",
-    );
-  }
   return result.applied === true;
 }
 
@@ -628,8 +787,8 @@ function currentRequesterEntries(
     // A pause notice belongs to this child, even when a resumed sibling rekeys the cohort.
     const settlesPauseNotice =
       operation === "settle" &&
-      current?.pauseReason === "sessions_yield" &&
-      expected.pauseReason === "sessions_yield" &&
+      isSubagentPausedByYield(current) &&
+      isSubagentPausedByYield(expected) &&
       current.requesterSettleWake?.pauseNotice;
     if (
       !current ||
@@ -694,14 +853,12 @@ export async function mutateRequesterCompletionBatch(
     !params.committed
   ) {
     params.assertCurrent();
-    // Delete cleanup may retire the last result row. Its visible outcome must commit first.
-    for (const entry of params.entries) {
-      await recordRequiredCompletionNotice(
-        entry,
-        params.operation.outcome.error ?? params.operation.outcome.disposition ?? "not delivered",
-        params.entries,
-      );
-    }
+    // Delete cleanup may retire the last result row. Its history entry must commit first.
+    await appendChildStatusToRequester(
+      params.entries.map((entry) => subagentRuns.get(entry.runId) ?? entry),
+      params.operation.outcome.error,
+      params.assertCurrent,
+    );
   }
   const publication = await mutateCompletion(
     params.entries,

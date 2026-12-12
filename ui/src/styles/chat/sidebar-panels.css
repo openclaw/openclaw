@@ -719,12 +719,26 @@ button.sidebar-image-view__image {
 }
 
 .session-diff__filename {
-  overflow: hidden;
+  min-width: 0;
   flex-shrink: 0;
   max-width: 48%;
-  text-overflow: clip;
+  overflow: hidden;
+  white-space: nowrap;
   color: var(--text-strong);
   font-weight: 550;
+}
+
+.session-diff__filename .session-diff__basename {
+  direction: rtl;
+  text-align: match-parent;
+  text-overflow: ellipsis;
+  mask-image: none;
+}
+
+.session-diff__filename .session-diff__extension {
+  max-width: 6ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .session-diff__directory {
@@ -1155,6 +1169,7 @@ openclaw-chat-files-panel,
 .chat-files-panel__content--reading {
   position: relative;
   container-type: inline-size;
+  --file-tree-motion: initial;
   --file-tree-width: min(
     var(--file-tree-preferred-width, 240px),
     max(0px, calc(100cqi - var(--file-column-min-width, 176px)))
@@ -1167,9 +1182,7 @@ openclaw-chat-files-panel,
   inset-inline-start: 0;
   width: var(--file-tree-width);
   height: auto;
-  transition:
-    width 260ms var(--ease-out),
-    opacity 260ms var(--ease-out);
+  transition: var(--file-tree-motion, width 260ms var(--ease-out), opacity 260ms var(--ease-out));
 }
 .chat-files-panel__tree-divider {
   position: absolute;
@@ -1202,7 +1215,7 @@ openclaw-chat-files-panel,
 .chat-files-panel__content--reading
   .sidebar-file-view--desktop
   > :not(.sidebar-file-view__path-bar) {
-  transition: margin-inline-start 260ms var(--ease-out);
+  transition: var(--file-tree-motion, margin-inline-start 260ms var(--ease-out));
 }
 .chat-files-panel__content--reading .file-view__save-notice {
   flex-wrap: wrap;
@@ -1215,20 +1228,12 @@ openclaw-chat-files-panel,
   opacity: 0;
   border-inline-end-width: 0;
 }
-.chat-files-panel__content[data-tree-motion="instant"] > .chat-files-panel__catalog,
-.chat-files-panel__content[data-tree-motion="instant"] .chat-files-panel__reader,
-.chat-files-panel__content[data-tree-motion="instant"]
-  .sidebar-file-view--desktop
-  > :not(.sidebar-file-view__path-bar) {
-  transition: none;
+.chat-files-panel__content--reading[data-tree-motion="instant"] {
+  --file-tree-motion: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-files-panel__content--reading > .chat-files-panel__catalog,
-  .chat-files-panel__content--reading .chat-files-panel__reader,
-  .chat-files-panel__content--reading
-    .sidebar-file-view--desktop
-    > :not(.sidebar-file-view__path-bar) {
-    transition: none;
+  .chat-files-panel__content--reading {
+    --file-tree-motion: none;
   }
 }
 .sidebar-file-view__path-field > .workspace-breadcrumb {
@@ -1491,7 +1496,7 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  min-width: min(100%, 10ch);
   flex: 1;
 }
 .session-diff__tree-name > svg {
@@ -1510,7 +1515,8 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   white-space: nowrap;
 }
 .session-diff__filename-label {
-  display: inline-flex;
+  display: inline-grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, max-content);
   min-width: 0;
   max-width: 100%;
 }
@@ -1520,7 +1526,7 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   white-space: nowrap;
 }
 .session-diff__extension {
-  flex: none;
+  overflow: hidden;
 }
 .session-diff-menu__jump-path {
   display: flex;
@@ -1649,13 +1655,17 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   background: var(--bg-hover);
 }
 
-.session-diff--desktop .chat-diff__row--skip > .chat-diff__text {
-  flex: 1;
-}
+.session-diff--desktop .chat-diff__row--skip {
+  min-width: 0;
 
-.session-diff--desktop .chat-diff__row--skip > .chat-diff__gutter,
-.session-diff--desktop .chat-diff__row--skip > .chat-diff__sign {
-  display: none;
+  & > .chat-diff__text {
+    flex: 1;
+  }
+
+  & > .chat-diff__gutter,
+  & > .chat-diff__sign {
+    display: none;
+  }
 }
 
 @container review-reader (max-width: 640px) {
@@ -1696,21 +1706,8 @@ openclaw-session-diff:has(> .session-diff--desktop) {
   border-inline-start-style: dashed;
 }
 
-.session-diff--desktop .chat-diff__row--skip {
-  min-width: 0;
-}
-
 .session-diff--desktop .session-diff-split__row--skip {
   padding-inline-start: 0;
-}
-
-/* At the native compact breakpoint, the open tree already supplies identity;
-   reserve the reader header for complete counts and actions. */
-@container review-reader (max-width: 400px) {
-  .session-diff__tree-sidebar[data-open="true"] + .session-diff__files .session-diff__path,
-  .session-diff__tree-sidebar[data-open="true"] + .session-diff__files .session-diff__badge {
-    display: none;
-  }
 }
 
 .session-diff--desktop .session-diff__context-short {
@@ -1718,8 +1715,38 @@ openclaw-session-diff:has(> .session-diff--desktop) {
 }
 
 @container review-reader (max-width: 400px) {
-  .session-diff__context-toggle:has(.session-diff__context-short) .session-diff__context-full,
-  .session-diff__context-label:has(.session-diff__context-short) .session-diff__context-full {
+  /* Keep the destination name: the narrow tree can only show a fragment. */
+  .session-diff__tree-sidebar[data-open="true"] + .session-diff__files .session-diff__badge {
+    display: none;
+  }
+
+  .session-diff__file-toggle:has(.session-diff__old-path) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 4px;
+
+    & .session-diff__path {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 2px;
+    }
+
+    & .chat-diffstat {
+      grid-column: 2;
+      justify-self: start;
+      margin: 0;
+    }
+  }
+
+  .session-diff__old-path {
+    grid-column: 1 / -1;
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  :is(.session-diff__context-toggle, .session-diff__context-label):has(.session-diff__context-short)
+    .session-diff__context-full {
     display: none;
   }
 

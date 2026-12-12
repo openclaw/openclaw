@@ -11,6 +11,7 @@ import {
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { whatsappChannelOutbound as outbound, whatsappMessageAdapter } from "./channel-outbound.js";
@@ -134,7 +135,9 @@ it.each(["batch", "payload"] as const)(
         const result = await sendBatch({
           ...common,
           channel: "whatsapp",
-          payloads: [{ text }],
+          payloads: [
+            setReplyPayloadMetadata({ text, replyToId: "quoted" }, { replyToIdExplicit: false }),
+          ],
           durability: "required",
         });
         expect(result.status).toBe("sent");
