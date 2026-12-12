@@ -50,6 +50,31 @@ function pagedFixture(rows: GatewaySessionRow[]) {
   });
 }
 
+it("keeps a loaded session's original route when a replacement observer is refused", async () => {
+  const { agent, sessionStore, request } = fixture();
+  const opened = await agent.newSession({
+    ...createNewSessionRequest(cwd),
+    _meta: { sessionKey },
+  });
+  const original = request.getMockImplementation();
+  request.mockImplementation(async (method, params) => {
+    if (method === "sessions.messages.subscribe" && params?.key === parentSessionKey) {
+      throw new Error("subscription refused");
+    }
+    return original?.(method, params);
+  });
+  await expect(
+    agent.loadSession({
+      ...createLoadSessionRequest(opened.sessionId, cwd),
+      _meta: { sessionKey: parentSessionKey },
+    }),
+  ).rejects.toThrow("subscription refused");
+  expect(sessionStore.getSession(opened.sessionId)?.sessionKey).toBe(sessionKey);
+  expect(request.mock.calls.some(([method]) => method === "sessions.messages.unsubscribe")).toBe(
+    false,
+  );
+});
+
 const defaultKey = { defaultSessionKey: "default" };
 const defaultLabel = { defaultSessionLabel: "label" };
 const explicitKey = { sessionKey: "explicit" };
@@ -93,6 +118,7 @@ it.each<Route>([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
+      ["sessions.messages.subscribe", { key: selectedKey, subscriptionId: expect.any(String) }],
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
