@@ -14763,6 +14763,23 @@ struct ChatViewModelSessionManagementTests {
 }
 
 struct ChatRunTelemetryObservationTests {
+    @Test @MainActor func `a selected run keeps the working identity stable across snapshot invalidations`() {
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        defer { vm.detachTransport() }
+        vm.updateActiveSessionRunIDs(["run"])
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = vm.workingIndicatorIdentity
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        vm.invalidateRunSnapshots()
+        #expect(!changed.withLock { $0 })
+        vm.retireTerminalRun("run")
+        #expect(changed.withLock { $0 })
+    }
+
     @Test @MainActor func `token updates do not invalidate run lifecycle`() {
         final class Fired: @unchecked Sendable { var count = 0 }
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
