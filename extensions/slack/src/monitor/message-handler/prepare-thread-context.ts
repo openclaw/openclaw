@@ -290,13 +290,17 @@ export async function resolveSlackThreadContextData(params: {
       return readThreadContextData();
     }
 
-    const enrichedStarter =
-      starter && threadStarterBody && threadStarterBody !== starter.text
-        ? { ...starter, text: threadStarterBody, ts: currentBotRootTs }
-        : null;
+    const enrichedStarter = threadStarterBody && threadStarterBody !== starter?.text;
+    const includeChannelStarter =
+      params.historyLimit !== undefined &&
+      !params.isGroupDm &&
+      threadStarterBody &&
+      threadHistory.length > 0 &&
+      !params.excludedMessageIds?.has(currentBotRootTs);
     const rootContext =
-      enrichedStarter ??
-      (includeBotStarterAsRootContext && starter ? { ...starter, ts: currentBotRootTs } : null);
+      starter && (includeBotStarterAsRootContext || enrichedStarter || includeChannelStarter)
+        ? { ...starter, ts: currentBotRootTs }
+        : null;
     const threadHistoryWithRoot =
       rootContext && !threadHistory.some((entry) => entry.ts === currentBotRootTs)
         ? [

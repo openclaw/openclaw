@@ -759,6 +759,69 @@ it("preserves update custody when database timestamps drift during hashing", asy
   expect(observations).toBeGreaterThan(1);
 });
 
+it("reuses only a bare, unchanged database from an earlier Doctor observation", () => {
+  const { file, immutableRead } = generationFixture();
+  immutableRead.mockRestore();
+  const digests: Record<string, string> = {};
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3000);
+  const read = fs.readSync.bind(fs);
+  let bytes = 0;
+  const original = fs.statSync(file);
+  let source = original;
+  vi.spyOn(fs, "readSync").mockImplementation(
+    (
+      fd,
+      buffer,
+      offsetOrOptions: number | fs.ReadOptions = {},
+      length?: number,
+      position?: fs.ReadPosition | null,
+    ) => {
+      const count = read(
+        fd,
+        buffer,
+        typeof offsetOrOptions === "number"
+          ? { offset: offsetOrOptions, length, position }
+          : offsetOrOptions,
+      );
+      const stat = fs.fstatSync(fd);
+      if (stat.dev === source.dev && stat.ino === source.ino) {
+        bytes += count;
+      }
+      return count;
+    },
+  );
+  const observe = () => {
+    source = fs.statSync(file);
+    const expected = expectedClosedGeneration(file);
+    bytes = 0;
+    expect(readUpdateDatabaseGenerationPair([file], undefined, digests).committed[file]).toBe(
+      expected,
+    );
+    return bytes;
+  };
+  expect(observe()).toBe(original.size * 2);
+  expect(observe()).toBe(0);
+  fs.writeFileSync(file + "-wal", "");
+  expect(observe()).toBe(original.size * 2);
+  fs.unlinkSync(file + "-wal");
+  expect(observe()).toBe(original.size * 2);
+  // SQLite may open an empty WAL after both stable reads but before the last family stat.
+  duringGenerationRead(() => fs.writeFileSync(file + "-wal", ""));
+  expect(observe()).toBe(original.size);
+  fs.unlinkSync(file + "-wal");
+  expect(observe()).toBe(original.size * 2);
+  expect(observe()).toBe(0);
+  fs.utimesSync(file, 1, 1);
+  expect(observe()).toBe(original.size * 2);
+  fs.copyFileSync(file, file + ".new");
+  fs.renameSync(file + ".new", file);
+  expect(observe()).toBe(original.size * 2);
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE receipt SET value='after!'");
+  db.close();
+  expect(observe()).toBe(original.size * 2);
+});
+
 it("invalidates ctime-only source changes across interleaved files", () => {
   const directory = dirs.make("update-generation-reuse-");
   const first = path.join(directory, "first.sqlite");
