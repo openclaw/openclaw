@@ -515,17 +515,18 @@ describe("Slack platform-authoritative automatic room history", () => {
       },
       "agent:main:slack:channel:c1:thread:10.000",
     );
+    f.ctx.resolveUserName = async (id) => ({ name: id === "U2" ? "Alice" : id });
     f.setHistory([{ ts: "19.000", user: "U1", text: "other channel discussion" }]);
     f.setThread({ ts: "10.000", user: "U1", text: "thread root" }, [
       { ts: "11.000", user: "U1", text: "outside thread cap" },
-      { ts: "18.000", user: "U1", text: "thread history one" },
+      { ts: "18.000", user: "U1", text: "ask <@U2> about Friday" },
       { ts: "19.000", user: "U1", text: "thread history two" },
       { ts: "20.000", user: "U1", text: "current request" },
       { ts: "21.000", user: "U1", text: "future thread message" },
     ]);
     const prepared = await f.prepare({ thread_ts: "10.000" });
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual([
-      "thread history one",
+      "ask <@U2> (Alice) about Friday",
       "thread history two",
     ]);
     expect(prepared?.Body).toContain("thread history two");
@@ -547,11 +548,14 @@ describe("Slack platform-authoritative automatic room history", () => {
     const f = fixture(2);
     f.ctx.threadHistoryScope = "channel";
     f.setHistory([{ ts: "19.000", user: "U1", text: "channel-wide decision" }]);
-    f.setThread({ ts: "10.000", user: "U1", text: "thread root" }, [
+    const root = { ts: "10.000", user: "U1", text: "opening post ".repeat(8) + "decision" };
+    f.setThread(root, [
+      root,
       { ts: "11.000", user: "U1", text: "initial thread note one" },
       { ts: "12.000", user: "U1", text: "initial thread note two" },
     ]);
-    const prepared = await f.prepare({ thread_ts: "10.000" });
+    const prepared = await f.prepare({ thread_ts: root.ts });
+    expect(prepared?.ThreadHistoryBody).toContain(root.text);
     expect(prepared?.ThreadHistoryBody).toContain("initial thread note one");
     expect(prepared?.ThreadHistoryBody).toContain("initial thread note two");
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual(["channel-wide decision"]);

@@ -2,7 +2,7 @@ import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
-import { detectAndLoadPromptImages, formatPromptImageHydrationError } from "./images.js";
+import { detectAndLoadPromptImages } from "./images.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 
 type PromptExecutionAttempt = Pick<
@@ -65,9 +65,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   });
   if (!input.pluginHarness) {
     return result;
-  }
-  if (result.failedMediaCount) {
-    throw new Error(formatPromptImageHydrationError(result, "plugin harness"));
   }
   const message = await attempt.userTurnTranscriptRecorder?.resolveMessage();
   const media = ((message ? readPersistedMediaFacts(message) : undefined) ?? attempt.media)?.filter(
