@@ -10,6 +10,7 @@ import {
   seedColdStorageFixture,
   waitForArchives,
 } from "../session-cold-storage/fixture.mjs";
+import { assertColdRecallOutcome } from "./cold-recall-outcome.mjs";
 
 const [phase, entry, fixturePath] = process.argv.slice(2);
 assert.ok(entry && fixturePath, "Expected seed|recall, installed CLI entry, and fixture path");
@@ -51,14 +52,15 @@ if (phase === "seed") {
     "What recall code did I give you earlier? Reply with only that code. Do not use tools.";
   assert.ok(!message.includes(fixture.nonce));
   const timeoutMs = readPositiveIntEnv("OPENCLAW_OPENAI_CHAT_TOOLS_TIMEOUT_SECONDS", 180) * 1000;
+  const requestRunId = randomUUID();
   const started = await gatewayCall(context, "chat.send", {
     sessionKey: fixture.sessionKey,
     message,
-    idempotencyKey: randomUUID(),
+    idempotencyKey: requestRunId,
     deliver: false,
   });
   assert.equal(started.status, "started");
-  assert.equal(typeof started.runId, "string");
+  assert.equal(started.runId, requestRunId);
   const completed = await gatewayCall(
     context,
     "agent.wait",
@@ -66,25 +68,20 @@ if (phase === "seed") {
     { timeoutMs: timeoutMs + 5000 },
   );
   assert.equal(completed.status, "ok", `Recall run ${started.runId} did not complete`);
+  // Bracket the first history read. A later append is not evidence it was visible to this call.
+  const beforeHistory = readTranscriptRows(stateDir, fixture.sessionId);
   const history = await gatewayCall(context, "chat.history", {
     sessionKey: fixture.sessionKey,
     limit: 20,
   });
-  const answer = history.messages?.findLast((row) => row.role === "assistant");
-  const text =
-    typeof answer?.content === "string"
-      ? answer.content
-      : (answer?.content ?? [])
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n");
-  assert.equal(text.trim(), fixture.nonce, "The model must recall the code from cold history");
-  const rows = readTranscriptRows(stateDir, fixture.sessionId);
-  assert.deepEqual(rows.slice(0, fixture.rows.length), fixture.rows);
-  assert.ok(
-    rows.length > fixture.rows.length,
-    "The completed turn must append to the restored transcript",
-  );
+  assertColdRecallOutcome({
+    fixture,
+    runId: started.runId,
+    completed,
+    beforeHistory,
+    history,
+    afterHistory: readTranscriptRows(stateDir, fixture.sessionId),
+  });
 
   const listed = await gatewayCall(context, "sessions.list", {
     agentId: "main",
