@@ -25,7 +25,10 @@ import {
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
-import { matchesIdleCompactionHistory } from "../../prompt-cache-idle-compaction.js";
+import {
+  isIdleSummaryDisabled,
+  matchesIdleCompactionHistory,
+} from "../../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -292,15 +295,24 @@ export async function prepareEmbeddedAttemptHistory(
     }
     // After a model switch (explicit or fallback), a large history becomes a bounded,
     // deterministic view; the transcript is unchanged. Context engines own their assembly.
+    // A fork that reads the session's cache (prewarm, cached reply) rebuilds the same view
+    // under its source session, so it sends the prefix the session's own turns cached.
+    const cacheReadFork = Boolean(
+      attempt.sessionForkRequest?.cachePrewarm || attempt.sessionForkRequest?.cachedReply,
+    );
+    const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
     if (
       !isSettledTurnFinalization &&
-      attempt.sessionKey &&
-      attempt.sessionPersistence !== "detached" &&
+      viewSessionKey &&
+      (cacheReadFork || attempt.sessionPersistence !== "detached") &&
       !explicitChatFork &&
       (!activeContextEngine || activeContextEngine.info.id === "legacy")
     ) {
-      const sessionKey = attempt.sessionKey;
+      const sessionKey = viewSessionKey;
       const checkpoint = () => {
+        if (isIdleSummaryDisabled(attempt.config)) {
+          return undefined;
+        }
         const held = promptCacheKeepWarmState.held.get(
           promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
           sessionManager.getSessionTarget(),
@@ -366,9 +378,9 @@ export async function prepareEmbeddedAttemptHistory(
         limited = view.messages;
         if (view.switched) {
           log.info(
-            `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} turns omitted`,
+            `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
           );
-          if (view.omitted) {
+          if (view.omitted && !cacheReadFork) {
             await emitBoundedContextNotice(attempt, sessionKey);
           }
         }

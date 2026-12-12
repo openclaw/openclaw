@@ -11,6 +11,7 @@ import {
   isEngineCompactionDeclined,
 } from "../../context-pressure.js";
 import {
+  isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
   resolveIdleCompactionSource,
 } from "../../prompt-cache-idle-compaction.js";
@@ -373,21 +374,23 @@ export function createRequestBoundaryCompaction(params: {
         await reconcile();
       }
       const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
+      const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
       const ineligible =
         otherModel ||
         params.authProfileId !== idle.route.authProfileId ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.enabled === false ||
-        params.isToolBoundarySafe?.() !== true ||
-        params.postCompaction?.config?.agents?.defaults?.promptCacheKeepWarm === false ||
-        params.postCompaction?.config?.agents?.defaults?.compaction?.idle === false;
+        disabled ||
+        params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }
       const stale = ineligible || !matchesHistory();
       if (stale || Date.now() <= idle.expiresAt) {
         checkRequest();
+        // Another model's summary stays for its switch view unless settings turned idle
+        // summaries off.
         if (
           !otherModel ||
+          disabled ||
           !matchesIdleCompactionHistory(
             idle,
             manager.getSessionTarget(),

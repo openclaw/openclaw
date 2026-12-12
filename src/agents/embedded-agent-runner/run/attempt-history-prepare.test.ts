@@ -256,6 +256,39 @@ it("publishes restored assistant history without rehashing it on later model req
   }
 });
 
+it("rebuilds the switch view for a cache-read fork under its source session", async () => {
+  const run = async (fork: Record<string, unknown>) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    for (let turn = 0; turn < 40; turn++) {
+      const assistant = createAssistantOutput(previous);
+      assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
+      fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+    }
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set<string>(),
+    });
+    Object.assign(fixture.input.attempt, {
+      sessionKey: "agent:main:fork-1",
+      sandboxSessionKey: "agent:main:main",
+      sessionPersistence: "detached",
+      ...fork,
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    return fixture.agent.state.messages;
+  };
+  // A prewarm sends the prefix the source session's switched turns cached.
+  const prewarm = await run({ sessionForkRequest: { cachePrewarm: true } });
+  expect(JSON.stringify(prewarm[0])).toContain("Session agent:main:main.");
+  expect(prewarm.length).toBeLessThan(81);
+  // Other detached forks keep their own history handling.
+  expect(await run({})).toHaveLength(81);
+});
+
 it("reuses restored tool history fragments across turns without changing request bytes", async () => {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);

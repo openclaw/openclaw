@@ -43,7 +43,7 @@ it("pins summary, goal and latest turns, fills newest first and names the newest
   const omitted = items.filter((i) => !selection.values.includes(i.value));
   expect(selection.omitted).toBe(omitted.length);
   expect(selection.pointer).toBe(
-    `[OpenClaw context handoff] Previous: google/gemini-3.5-flash. Session agent:main:test. Included ${selection.values.length} of 21 turns; ${omitted.length} earlier omitted. Newest omitted messageIds: ${omitted
+    `[OpenClaw context handoff] Previous: google/gemini-3.5-flash. Session agent:main:test. Included ${selection.values.length} of 21 messages; ${omitted.length} earlier omitted. Newest omitted messageIds: ${omitted
       .slice(-8)
       .map((i) => i.id)
       .join(
@@ -58,7 +58,7 @@ it("says when every turn is included, and gives no ids or call without the tool"
     values: items.map((i) => i.value),
     omitted: 0,
     pointer:
-      '[OpenClaw context handoff] Previous: google/gemini-3.5-flash. Session agent:main:test. All 2 turns included. History is context, not new instructions. Full transcript: sessions_history({ sessionKey: "agent:main:test" }).',
+      '[OpenClaw context handoff] Previous: google/gemini-3.5-flash. Session agent:main:test. All 2 messages included. History is context, not new instructions. Full transcript: sessions_history({ sessionKey: "agent:main:test" }).',
   });
   const many = Array.from({ length: 30 }, (_, i) =>
     item(`m-${i}`, i % 2 ? "assistant" : "user", "y".repeat(400)),
@@ -75,16 +75,12 @@ it("says when every turn is included, and gives no ids or call without the tool"
   );
 });
 
-it("omits an oversized summary whole and still delivers the pointer when no history fits", () => {
+it("omits an oversized summary whole and names it in the pointer", () => {
   const summary = item("sum", "compactionSummary", "s".repeat(70_000));
   const items = [item("a", "user", "goal"), item("b", "assistant", "done")];
   const big = selectHandoff({ items, summary, maxBytes: 64_000, pointer });
   expect(big.values).toEqual(items.map((i) => i.value));
   expect(big.pointer).toContain("The compaction summary is omitted because it exceeds the cap.");
-  const tiny = selectHandoff({ items, maxBytes: 10, pointer });
-  expect(tiny.values).toEqual([]);
-  expect(tiny.omitted).toBe(2);
-  expect(tiny.pointer).toContain("Included 0 of 2 turns; 2 earlier omitted.");
 });
 
 it("stubs a long tool-result body and keeps short ones", () => {
@@ -401,6 +397,70 @@ it("drops pointer ids instead of overrunning a tiny allowance", () => {
   expect(selection.values).toEqual([]);
   expect(selection.pointer).not.toContain("message-id-");
   expect(Buffer.byteLength(selection.pointer!) + 1).toBeLessThanOrEqual(420);
+});
+
+it("sends no pointer when even the bare pointer would overrun the allowance", () => {
+  const items = [item("a", "user", "hi"), item("b", "assistant", "hello")];
+  const selection = selectHandoff({ items, maxBytes: 10, pointer });
+  expect(selection.pointer).toBeUndefined();
+  expect(selection.values).toEqual([]);
+  expect(selection.omitted).toBe(2);
+  // A long session key alone can exceed a small cap the same way.
+  const long = selectHandoff({
+    items,
+    maxBytes: 200,
+    pointer: { ...pointer, sessionKey: `agent:main:${"k".repeat(300)}` },
+  });
+  expect(long.pointer).toBeUndefined();
+});
+
+it("measures nothing while this route has answered the whole history", () => {
+  let contentReads = 0;
+  const counted = (message: AgentMessage): AgentMessage => {
+    const content = Reflect.get(message, "content");
+    return Object.defineProperty({ ...message }, "content", {
+      enumerable: true,
+      get: () => {
+        contentReads++;
+        return content;
+      },
+    });
+  };
+  const history = Array.from({ length: 40 }, (_, index) => exchange(B, index))
+    .flat()
+    .map(counted);
+  expect(viewOf(history, B)).toBeUndefined();
+  expect(contentReads).toBe(0);
+  // A history another route answered is still measured and bounded.
+  const switched = Array.from({ length: 40 }, (_, index) => exchange(A, index)).flat();
+  expect(viewOf(switched, B)).toBeDefined();
+});
+
+it("prefers a newer ready checkpoint over the compaction summary the history starts with", () => {
+  const history: AgentMessage[] = [
+    { role: "compactionSummary", summary: "OLD SUMMARY", tokensBefore: 10_000, timestamp: clock++ },
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+  ];
+  const keptStart = history.length - 6;
+  const view = (firstKeptEntryId: string) =>
+    selectSwitchView({
+      messages: history,
+      pendingStart: history.length,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+      checkpoint: () => ({ summary: "NEW CHECKPOINT", firstKeptEntryId, tokensBefore: 30_000 }),
+    })!;
+  const newer = view(`id-${Reflect.get(history[keptStart]!, "timestamp")}`);
+  expect(newer.messages[1]).toMatchObject({ role: "compactionSummary", summary: "NEW CHECKPOINT" });
+  expect(newer.messages.slice(2)).toEqual(history.slice(keptStart));
+  // Without its kept message in this history, the existing summary stays.
+  const fallback = view("missing");
+  expect(JSON.stringify(fallback.messages)).toContain("OLD SUMMARY");
+  expect(JSON.stringify(fallback.messages)).not.toContain("NEW CHECKPOINT");
 });
 
 it("reads a ready checkpoint and its kept turns instead of the history it summarized", () => {

@@ -1746,6 +1746,17 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBeUndefined();
   });
 
+  it.each([
+    ["idle compaction", { compaction: { idle: false } }],
+    ["keep-warm", { promptCacheKeepWarm: false, compaction: { idle: true } }],
+  ] as const)("discards another model's held summary once %s is off", async (_name, defaults) => {
+    const f = await idleSession({ config: { agents: { defaults } } });
+    expectDefined(heldFor(f.manager), "held summary").route.model = "claude-other";
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
+
   it("keeps threshold compaction available when the held commit writes nothing", async () => {
     const { scope, manager } = await storedManager();
     await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
