@@ -45,7 +45,7 @@ function inferPeerKindFromBareId(value: string): ChatType | undefined {
 function extractRequesterPeer(
   channelId: string | undefined,
   requesterTo: string | undefined,
-): { peerId?: string; peerKind?: ChatType; hasExplicitKind?: boolean; hasEmbeddedTopic?: boolean } {
+): { peerId?: string; peerKind?: ChatType } {
   if (!requesterTo) {
     return {};
   }
@@ -54,10 +54,8 @@ function extractRequesterPeer(
     return {};
   }
   const normalizedChannel = channelId?.trim().toLowerCase();
-  const isTelegram = normalizedChannel === "telegram";
   const channelPrefix = normalizedChannel ? `${normalizedChannel}:` : undefined;
   let inferredKind: ChatType | undefined;
-  let hasExplicitKind = false;
   let allowBareIdKindOverride = false;
   let value = raw;
   while (true) {
@@ -67,42 +65,46 @@ function extractRequesterPeer(
     }
     const prefix = match[0].toLowerCase();
     const kindFromPrefix = KIND_PREFIX_TO_CHAT_TYPE.get(prefix);
-    const isChannelPrefix = prefix === channelPrefix || (isTelegram && prefix === "tg:");
-    if (!kindFromPrefix && !isChannelPrefix) {
+    if (!kindFromPrefix && prefix !== channelPrefix) {
       break;
     }
-    if (kindFromPrefix && !inferredKind) {
-      inferredKind = kindFromPrefix;
-      hasExplicitKind = prefix !== "room:";
-    }
-    allowBareIdKindOverride = isChannelPrefix ? allowBareIdKindOverride : prefix === "room:";
+    inferredKind ??= kindFromPrefix;
+    allowBareIdKindOverride ||= prefix === channelPrefix || prefix === "room:";
     value = value.slice(prefix.length).trim();
   }
-  const telegramMatch = isTelegram && value ? TELEGRAM_TARGET_PATTERN.exec(value) : null;
-  const telegramChatId = telegramMatch?.[1];
-  const bareIdKind: ChatType | undefined = !value
-    ? undefined
-    : isTelegram
-      ? telegramChatId
-        ? telegramChatId.startsWith("-")
-          ? "group"
-          : "direct"
-        : undefined
-      : inferPeerKindFromBareId(value);
-  if (bareIdKind && (!inferredKind || allowBareIdKindOverride || bareIdKind === "group")) {
+  const bareIdKind = value ? inferPeerKindFromBareId(value) : undefined;
+  if (bareIdKind && (!inferredKind || allowBareIdKindOverride)) {
     // Id-embedded kind markers (Matrix `!`/`@`, IRC `#`) are more specific
     // than transport wrapper text such as Matrix `room:@user`, which is a
     // direct peer. Explicit kind prefixes like `channel:` still win.
     inferredKind = bareIdKind;
   }
-  return {
-    peerId: value || undefined,
-    peerKind: inferredKind,
-    hasExplicitKind,
-    hasEmbeddedTopic: Boolean(
-      telegramMatch?.[3] && telegramMatch[2]?.toLowerCase() !== "direct-topic",
-    ),
-  };
+  return { peerId: value || undefined, peerKind: inferredKind };
+}
+
+function isTelegramPrivateTopic(
+  target: string | undefined,
+  threadId: string | number | undefined,
+  chatType: ChatType | undefined,
+): boolean {
+  const value =
+    target
+      ?.trim()
+      .replace(/^(?:telegram|tg):/i, "")
+      .trim() ?? "";
+  const prefix = GENERIC_PREFIX_PATTERN.exec(value)?.[0].toLowerCase();
+  const kind = prefix ? KIND_PREFIX_TO_CHAT_TYPE.get(prefix) : undefined;
+  const match = TELEGRAM_TARGET_PATTERN.exec(
+    prefix && kind ? value.slice(prefix.length).trim() : value,
+  );
+  if (match?.[1]?.startsWith("-") || (kind && kind !== "direct")) {
+    return false;
+  }
+  const embedded = Boolean(match?.[3] && match[2]?.toLowerCase() !== "direct-topic");
+  return (
+    (normalizeOptionalThreadValue(threadId) !== undefined || embedded) &&
+    (kind ?? normalizeChatType(chatType) ?? (match ? "direct" : undefined)) === "direct"
+  );
 }
 
 export function resolveRequesterOriginForChild(params: {
@@ -117,21 +119,14 @@ export function resolveRequesterOriginForChild(params: {
   requesterGroupSpace?: string | null;
   requesterMemberRoleIds?: string[];
 }) {
-  const {
-    peerId: normalizedPeerId,
-    peerKind: inferredPeerKind,
-    hasExplicitKind,
-    hasEmbeddedTopic,
-  } = extractRequesterPeer(params.requesterChannel, params.requesterTo);
-  const effectivePeerKind =
-    hasExplicitKind || (inferredPeerKind && inferredPeerKind !== "direct")
-      ? inferredPeerKind
-      : (normalizeChatType(params.requesterChatType) ?? inferredPeerKind);
+  const { peerId: normalizedPeerId, peerKind: inferredPeerKind } = extractRequesterPeer(
+    params.requesterChannel,
+    params.requesterTo,
+  );
   const preserveRequesterAccount =
     params.requesterChannel?.trim().toLowerCase() === "telegram" &&
     Boolean(normalizeOptionalString(params.requesterAccountId)) &&
-    (normalizeOptionalThreadValue(params.requesterThreadId) !== undefined || hasEmbeddedTopic) &&
-    effectivePeerKind === "direct";
+    isTelegramPrivateTopic(params.requesterTo, params.requesterThreadId, params.requesterChatType);
   const rawPeerIdAlias = params.requesterTo?.trim();
   // Same-agent spawns must keep the caller's active inbound account, not
   // re-resolve via bindings that may select a different account for the same
@@ -147,7 +142,7 @@ export function resolveRequesterOriginForChild(params: {
           peerId: normalizedPeerId,
           exactPeerIdAliases:
             rawPeerIdAlias && rawPeerIdAlias !== normalizedPeerId ? [rawPeerIdAlias] : undefined,
-          peerKind: effectivePeerKind,
+          peerKind: inferredPeerKind,
           groupSpace: params.requesterGroupSpace,
           memberRoleIds: params.requesterMemberRoleIds,
         })
