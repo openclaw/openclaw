@@ -103,6 +103,24 @@ function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "
   return JSON.parse(text);
 }
 
+it("keeps the terminal activation error after bounded startup output", () => {
+  const f = fixture();
+  fs.writeFileSync(
+    path.join(f.artifacts, "pending-activation-launcher.log"),
+    "EARLY_ACTIVATION_TRACE\n" +
+      "startup trace: loading candidate modules\n".repeat(1000) +
+      `Candidate activation failed: token=${secret}\n`,
+  );
+  const report = capture(f);
+  const log = report.logs["pending-activation-launcher.log"];
+  expect(log).toContain("Candidate activation failed:");
+  expect(log).not.toContain("EARLY_ACTIVATION_TRACE");
+  expect(Buffer.byteLength(JSON.stringify(log))).toBeLessThanOrEqual(16 * 1024);
+  expect(report.omissions["pending-activation-launcher.log"]).toBe(
+    "redacted output truncated at a complete line (16 KiB)",
+  );
+});
+
 it("publishes sanitized baseline updater output and exit status after conversion fails", () => {
   const f = fixture();
   write(path.join(f.artifacts, "baseline-update.json"), {

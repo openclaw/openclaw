@@ -169,7 +169,13 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   // Ready releases prune by owned path; stale updater records do not gate preparation.
-  void collectReleases(prefix).catch(() => undefined);
+  void collectReleases(prefix)
+    .then(({ warnings }) => {
+      for (const warning of warnings) {
+        log.warn(warning);
+      }
+    })
+    .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
   // An app-published trial has no ledger run; its app reports the outcome.
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (

@@ -1193,6 +1193,8 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     return publishStaging(staging);
   };
   const obsolete = await publish("obsolete");
+  const blocked = await publish("blocked");
+  await fs.writeFile(path.join(blocked, ".git"), "gitdir: missing\n");
   const previous = await publish("previous");
   const selected = await publish("selected");
   await switchLink(path.relative(prefix, previous), prefix);
@@ -1219,7 +1221,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   );
   await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
   const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-  for (const release of [obsolete, previous, selected]) {
+  for (const release of [obsolete, blocked, previous, selected]) {
     await fs.utimes(path.dirname(release), past, past);
   }
   await announceReady(null);
@@ -1227,12 +1229,18 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     async () =>
       expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual([
         ".trial",
+        "blocked",
         "previous",
         "selected",
       ]),
     { timeout: 10_000 },
   );
   expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
+  await vi.waitFor(() =>
+    expect(maintenanceWarning).toHaveBeenCalledWith(
+      expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
+    ),
+  );
   for (const kept of [previous, selected]) {
     expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
   }
