@@ -70,6 +70,7 @@ function attachAnnotationOverlay(panel: HTMLElement) {
 describe("Browser panel", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("innerWidth", 1440);
     stubResizeObserver();
   });
 
@@ -261,6 +262,21 @@ describe("Browser panel", () => {
     expect(panel.querySelector('[role="alert"]')?.textContent).toContain(
       "Refresh connection interrupted",
     );
+  });
+
+  it("withdraws the open Browser reservation when the same panel becomes embedded", async () => {
+    persistedDock();
+    const { panel } = mountPanel({ embedded: false });
+    await panel.updateComplete;
+    const reserve = () =>
+      document.documentElement.style.getPropertyValue("--oc-browser-reserve-right");
+    expect(reserve()).toBe("560px");
+    panel.embedded = true;
+    await panel.updateComplete;
+    expect(reserve()).toBe("0px");
+    panel.embedded = false;
+    await panel.updateComplete;
+    expect(reserve()).toBe("560px");
   });
 
   it("keeps an open dock's reservation while an embedded panel renders and unmounts", async () => {

@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { ControlUiReplacement } from "../../../src/plugin-sdk/control-ui.js";
 import { GatewayBrowserClient, type GatewayBrowserClientOptions } from "../api/gateway.ts";
 import * as settingsSidebar from "../components/settings-sidebar-shell.tsx";
+import { reserveRightDock } from "../lib/right-dock-width.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { ChatRouteData } from "../pages/chat/session-route-data.ts";
 import "../plugins/control-ui-view.solid.tsx";
@@ -955,4 +956,138 @@ it("does not discover a fallback Home while the route shows a session recovery n
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("");
   owner.routeState = { routeId: "chat", renderedSessionKey: "agent:main:peer" };
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:peer");
+});
+
+it("fits a restored Browser before its lazy mount without overriding manual navigation", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 1280);
+  const { owner } = await mountShell();
+  owner.routeState = { routeId: "new-session" };
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1024 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+  expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: 1024, navCollapsed: true });
+  owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+  expect(readShellView(owner).navCollapsed).toBe(false);
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
+  owner.routeState = { routeId: "new-session" };
+  owner.finishBrowserRestore();
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
+});
+
+it.each([
+  ["assistant", 600],
+  ["terminal", 598],
+] as const)(
+  "fits expanded navigation around %s before the restored Browser mounts",
+  async (prefix, width) => {
+    mockMobile(() => false);
+    vi.stubGlobal("innerWidth", 1540);
+    const key = "openclaw.browser.panel.v1";
+    localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width }));
+    onTestFinished(() => localStorage.removeItem(key));
+    const { owner } = await mountShell();
+    owner.routeState = { routeId: "new-session" };
+    vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+    const peer = {
+      prefix,
+      minimum: prefix === "assistant" ? 360 : 320,
+      preferred: 400,
+      limit: Infinity,
+      update: vi.fn(),
+    };
+    onTestFinished(() => reserveRightDock(peer, false));
+    expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: width, navCollapsed: false });
+    reserveRightDock(peer, true);
+    expect(readShellView(owner).navCollapsed).toBe(true);
+    owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+    expect(readShellView(owner).navCollapsed).toBe(false);
+    owner.navigationAutoCollapse = { collapsed: true, userOpened: false };
+    expect(readShellView(owner).navCollapsed).toBe(true);
+    reserveRightDock(peer, false);
+    expect(readShellView(owner).navCollapsed).toBe(width === 600);
+  },
+);
+
+it("refits a pending Browser from the saved preference after widening before mount", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 400);
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  const { owner } = await mountShell();
+  owner.routeState = { routeId: "new-session" };
+  vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+  expect(readShellView(owner).browserRestoreWidth).toBe(380);
+  vi.stubGlobal("innerWidth", 1540);
+  expect(readShellView(owner).browserRestoreWidth).toBe(1230);
+});
+
+it.each([
+  { open: false, dock: "right", expected: 0 },
+  { open: true, dock: "bottom", expected: 0 },
+  { open: true, dock: "right", expected: 560 },
+])(
+  "uses the current Browser preference on leaving Chat ($open, $dock)",
+  async ({ open, dock, expected }) => {
+    mockMobile(() => false);
+    vi.stubGlobal("innerWidth", 1540);
+    const key = "openclaw.browser.panel.v1";
+    localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+    onTestFinished(() => localStorage.removeItem(key));
+    const { owner } = await mountShell();
+    vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+    expect(readShellView(owner).browserRestoreWidth).toBe(0);
+    localStorage.setItem(key, JSON.stringify({ open, dock, width: 560 }));
+    owner.routeState = { routeId: "new-session" };
+    expect(readShellView(owner).browserRestoreWidth).toBe(expected);
+    owner.afterCommit();
+    expect(owner.isShellComponentRequested("browser")).toBe(open);
+    localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 780 }));
+    expect(readShellView(owner).browserRestoreWidth).toBe(expected);
+  },
+);
+
+it("releases auto-collapse on entry to Chat only when no right dock stays", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 1280);
+  const { owner } = await mountShell();
+  const browser = {
+    prefix: "browser",
+    minimum: 380,
+    preferred: 1230,
+    limit: Infinity,
+    update: vi.fn(),
+  };
+  const terminal = { ...browser, prefix: "terminal", preferred: 520 };
+  onTestFinished(() => {
+    reserveRightDock(terminal, false);
+    reserveRightDock(browser, false);
+  });
+  reserveRightDock(browser, true);
+  owner.navigationAutoCollapse = { collapsed: true, userOpened: false };
+  owner.routeState = { routeId: "new-session" };
+  expect(readShellView(owner).navCollapsed).toBe(true);
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).navCollapsed).toBe(false);
+  reserveRightDock(terminal, true);
+  expect(readShellView(owner).navCollapsed).toBe(true);
+});
+
+it("reserves Browser on a new shell while reconnecting a previously ready Gateway", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const { owner, gateway } = await mountShell();
+  const publish = gateway();
+  publish({ phase: "connected" });
+  expect(readShellView(owner).presentationScope.readyOnce).toBe(true);
+  owner.routeState = { routeId: "new-session" };
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  publish({ phase: "connecting", offlineStable: false });
+  expect(readShellView(owner).browserRestoreWidth).toBe(1230);
+  publish({ phase: "offline", offlineStable: true });
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
 });

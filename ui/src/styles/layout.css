@@ -3748,6 +3748,19 @@ openclaw-tooltip.sidebar-hover-tooltip {
     margin-right 0.16s ease;
 }
 
+/* Keep the main frame anchored when Chat absorbs the drawer topbar.
+   The draft still clears the header, just as it clears the desktop rail. */
+.shell--mobile-nav:not(.shell--floating-header, [data-native-web-chrome])
+  > .content--new-session:not(.shell-config-read-only + main) {
+  grid-row: topbar-start / content-end;
+  border-top: var(--shell-topbar-height) solid transparent;
+}
+
+.shell--browser-restore .content,
+.shell--session .content {
+  transition-property: margin-bottom;
+}
+
 /* Programmatic focus anchor (tabindex="-1") used when collapsing the sidebar
    with no visible in-page expand control; skip-link-style, so no ring. */
 .content:focus {
