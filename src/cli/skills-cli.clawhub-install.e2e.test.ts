@@ -14,12 +14,15 @@ function reply(res: ServerResponse, body: unknown, type = "application/json", st
   res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
-it("installs a ClawHub GitHub skill through the CLI and reports telemetry", async () => {
+it("installs and discovers a legacy ClawHub GitHub skill through the CLI", async () => {
   const commit = "c".repeat(40);
   const telemetryBodies: unknown[] = [];
   const requestLog: string[] = [];
   const zip = new JSZip();
-  zip.file("skills-main/skills/aiq-deploy/SKILL.md", "# AIQ Deploy\n");
+  zip.file(
+    "skills-main/skills/aiq-deploy/skills.md",
+    "---\nname: aiq-deploy\ndescription: CLI installation test\n---\n# AIQ Deploy\n",
+  );
   zip.file("skills-main/skills/aiq-deploy/skill-card.md", "# Card\n");
   zip.file("skills-main/skills/other/SKILL.md", "# Other\n");
   const githubZipBytes = await zip.generateAsync({ type: "nodebuffer" });
@@ -80,8 +83,21 @@ it("installs a ClawHub GitHub skill through the CLI and reports telemetry", asyn
       const readInstalled = (name: string) =>
         fs.readFile(path.join(stateDir, "skills", "aiq-deploy", name), "utf8");
       await expect(readInstalled("SKILL.md")).resolves.toContain("# AIQ Deploy");
+      await expect(readInstalled("skills.md")).resolves.toContain("# AIQ Deploy");
       await expect(readInstalled("skill-card.md")).resolves.toContain("# Card");
       await expect(readInstalled("other/SKILL.md")).rejects.toThrow();
+      const info = await spawnOpenClaw(["skills", "info", "aiq-deploy", "--json"], {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          OPENCLAW_STATE_DIR: stateDir,
+          OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+          OPENCLAW_TEST_RUNTIME_LOG: "1",
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+        },
+      });
+      expect(info.status, info.stderr || info.stdout).toBe(0);
+      expect(JSON.parse(info.stdout)).toMatchObject({ name: "aiq-deploy", eligible: true });
       expect(telemetryBodies, `Install requests: ${requestLog.join(", ")}`).toHaveLength(1);
       expect(telemetryBodies[0]).toMatchObject({
         event: "install",

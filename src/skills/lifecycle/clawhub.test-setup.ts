@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect } from "vitest";
 import {
   archiveCleanupMock,
@@ -19,7 +21,7 @@ import {
   withExtractedArchiveRootMock,
 } from "./clawhub.test-support.js";
 
-export function resetClawHubSkillTestMocks(workspaceDir: string): void {
+export async function resetClawHubSkillTestMocks(workspaceDir: string): Promise<void> {
   fetchClawHubSkillDetailMock.mockReset();
   fetchClawHubSkillInstallResolutionMock.mockReset();
   fetchClawHubSkillVerificationMock.mockReset();
@@ -116,9 +118,12 @@ export function resetClawHubSkillTestMocks(workspaceDir: string): void {
   reportClawHubSkillInstallTelemetryMock.mockResolvedValue(undefined);
   archiveCleanupMock.mockResolvedValue(undefined);
   searchClawHubSkillsMock.mockResolvedValue([]);
+  const extractedRoot = path.join(workspaceDir, "extracted-skill");
+  await fs.mkdir(extractedRoot, { recursive: true });
+  await fs.writeFile(path.join(extractedRoot, "SKILL.md"), "# Test skill\n");
   withExtractedArchiveRootMock.mockImplementation(async (params) => {
     expect(params.rootMarkers).toEqual(["SKILL.md", "skill.md", "skills.md", "SKILL.MD"]);
-    return await params.onExtracted("/tmp/extracted-skill");
+    return await params.onExtracted(extractedRoot);
   });
   mockDefaultPackageInstall(workspaceDir);
   evaluateSkillInstallPolicyMock.mockResolvedValue(undefined);
