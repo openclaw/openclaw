@@ -119,6 +119,15 @@ struct ChatRunStatusContent<Content: View>: View {
 }
 
 #if os(iOS)
+struct ChatTimelineChange: ViewModifier {
+    let viewModel: OpenClawChatViewModel
+    let action: (UInt64, UInt64) -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.viewModel.timelineRevision, self.action)
+    }
+}
+
 /// The working line leaves with a fade, as it came in. Only when the claw alone goes: a reply that
 /// replaces live text in the same pass keeps its unanimated swap.
 struct ChatWorkingLineExit: ViewModifier {
