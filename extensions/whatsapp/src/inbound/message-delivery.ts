@@ -387,15 +387,17 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     ).flatMap(([label, type, payload]) =>
       payload ? [{ label, source: "whatsapp", type, payload }] : [],
     );
+    const revision = inbound.revision
+      ? inbound.revision.message === null
+        ? "revoke"
+        : "edit"
+      : undefined;
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
         id: inbound.revision?.id ?? inbound.id,
-        revision: inbound.revision
-          ? inbound.revision.message === null
-            ? "revoke"
-            : "edit"
-          : undefined,
+        revision,
+        ...(revision === "edit" ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {

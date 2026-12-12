@@ -14,7 +14,10 @@ import {
   sendWebGroupInboundMessage,
   setLoadConfigMock,
 } from "./auto-reply.test-harness.js";
-import { createTestWebAudioInboundMessage } from "./inbound/test-message.test-helper.js";
+import {
+  createTestWebAudioInboundMessage,
+  createTestWebInboundMessage,
+} from "./inbound/test-message.test-helper.js";
 
 installWebAutoReplyTestHomeHooks();
 
@@ -145,6 +148,45 @@ describe("broadcast groups", () => {
       expect(peak).toBe(phase.strategy === "parallel" ? 2 : 1);
       expect(active).toBe(0);
     }
+  });
+
+  it("replaces pending group text when an injected listener supplies only isEdit", async () => {
+    setLoadConfigMock(broadcastConfig());
+    const resolver = vi.fn(async (_ctx: { Body: string }) => ({ text: "ok" }));
+    const { spies, onMessage } = await monitorWebChannelWithCapture(resolver);
+    const original = createTestWebInboundMessage({
+      event: { id: "g1" },
+      payload: { body: "old draft" },
+      admission: { conversation: { kind: "group", id: "123@g.us" }, sender: { id: "+111" } },
+      platform: {
+        chatJid: "123@g.us",
+        sender: { jid: "111@s.whatsapp.net", e164: "+111", name: "Alice" },
+        selfE164: "+999",
+      },
+    });
+    await onMessage(original);
+    await onMessage({
+      ...original,
+      event: { id: "g1", isEdit: true },
+      payload: { body: "corrected draft" },
+      wasMentioned: false,
+    });
+    expect(resolver).not.toHaveBeenCalled();
+    await sendWebGroupInboundMessage({
+      spies,
+      onMessage,
+      senderName: "Bob",
+      senderE164: "+222",
+      selfE164: "+999",
+      id: "g2",
+      body: "@bot ping",
+      selfJid: "999@s.whatsapp.net",
+      mentionedJids: ["999@s.whatsapp.net"],
+    });
+    expect(resolver).toHaveBeenCalledTimes(1);
+    const body = resolver.mock.calls[0]?.[0].Body;
+    expect(body).toContain("Alice (+111): corrected draft");
+    expect(body).not.toContain("old draft");
   });
 
   it.each(["default", "work"])(

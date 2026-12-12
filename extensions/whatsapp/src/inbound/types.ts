@@ -69,6 +69,7 @@ export type WebInboundCallbackMessage = {
     id?: string;
     timestamp?: number;
     isBatched?: boolean;
+    isEdit?: boolean;
     revision?: "edit" | "revoke";
   };
   payload: {

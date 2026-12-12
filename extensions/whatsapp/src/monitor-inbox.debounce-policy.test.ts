@@ -144,6 +144,40 @@ function tagged(text: string): proto.IMessage {
   };
 }
 
+it("marks only group edits on inbox callbacks and keeps the original ID", async () => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const { sock, listener } = await startInboxMonitor(onMessage, { debounceMs: 0 });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        groupMessage("original", "draft", 0),
+        {
+          ...groupMessage("edit-event", "", 1),
+          message: {
+            protocolMessage: {
+              type: 14,
+              key: { id: "original" },
+              editedMessage: tagged("updated @123"),
+            },
+          },
+        },
+        revoke("withdraw-event", "original", "123", 2),
+      ],
+    });
+    await waitForInboundWorkDrained();
+  } finally {
+    await listener.close();
+  }
+  expect(
+    onMessage.mock.calls.map(([{ event, payload }]) => [event.id, event.isEdit, payload.body]),
+  ).toEqual([
+    ["original", undefined, "draft"],
+    ["original", true, "updated @123"],
+    ["original", undefined, ""],
+  ]);
+});
+
 it("uses the latest text and native mention for edits to buffered group messages", async () => {
   const cfg: OpenClawConfig = {
     channels: { whatsapp: { groupPolicy: "open" } },

@@ -226,9 +226,10 @@ export function createWebOnMessageHandler(params: {
 
       return { self, inboundPolicy };
     };
-    const revisionId = msg.event.revision ? msg.event.id : undefined;
+    const revision = msg.event.revision ?? (msg.event.isEdit ? "edit" : undefined);
+    const revisionId = revision ? msg.event.id : undefined;
     let groupConfig = cfg;
-    if (msg.event.revision) {
+    if (revision) {
       if (
         !revisionId ||
         conversationKind !== "group" ||
@@ -254,7 +255,7 @@ export function createWebOnMessageHandler(params: {
     }
     let edit: ReturnType<typeof editGroupHistory>;
     if (revisionId) {
-      const revoked = msg.event.revision === "revoke";
+      const revoked = revision === "revoke";
       edit = editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
@@ -400,7 +401,7 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        if (msg.event.revision) {
+        if (revision) {
           return { shouldProcess: false } as const;
         }
         const senderIdentity = groupSender;
