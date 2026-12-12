@@ -259,6 +259,7 @@ struct GatewayChannelDeviceTokenRetryTests {
 
     @Test(arguments: [
         (GatewayConnectAuthDetailCode.authTokenMismatch, true),
+        (GatewayConnectAuthDetailCode.authTokenMismatch, false),
         (GatewayConnectAuthDetailCode.authDeviceTokenMismatch, false),
     ])
     func `rejected stored device token is cleared when it was the only credential`(
@@ -324,12 +325,146 @@ struct GatewayChannelDeviceTokenRetryTests {
                 role: "operator",
                 gatewayID: gatewayID) == nil)
 
-            // The next attempt no longer resends the rejected token.
-            _ = try? await channel.connect()
+            // The next attempt, also one started by a request, no longer resends the rejected token.
+            #expect(await !channel.rejectedCredentialsAreFinal)
+            _ = try? await channel.request(method: "health", params: nil, timeoutMs: 1000)
             let firstAuth = try #require(recorder.auth(at: 0))
             #expect(firstAuth["token"] as? String == "revoked-device-token")
             #expect(session.snapshotMakeCount() >= 2)
             #expect(recorder.auth(at: 1)?["token"] == nil)
+            await channel.shutdown()
+        }
+    }
+
+    @Test func `explicit token mismatch without a stored device token pauses reconnect`() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        try await DeviceIdentityStore.withStateDirectory(tempDir) {
+            // A new route has no device token yet, but the gateway still offers the device-token retry.
+            let recorder = ConnectAuthRecorder()
+            let session = GatewayTestWebSocketSession(taskFactory: {
+                GatewayTestWebSocketTask(
+                    sendHook: { _, message, sendIndex in
+                        if sendIndex == 0 { recorder.append(from: message) }
+                    },
+                    receiveHook: { task, receiveIndex in
+                        if receiveIndex == 0 {
+                            return .data(GatewayWebSocketTestSupport.connectChallengeData())
+                        }
+                        return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
+                            id: task.snapshotConnectRequestID() ?? "connect",
+                            detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
+                            canRetryWithDeviceToken: true,
+                            recommendedNextStep: "retry_with_device_token"))
+                    })
+            })
+            let channel = try GatewayChannelActor(
+                url: #require(URL(string: "ws://127.0.0.1:18789")),
+                token: "wrong-shared-token",
+                session: WebSocketSessionBox(session: session),
+                connectOptions: GatewayConnectOptions(
+                    role: "operator",
+                    scopes: ["operator.read"],
+                    caps: [],
+                    commands: [],
+                    permissions: [:],
+                    clientId: "openclaw-macos-test",
+                    clientMode: "ui",
+                    clientDisplayName: "macOS Test",
+                    includeDeviceIdentity: true))
+            await channel._test_setConnectFailureBackoffWaitHandler {}
+
+            do {
+                try await channel.connect()
+                Issue.record("expected the wrong shared token to be rejected")
+            } catch let error as GatewayConnectAuthError {
+                // No device token can be retried, so the rejection is final for these credentials.
+                #expect(error.detail == .authTokenMismatch)
+                #expect(!error.canRetryWithDeviceToken)
+                #expect(error.isNonRecoverable)
+                let problem = GatewayConnectionProblemMapper.map(error: error)
+                #expect(problem?.pauseReconnect == true)
+                #expect(problem?.actionLabel == "Update gateway token")
+            }
+            let auth = try #require(recorder.auth(at: 0))
+            #expect(auth["token"] as? String == "wrong-shared-token")
+            #expect(auth["deviceToken"] == nil)
+            await channel.shutdown()
+        }
+    }
+
+    @Test func `requests do not resend a token rejected after the device-token fallback`() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        try await DeviceIdentityStore.withStateDirectory(tempDir) {
+            let identity = DeviceIdentityStore.loadOrCreate()
+            _ = DeviceAuthStore.storeToken(
+                deviceId: identity.deviceId,
+                role: "operator",
+                token: "stored-device-token")
+            // The gateway rejects the shared token and the stored device token alike.
+            let recorder = ConnectAuthRecorder()
+            let session = GatewayTestWebSocketSession(taskFactory: {
+                GatewayTestWebSocketTask(
+                    sendHook: { _, message, sendIndex in
+                        if sendIndex == 0 { recorder.append(from: message) }
+                    },
+                    receiveHook: { task, receiveIndex in
+                        if receiveIndex == 0 {
+                            return .data(GatewayWebSocketTestSupport.connectChallengeData())
+                        }
+                        return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
+                            id: task.snapshotConnectRequestID() ?? "connect",
+                            detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
+                            canRetryWithDeviceToken: true,
+                            recommendedNextStep: "retry_with_device_token"))
+                    })
+            })
+            let channel = try GatewayChannelActor(
+                url: #require(URL(string: "ws://127.0.0.1:18789")),
+                token: "wrong-shared-token",
+                session: WebSocketSessionBox(session: session),
+                connectOptions: GatewayConnectOptions(
+                    role: "operator",
+                    scopes: ["operator.read"],
+                    caps: [],
+                    commands: [],
+                    permissions: [:],
+                    clientId: "openclaw-macos-test",
+                    clientMode: "ui",
+                    clientDisplayName: "macOS Test",
+                    includeDeviceIdentity: true))
+            await channel._test_setConnectFailureBackoffWaitHandler {}
+            let (connectRuns, connectRunFinished) = AsyncStream<Void>.makeStream()
+            await channel._test_setConnectRunFinishedHandler { connectRunFinished.yield() }
+
+            // The trusted loopback route keeps its one device-token fallback attempt.
+            _ = try? await channel.connect()
+            var runs = connectRuns.makeAsyncIterator()
+            _ = await runs.next()
+            _ = await runs.next()
+            #expect(session.snapshotMakeCount() == 2)
+            #expect(recorder.auth(at: 0)?["deviceToken"] == nil)
+            #expect(recorder.auth(at: 1)?["deviceToken"] as? String == "stored-device-token")
+            #expect(await channel.rejectedCredentialsAreFinal)
+
+            // Health checks, config reads and caller retries all arrive as requests.
+            for method in ["health", "config.get", "health"] {
+                do {
+                    _ = try await channel.request(method: method, params: nil, timeoutMs: 1000)
+                    Issue.record("expected \(method) to report the rejected token")
+                } catch let error as GatewayConnectAuthError {
+                    #expect(error.detail == .authTokenMismatch)
+                    #expect(error.isNonRecoverable)
+                }
+            }
+            #expect(session.snapshotMakeCount() == 2)
             await channel.shutdown()
         }
     }

@@ -87,6 +87,9 @@ public actor GatewayChannelActor {
     private var receivedDeviceAuthRoles = Set<String>()
     private var persistedDeviceAuthRoles = Set<String>()
     private var reconnectPausedForAuthFailure = false
+    /// Set while the gateway rejected this channel's own token or password after any device-token
+    /// fallback. Only new credentials (a replacement channel) or an explicit connect() can change it.
+    private var finalCredentialRejection: GatewayConnectAuthError?
     private let defaultRequestTimeoutMs: Double = 15000
     private let extraHeadersProvider: (@Sendable () async throws -> [String: String])?
     /// Fast state admission for clients that must inspect hello before their
@@ -367,8 +370,11 @@ public actor GatewayChannelActor {
                 error: error,
                 pendingDeviceTokenRetry: self.pendingDeviceTokenRetry,
                 supportedProtocols: self.supportedProtocols)
-            self.finishConnectAttempt(error: error)
+            // Publish the pause before waiters resume so their retry decisions see it.
             self.reconnectPausedForAuthFailure = self.shouldPauseReconnectAfterAuthFailure(error)
+            self.finalCredentialRejection = self.reconnectPausedForAuthFailure
+                ? self.finalCredentialRejection(error) : nil
+            self.finishConnectAttempt(error: error)
             self.scheduleReconnect()
         }
         #if DEBUG
@@ -512,6 +518,7 @@ public actor GatewayChannelActor {
         else { throw CancellationError() }
         self.connected = true
         self.reconnectPausedForAuthFailure = false
+        self.finalCredentialRejection = nil
         self.connectFailureBackoff.reset()
         self.lastSeq = nil
         self.liveTextProjection.reset()
@@ -716,6 +723,14 @@ public actor GatewayChannelActor {
                     gatewayID: options.deviceAuthGatewayID,
                     profile: options.deviceIdentityProfile,
                     observedToken: rejectedToken)
+            } else if var authError = error as? GatewayConnectAuthError,
+                      authError.detail == .authTokenMismatch, authError.canRetryWithDeviceToken,
+                      self.token?.trimmedNonEmpty != nil
+            {
+                // The gateway offers this retry to every client that sent no device token. Without a
+                // stored one for this route, resending the rejected token only trips the auth rate limit.
+                authError.canRetryWithDeviceToken = false
+                throw authError
             }
             throw error
         }
@@ -1385,6 +1400,27 @@ extension GatewayChannelActor {
                 self.deviceTokenRetryBudgetUsed && !self.pendingDeviceTokenRetry)
     }
 
+    /// Rejections of the caller's own token or password stay final until the credentials change.
+    /// A rejected stored device token was already cleared, and pairing approval, rate-limit
+    /// lockouts and server-side setup can change without the client, so requests may still
+    /// reconnect after those pauses.
+    private func finalCredentialRejection(_ error: Error) -> GatewayConnectAuthError? {
+        guard let authError = error as? GatewayConnectAuthError else { return nil }
+        switch authError.detail {
+        case .authTokenMismatch where self.token?.trimmedNonEmpty != nil,
+             .authPasswordMismatch where self.password?.trimmedNonEmpty != nil:
+            return authError
+        default:
+            return nil
+        }
+    }
+
+    /// True while requests on this channel fail with the last credential rejection instead of
+    /// reconnecting. Owners use it to skip their own retry and recovery paths.
+    public var rejectedCredentialsAreFinal: Bool {
+        self.finalCredentialRejection != nil
+    }
+
     private func isTrustedDeviceRetryEndpoint() -> Bool {
         guard let host = self.url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !host.isEmpty
@@ -1459,6 +1495,9 @@ extension GatewayChannelActor {
     {
         if expectedGeneration == nil {
             try Task.checkCancellation()
+            // A request is not a reconnect decision: resending rejected credentials only feeds the
+            // gateway's auth rate limit. Explicit connect() and new credentials still reconnect.
+            if let finalCredentialRejection { throw finalCredentialRejection }
             try await self.connect()
             try Task.checkCancellation()
         }
