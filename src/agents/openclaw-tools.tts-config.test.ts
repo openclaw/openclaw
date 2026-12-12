@@ -114,9 +114,15 @@ it.each([
   [qaKey, "agent:main:main", qaKey],
   ["agent:main:policy", "agent:work:run", "agent:main:policy"],
 ])(
-  "passes a separate durable requester key for background media from %s",
+  "passes the durable requester and recorded input to background media from %s",
   async (agentSessionKey, runSessionKey, taskSessionKey) => {
+    const recordedInputProvenance = {
+      kind: "inter_session",
+      sourceTool: "image_generate",
+      sourceSessionKey: "image_generate:tool:image_generate:review",
+    } as const;
     await createOpenClawToolsAsync({
+      recordedInputProvenance,
       disableMessageTool: true,
       disablePluginTools: true,
       authProfileStore: { version: 1, profiles: {} },
@@ -135,6 +141,7 @@ it.each([
       onYield: vi.fn(),
     });
     const expectedOptions = {
+      inputProvenance: recordedInputProvenance,
       agentSessionKey: taskSessionKey,
       requesterRunSessionKey: runSessionKey,
       sandboxSessionKey: agentSessionKey,

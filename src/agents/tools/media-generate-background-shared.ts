@@ -4,6 +4,7 @@ import { computeBackoffSchedule, sleepWithAbort } from "@openclaw/retry";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composePreparedOnlySessionSource,
@@ -306,8 +307,14 @@ async function createMediaGenerationTaskRun(
         source?.requesterSessionKey === sessionKey &&
         source.requesterAgentId === params.requesterAgentId &&
         source.requesterStorePath === requesterTranscript.storePath &&
-        source.requesterSessionId === requesterTranscript.sessionId &&
-        source.requesterLifecycleRevision === requesterTranscript.lifecycleRevision
+        matchesSessionGeneration(
+          {
+            exact: "transcript",
+            sessionId: source.requesterSessionId,
+            lifecycleRevision: source.requesterLifecycleRevision,
+          },
+          entry,
+        )
       ) {
         requestedThreadOrigin = source.boundReplyOrigin;
       }
