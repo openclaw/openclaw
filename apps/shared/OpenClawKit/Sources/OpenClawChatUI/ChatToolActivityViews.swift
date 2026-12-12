@@ -257,7 +257,7 @@ extension ChatToolActivityItem {
     /// iPhone every call reads in the Control UI's words (`ChatToolOperationCopy`); a message to another
     /// chat names that chat, never its key.
     func rowTitle(chatName: String?) -> String {
-        if self.commandPreview != nil { return self.commandLabel(includesObject: false) }
+        if self.commandText != nil { return self.commandLabel(includesObject: false) }
         if Self.commandToolNames.contains(self.call.name), self.arguments == nil {
             return self.commandLabel(includesObject: true)
         }
@@ -346,13 +346,14 @@ extension ChatToolActivityItem {
             ChatPayloadDecoding.trimmedNonEmptyString(self.receiptText)
     }
 
-    /// The shell command, whitespace collapsed and capped at 200 UTF-16 units
-    /// (web chat-tool-row-presentation.ts:61-63).
-    var commandPreview: String? {
+    var commandText: String? {
         let call = self.call
-        guard Self.commandToolNames.contains(call.name),
-              let command = call.args?["command"]?.stringValue else { return nil }
-        return ChatToolOperationCopy.shellPreview(command)
+        guard Self.commandToolNames.contains(call.name) else { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(call.args?["command"]?.stringValue)
+    }
+
+    var commandPreview: String? {
+        self.commandText.map(ChatToolOperationCopy.shellPreview)
     }
 
     /// The agent's stated purpose for a command; inspection shows it, the row shows what ran
@@ -686,7 +687,7 @@ struct ChatToolActivityRowContent: View {
 
     /// A command's stated purpose belongs to inspection; the row shows what ran.
     private var inspectedPurpose: String? {
-        self.item.commandPreview == nil ? nil : self.item.commandPurpose
+        self.item.commandText == nil ? nil : self.item.commandPurpose
     }
 
     private var isRepeated: Bool {
