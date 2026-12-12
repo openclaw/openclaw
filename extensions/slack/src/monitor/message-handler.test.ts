@@ -521,6 +521,7 @@ describe("createSlackMessageHandler", () => {
           maxBytes: 250 * 1024 * 1024,
           source: "channel",
           channel: "slack",
+          configKey: "channels.slack.mediaMaxMb",
           accountId: "default",
         },
         outboundReplies: 250 * 1024 * 1024,

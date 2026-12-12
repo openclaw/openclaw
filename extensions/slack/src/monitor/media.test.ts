@@ -578,7 +578,12 @@ describe("Slack message file intake", () => {
       threadStarter: null,
       isBotMessage: false,
       botToken: "xoxb-test-token",
-      mediaLimit: { maxBytes: 1024, source: "channel" as const, channel: "slack" },
+      mediaLimit: {
+        maxBytes: 1024,
+        source: "channel" as const,
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
       preloadedMedia: params.preloadedMedia,
     });
   }
@@ -593,11 +598,16 @@ describe("Slack message file intake", () => {
       threadStarter: null,
       isBotMessage: false,
       botToken: "xoxb-test-token",
-      mediaLimit: { maxBytes: 20 * 1024 * 1024, source: "channel", channel: "slack" },
+      mediaLimit: {
+        maxBytes: 20 * 1024 * 1024,
+        source: "channel",
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
     });
     expect(saveRemoteMediaMock).toHaveBeenCalledOnce();
     expect(result?.rawBody).toContain(
-      "FZIP.png (image/png, fileId: FZIP) unavailable (larger than the 20 MB limit; raise channels.slack.mediaMaxMb to allow it)",
+      "FZIP.png (image/png, fileId: FZIP) unavailable (larger than the 20 MB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
     );
   });
 

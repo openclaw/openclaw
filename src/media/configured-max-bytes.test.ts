@@ -105,7 +105,7 @@ describe("resolveChannelMediaLimit", () => {
     resetPluginRuntimeStateForTest();
   });
 
-  function registerChannel(mediaMaxMb?: { inbound?: number; outbound?: number }) {
+  function registerChannel(mediaMaxMb?: { inbound?: number }) {
     const plugin = createChannelTestPluginBase({
       id: "roomchat",
       capabilities: { chatTypes: ["direct"], ...(mediaMaxMb ? { mediaMaxMb } : {}) },
@@ -118,21 +118,33 @@ describe("resolveChannelMediaLimit", () => {
       name: "account",
       cfg: {
         agents: { defaults: { mediaMaxMb: 4 } },
-        channels: { roomchat: { mediaMaxMb: 3, accounts: { work: { mediaMaxMb: 2 } } } },
+        channels: { roomchat: { mediaMaxMb: 3, accounts: { Work: { mediaMaxMb: 2 } } } },
       },
-      expected: { maxBytes: 2 * MB, source: "account" },
+      expected: {
+        maxBytes: 2 * MB,
+        source: "account",
+        configKey: "channels.roomchat.accounts.Work.mediaMaxMb",
+      },
     },
     {
       name: "channel",
       cfg: { agents: { defaults: { mediaMaxMb: 4 } }, channels: { roomchat: { mediaMaxMb: 3 } } },
-      expected: { maxBytes: 3 * MB, source: "channel" },
+      expected: { maxBytes: 3 * MB, source: "channel", configKey: "channels.roomchat.mediaMaxMb" },
     },
     {
       name: "agent default",
       cfg: { agents: { defaults: { mediaMaxMb: 4 } } },
-      expected: { maxBytes: 4 * MB, source: "agent" },
+      expected: { maxBytes: 4 * MB, source: "agent", configKey: "agents.defaults.mediaMaxMb" },
     },
-    { name: "platform", cfg: {}, expected: { maxBytes: 1024 * MB, source: "platform" } },
+    {
+      name: "platform",
+      cfg: {},
+      expected: {
+        maxBytes: 1024 * MB,
+        source: "platform",
+        configKey: "channels.roomchat.mediaMaxMb",
+      },
+    },
   ])("uses the $name limit first in precedence", ({ cfg, expected }) => {
     registerChannel({ inbound: 1024 });
     expect(
@@ -140,16 +152,18 @@ describe("resolveChannelMediaLimit", () => {
         cfg: cfg as OpenClawConfig,
         channel: "roomchat",
         accountId: "work",
-        direction: "inbound",
       }),
     ).toMatchObject(expected);
   });
 
-  it("falls back to the core default for a direction the channel does not declare", () => {
-    registerChannel({ inbound: 1024 });
-    expect(
-      resolveChannelMediaLimit({ cfg: {}, channel: "roomchat", direction: "outbound" }),
-    ).toEqual({ maxBytes: 5 * MB, source: "default", channel: "roomchat" });
+  it("falls back to the core default when the channel declares no platform limit", () => {
+    registerChannel();
+    expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" })).toEqual({
+      maxBytes: 5 * MB,
+      source: "default",
+      configKey: "channels.roomchat.mediaMaxMb",
+      channel: "roomchat",
+    });
   });
 
   it("reads a limit changed in the runtime config after the caller captured its config", () => {
@@ -158,31 +172,26 @@ describe("resolveChannelMediaLimit", () => {
     const turnConfig = expectDefined(getRuntimeConfigSnapshot({ capture: true }), "turn config");
     setRuntimeConfigSnapshot({ channels: { roomchat: { mediaMaxMb: 250 } } } as OpenClawConfig);
 
-    expect(
-      resolveChannelMediaLimit({ cfg: turnConfig, channel: "roomchat", direction: "inbound" })
-        .maxBytes,
-    ).toBe(250 * MB);
+    expect(resolveChannelMediaLimit({ cfg: turnConfig, channel: "roomchat" }).maxBytes).toBe(
+      250 * MB,
+    );
   });
 
   it.each([
     {
-      limit: { maxBytes: 20 * MB, source: "channel" as const, channel: "slack" },
-      text: "larger than the 20 MB limit; raise channels.slack.mediaMaxMb to allow it",
+      cfg: { agents: { defaults: { mediaMaxMb: 2.5 } } },
+      text: "larger than the 2.5 MB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
     },
     {
-      limit: {
-        maxBytes: 2.5 * MB,
-        source: "account" as const,
-        channel: "slack",
-        accountId: "work",
-      },
-      text: "larger than the 2.5 MB limit; raise channels.slack.accounts.work.mediaMaxMb to allow it",
+      cfg: {},
+      text: "larger than the 1024 MB file limit of roomchat; send a smaller file or share it another way",
     },
-    {
-      limit: { maxBytes: 20 * MB, source: "platform" as const, channel: "telegram" },
-      text: "larger than the 20 MB file limit of telegram",
-    },
-  ])("names the next step for a $limit.source limit", ({ limit, text }) => {
-    expect(formatChannelMediaLimitExceeded(limit)).toBe(text);
+  ])("tells the sender what to do and names the setting that applied: $text", ({ cfg, text }) => {
+    registerChannel({ inbound: 1024 });
+    expect(
+      formatChannelMediaLimitExceeded(
+        resolveChannelMediaLimit({ cfg: cfg as OpenClawConfig, channel: "roomchat" }),
+      ),
+    ).toBe(text);
   });
 });

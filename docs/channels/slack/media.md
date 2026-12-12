@@ -66,7 +66,8 @@ The `message` tool's `download-file` action requires a Slack `fileId` from a
 message or file placeholder. It uses the current Slack channel unless you provide
 an explicit `channelId`. An explicit `threadId` additionally requires the file to
 be shared in that thread; an ambient conversation thread does not narrow a
-channel-only download.
+channel-only download. Images up to 20 MB come back as image content; larger
+images come back as a saved file path, like other files.
 
 OpenClaw checks the channel's existing access policy and fresh `files.info` share
 evidence before downloading. It repeats the file-share check if Slack refreshes
@@ -123,7 +124,7 @@ When a single Slack message contains multiple file attachments:
 
 ### Size, download, and model limits
 
-- **Size cap**: Default 1 GB per file, Slack's own file limit. Configurable via `channels.slack.mediaMaxMb`; a file over the cap is listed as unavailable with the cap and the key to raise.
+- **Size cap**: Default 1 GB per file, Slack's own file limit. Configurable via `channels.slack.mediaMaxMb`; a file over the cap is listed as unavailable with the cap, a request for a smaller file, and the setting an operator can raise.
 - **Audio transcription cap**: the selected audio-capable `tools.media.models[]` entry's `maxBytes` also applies when the downloaded file is sent to a transcription provider or CLI.
 - **Download failures**: Files that Slack cannot serve, expired URLs, inaccessible files, oversize files, and Slack auth/login HTML responses are skipped instead of being reported as unsupported formats.
 - **Vision model**: Image analysis uses the active reply model when it supports vision, or the image model configured at `agents.defaults.imageModel`.

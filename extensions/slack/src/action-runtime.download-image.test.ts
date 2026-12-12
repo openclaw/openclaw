@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -61,4 +61,36 @@ describe("Slack downloaded image results", () => {
       media: { outbound: false },
     });
   }, 20_000);
+
+  it("returns an image too large to inline as a file instead of loading it", async () => {
+    const largePath = path.join(directory, "large.png");
+    await writeFile(largePath, createSolidPngBuffer(16, 16, { r: 1, g: 2, b: 3 }));
+    await truncate(largePath, 20 * 1024 * 1024 + 1);
+    vi.spyOn(slackActionRuntime, "resolveSlackConversationInfo").mockResolvedValue({
+      type: "channel",
+    });
+    vi.spyOn(slackActionRuntime, "downloadSlackFile").mockResolvedValue({
+      path: largePath,
+      contentType: "image/png",
+      placeholder: "synthetic large Slack image",
+    });
+
+    const result = await handleAction({
+      action: "download-file",
+      channel: "slack",
+      accountId: "default",
+      cfg: {
+        channels: { slack: { botToken: "test-token", channels: { C123: { enabled: true } } } },
+      },
+      params: { fileId: "F124", channelId: "C123" },
+    });
+    expect(result.content.some((block) => block.type === "image")).toBe(false);
+    expect(result.details).toMatchObject({
+      ok: true,
+      fileId: "F124",
+      path: largePath,
+      contentType: "image/png",
+      media: { mediaUrl: largePath, outbound: false },
+    });
+  });
 });

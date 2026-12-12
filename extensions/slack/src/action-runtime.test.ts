@@ -452,7 +452,7 @@ it("downloads with a limit changed during the turn and names the key when over i
     expect(result.details).toMatchObject({
       ok: false,
       error:
-        "File could not be downloaded: larger than the 250 MB limit; raise channels.slack.mediaMaxMb to allow it.",
+        "File could not be downloaded: larger than the 250 MB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb.",
     });
   } finally {
     clearRuntimeConfigSnapshot();

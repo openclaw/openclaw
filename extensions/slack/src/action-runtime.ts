@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
@@ -62,6 +63,8 @@ const messagingActions = new Set([
 const reactionsActions = new Set(["react", "reactions"]);
 const pinActions = new Set(["pinMessage", "unpinMessage", "listPins"]);
 const SLACK_REACTION_RESULT_LIMIT = 100;
+// Images above this stay on disk: inline image results load the whole file and its base64 copy.
+const SLACK_INLINE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 function readSlackResultLimit(params: Record<string, unknown>) {
   return Math.min(
@@ -657,7 +660,6 @@ export async function handleSlackAction(
           cfg,
           channel: "slack",
           accountId: account.accountId,
-          direction: "inbound",
         });
         let unavailableReason: string | undefined;
         const readOpts = buildActionOpts("read", target.teamId);
@@ -679,7 +681,8 @@ export async function handleSlackAction(
               : "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible.",
           });
         }
-        if (!downloaded.contentType?.trim().toLowerCase().startsWith("image/")) {
+        const isImage = downloaded.contentType?.trim().toLowerCase().startsWith("image/");
+        if (!isImage || (await fs.stat(downloaded.path)).size > SLACK_INLINE_IMAGE_MAX_BYTES) {
           return jsonResult({
             ok: true,
             fileId,

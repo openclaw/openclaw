@@ -27,7 +27,10 @@ import { retryAsync } from "../../infra/retry.js";
 import { normalizeScpRemoteHost, normalizeScpRemotePath } from "../../infra/scp-host.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { resolveChannelRemoteInboundAttachmentRoots } from "../../media/channel-inbound-roots.js";
-import { resolveStagedInputMaxBytes } from "../../media/configured-max-bytes.js";
+import {
+  resolveChannelMediaLimit,
+  resolveStagedInputMaxBytes,
+} from "../../media/configured-max-bytes.js";
 import { buildInboundMediaUriFromPath } from "../../media/inbound-media-path.js";
 import { normalizeMediaFacts } from "../../media/media-facts.js";
 import { parseInboundMediaUri, resolveInboundMediaReference } from "../../media/media-reference.js";
@@ -111,11 +114,17 @@ async function stageSandboxMediaIntoWorkspace(
     abortSignal?.throwIfAborted();
     params.assertCurrent?.();
   };
-  const stagingMaxBytes = resolveStagedInputMaxBytes(
-    cfg,
-    ctx.Surface ?? ctx.Provider,
-    ctx.AccountId,
-  );
+  const channel = ctx.Surface ?? ctx.Provider;
+  const stagingMaxBytes = resolveStagedInputMaxBytes(cfg, channel, ctx.AccountId);
+  // A streamed copy may take whatever the channel admitted for download; the buffered SSH
+  // bridge copy keeps the staging cap.
+  const channelLimit = channel
+    ? resolveChannelMediaLimit({ cfg, channel, accountId: ctx.AccountId })
+    : undefined;
+  const streamedStagingMaxBytes =
+    channelLimit && channelLimit.source !== "default"
+      ? Math.max(stagingMaxBytes, channelLimit.maxBytes)
+      : stagingMaxBytes;
   assertInputCurrent();
   const media = normalizeMediaFacts(ctx.media);
   const pathEntries = media.flatMap((fact, index) =>
@@ -251,10 +260,10 @@ async function stageSandboxMediaIntoWorkspace(
         let clone: "auto" | "never";
         {
           await using opened = await openLocalFileSafely({ filePath: sourcePath });
-          if (opened.stat.size > stagingMaxBytes) {
+          if (opened.stat.size > streamedStagingMaxBytes) {
             throw new FsSafeError(
               "too-large",
-              `file exceeds limit of ${stagingMaxBytes} bytes (got ${opened.stat.size})`,
+              `file exceeds limit of ${streamedStagingMaxBytes} bytes (got ${opened.stat.size})`,
             );
           }
           // Small inputs cost less to copy; reserve clone setup for bulk transfers.
@@ -263,7 +272,7 @@ async function stageSandboxMediaIntoWorkspace(
         await prepareDestination();
         await destination.root.copyIn(relativeDest, sourcePath, {
           clone,
-          maxBytes: stagingMaxBytes,
+          maxBytes: streamedStagingMaxBytes,
           mkdir: false,
           overwrite: false,
           signal: abortSignal,

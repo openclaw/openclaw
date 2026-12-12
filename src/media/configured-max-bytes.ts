@@ -5,7 +5,7 @@ import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChatAttachmentMaxBytes } from "../gateway/chat-attachment-policy.js";
 import { normalizeAccountId } from "../routing/account-id.js";
-import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
+import { resolveChannelAccountKey } from "../routing/account-lookup.js";
 import { STAGED_INPUT_MAX_BYTES } from "./staged-inputs.js";
 import { MEDIA_MAX_BYTES } from "./store.js";
 
@@ -43,28 +43,32 @@ function readConfiguredChannelMediaMaxMb(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
   accountId?: string | null;
-}): { mb: number; source: "account" | "channel" } | undefined {
+}): { mb: number; source: "account" | "channel"; configKey: string } | undefined {
   const channelId = params.channel?.trim();
   const accountId = params.accountId?.trim();
   const channelObj = asOptionalObjectRecord(
     channelId ? params.cfg.channels?.[channelId] : undefined,
   );
-  const accountCfg =
+  const accounts = asOptionalObjectRecord(channelObj?.accounts);
+  const accountKey =
     accountId && channelId
-      ? asOptionalObjectRecord(
-          resolveChannelAccountEntry(
-            asOptionalObjectRecord(channelObj?.accounts),
-            accountId,
-            channelId,
-            normalizeAccountId,
-          ),
-        )
+      ? resolveChannelAccountKey(accounts, accountId, channelId, normalizeAccountId)
       : undefined;
+  const accountCfg =
+    accountKey === undefined ? undefined : asOptionalObjectRecord(accounts?.[accountKey]);
   if (typeof accountCfg?.mediaMaxMb === "number") {
-    return { mb: accountCfg.mediaMaxMb, source: "account" };
+    return {
+      mb: accountCfg.mediaMaxMb,
+      source: "account",
+      configKey: `channels.${channelId}.accounts.${accountKey}.mediaMaxMb`,
+    };
   }
   return typeof channelObj?.mediaMaxMb === "number"
-    ? { mb: channelObj.mediaMaxMb, source: "channel" }
+    ? {
+        mb: channelObj.mediaMaxMb,
+        source: "channel",
+        configKey: `channels.${channelId}.mediaMaxMb`,
+      }
     : undefined;
 }
 
@@ -83,27 +87,26 @@ function mbToBytes(mb: number | undefined): number | undefined {
     : undefined;
 }
 
-export type ChannelMediaDirection = "inbound" | "outbound";
-
 export type ChannelMediaLimit = {
   maxBytes: number;
   /** Which setting decided the cap; `platform` is the channel's declared platform limit. */
   source: "account" | "channel" | "agent" | "platform" | "default";
+  /** The config key an operator sets to change this cap. */
+  configKey: string;
   channel: string;
   accountId?: string;
 };
 
 /**
- * Owns the byte cap for media a channel account downloads (`inbound`) or uploads (`outbound`).
- * Order: account `mediaMaxMb`, channel `mediaMaxMb`, `agents.defaults.mediaMaxMb`, the channel's
- * declared platform limit, then the core default. Reads the current runtime config on each call
- * so a config change applies to the next transfer without a channel restart.
+ * Owns the byte cap for media a channel account downloads. Order: account `mediaMaxMb`, channel
+ * `mediaMaxMb`, `agents.defaults.mediaMaxMb`, the channel's declared platform limit, then the core
+ * default. Reads the current runtime config on each call so a config change applies to the next
+ * download without a channel restart.
  */
 export function resolveChannelMediaLimit(params: {
   cfg: OpenClawConfig;
   channel: string;
   accountId?: string | null;
-  direction: ChannelMediaDirection;
 }): ChannelMediaLimit {
   const cfg = createRuntimeConfigReader(params.cfg)();
   const channel = params.channel.trim();
@@ -112,32 +115,42 @@ export function resolveChannelMediaLimit(params: {
   const configured = readConfiguredChannelMediaMaxMb({ cfg, channel, accountId });
   const configuredBytes = mbToBytes(configured?.mb);
   if (configured && configuredBytes !== undefined) {
-    return { ...base, maxBytes: configuredBytes, source: configured.source };
+    return {
+      ...base,
+      maxBytes: configuredBytes,
+      source: configured.source,
+      configKey: configured.configKey,
+    };
   }
   const agentBytes = mbToBytes(cfg.agents?.defaults?.mediaMaxMb);
   if (agentBytes !== undefined) {
-    return { ...base, maxBytes: agentBytes, source: "agent" };
+    return {
+      ...base,
+      maxBytes: agentBytes,
+      source: "agent",
+      configKey: "agents.defaults.mediaMaxMb",
+    };
   }
+  const channelKey = `channels.${channel}.mediaMaxMb`;
   const platformBytes = mbToBytes(
-    getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.[params.direction],
+    getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.inbound,
   );
   if (platformBytes !== undefined) {
-    return { ...base, maxBytes: platformBytes, source: "platform" };
+    return { ...base, maxBytes: platformBytes, source: "platform", configKey: channelKey };
   }
-  return { ...base, maxBytes: MEDIA_MAX_BYTES, source: "default" };
+  return { ...base, maxBytes: MEDIA_MAX_BYTES, source: "default", configKey: channelKey };
 }
 
-/** Names the cap and the next step for a file over it: the config key, or the platform itself. */
+/**
+ * Explains a file over the cap: the sender's remedy first, then the operator setting, or that the
+ * platform itself refuses larger files.
+ */
 export function formatChannelMediaLimitExceeded(limit: ChannelMediaLimit): string {
   const mb = Math.round((limit.maxBytes / MB) * 10) / 10;
   if (limit.source === "platform") {
-    return `larger than the ${mb} MB file limit of ${limit.channel}`;
+    return `larger than the ${mb} MB file limit of ${limit.channel}; send a smaller file or share it another way`;
   }
-  const key =
-    limit.source === "account" && limit.accountId
-      ? `channels.${limit.channel}.accounts.${limit.accountId}.mediaMaxMb`
-      : `channels.${limit.channel}.mediaMaxMb`;
-  return `larger than the ${mb} MB limit; raise ${key} to allow it`;
+  return `larger than the ${mb} MB limit; send a smaller file or share it another way, or an operator can raise ${limit.configKey}`;
 }
 
 /** Staging follows explicit admission limits without lowering the existing floor. */
