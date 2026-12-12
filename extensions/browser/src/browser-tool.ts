@@ -407,6 +407,15 @@ export function createBrowserTool(
       const profileCapabilities = resolvedProfile
         ? getBrowserProfileCapabilities(resolvedProfile)
         : undefined;
+      if (
+        action === "requestLogin" &&
+        profileCapabilities?.mode !== "local-managed" &&
+        profileCapabilities?.mode !== "remote-cdp"
+      ) {
+        throw new Error(
+          "This browser can’t keep a tab reserved across reconnects. Request sign-in in a regular OpenClaw browser tab.",
+        );
+      }
       let profile = profileCapabilities?.usesChromeMcp ? effectiveProfile : requestedProfile;
       const configuredNode = runtimeConfig.gateway?.nodes?.browser?.node?.trim();
 

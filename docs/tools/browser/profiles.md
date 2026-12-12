@@ -72,6 +72,10 @@ the tab.
 
 ### When your agent asks you to sign in
 
+Use a regular Chromium tab on the browser host. Dashboard tabs and connections
+that can change a tab's identity on reconnect, such as Chrome MCP, don't
+support sign-in requests.
+
 OpenClaw opens the requested tab in the Browser panel. If you're using a
 different chat client, open the same conversation in the Control UI and choose
 **Browser**. Sign in on the site, then choose **Hand back to agent**. OpenClaw
