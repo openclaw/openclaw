@@ -70,10 +70,10 @@ export function carryPendingGroupHistory(
     if (target.onCarried) {
       const carriedEntries = target.carried
         .map((row) => row.entry)
-        .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+        .filter((entry) => entry !== undefined);
       if (carriedEntries.length > 0) {
         const result = target.onCarried(carriedEntries);
-        if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        if (result && typeof result.then === "function") {
           return Promise.resolve(result);
         }
       }

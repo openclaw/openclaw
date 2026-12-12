@@ -258,6 +258,7 @@ export function createWebOnMessageHandler(params: {
         getSenderIdentity(msg, account.authDir),
         editId,
         groupText(msg.payload),
+        msg.wasMentioned === false ? msg.admittedGroupHistoryCheckpoints : undefined,
       );
       if (!edit) {
         return;

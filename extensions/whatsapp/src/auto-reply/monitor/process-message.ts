@@ -593,12 +593,6 @@ export async function processMessage(params: {
                     ),
                     limit: historyLimit,
                     rowCount: visibleRows.length,
-                    entries: new WeakMap(
-                      (inbound.message.inboundHistory ?? []).map((entry, i) => [
-                        entry,
-                        visibleRows[i]!.entry,
-                      ]),
-                    ),
                     includesSender: isWhatsAppGroupHistorySenderVisible.bind(
                       null,
                       historyVisibility,

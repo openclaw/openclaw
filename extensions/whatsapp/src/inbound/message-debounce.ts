@@ -58,6 +58,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
 
   const applyBufferedEdits = async (entries: WhatsAppQueuedInboundMessage[]) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
+    const replayCheckpoints = entries.flatMap((entry) =>
+      entry.event.isEdit ? [] : (entry.admittedGroupHistoryCheckpoints ?? []),
+    );
     for (const entry of entries) {
       if (!entry.event.isEdit) {
         messages.push(entry);
@@ -79,6 +82,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           body: entry.payload.body,
           participant: entry.platform.senderJid,
         });
+      } else if (isHistoryOnlyEdit(entry) && replayCheckpoints.length) {
+        await options.onMessage({ ...entry, admittedGroupHistoryCheckpoints: replayCheckpoints });
       } else {
         await options.onMessage(entry);
       }

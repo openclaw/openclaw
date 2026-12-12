@@ -463,6 +463,29 @@ function sendQuestion(monitor: Monitor, id: string, text: string, timestamp: num
   });
 }
 
+function sendQuietEdit(monitor: Monitor, target: string, participant: string) {
+  monitor.sock.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [
+      {
+        key: { id: `${target}-update`, remoteJid: GROUP_JID, fromMe: false, participant },
+        messageTimestamp: 1_700_000_047,
+        message: {
+          editedMessage: {
+            message: {
+              protocolMessage: {
+                type: 14,
+                key: { id: target },
+                editedMessage: { conversation: "Delivery: Friday" },
+              },
+            },
+          },
+        },
+      },
+    ],
+  });
+}
+
 async function settle() {
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 25);
@@ -473,7 +496,11 @@ async function restartAndRecover(
   cfg: OpenClawConfig,
   queue: WhatsAppDurableInboundQueue,
   expectedDispatches: number,
-  options: { groupHistoryLimit?: number; debounceMs?: number } = {},
+  options: {
+    groupHistoryLimit?: number;
+    debounceMs?: number;
+    duringReplay?: (monitor: Monitor) => void;
+  } = {},
 ) {
   const pending = await queue.listPending({ limit: "all" });
   for (const row of pending) {
@@ -497,6 +524,7 @@ async function restartAndRecover(
     options,
   );
   try {
+    options.duringReplay?.(monitor);
     await vi.waitFor(() => expect(recovered).toHaveLength(expectedDispatches), {
       timeout: 5_000,
     });
@@ -509,30 +537,48 @@ async function restartAndRecover(
 }
 
 describe("WhatsApp queued followup group context across restart", () => {
-  it("retains admitted group context for a deferred mentioned question after monitor restart", async () => {
-    const cfg = makeGroupConfig();
-    const queue = createTestDurableInboundQueue();
-    const seen: Array<string[] | undefined> = [];
-    const first = await startMonitor(cfg, queue, deferTurns(seen));
-    try {
-      await sendNote(first, "msg-note-1", "Delivery note: Thursday", 1_700_000_001);
-      sendQuestion(first, "msg-question-1", "@123 When is the delivery?", 1_700_000_002);
-      await vi.waitFor(() => expect(seen).toEqual([["Delivery note: Thursday"]]), {
-        timeout: 5_000,
-      });
-      await settle();
-    } finally {
-      await first.listener.close();
-    }
+  it.each([
+    { editSender: undefined, expected: "Delivery note: Thursday" },
+    { editSender: SENDER_JID, expected: "Delivery: Friday" },
+    { editSender: OTHER_SENDER_JID, expected: "Delivery note: Thursday" },
+  ])(
+    "renders a deferred question once after restart with edit sender $editSender",
+    async ({ editSender, expected }) => {
+      const cfg = makeGroupConfig();
+      const queue = createTestDurableInboundQueue();
+      const seen: Array<string[] | undefined> = [];
+      const first = await startMonitor(cfg, queue, deferTurns(seen));
+      try {
+        await sendNote(first, "msg-note-1", "Delivery note: Thursday", 1_700_000_001);
+        sendQuestion(first, "msg-question-1", "@123 When is the delivery?", 1_700_000_002);
+        await vi.waitFor(() => expect(seen).toEqual([["Delivery note: Thursday"]]), {
+          timeout: 5_000,
+        });
+        await settle();
+      } finally {
+        await first.listener.close();
+      }
 
-    const { pending, recovered } = await restartAndRecover(cfg, queue, 1);
+      const { pending, recovered } = await restartAndRecover(
+        cfg,
+        queue,
+        1,
+        editSender
+          ? {
+              debounceMs: 500,
+              duringReplay: (monitor) => sendQuietEdit(monitor, "msg-note-1", editSender),
+            }
+          : {},
+      );
 
-    expect(pending.map((row) => row.metadata?.admittedGroupHistory?.map((e) => e.body))).toEqual([
-      ["Delivery note: Thursday"],
-    ]);
-    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery note: Thursday"]]);
-    expect(recovered[0]?.body).toContain("Delivery note: Thursday");
-  });
+      expect(pending.map((row) => row.metadata?.admittedGroupHistory?.map((e) => e.body))).toEqual([
+        ["Delivery note: Thursday"],
+      ]);
+      expect(recovered.map((entry) => entry.history)).toEqual([[expected]]);
+      expect(recovered[0]?.body).toContain(expected);
+      expect(recovered[0]?.body).toContain("@123 When is the delivery?");
+    },
+  );
 
   it("enforces history limits and context visibility when restoring admitted group context", async () => {
     const queue = createTestDurableInboundQueue();
@@ -663,7 +709,7 @@ describe("WhatsApp queued followup group context across restart", () => {
   it("retries a failed quiet history edit write before restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
-    const update = queue.updateMetadata!;
+    const update = queue.updateMetadata!.bind(queue);
     let rejectEdit = true;
     queue.updateMetadata = async (claim, options) => {
       if (rejectEdit && options.metadata?.admittedGroupHistory?.[0]?.body === "Delivery: Friday") {
@@ -680,32 +726,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
       await settle();
 
-      first.sock.ev.emit("messages.upsert", {
-        type: "notify",
-        messages: [
-          {
-            key: {
-              id: "msg-edit-note-1-update",
-              remoteJid: GROUP_JID,
-              fromMe: false,
-              participant: SENDER_JID,
-            },
-            messageTimestamp: 1_700_000_047,
-            pushName: "Alice",
-            message: {
-              editedMessage: {
-                message: {
-                  protocolMessage: {
-                    type: 14,
-                    key: { id: "msg-edit-note-1" },
-                    editedMessage: { conversation: "Delivery: Friday" },
-                  },
-                },
-              },
-            },
-          },
-        ],
-      });
+      sendQuietEdit(first, "msg-edit-note-1", SENDER_JID);
       await waitForInboundWorkDrained();
       expect(rejectEdit).toBe(false);
     } finally {
@@ -779,7 +800,7 @@ describe("WhatsApp queued followup group context across restart", () => {
   it("does not restore a consumed split checkpoint when its sibling defers across another restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
-    const update = queue.updateMetadata!;
+    const update = queue.updateMetadata!.bind(queue);
     const rejectOnce = new Set(["save", "clear"]);
     queue.updateMetadata = async (claim, options) => {
       if (rejectOnce.delete(options.metadata ? "save" : "clear")) {
@@ -828,7 +849,7 @@ describe("WhatsApp queued followup group context across restart", () => {
     const queue = createTestDurableInboundQueue();
     const carriedEntries: unknown[] = [];
     let deferredCount = 0;
-    let triggerCarry: (() => void) | undefined;
+    let triggerCarry: (() => void | Promise<unknown>) | undefined;
     const first = await startMonitor(cfg, queue, async ({ ctx, replyOptions }) => {
       const lifecycle = replyOptions?.turnAdoptionLifecycle;
       lifecycle?.onDeferred?.();
@@ -844,9 +865,7 @@ describe("WhatsApp queued followup group context across restart", () => {
           }
         }
       } else {
-        triggerCarry = () => {
-          pendingHistory?.onCarried?.(carriedEntries);
-        };
+        triggerCarry = () => pendingHistory?.onCarried?.(carriedEntries);
       }
       deferredCount += 1;
       return NO_REPLY;
@@ -859,8 +878,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       await vi.waitFor(() => expect(deferredCount).toBe(2), { timeout: 5_000 });
       await settle();
       expect(carriedEntries).toHaveLength(1);
-      triggerCarry?.();
-      await settle();
+      await triggerCarry?.();
     } finally {
       await first.listener.close();
     }

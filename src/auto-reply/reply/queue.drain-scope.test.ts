@@ -366,7 +366,7 @@ it.each([
     const owner = Symbol("test-carry-settle-owner");
     const firstEntry = { sender: "Alice", body: "Delivery: Thursday" };
     const firstSource = { sender: "Alice", body: "Delivery: Thursday", id: "m1" };
-    const checkpoint = createDeferredCore<void>();
+    const checkpoint = createDeferredCore();
     const onDropped = vi.fn();
     const makeQueuedRun = (
       prompt: string,

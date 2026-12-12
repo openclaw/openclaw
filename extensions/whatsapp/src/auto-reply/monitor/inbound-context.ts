@@ -145,6 +145,9 @@ export function groupHistoryScope(
     owner: id,
     key: scope,
     senders,
+    entries: {
+      get: (entry: HistoryEntry) => (senders.has(entry) ? sources.get(entry) : undefined),
+    },
     retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
       const active = windows.get(scope) ?? new Set<PendingWindow>();
       windows.set(scope, active);
@@ -193,8 +196,14 @@ export function editGroupHistory(
   sender: Parameters<typeof identitiesOverlap>[1],
   messageId: string,
   replacement: ReturnType<typeof groupText>,
+  replayCheckpoints: readonly WhatsAppAdmittedGroupHistoryCheckpoint[] = [],
 ) {
   const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
+  for (const checkpoint of replayCheckpoints) {
+    for (const row of checkpoint.entries) {
+      rows.add(row);
+    }
+  }
   const scope = JSON.stringify([key, authDir]);
   const owner = historyOwners.get(histories);
   for (const pending of owner?.windows.get(scope) ?? []) {

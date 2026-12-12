@@ -407,7 +407,7 @@ function applyFollowupQueueOverflow(
           completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
         const settlement = carrySettlements.get(item);
         if (settlement) {
-          void settlement.then(settleDropped, (error) => {
+          void settlement.then(settleDropped, (error: unknown) => {
             diagnosticLogger.warn(
               `followup queue carried-history checkpoint failed: ${String(error)}`,
             );

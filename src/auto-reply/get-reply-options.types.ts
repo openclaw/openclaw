@@ -218,7 +218,7 @@ export type GetReplyOptions = {
       until: AbortSignal,
     ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
-    entries?: WeakMap<HistoryEntry, unknown>;
+    entries?: Pick<WeakMap<HistoryEntry, unknown>, "get">;
     includesSender: (senderIds: readonly string[]) => boolean;
     onCarried?: (entries: readonly unknown[]) => void | Promise<unknown>;
   };
