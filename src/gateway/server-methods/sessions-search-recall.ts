@@ -12,18 +12,24 @@ import {
   resolveConfiguredSessionStoreTargets,
   type SessionStoreTarget,
 } from "../../config/sessions/targets.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   createSessionVisibilityDecisionChecker,
+  isPrivateSessionAudience,
+  resolveSessionChannelScope,
   type SessionCreatorReads,
   type SessionVisibilityDecisionMode,
   type SessionVisibilityDecisionRow,
-  isPrivateSessionAudience,
 } from "../../plugin-sdk/session-visibility-internal.js";
 import {
   createAgentToAgentPolicy,
   resolveSessionToolsVisibility,
 } from "../../plugin-sdk/session-visibility.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import {
+  deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../../utils/delivery-context.read.js";
 import {
   toProjectedSessionSharingTarget,
   withReadySessionRows,
@@ -46,6 +52,17 @@ export async function searchRecallSessionTranscripts(params: {
 }): Promise<void> {
   const { projection, recall } = params;
   const metadata = { metadataOnly: true };
+  const channelScopeFor = (row: {
+    key: string;
+    entry: Pick<SessionEntry, "chatType" | "space" | "delivery">;
+  }) =>
+    resolveSessionChannelScope({
+      key: row.key,
+      chatType: row.entry.chatType,
+      space: row.entry.space,
+      origin: sessionDeliveryOrigin(row.entry),
+      deliveryContext: deliveryContextFromSession(row.entry),
+    });
   const prepareTargets = () =>
     withReadySessionRows(
       projection,
@@ -62,7 +79,17 @@ export async function searchRecallSessionTranscripts(params: {
             .physicalPaths(target.storePath, target.agentId)
             .some((path) => scope.paths.has(path)),
         );
-        return { targets, revision: projection.disclosureRevision };
+        const requester = read.describe({
+          agentId: recall.requesterAgentId,
+          key: recall.requesterSessionKey,
+        });
+        return {
+          targets,
+          revision: projection.disclosureRevision,
+          requester: requester
+            ? { sessionId: requester.entry.sessionId, channelScope: channelScopeFor(requester) }
+            : undefined,
+        };
       },
     );
   const requestedPolicy = recall.visibility
@@ -75,12 +102,10 @@ export async function searchRecallSessionTranscripts(params: {
   ) => projection.hasMembership(storePath, storeKey, id);
   let context: ReturnType<typeof resolveSessionToolContext> | undefined;
   let configPublication: ReturnType<typeof getRuntimeConfigSnapshotMetadata>;
-  let privateCreatorReads: boolean | undefined;
-  let current: ReturnType<typeof createSessionVisibilityDecisionChecker>;
-  let requested: typeof current | undefined;
   const prepareAuthorization = (
     read: SessionRowReadView,
     select: (key: string, agentQualified?: boolean) => SelectionRow | undefined,
+    requesterChannelScope?: ReturnType<typeof resolveSessionChannelScope>,
   ) => {
     const { cfg, policyConfig, rowContext } = read.state;
     const publication = getRuntimeConfigSnapshotMetadata();
@@ -92,7 +117,6 @@ export async function searchRecallSessionTranscripts(params: {
         sandboxed: recall.sandboxed,
       });
       configPublication = publication;
-      privateCreatorReads = undefined;
     }
     const { effectiveRequesterKey, restrictToSpawned: sandboxSpawned } = context;
     const restrictToSpawned = sandboxSpawned || recall.restrictToSpawned;
@@ -106,35 +130,37 @@ export async function searchRecallSessionTranscripts(params: {
             isMember,
             owner: sharingOwner,
           });
-    // Creator reads land in the requester's transcript: only a private one may receive them.
     const requester = sandboxSpawned && sharing?.identity && select(effectiveRequesterKey);
-    const canReadCreated = Boolean(requester && isPrivateSessionAudience(requester.entry));
-    if (privateCreatorReads !== canReadCreated) {
-      privateCreatorReads = canReadCreated;
-      const creatorReads: SessionCreatorReads | undefined = canReadCreated
-        ? { visibility: resolveSessionToolsVisibility(cfg), privateAudience: true, config: cfg }
+    const canReadCreated = Boolean(
+      recall.visibility !== "channel" &&
+      context.sessionVisibility !== "channel" &&
+      requester &&
+      isPrivateSessionAudience(requester.entry),
+    );
+    const creatorReads: SessionCreatorReads | undefined = canReadCreated
+      ? { visibility: resolveSessionToolsVisibility(cfg), privateAudience: true, config: cfg }
+      : undefined;
+    const checker = (
+      visibility: SessionVisibilityDecisionMode,
+      mainSessionKey: string | undefined,
+      a2aPolicy: NonNullable<typeof requestedPolicy>,
+    ) =>
+      createSessionVisibilityDecisionChecker({
+        action: "history",
+        defaultAgentId: recall.requesterAgentId,
+        requesterAgentId: recall.requesterAgentId,
+        requesterSessionKey: effectiveRequesterKey,
+        mainSessionKey,
+        visibility,
+        a2aPolicy,
+        requesterChannelScope,
+        creatorReads,
+      });
+    const current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
+    const requested =
+      recall.visibility && requestedPolicy
+        ? checker(recall.visibility, recall.mainSessionKey, requestedPolicy)
         : undefined;
-      const checker = (
-        visibility: SessionVisibilityDecisionMode,
-        mainSessionKey: string | undefined,
-        a2aPolicy: NonNullable<typeof requestedPolicy>,
-      ) =>
-        createSessionVisibilityDecisionChecker({
-          action: "history",
-          defaultAgentId: recall.requesterAgentId,
-          requesterAgentId: recall.requesterAgentId,
-          requesterSessionKey: effectiveRequesterKey,
-          mainSessionKey,
-          visibility,
-          a2aPolicy,
-          creatorReads,
-        });
-      current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
-      requested =
-        recall.visibility && requestedPolicy
-          ? checker(recall.visibility, recall.mainSessionKey, requestedPolicy)
-          : undefined;
-    }
     let subagentRuns: typeof rowContext.subagentRuns | undefined;
     let lineage: Parameters<typeof resolveSessionChildOwners>[0] | undefined;
     let sharingTarget: ReturnType<typeof toProjectedSessionSharingTarget> | undefined;
@@ -205,37 +231,101 @@ export async function searchRecallSessionTranscripts(params: {
       facts.childOwnerSessionKeys = childOwnerSessionKeys;
       facts.requesterCreated = requesterCreated;
       facts.chatType = row.entry.chatType;
+      facts.channelScope = channelScopeFor(row);
       return (
         current.check(facts, parsedKey).allowed &&
         requested?.check(facts, parsedKey).allowed !== false
       );
     };
   };
-  const filter = (target: SessionStoreTarget, keys: string[]) => {
-    const queries = Array.from(new Set(keys), (key) => ({ ...target, key }));
-    return withReadySessionRows(
-      projection,
-      () => queries,
-      (read) =>
-        projection.withExactEntrySelection((select) => {
-          const allows = prepareAuthorization(read, select);
-          if (queries.length === keys.length) {
-            return keys.map((key) => allows(target, key));
-          }
-          const allowed = new Set<string>();
-          for (const { key } of queries) {
-            if (allows(target, key)) {
-              allowed.add(key);
-            }
-          }
-          return keys.map((key) => allowed.has(key));
-        }),
-      metadata,
+  const targetIdentity = (target: SessionStoreTarget, key: string) =>
+    JSON.stringify([target.agentId, target.storePath, key]);
+  const limit = params.limit ?? 10;
+  const admission = await measureSessionSearchPhase("visibilityMs", prepareTargets);
+  const admittedSessionIds = new Map<string, string>();
+  const requesterRetained = (read: SessionRowReadView) => {
+    const row = read.describe({
+      agentId: recall.requesterAgentId,
+      key: recall.requesterSessionKey,
+    });
+    return (
+      row !== undefined &&
+      row.entry.sessionId === admission.requester?.sessionId &&
+      row.entry.archivedAt === undefined &&
+      !row.entry.incognito
     );
   };
-  const limit = params.limit ?? 10;
+  const targetRetained = (
+    target: SessionStoreTarget,
+    key: string,
+    sessionId: string | undefined,
+    read: SessionRowReadView,
+  ) => {
+    const admittedSessionId = admittedSessionIds.get(targetIdentity(target, key));
+    const row = read.describe({ ...target, key });
+    return (
+      admittedSessionId !== undefined &&
+      sessionId === admittedSessionId &&
+      row?.entry.sessionId === admittedSessionId &&
+      row.entry.archivedAt === undefined &&
+      !row.entry.incognito
+    );
+  };
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { targets, revision } = await measureSessionSearchPhase("visibilityMs", prepareTargets);
+    const prepared =
+      recall.visibility === "channel" || attempt === 0
+        ? admission
+        : await measureSessionSearchPhase("visibilityMs", prepareTargets);
+    const { targets, requester } = prepared;
+    const revision =
+      recall.visibility === "channel" && attempt > 0
+        ? projection.disclosureRevision
+        : prepared.revision;
+    const filter = (target: SessionStoreTarget, keys: string[]) => {
+      const uniqueKeys = Array.from(new Set(keys));
+      return withReadySessionRows(
+        projection,
+        () => uniqueKeys.map((key) => ({ ...target, key })),
+        (read) => {
+          if (recall.visibility === "channel" && attempt > 0) {
+            // Sharing retries keep the initial authority; only identity and archive fences remain.
+            return requesterRetained(read)
+              ? keys.map((key) =>
+                  targetRetained(
+                    target,
+                    key,
+                    admittedSessionIds.get(targetIdentity(target, key)),
+                    read,
+                  ),
+                )
+              : keys.map(() => false);
+          }
+          const allowed = projection.withExactEntrySelection((select) => {
+            const allows = prepareAuthorization(read, select, requester?.channelScope);
+            if (uniqueKeys.length === keys.length) {
+              return keys.map((key) => allows(target, key));
+            }
+            const allowedKeys = new Set(uniqueKeys.filter((key) => allows(target, key)));
+            return keys.map((key) => allowedKeys.has(key));
+          });
+          if (recall.visibility === "channel") {
+            for (const [index, key] of keys.entries()) {
+              if (!allowed[index]) {
+                continue;
+              }
+              const row = read.describe({ ...target, key });
+              if (row && row.entry.archivedAt === undefined && !row.entry.incognito) {
+                admittedSessionIds.set(targetIdentity(target, key), row.entry.sessionId);
+              } else {
+                allowed[index] = false;
+              }
+            }
+          }
+          return allowed;
+        },
+        metadata,
+      );
+    };
     const pages: Array<{
       target: SessionStoreTarget;
       page: Awaited<ReturnType<typeof searchSessionTranscripts>>;
@@ -263,13 +353,27 @@ export async function searchRecallSessionTranscripts(params: {
           return false;
         }
         const authorizedPages = projection.withExactEntrySelection((select) => {
-          const allows = prepareAuthorization(read, select);
-          return pages.filter(({ target, keys }) => {
-            let allowed = true;
-            for (const key of keys) {
-              allowed = allows(target, key) && allowed;
-            }
-            return allowed;
+          if (recall.visibility !== "channel") {
+            const allows = prepareAuthorization(read, select, requester?.channelScope);
+            return pages.filter(({ target, keys }) => {
+              let allowed = true;
+              for (const key of keys) {
+                allowed = allows(target, key) && allowed;
+              }
+              return allowed;
+            });
+          }
+          if (!requesterRetained(read)) {
+            return [];
+          }
+          return pages.map(({ target, page }) => {
+            const hits = page.hits.filter((hit) =>
+              targetRetained(target, hit.sessionKey, hit.sessionId, read),
+            );
+            // Worker counts and flags can describe removed rows.
+            const authorizedPage: typeof page =
+              hits.length === page.hits.length ? page : { hits, indexing: false, truncated: false };
+            return { page: authorizedPage };
           });
         });
         if (revision !== projection.disclosureRevision) {

@@ -8,6 +8,7 @@ import {
   type ChatHistoryDeltaResult,
   type ChatPendingInputsPage,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import type { ChatHistoryResponsePage } from "../../config/sessions/session-history-types.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -54,6 +55,7 @@ import {
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
 } from "./scoped-session-access.js";
+import { withCurrentSessionChannelReadAccess } from "./sessions-channel-read-result.js";
 import {
   createSessionVisibilityRowChecker,
   formatSessionToolAccessDenial,
@@ -689,10 +691,26 @@ export function createSessionsHistoryTool(opts?: {
         });
       }
 
-      return await runWithScopedSessionAccess({
+      const historySessionId = pageCursor?.sessionId ?? sessionId;
+      if (
+        visibility === "channel" &&
+        (targetAgentId !== requesterAgentId || resolvedKey !== effectiveRequesterKey) &&
+        historySessionId &&
+        historySessionId !== access.expectedSessionId
+      ) {
+        // A retained incarnation has no immutable channel-route facts to authorize here.
+        return jsonResult({
+          status: "forbidden",
+          error: `Session "${displayKey}" history anchors must use its current channel incarnation.`,
+        });
+      }
+
+      const result = await runWithScopedSessionAccess({
         cfg,
         agentId: targetAgentId,
         expectedSessionId: access.expectedSessionId,
+        revalidateCurrent: access.revalidateCurrent,
+        admissionIdentities: access.admissionIdentities,
         targetSessionKey: resolvedKey,
         run: async () => {
           const after = messageId ? undefined : opts?.historyAfter?.(displayKey);
@@ -890,6 +908,35 @@ export function createSessionsHistoryTool(opts?: {
           }
         },
       });
+      return visibility === "channel"
+        ? await withCurrentSessionChannelReadAccess(
+            {
+              requesterAgentId,
+              requesterSessionKey: effectiveRequesterKey,
+              a2aPolicy,
+              channelAccess: "admitted",
+              targets: [
+                {
+                  key: resolvedKey,
+                  agentId: targetAgentId,
+                  storePath: resolveSessionStorePathCore(cfg.session?.store, {
+                    agentId: targetAgentId,
+                  }),
+                  ...(access.expectedSessionId
+                    ? { expectedSessionId: access.expectedSessionId }
+                    : {}),
+                },
+              ],
+            },
+            ([visible]) =>
+              visible
+                ? result
+                : jsonResult({
+                    status: "forbidden",
+                    error: `Session "${displayKey}" is no longer visible to this channel; retry the request.`,
+                  }),
+          )
+        : result;
     }),
   };
 }
