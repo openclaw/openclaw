@@ -514,8 +514,8 @@ export function createAgentDatabaseExecution(
     if (
       getGatewayShutdownCleanupSignal().aborted &&
       (executionState.idle.has(owner) ||
-        [...aliases.keys()].some((path) =>
-          hasOpenClawAgentDatabaseAsyncResources({ path }, { beforeIdleWriter: true }),
+        [...aliases.keys()].some((alias) =>
+          hasOpenClawAgentDatabaseAsyncResources({ path: alias }, { beforeIdleWriter: true }),
         ))
     ) {
       return;

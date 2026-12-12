@@ -678,7 +678,7 @@ describeSpawnTransports(
           planned.resolve();
           await finish.promise;
         } finally {
-          task.port.postMessage({ type: "release" });
+          task.port.postMessage({ type: "release" }, []);
           expect(await task.leaseRelease).toMatchObject({ released: true });
         }
       }, options);
