@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createSandbox } from "./fs-bridge.test-helpers.js";
 import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
@@ -12,6 +12,25 @@ import {
   resolveWorkspaceMounts,
   resolveSandboxMountSelection,
 } from "./workspace-mounts.js";
+
+const { actualFindExistingAncestor, findExistingAncestorMock } = vi.hoisted(() => ({
+  actualFindExistingAncestor: {
+    current: undefined as ((targetPath: string) => Promise<string | null>) | undefined,
+  },
+  findExistingAncestorMock: vi.fn<(targetPath: string) => Promise<string | null>>(),
+}));
+
+vi.mock("../../infra/fs-safe.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../infra/fs-safe.js")>();
+  actualFindExistingAncestor.current = actual.findExistingAncestor;
+  findExistingAncestorMock.mockImplementation((targetPath) =>
+    actual.findExistingAncestor(targetPath),
+  );
+  return {
+    ...actual,
+    findExistingAncestor: findExistingAncestorMock,
+  };
+});
 
 function mountParams(workspaceDir: string) {
   return {
@@ -114,6 +133,28 @@ describe("resolveWorkspaceMounts", () => {
     expect(fs.readFileSync(path.join(workspaceDir, "skills", "notes.md"), "utf8")).toBe(
       "saved skill content",
     );
+  });
+
+  it("bounds created directory reporting when ancestor uses a non-matching path representation", async () => {
+    const workspaceDir = makeTempWorkspace();
+    const params = mountParams(workspaceDir);
+    const realFindExistingAncestor = actualFindExistingAncestor.current!;
+    findExistingAncestorMock.mockImplementation(async (targetPath) => {
+      const ancestor = await realFindExistingAncestor(targetPath);
+      return ancestor ? `${ancestor}${path.sep}` : ancestor;
+    });
+    try {
+      expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([
+        path.join(workspaceDir, "skills"),
+        path.join(workspaceDir, ".agents", "skills"),
+        path.join(workspaceDir, ".agents"),
+        path.join(workspaceDir, ".openclaw", "sandbox-skills", "skills"),
+        path.join(workspaceDir, ".openclaw", "sandbox-skills"),
+        path.join(workspaceDir, ".openclaw"),
+      ]);
+    } finally {
+      findExistingAncestorMock.mockImplementation(realFindExistingAncestor);
+    }
   });
 
   it.skipIf(process.platform === "win32").each(["symlink", "file"] as const)(
