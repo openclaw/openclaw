@@ -93,10 +93,14 @@ function shapeTargetError(
     error.message.includes("invalid sessions.resolve params:") &&
     error.message.includes("unexpected property 'shortId'")
   ) {
-    return expectedCliError(`This gateway predates short-link resolution; pass the full session key. ${sessionsListHint(gatewayUrl)}`);
+    return expectedCliError(
+      `This gateway predates short-link resolution; pass the full session key. ${sessionsListHint(gatewayUrl)}`,
+    );
   }
   if (error instanceof GatewayStoredDeviceAuthUnavailableError && gatewayUrl) {
-    return expectedCliError(`No stored device auth for ${gatewayUrl}. Pass --token or --password once, approve the pairing request in that gateway's Control UI (Settings > Devices), then retry.`);
+    return expectedCliError(
+      `No stored device auth for ${gatewayUrl}. Pass --token or --password once, approve the pairing request in that gateway's Control UI (Settings > Devices), then retry.`,
+    );
   }
   if (!(error instanceof Error)) {
     return new Error(String(error));
@@ -132,7 +136,9 @@ function shapeTargetError(
     const tailscaleHint = hostname.endsWith(".ts.net")
       ? " For this .ts.net host, check that Tailscale is connected and the gateway is reachable on your tailnet."
       : "";
-    return expectedCliError(`${error.message}\nCould not reach gateway ${displayGatewayUrl}. Check whether the gateway is down and whether its tailnet or SSH tunnel is reachable.${tailscaleHint}`);
+    return expectedCliError(
+      `${error.message}\nCould not reach gateway ${displayGatewayUrl}. Check whether the gateway is down and whether its tailnet or SSH tunnel is reachable.${tailscaleHint}`,
+    );
   }
   return failure.remediation ? new Error(`${failure.userMessage}\n${failure.remediation}`) : error;
 }
