@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { pinConfigDir } from "../utils.js";
 import {
   getWideAreaZonePath,
   replaceWideAreaZoneFile,
@@ -42,6 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   replaceFileAtomicMock.mockReset();
+  pinConfigDir();
 });
 
 it("returns null for invalid env domains", () => {
@@ -125,6 +127,30 @@ it("skips rewriting unchanged content", async () => {
   expect(replaceFileAtomicMock).not.toHaveBeenCalled();
 });
 
+it("enforces the 255-byte DNS-SD TXT entry limit without replacing the zone", async () => {
+  pinConfigDir({ OPENCLAW_STATE_DIR: tempDirs.make("openclaw-widearea-dns-txt-") });
+  const atomic = await vi.importActual<typeof import("@openclaw/fs-safe/atomic")>(
+    "@openclaw/fs-safe/atomic",
+  );
+  replaceFileAtomicMock.mockImplementation(atomic.replaceFileAtomic);
+  const target = getWideAreaZonePath(baseZoneOpts.domain);
+  const namePrefix = "x".repeat(242);
+  const result = await writeZone({ ...baseZoneOpts, displayName: `${namePrefix}"` });
+  expect(result).toEqual({ zonePath: target, changed: true });
+  const published = fs.readFileSync(target);
+  expect(published.toString("utf8")).toContain(`"displayName=${namePrefix}\\""`);
+  for (const [field, value] of [
+    ["displayName", "x".repeat(244)],
+    ["displayName", "é".repeat(122)],
+    ["cliPath", `/${"x".repeat(247)}`],
+  ] as const) {
+    await expect(writeZone({ ...baseZoneOpts, [field]: value })).rejects.toThrow(
+      `TXT entry "${field}" exceeds the limit of 255 bytes`,
+    );
+    expect(fs.readFileSync(target)).toEqual(published);
+  }
+});
+
 it("publishes a complete zone without synchronously flushing the main thread", async () => {
   const directory = tempDirs.make("openclaw-widearea-dns-async-");
   const target = path.join(directory, "zone.db");
@@ -159,8 +185,10 @@ it.runIf(process.platform !== "win32")("preserves the zone after an OS file-size
             await writeWideAreaGatewayZone({
               domain: "openclaw.internal",
               gatewayPort: 18789,
-              displayName: "X".repeat(8192),
+              displayName: "X".repeat(240),
               tailnetIPv4: "100.64.0.1",
+              tailnetDns: Array(4).fill("x".repeat(60)).join("."),
+              cliPath: "/" + "x".repeat(240),
             });
             process.exitCode = 24;
           } catch (error) {
