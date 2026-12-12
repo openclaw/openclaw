@@ -167,8 +167,8 @@ export function prepareSessionEventProjection(
     encodeMessage?: true;
     /** The producer owns a plain envelope with stable fields throughout synchronous fanout. */
     reuseEnvelope?: true;
-    /** Rechecked per recipient after row projection; exact interest always wins. */
     omitMessage?: (client: GatewayClient) => boolean;
+    skipRosterFrame?: boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -287,7 +287,10 @@ export function prepareSessionEventProjection(
     const runProjector = connection.createRunProjector();
     return (client) => {
       // Check before audience payload/encoding caches: equal sharing scopes do not imply equal UI.
-      if (prepared?.controlUiOnly && !isControlUiClient(client.connect.client)) {
+      if (
+        (prepared?.skipRosterFrame && prepared.omitMessage?.(client)) ||
+        (prepared?.controlUiOnly && !isControlUiClient(client.connect.client))
+      ) {
         return undefined;
       }
       if (!connection.isCurrentProjection(projection) || !projection.isCurrent(record)) {

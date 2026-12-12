@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInMemorySessionStore } from "@openclaw/acp-core/session";
 import { describe, expect, it, vi } from "vitest";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createPromptRequest, requireAcpObject } from "./translator.bridge-test-helpers.js";
 import {
@@ -21,7 +21,7 @@ function fixture(provenanceMode?: "meta+receipt") {
     sessionKey,
     cwd: path.join(os.homedir(), "openclaw-test"),
   });
-  const request = vi.fn(async (method: string, _params?: unknown) => {
+  const request = vi.fn(async (method: string, _params?: unknown): Promise<unknown> => {
     if (method === "commands.list") {
       return {
         commands: [
@@ -40,7 +40,7 @@ function fixture(provenanceMode?: "meta+receipt") {
     createAcpGateway(request as GatewayClient["request"]),
     { sessionStore, prefixCwd: true, provenanceMode },
   );
-  return { agent, request };
+  return { agent, request, sessionStore };
 }
 function payload(request: { mock: { calls: unknown[][] } }, index = 0) {
   const call = request.mock.calls.filter(([method]) => method === "chat.send")[index];
@@ -96,6 +96,7 @@ describe("acp prompt metadata", () => {
 
   it("retries without provenance when the gateway rejects admin-only provenance fields", async () => {
     const { agent, request } = fixture("meta+receipt");
+    request.mockResolvedValueOnce({});
     request.mockRejectedValueOnce(
       Object.assign(new Error("system provenance fields require admin scope"), {
         name: "GatewayClientRequestError",
@@ -105,7 +106,7 @@ describe("acp prompt metadata", () => {
     await expect(agent.prompt(createPromptRequest(sessionId, "hello"))).rejects.toThrow(
       "stop-after-send",
     );
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(2);
     const first = payload(request);
     expect(first.systemInputProvenance).toEqual({
       kind: "external_user",
@@ -141,7 +142,7 @@ describe("acp prompt metadata", () => {
     const waitIndex = request.mock.calls.findIndex(([method]) => method === "agent.wait");
     expect(request.mock.calls.slice(0, waitIndex)).toContainEqual([
       "sessions.messages.subscribe",
-      { key: sessionKey, subscriptionId: `acp:${sessionId}` },
+      { key: sessionKey, subscriptionId: expect.any(String) },
     ]);
     await agent.handleGatewayEvent({
       type: "event",
@@ -151,7 +152,7 @@ describe("acp prompt metadata", () => {
     await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
   });
 
-  it("subscribes once per connection before deliver prompts and releases on close", async () => {
+  it("subscribes once per connection before prompts and releases on close", async () => {
     const { agent, request } = fixture();
     const send = async (deliver: boolean) =>
       expect(agent.prompt(createPromptRequest(sessionId, "hello", { deliver }))).rejects.toThrow(
@@ -165,15 +166,48 @@ describe("acp prompt metadata", () => {
     agent.handleGatewayReconnect();
     await send(true);
     await agent.closeSession({ sessionId });
-    const subscription = { key: sessionKey, subscriptionId: `acp:${sessionId}` };
+    const subscription = request.mock.calls[0]?.[1];
+    expect(subscription).toEqual({ key: sessionKey, subscriptionId: expect.any(String) });
     expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
-      ["chat.send", expect.objectContaining({ deliver: false })],
       ["sessions.messages.subscribe", subscription],
+      ["chat.send", expect.objectContaining({ deliver: false })],
       ["chat.send", expect.objectContaining({ deliver: true })],
       ["chat.send", expect.objectContaining({ deliver: true })],
       ["sessions.messages.subscribe", subscription],
       ["chat.send", expect.objectContaining({ deliver: true })],
       ["sessions.messages.unsubscribe", subscription],
     ]);
+  });
+
+  it("releases an ID-less subscription after the last aliased binding on an older Gateway closes", async () => {
+    const { agent, request, sessionStore } = fixture();
+    const aliasId = "session-alias";
+    sessionStore.createSession({ sessionId: aliasId, sessionKey: "main", cwd: os.homedir() });
+    const original = request.getMockImplementation();
+    request.mockImplementation(async (method, params) => {
+      if (method !== "sessions.messages.subscribe") {
+        return original?.(method, params);
+      }
+      if (requireAcpObject(params, "subscribe params").subscriptionId) {
+        throw new GatewayClientRequestError({
+          code: "INVALID_REQUEST",
+          message:
+            "invalid sessions.messages.subscribe params: unexpected property 'subscriptionId'",
+        });
+      }
+      return { key: sessionKey };
+    });
+    for (const id of [sessionId, aliasId]) {
+      await expect(agent.prompt(createPromptRequest(id, "hello"))).rejects.toThrow(
+        "stop-after-send",
+      );
+    }
+    expect(request.mock.calls).toContainEqual(["sessions.messages.subscribe", { key: "main" }]);
+    const unsubscriptions = () =>
+      request.mock.calls.filter(([method]) => method === "sessions.messages.unsubscribe");
+    await agent.closeSession({ sessionId });
+    expect(unsubscriptions()).toEqual([]);
+    await agent.closeSession({ sessionId: aliasId });
+    expect(unsubscriptions()).toEqual([["sessions.messages.unsubscribe", { key: sessionKey }]]);
   });
 });
