@@ -4,10 +4,16 @@ import { afterEach, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { GatewayControlUiConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
+import { requestDevicePairing } from "../infra/device-pairing.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import type { ResolvedGatewayAuth as Auth } from "./auth.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "./control-ui-bootstrap-contract.js";
 import { startControlUiFixture } from "./control-ui-fixture.test-support.js";
@@ -57,14 +63,16 @@ it("serves configured viewer policy without granting plugin or config access", (
       root: { kind: "resolved", path: root },
     });
     const origin = `${server.origin}/control`;
-    const read = (route: string, scopes?: string, method = "GET") =>
+    const viewerEmail = "viewer@example.test";
+    const read = (route: string, scopes?: string, method = "GET", token?: string) =>
       fetch(`${origin}${route}`, {
         method,
         headers:
           scopes === undefined
             ? {}
             : {
-                "x-viewer-email": "viewer@example.test",
+                "x-viewer-email": viewerEmail,
+                ...(token ? { authorization: `Bearer ${token}` } : {}),
                 "x-forwarded-for": "203.0.113.42",
                 "x-openclaw-scopes": scopes,
               },
@@ -92,7 +100,47 @@ it("serves configured viewer policy without granting plugin or config access", (
       expect(html).toContain(`&quot;embedSandbox&quot;:&quot;${embedSandbox}&quot;`);
       expect(html).not.toMatch(/private-panel|private-command/);
     }
-    const admin = await read("/control-ui-config.json", "operator.admin");
+    const unpairedAdmin = await read("/control-ui-config.json", "operator.admin");
+    expect(unpairedAdmin.status).toBe(200);
+    expect(await unpairedAdmin.json()).toMatchObject({
+      pluginControlUiModules: [],
+      pluginFrameGrants: [],
+    });
+    const profile = await ensureCanonicalUserProfileForEmail(viewerEmail);
+    const deviceId = "control-ui-bootstrap-admin";
+    const scopes = ["operator.admin"];
+    const { request } = await requestDevicePairing({
+      deviceId,
+      publicKey: deviceId,
+      role: "operator",
+      scopes,
+      clientId: "openclaw-control-ui",
+      clientMode: "webchat",
+    });
+    await approveDevicePairing(request.requestId, { callerScopes: scopes });
+    const grant = await ensureDeviceToken({
+      deviceId,
+      role: "operator",
+      scopes,
+      person: {
+        profileId: profile.id,
+        deviceScopes: scopes,
+        authPolicy: captureGatewayAuthPolicy(config, {
+          role: "operator",
+          authMethod: "trusted-proxy",
+          verifiedIdentity: viewerEmail,
+        }),
+      },
+    });
+    if (!grant?.person) {
+      throw new Error("Expected an approved personal administrator credential");
+    }
+    const admin = await read(
+      "/control-ui-config.json",
+      scopes[0],
+      "GET",
+      deviceAuthTokenForWire(grant),
+    );
     expect(admin.status).toBe(200);
     const full = await admin.json();
     expect(full.pluginControlUiModules).toHaveLength(1);
