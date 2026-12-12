@@ -141,6 +141,8 @@ class AccessibilityActionExecutor internal constructor(
         packageName = capture.snapshot.packageName,
         uiEpoch = capturedUiEpoch,
         connectionGeneration = capturedConnectionGeneration,
+        contentDigest = capture.snapshot.visibleContentDigest().takeIf { capture.isComplete },
+        contentComplete = capture.isComplete,
         values = capture.nodesByRef,
       )
     }
@@ -252,13 +254,33 @@ class AccessibilityActionExecutor internal constructor(
         },
       )
     }
-    if (coordinates && uiEpochProvider() > generation.uiEpoch) {
+    if (coordinates && uiEpochProvider() > generation.uiEpoch && !visibleContentMatchesObserved(service)) {
       return ActionResult(
         ActionOutcomeCode.TargetStale,
         "UI changed since observe; re-observe before coordinate actions",
       )
     }
     return null
+  }
+
+  private fun visibleContentMatchesObserved(service: OpenClawAccessibilityService): Boolean {
+    if (!generation.contentComplete) return false
+    val expectedDigest = generation.contentDigest ?: return false
+    val capture =
+      try {
+        captureSnapshot(service)
+      } catch (_: Throwable) {
+        return false
+      }
+    return try {
+      val current = connectionProvider()
+      current.instance === service &&
+        current.generation == generation.connectionGeneration &&
+        capture.isComplete &&
+        capture.snapshot.visibleContentDigest() == expectedDigest
+    } finally {
+      recycleCapture(capture)
+    }
   }
 
   private fun performNodeAction(
@@ -344,6 +366,10 @@ internal class SnapshotGenerationStore<T>(
     private set
   var connectionGeneration: Long = 0
     private set
+  var contentDigest: String? = null
+    private set
+  var contentComplete: Boolean = false
+    private set
   private var snapshotId: String? = null
   private var values: Map<String, T> = emptyMap()
 
@@ -352,13 +378,17 @@ internal class SnapshotGenerationStore<T>(
     packageName: String?,
     uiEpoch: Long,
     connectionGeneration: Long,
+    contentDigest: String?,
     values: Map<String, T>,
+    contentComplete: Boolean = true,
   ) {
     clear()
     this.snapshotId = snapshotId
     this.packageName = packageName
     this.uiEpoch = uiEpoch
     this.connectionGeneration = connectionGeneration
+    this.contentDigest = contentDigest.takeIf { contentComplete }
+    this.contentComplete = contentComplete
     this.values = values
   }
 
@@ -376,6 +406,8 @@ internal class SnapshotGenerationStore<T>(
     packageName = null
     uiEpoch = 0
     connectionGeneration = 0
+    contentDigest = null
+    contentComplete = false
   }
 }
 

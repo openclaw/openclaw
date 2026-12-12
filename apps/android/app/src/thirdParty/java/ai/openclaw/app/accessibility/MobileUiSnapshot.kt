@@ -1,6 +1,7 @@
 package ai.openclaw.app.accessibility
 
 import android.graphics.Rect
+import java.security.MessageDigest
 
 data class MobileUiSnapshot(
   val id: String,
@@ -25,3 +26,39 @@ data class MobileUiNode(
   val focused: Boolean,
   val actions: List<String>,
 )
+
+internal fun MobileUiSnapshot.visibleContentDigest(): String {
+  val canonical = StringBuilder()
+  canonical.appendCanonical(packageName)
+  canonical.appendCanonical(windowTitle)
+  nodes.forEach { node ->
+    val bounds = node.boundsInScreen
+    if (bounds.width() <= 0 || bounds.height() <= 0) return@forEach
+    canonical.appendCanonical(node.role)
+    canonical.appendCanonical(node.text)
+    canonical.appendCanonical(node.contentDescription)
+    canonical.appendCanonical(node.viewId)
+    canonical.appendCanonical(bounds.left.toString())
+    canonical.appendCanonical(bounds.top.toString())
+    canonical.appendCanonical(bounds.right.toString())
+    canonical.appendCanonical(bounds.bottom.toString())
+    canonical.appendCanonical(node.clickable.toString())
+    canonical.appendCanonical(node.editable.toString())
+    canonical.appendCanonical(node.scrollable.toString())
+    canonical.appendCanonical(node.enabled.toString())
+    canonical.appendCanonical(node.focused.toString())
+    node.actions.forEach(canonical::appendCanonical)
+  }
+  return MessageDigest
+    .getInstance("SHA-256")
+    .digest(canonical.toString().toByteArray(Charsets.UTF_8))
+    .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+}
+
+private fun StringBuilder.appendCanonical(value: String?) {
+  if (value == null) {
+    append("-1;")
+    return
+  }
+  append(value.length).append(':').append(value).append(';')
+}

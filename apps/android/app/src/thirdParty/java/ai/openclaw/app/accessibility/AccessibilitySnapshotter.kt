@@ -15,6 +15,7 @@ internal const val MAX_VISITED_NODES = 4_000
 internal data class AccessibilitySnapshotCapture(
   val snapshot: MobileUiSnapshot,
   val nodesByRef: Map<String, AccessibilityNodeInfo>,
+  val isComplete: Boolean,
 )
 
 internal class AccessibilitySnapshotter {
@@ -33,6 +34,7 @@ internal class AccessibilitySnapshotter {
           nodes = normalized?.nodes.orEmpty(),
         ),
       nodesByRef = normalized?.retainedNodes.orEmpty(),
+      isComplete = normalized?.isComplete == true,
     )
   }
 }
@@ -40,6 +42,7 @@ internal class AccessibilitySnapshotter {
 internal data class NormalizedAccessibilityTree(
   val nodes: List<MobileUiNode>,
   val retainedNodes: Map<String, AccessibilityNodeInfo>,
+  val isComplete: Boolean,
 )
 
 internal object AccessibilityTreeNormalizer {
@@ -55,6 +58,7 @@ internal object AccessibilityTreeNormalizer {
     val retained = linkedMapOf<String, AccessibilityNodeInfo>()
     pending.addLast(PendingNode(root, depth = 0, parentRef = null))
     var discoveredNodeCount = 1
+    var isComplete = true
 
     var current: AccessibilityNodeInfo? = null
     try {
@@ -64,6 +68,14 @@ internal object AccessibilityTreeNormalizer {
         val bounds = Rect().also(current::getBoundsInScreen)
         val rawText = current.text?.toString()
         val rawDescription = current.contentDescription?.toString()
+        val rawViewId = current.viewIdResourceName
+        if (
+          (rawText?.length ?: 0) > MAX_TEXT_PER_NODE ||
+          (rawDescription?.length ?: 0) > MAX_TEXT_PER_NODE ||
+          (rawViewId?.length ?: 0) > MAX_TEXT_PER_NODE
+        ) {
+          isComplete = false
+        }
         val include =
           (bounds.width() > 0 && bounds.height() > 0) ||
             !rawText.isNullOrEmpty() ||
@@ -80,7 +92,7 @@ internal object AccessibilityTreeNormalizer {
               role = stableRole(current.className?.toString(), current.isClickable, current.isEditable),
               text = normalizeNodeText(rawText, sensitive),
               contentDescription = normalizeNodeText(rawDescription, sensitive),
-              viewId = truncateNodeText(current.viewIdResourceName),
+              viewId = truncateNodeText(rawViewId),
               boundsInScreen = bounds,
               clickable = current.isClickable,
               editable = current.isEditable,
@@ -91,16 +103,25 @@ internal object AccessibilityTreeNormalizer {
             )
         }
 
+        val childCount = current.childCount
         val reachedNodeLimit = nodes.size >= MAX_NODES
-        if (!reachedNodeLimit && item.depth < MAX_DEPTH) {
+        if (reachedNodeLimit) {
+          if (childCount > 0 || pending.isNotEmpty()) isComplete = false
+        } else if (item.depth < MAX_DEPTH) {
           val remainingTraversalBudget = MAX_VISITED_NODES - discoveredNodeCount
-          val childSlotsToInspect = minOf(current.childCount, remainingTraversalBudget)
+          if (childCount > remainingTraversalBudget) isComplete = false
+          val childSlotsToInspect = minOf(childCount, remainingTraversalBudget)
           for (index in childSlotsToInspect - 1 downTo 0) {
             discoveredNodeCount += 1
-            current.getChild(index)?.let { child ->
+            val child = current.getChild(index)
+            if (child == null) {
+              isComplete = false
+            } else {
               pending.addLast(PendingNode(child, depth = item.depth + 1, parentRef = ref))
             }
           }
+        } else if (childCount > 0) {
+          isComplete = false
         }
 
         if (include) {
@@ -119,7 +140,8 @@ internal object AccessibilityTreeNormalizer {
     }
 
     pending.forEach { recycle(it.node) }
-    return NormalizedAccessibilityTree(nodes = nodes, retainedNodes = retained)
+    if (pending.isNotEmpty()) isComplete = false
+    return NormalizedAccessibilityTree(nodes = nodes, retainedNodes = retained, isComplete = isComplete)
   }
 
   // Android 31–32 still pool nodes; recycle became a no-op only in API 33.
