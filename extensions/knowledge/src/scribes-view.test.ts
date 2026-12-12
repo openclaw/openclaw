@@ -697,6 +697,32 @@ it("keeps a transcript failure in the tally and row when a new run succeeds", as
   expect(statusText(await render())).toMatch(/^On.*all succeeded/);
 });
 
+it.each(["delivery failure", "in-place upgrade"])(
+  "keeps the completed run's confirmed saves after %s",
+  async (scenario) => {
+    const parent = scenario === "in-place upgrade";
+    const run = {
+      ...childRun(),
+      summary: "Truncated",
+      ...(parent ? { sessionKey: "s-review" } : { completionStatus: "failed" }),
+    };
+    const { render, invoke } = reviewHistory([run], {
+      [parent ? "s-review" : run.runId]: [
+        { ...userText("Scheduled run of the Knowledge scribe"), timestamp: reviewAt },
+        { ...statusLine("on", "Filed"), timestamp: reviewAt + 50 },
+        ...(parent ? [{ ...statusLine("failed", "Another run"), timestamp: nextReview }] : []),
+      ],
+    });
+    invoke.mockResolvedValue({
+      items: [{ id: "one", kind: "claim", at: new Date(reviewAt + 40).toISOString() }],
+      nextBefore: null,
+    });
+    expect(statusText(await render())).toContain(
+      parent ? "On · 1 claim saved" : "Failing · 1 claim saved",
+    );
+  },
+);
+
 it("counts only confirmed saves from the settled run across a cancellation and a skip", async () => {
   const { job, render, invoke } = reviewHistory([
     { ts: nextReview + 100, runAtMs: nextReview, status: "skipped", completionStatus: "failed" },
