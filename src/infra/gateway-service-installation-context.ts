@@ -30,12 +30,7 @@ export function getGatewayServiceInstallation(): GatewayServiceInstallation | un
   return installations.getStore()?.installation;
 }
 
-export function getGatewayServiceStartContext() {
-  return installations.getStore()?.start;
-}
-
-export function resolveGatewayServiceStartDeadlineAt(timeoutMs: number): number {
-  const start = getGatewayServiceStartContext();
-  const deadlineAt = performance.now() + timeoutMs;
-  return start ? (start.deadlineAt ??= deadlineAt) : deadlineAt;
+export function getGatewayServiceStartContext(runningPid?: number) {
+  const start = installations.getStore()?.start;
+  return runningPid === undefined || runningPid === start?.maintenancePid ? start : undefined;
 }

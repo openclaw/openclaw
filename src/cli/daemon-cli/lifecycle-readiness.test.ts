@@ -33,6 +33,7 @@ const terminateStaleGatewayPids = vi.hoisted(() => vi.fn());
 const waitForGatewayHealthyRestart = vi.hoisted(() => vi.fn());
 const waitForGatewayHttpReadiness = vi.hoisted(() => vi.fn());
 const renderRestartDiagnostics = vi.hoisted(() => vi.fn(() => ["runtime diagnostics"]));
+const readConfigFileSnapshot = vi.hoisted(() => vi.fn(async () => ({ valid: true, config: {} })));
 const readServiceConfig = vi.hoisted(() => vi.fn());
 const readCliConfig = vi.hoisted(() => vi.fn(async () => ({})));
 const tryAdoptInstalledPackageForGateway = vi.hoisted(() => vi.fn());
@@ -51,7 +52,7 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 
 vi.mock("../../config/io.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/io.js")>()),
-  readConfigFileSnapshot: async () => ({ valid: true, config: {} }),
+  readConfigFileSnapshot,
   readBestEffortConfig: readCliConfig,
   createConfigIO: vi.fn(() => ({ readBestEffortConfig: () => readServiceConfig() })),
 }));
@@ -103,6 +104,7 @@ describe("Gateway service readiness", () => {
       programArguments: ["openclaw", "gateway", "--port", "18789"],
       environment: {},
     });
+    readConfigFileSnapshot.mockReset();
     runServiceStart.mockReset();
     repairLoadedGatewayServiceForStart.mockReset();
     runServiceRestart.mockReset().mockImplementation(async (params: RestartParams) => {
@@ -426,29 +428,53 @@ describe("Gateway service readiness", () => {
     }
   });
 
-  it.each(["cli", "supervisor"])("gives a fresh deadline after a %s launch", async (launcher) => {
-    const core = await vi.importActual<typeof import("./lifecycle-core.js")>("./lifecycle-core.js");
-    runServiceStart.mockImplementationOnce(core.runServiceStart);
-    service.start.mockClear();
-    service.readRuntime.mockResolvedValue({ status: "running", pid: 4243 });
-    if (launcher === "cli") {
-      service.readRuntime.mockResolvedValueOnce({ status: "stopped" });
-    }
-    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    vi.spyOn(performance, "now").mockReturnValue(500);
-    const start = { deadlineAt: 400, maintenancePid: 4242 };
-    await withGatewayServiceInstallation({ start }, () => runDaemonStart({ json: true }));
-    expect(service.start).toHaveBeenCalledTimes(launcher === "cli" ? 1 : 0);
-    const deadlineAt = performance.now() + resolveGatewayStartupTiming().deadlineMs;
-    expect(
-      requireMockCallArg(waitForGatewayHealthyRestart, "waitForGatewayHealthyRestart"),
-    ).toMatchObject({
-      deadline: { deadlineMs: deadlineAt },
-    });
-    expect(waitForGatewayHttpReadiness).toHaveBeenCalledWith(
-      expect.objectContaining({ deadlineAt }),
-    );
-  });
+  it.each([
+    ["cli", 400],
+    ["supervisor", 400],
+    ["replacement preflight", 400],
+    ["replacement preflight", 600],
+    ["same PID preflight", 600],
+  ] as const)(
+    "shares readiness with the right Gateway after %s (old deadline %i)",
+    async (scenario, oldDeadline) => {
+      const core =
+        await vi.importActual<typeof import("./lifecycle-core.js")>("./lifecycle-core.js");
+      runServiceStart.mockImplementationOnce(core.runServiceStart);
+      service.start.mockClear();
+      const pid = scenario === "same PID preflight" ? 4242 : 4243;
+      service.readRuntime.mockResolvedValue({ status: "running", pid });
+      const clock = vi.spyOn(performance, "now").mockReturnValue(500);
+      if (scenario === "cli") {
+        service.readRuntime.mockResolvedValueOnce({ status: "stopped" });
+      } else if (scenario !== "supervisor") {
+        const owners = await import("../../infra/gateway-state-owner.js");
+        vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockReturnValue(undefined);
+        readConfigFileSnapshot
+          .mockRejectedValueOnce(
+            new StateDatabaseAdmissionPendingError("/state.sqlite", "schema", pid, true),
+          )
+          .mockImplementationOnce(async () => {
+            clock.mockReturnValue(550);
+            return { valid: true, config: {} };
+          });
+      }
+      vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const start = { deadlineAt: oldDeadline, maintenancePid: 4242 };
+      await withGatewayServiceInstallation({ start }, () => runDaemonStart({ json: true }));
+      expect(service.start).toHaveBeenCalledTimes(scenario === "cli" ? 1 : 0);
+      expect(performance.now()).toBe(scenario.endsWith("preflight") ? 550 : 500);
+      const deadlineAt =
+        pid === 4242 ? oldDeadline : 500 + resolveGatewayStartupTiming().deadlineMs;
+      expect(
+        requireMockCallArg(waitForGatewayHealthyRestart, "waitForGatewayHealthyRestart"),
+      ).toMatchObject({
+        deadline: { deadlineMs: deadlineAt },
+      });
+      expect(waitForGatewayHttpReadiness).toHaveBeenCalledWith(
+        expect.objectContaining({ deadlineAt }),
+      );
+    },
+  );
 
   it("reports still-starting when the same Gateway exhausts its deadline", async () => {
     const owners = await import("../../infra/gateway-state-owner.js");

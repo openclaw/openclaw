@@ -3,10 +3,7 @@ import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { createConfigReadError, isConfigReadFailure } from "../../config/io.invalid-config.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
-import {
-  getGatewayServiceStartContext,
-  resolveGatewayServiceStartDeadlineAt,
-} from "../../infra/gateway-service-installation-context.js";
+import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
 import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
@@ -153,20 +150,17 @@ async function waitForServiceStartupMaintenance<T extends object>(
             .STARTUP_MIGRATION_LEASE_TTL_MS,
         });
   const workSignal = getAsyncWorkSignal();
-  const deadline = createGatewayRestartDeadline({
-    timeoutMs: Math.min(
-      action === "start"
-        ? Math.max(0, resolveGatewayServiceStartDeadlineAt(timing.deadlineMs) - performance.now())
-        : timing.deadlineMs,
-      options?.remainingMs?.() ?? Infinity,
-    ),
-    signal:
-      workSignal && options?.signal
-        ? AbortSignal.any([workSignal, options.signal])
-        : (options?.signal ?? workSignal),
-    timeoutError: new Error(
-      `Timed out checking the Gateway service during startup maintenance. Run ${formatCliCommand("openclaw gateway status --deep")}.`,
-    ),
+  const timeoutError = new Error(
+    `Timed out checking the Gateway service during startup maintenance. Run ${formatCliCommand("openclaw gateway status --deep")}.`,
+  );
+  const signal =
+    workSignal && options?.signal
+      ? AbortSignal.any([workSignal, options.signal])
+      : (options?.signal ?? workSignal);
+  let deadline = createGatewayRestartDeadline({
+    timeoutMs: Math.min(timing.deadlineMs, options?.remainingMs?.() ?? Infinity),
+    signal,
+    timeoutError,
   });
   let attributed = false;
   try {
@@ -182,6 +176,16 @@ async function waitForServiceStartupMaintenance<T extends object>(
     const holder = inspectStartupHolder(held, runtime.pid, false);
     if (!holder) {
       return undefined;
+    }
+    const previous =
+      action === "start" ? getGatewayServiceStartContext(runtime.pid)?.deadlineAt : undefined;
+    if (previous !== undefined) {
+      deadline.dispose();
+      deadline = createGatewayRestartDeadline({
+        timeoutMs: Math.max(0, Math.min(previous, deadline.deadlineMs) - performance.now()),
+        signal,
+        timeoutError,
+      });
     }
     attributed = holder === "managed";
     for (;;) {
@@ -201,6 +205,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
           action === "start" && attributed ? getGatewayServiceStartContext() : undefined;
         if (start) {
           start.maintenancePid = runtime.pid;
+          start.deadlineAt = deadline.deadlineMs;
         }
         return result;
       } catch (error) {
@@ -218,12 +223,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
       );
     }
   } catch (error) {
-    if (
-      action === "start" &&
-      attributed &&
-      deadline.expiredPhase === "startup maintenance" &&
-      error === deadline.signal.reason
-    ) {
+    if (action === "start" && attributed && error === timeoutError) {
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({
         action: "start",
