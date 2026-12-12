@@ -402,7 +402,7 @@ async function queueToolDelegate(run: Run, task: string, args: Record<string, un
   }
   const result = await tool.execute(`queue-${task}-${performance.now()}`, { task, ...args });
   expect(result?.details).toMatchObject({ status: "scheduled" });
-  const [row] = (await delegateRows(run.childSessionKey, task)).filter(
+  const row = (await delegateRows(run.childSessionKey, task)).find(
     (candidate) => candidate.record.status === "queued",
   );
   return row!.record;
