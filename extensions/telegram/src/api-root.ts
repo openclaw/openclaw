@@ -1,3 +1,5 @@
+import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
+
 const DEFAULT_TELEGRAM_API_ROOT = "https://api.telegram.org";
 
 const TELEGRAM_BOT_ENDPOINT_SEGMENT_RE = /^bot\d+:[^/]+$/u;
@@ -24,27 +26,18 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
   return trimmed.replace(/\/+$/u, "");
 }
 
-export function isTelegramLoopbackApiRoot(apiRoot?: string): boolean {
-  if (!apiRoot?.trim()) {
+export function usesLocalTelegramMedia(
+  apiRoot?: string,
+  trustedLocalFileRoots?: readonly string[],
+): boolean {
+  if (!apiRoot || !trustedLocalFileRoots?.length) {
     return false;
   }
-  let hostname: string;
-  try {
-    hostname = new URL(apiRoot.trim()).hostname.toLowerCase().replace(/\.$/u, "");
-  } catch {
-    return false;
-  }
-  if (hostname === "localhost") {
-    return true;
-  }
-  if (hostname === "[::1]") {
-    return true;
-  }
-  const ipv4 = hostname.split(".");
+  const url = URL.parse(apiRoot);
   return (
-    ipv4.length === 4 &&
-    ipv4.every((octet) => /^(?:0|[1-9]\d{0,2})$/u.test(octet) && Number(octet) <= 255) &&
-    Number(ipv4[0]) === 127
+    !!url &&
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    isLoopbackHost(url.hostname.replace(/\.$/u, ""))
   );
 }
 

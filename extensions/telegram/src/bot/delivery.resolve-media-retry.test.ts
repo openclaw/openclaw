@@ -214,6 +214,25 @@ describe("resolveMedia getFile timeout handling", () => {
     expect(getFile).toHaveBeenCalledOnce();
   });
 
+  it("ignores an unrelated error field when classifying transport timeouts", async () => {
+    const timeout = Object.assign(new Error("transport timed out"), {
+      code: "ETIMEDOUT",
+      error: new TelegramLocalGetFileDeadlineError("unrelated"),
+    });
+    const getFile = vi
+      .fn()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce({ file_path: "videos/file.mp4" });
+    saveRemoteMedia.mockResolvedValueOnce({ path: "/tmp/file.mp4", contentType: "video/mp4" });
+    await expect(
+      resolveMediaWithDefaults(makeCtx("video", getFile), {
+        apiRoot: "http://[::ffff:7f00:1]:8081",
+        trustedLocalFileRoots,
+      }),
+    ).resolves.toMatchObject({ path: "/tmp/file.mp4" });
+    expect(getFile).toHaveBeenCalledTimes(2);
+  });
+
   it("retries an early local transport timeout", async () => {
     const timeout = Object.assign(new Error("transport timed out"), { code: "ETIMEDOUT" });
     const getFile = vi

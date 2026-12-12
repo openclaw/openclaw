@@ -33,7 +33,7 @@ import {
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { resolveTelegramAccount } from "./accounts.js";
-import { isTelegramLoopbackApiRoot, normalizeTelegramApiRoot } from "./api-root.js";
+import { usesLocalTelegramMedia, normalizeTelegramApiRoot } from "./api-root.js";
 import { createTelegramHandlers } from "./bot-handlers.runtime.js";
 import type { TelegramPluginCommandContinuation } from "./bot-handlers.types.js";
 import { createTelegramMessageProcessor } from "./bot-message.js";
@@ -105,9 +105,7 @@ export async function createTelegramBotCore(
     fetchImpl: asTelegramClientFetch(telegramTransport.fetch),
     shutdownSignal: opts.fetchAbortSignal,
     transport: telegramTransport,
-    localBotApi: Boolean(
-      isTelegramLoopbackApiRoot(normalizedApiRoot) && telegramCfg.trustedLocalFileRoots?.length,
-    ),
+    localBotApi: usesLocalTelegramMedia(normalizedApiRoot, telegramCfg.trustedLocalFileRoots),
   });
 
   const client: ApiClientOptions = {

@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isTelegramLoopbackApiRoot } from "../api-root.js";
+import { usesLocalTelegramMedia } from "../api-root.js";
 import { TelegramBotApiFileTooLargeError } from "../bot-handlers.media.js";
 import {
   resolveTelegramApiBase,
@@ -16,8 +16,11 @@ import {
   type TelegramTransport,
 } from "../fetch.js";
 import type { TelegramResolvedMedia } from "../message-cache-persistence.js";
-import { isRetryableTelegramApiError, readTelegramRetryAfterMs } from "../network-errors.js";
-import { TelegramLocalGetFileDeadlineError } from "../request-timeouts.js";
+import {
+  hasTelegramLocalGetFileDeadline,
+  isRetryableTelegramApiError,
+  readTelegramRetryAfterMs,
+} from "../network-errors.js";
 import { cacheSticker, getCachedSticker } from "../sticker-cache.js";
 import { resolveTelegramPrimaryMedia } from "./helpers.js";
 import type { TelegramContext } from "./types.js";
@@ -61,28 +64,6 @@ function isFileTooBigError(err: unknown): boolean {
   return FILE_TOO_BIG_RE.test(
     err instanceof GrammyError ? err.description : formatErrorMessage(err),
   );
-}
-
-function hasTelegramLocalGetFileDeadline(err: unknown, seen = new Set<unknown>()): boolean {
-  if (typeof err !== "object" || err === null || seen.has(err)) {
-    return false;
-  }
-  seen.add(err);
-  const record = err as {
-    cause?: unknown;
-    error?: unknown;
-    reason?: unknown;
-    errors?: unknown;
-  };
-  if (err instanceof TelegramLocalGetFileDeadlineError) {
-    return true;
-  }
-  return [
-    record.error,
-    record.cause,
-    record.reason,
-    ...(Array.isArray(record.errors) ? record.errors : []),
-  ].some((nested) => hasTelegramLocalGetFileDeadline(nested, seen));
 }
 
 function isRetryableGetFileError(err: unknown): boolean {
@@ -293,9 +274,9 @@ export async function resolveMedia(params: {
   const telegramFileName = metadata.fileName;
   const mimeType = metadata.mimeType;
   const saved = await (async (): Promise<Awaited<ReturnType<typeof saveRemoteMedia>>> => {
-    const localBotApi = Boolean(
-      isTelegramLoopbackApiRoot(downloadOptions.apiRoot) &&
-      downloadOptions.trustedLocalFileRoots?.length,
+    const localBotApi = usesLocalTelegramMedia(
+      downloadOptions.apiRoot,
+      downloadOptions.trustedLocalFileRoots,
     );
     const localBackendHeartbeat = localBotApi ? downloadOptions.localBackendHeartbeat : undefined;
     const file = await resolveTelegramFileWithRetry(

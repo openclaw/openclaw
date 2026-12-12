@@ -11,6 +11,7 @@ import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { TelegramLocalGetFileDeadlineError } from "./request-timeouts.js";
 
 const TELEGRAM_SUPERGROUP_MIGRATION_DESCRIPTION =
   "Bad Request: group chat was upgraded to a supergroup chat";
@@ -110,6 +111,12 @@ function collectTelegramErrorCandidates(err: unknown) {
     }
     return nested;
   });
+}
+
+export function hasTelegramLocalGetFileDeadline(error: unknown): boolean {
+  return collectTelegramErrorCandidates(error).some(
+    (candidate) => candidate instanceof TelegramLocalGetFileDeadlineError,
+  );
 }
 
 function normalizedErrorCode(err: unknown): string {
