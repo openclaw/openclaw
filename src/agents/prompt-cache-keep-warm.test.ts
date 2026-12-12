@@ -690,6 +690,12 @@ describe("keep-warm eligibility", () => {
       children: [{ delegation: 0, retired: true }],
     },
     {
+      name: "a child's report that waits on a person's child and a retired scheduled child",
+      ...report,
+      delegations: [person, scheduledJob],
+      children: [{ delegation: 0 }, { delegation: 1, retired: true }],
+    },
+    {
       name: "a child's report the registry no longer records",
       ...report,
       delegations: [person],
