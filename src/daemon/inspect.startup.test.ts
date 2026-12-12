@@ -17,6 +17,7 @@ import { encodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.
 import * as probeHosts from "./gateway-service-probe-hosts.js";
 import {
   findExtraGatewayServices,
+  hasOtherWindowsServiceBindings,
   listManagedOpenClawGatewayServices,
   renderGatewayServiceCleanupHints,
 } from "./inspect.js";
@@ -679,6 +680,45 @@ describe("inventory projections", () => {
   ) => ({ ...taskSnapshot(name, executable, args), state: null });
   const expectedService = (label: string, legacy = false) =>
     expect.objectContaining({ label, marker: legacy ? "clawdbot" : "openclaw", legacy });
+
+  it.each(["task", "node", "Startup", "unavailable", "none"])(
+    "vetoes retirement for another binding or incomplete discovery: %s",
+    async (kind) => {
+      const list = vi.mocked(taskProbe.listScheduledTasks);
+      if (kind === "task") {
+        list.mockReturnValue([
+          task("OpenClaw Gateway (work)", undefined, "--profile work gateway"),
+        ]);
+      } else if (kind === "node") {
+        list.mockReturnValue([
+          task(
+            "OpenClaw Node (work)",
+            "C:/Node/node.exe",
+            '"C:/npm/node_modules/openclaw/openclaw.mjs" --profile work node run',
+          ),
+        ]);
+      } else if (kind === "Startup") {
+        await startup("cmd", "OpenClaw Gateway");
+      } else if (kind === "unavailable") {
+        list.mockImplementation(() => {
+          throw new Error("Task Scheduler unavailable");
+        });
+      }
+      await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
+        kind !== "none",
+      );
+    },
+  );
+
+  it("limits incomplete node-host checks to npm retirement", async () => {
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([task("OpenClaw Node", [])]);
+    await expect(hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway")).resolves.toBe(
+      true,
+    );
+    await expect(
+      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
+    ).resolves.toEqual([]);
+  });
 
   it("skips Scheduled Task queries unless deep mode is enabled", async () => {
     await expect(findExtraGatewayServices({})).resolves.toEqual({ services: [], errors: [] });

@@ -27,6 +27,7 @@ import {
 import { restartScheduledTask, startScheduledTask, stopScheduledTask } from "./schtasks-control.js";
 import {
   installScheduledTask,
+  stageDisabledScheduledTaskEntrypoint,
   stageScheduledTask,
   uninstallScheduledTask,
 } from "./schtasks-install.js";
@@ -368,6 +369,13 @@ export const stageGatewayBunLaunchAgent = guardGatewayServiceMutation(
   "refresh the Gateway runtime",
   true,
   stageLaunchAgentBunRuntime,
+);
+
+export const stageWindowsInstallerGatewayEntrypoint = guardGatewayServiceMutation(
+  "gateway",
+  "rewrite the gateway service",
+  true,
+  stageDisabledScheduledTaskEntrypoint,
 );
 
 function withGatewayServiceMutationGuards(

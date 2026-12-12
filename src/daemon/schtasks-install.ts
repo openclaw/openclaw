@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { DOMParser } from "linkedom";
@@ -9,6 +10,8 @@ import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-power
 import { resolveGatewayServiceDescription } from "./constants.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
 import { formatLine, writeFormattedLines } from "./output.js";
+import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import { commitDaemonRuntimePin, readDaemonRuntimePinForInstall } from "./runtime-pin-state.js";
 import {
   readScheduledTaskDefinition,
   restartRegisteredScheduledTask,
@@ -50,6 +53,7 @@ import {
   isRegisteredScheduledTask,
   isScheduledTaskDefinitelyNotRunning,
   isStartupEntryInstalled,
+  readScheduledTaskRuntime,
   launchFallbackTaskScript,
   removeStartupEntries,
   resolveControllableFallbackRuntime,
@@ -57,11 +61,17 @@ import {
   waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
 } from "./schtasks-runtime.js";
-import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
+import {
+  probeScheduledTaskExists,
+  probeScheduledTaskUpdateAccess,
+} from "./schtasks-state-probe.js";
+import { parseScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
 import { buildScheduledTaskXml, writeTaskXmlTempFile } from "./schtasks-xml.js";
+import { gatewayServiceCommandMatchesRoot } from "./service-layout.js";
 import { preserveServicePolicyXml } from "./service-policy-xml.js";
 import { resolveTaskUser } from "./service-process-env.js";
 import type {
+  GatewayServiceCommandConfig,
   GatewayServiceEnv,
   GatewayServiceInstallArgs,
   GatewayServiceManageArgs,
@@ -182,6 +192,88 @@ export async function stageScheduledTask({
   const { scriptPath } = await writeScheduledTaskScript(args);
   writeFormattedLines(stdout, [{ label: "Staged task script", value: scriptPath }]);
   return { scriptPath };
+}
+
+export async function stageDisabledScheduledTaskEntrypoint(params: {
+  env: GatewayServiceEnv;
+  command: GatewayServiceCommandConfig & { sourcePath: string };
+  previousRoot: string;
+  launchers: ReadonlyMap<string, string>;
+  entryIndex: number;
+  replacement: string;
+  content: string;
+}) {
+  const { env, command, entryIndex, replacement, launchers, content } = params;
+  const { sourcePath, programArguments } = command;
+  if (
+    (await gatewayServiceCommandMatchesRoot(params.previousRoot, command)) !== true ||
+    probeScheduledTaskUpdateAccess(resolveTaskName(env), undefined, {
+      requireCallerPrincipal: true,
+    }).status !== "allowed" ||
+    (
+      await readScheduledTaskRuntime(env, {
+        requireEffective: true,
+        commandInspection: { kind: "present", command },
+      })
+    ).status !== "stopped"
+  ) {
+    throw new Error("Could not verify ownership of the stopped Gateway task.");
+  }
+  const scope = { kind: "gateway" as const, env };
+  const pin = readDaemonRuntimePinForInstall(scope, command, false);
+  const runtime = resolveRuntimeScriptPosition(programArguments).position;
+  if (
+    runtime !== entryIndex &&
+    !(
+      typeof runtime !== "number" &&
+      runtime.kind === "not-runtime" &&
+      pin.pin &&
+      pin.pin.path === programArguments[0] &&
+      pin.pin.runtime !== "standalone"
+    )
+  ) {
+    return null;
+  }
+  const registration = await backupScheduledTaskDefinition(env, sourcePath);
+  if (!registration.xml || parseScheduledTaskXmlEnabled(registration.xml) !== false) {
+    throw new Error("The registered Gateway task is no longer disabled.");
+  }
+  const verify = async (
+    expected: GatewayServiceCommandConfig,
+    files: ReadonlyMap<string, string>,
+  ) => {
+    const observed = new Map<string, string>();
+    const saved = await readScheduledTaskCommand(env, {
+      requireLoaded: true,
+      onLauncherContent: (text, file) => observed.set(file, text),
+    });
+    if (!isDeepStrictEqual(saved, expected) || !isDeepStrictEqual(observed, files)) {
+      throw new Error("The saved Gateway task command or launchers changed during refresh.");
+    }
+    await registration.assertCurrent();
+  };
+  const updated = programArguments.with(entryIndex, replacement);
+  const expected = {
+    ...command,
+    programArguments: updated,
+    ...(command.managedDefinition && {
+      managedDefinition: { ...command.managedDefinition, programArguments: updated },
+    }),
+  };
+  const files = (await publishScheduledTaskFiles(
+    [{ path: sourcePath, contents: encodeWindowsLauncherScript({ format: "cmd", content }) }],
+    undefined,
+    () => verify(command, launchers),
+  ))!;
+  await withGatewayServiceInstallationRecovery(
+    async () => {
+      await verify(expected, new Map(launchers).set(sourcePath, content));
+      await files.assertPublished();
+    },
+    () => registration.restore(files, false),
+    () => commitDaemonRuntimePin(scope, { expected: pin, pin: pin.pin }, expected),
+  );
+  return { command: expected, pin: pin.pin };
 }
 
 export async function installScheduledTask(

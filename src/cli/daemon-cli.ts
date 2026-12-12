@@ -21,6 +21,9 @@ const serviceHandoff = createLazyRuntimeMethodBinder(
 );
 
 export const runDaemonInstall = install((runtime) => runtime.runDaemonInstall);
+export const runInstallerDisabledGatewayRefresh = install(
+  (runtime) => runtime.runInstallerDisabledGatewayRefresh,
+);
 export const runDaemonRestart = lifecycle((runtime) => runtime.runDaemonRestart);
 export const runDaemonStart = lifecycle((runtime) => runtime.runDaemonStart);
 export const runDaemonStop = lifecycle((runtime) => runtime.runDaemonStop);
