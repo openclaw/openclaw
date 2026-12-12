@@ -26,11 +26,17 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
-import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import {
+  loadOrCreateDeviceIdentity,
+  publicKeyRawBase64UrlFromPem,
+} from "../infra/device-identity.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { requestDevicePairing } from "../infra/device-pairing.js";
 
 const foregroundKey = "agent:main:acp-fanout-foreground";
 const backgroundKey = "agent:main:acp-fanout-background";
 const modelId = "gpt-acp-fanout";
+const editorIdentity = "editor@example.test";
 
 function completeText(response: ServerResponse, text: string) {
   writeOpenAiResponsesText(response, { text, messageId: "msg_fanout", responseId: "resp_fanout" });
@@ -95,7 +101,14 @@ async function relayBridgeFrames(gatewayUrl: string) {
   let bridge: { client: WebSocket; upstream: WebSocket } | undefined;
   relay.on("connection", (client) => {
     const connection = ++connectionCount;
-    const upstream = new WebSocket(gatewayUrl);
+    const upstream = new WebSocket(gatewayUrl, {
+      headers: {
+        "x-forwarded-for": "203.0.113.10",
+        "x-forwarded-proto": "https",
+        "x-forwarded-user": editorIdentity,
+        "x-openclaw-scopes": "operator.sessions.read,operator.sessions.write,operator.approvals",
+      },
+    });
     bridge = { client, upstream };
     const subscriptionRequests = new Set<unknown>();
     upstream.on("message", (bytes, binary) => {
@@ -221,6 +234,20 @@ it(
       toolSearch: false,
       exec: { host: "gateway", security: "allowlist", ask: "always" },
     };
+    config.gateway = {
+      trustedProxies: ["127.0.0.1"],
+      auth: {
+        mode: "trusted-proxy",
+        token: undefined,
+        identityScopes: { [editorIdentity]: ["operator.admin"] },
+        trustedProxy: {
+          userHeader: "x-forwarded-user",
+          requiredHeaders: ["x-forwarded-proto"],
+          allowUsers: [editorIdentity],
+          allowLoopback: true,
+        },
+      },
+    };
     const instance = await createOpenClawTestInstance({
       name: "acp-event-fanout",
       config,
@@ -228,6 +255,29 @@ it(
       signal,
     });
     onTestFinished(() => instance.cleanup());
+    const legacyIdentity = loadOrCreateDeviceIdentity({
+      path: join(instance.stateDir, "legacy", "client", "credentials.sqlite"),
+    });
+    for (const identity of [loadOrCreateDeviceIdentity({ env: instance.env }), legacyIdentity]) {
+      const pairing = await requestDevicePairing(
+        {
+          deviceId: identity.deviceId,
+          publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+          clientId: "cli",
+          clientMode: "cli",
+          platform: process.platform,
+          role: "operator",
+          scopes: ["operator.admin"],
+        },
+        instance.stateDir,
+      );
+      const approved = await approveDevicePairing(
+        pairing.request.requestId,
+        { callerScopes: ["operator.admin"] },
+        instance.stateDir,
+      );
+      expect(approved?.status).toBe("approved");
+    }
     await instance.startGateway();
     const relay = await relayBridgeFrames(instance.url);
     const legacyRelay = await relayBridgeFrames(instance.url);
@@ -235,14 +285,11 @@ it(
     const legacy = await acquireGatewayTestClient(
       {
         url: legacyRelay.url,
-        token: instance.gatewayToken,
         clientName: "cli",
         mode: "cli",
         clientVersion: "acp",
         caps: [GATEWAY_CLIENT_CAPS.TOOL_EVENTS, GATEWAY_CLIENT_CAPS.EXEC_APPROVALS],
-        deviceIdentity: loadOrCreateDeviceIdentity({
-          path: join(instance.stateDir, "legacy", "client", "credentials.sqlite"),
-        }),
+        deviceIdentity: legacyIdentity,
         onEvent: ({ event, payload }) => {
           const data = asOptionalRecord(payload);
           if (event === "chat" && data?.sessionKey === backgroundKey && data.state === "final") {
@@ -259,7 +306,6 @@ it(
       env: {
         ...instance.env,
         OPENCLAW_GATEWAY_URL: relay.url,
-        OPENCLAW_GATEWAY_TOKEN: instance.gatewayToken,
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -307,13 +353,21 @@ it(
       );
 
     await agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION });
-    await legacy.request("sessions.create", { key: foregroundKey, cwd: process.cwd() });
+    await expect(legacy.request("sessions.resolve", { key: foregroundKey })).rejects.toThrow(
+      "No session found",
+    );
     const session = await agent.request(methods.agent.session.new, {
       cwd: process.cwd(),
       mcpServers: [],
       _meta: { sessionKey: foregroundKey },
     });
     expect(relay.subscribed.has(1)).toBe(true);
+    await expect(legacy.request("sessions.resolve", { key: foregroundKey })).resolves.toMatchObject(
+      {
+        ok: true,
+        key: foregroundKey,
+      },
+    );
     const prompt = (text: string) =>
       agent.request(methods.agent.session.prompt, {
         sessionId: session.sessionId,

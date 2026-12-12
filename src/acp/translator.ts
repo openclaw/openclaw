@@ -29,7 +29,7 @@ import { resolveIntegerOption } from "@openclaw/normalization-core/number-coerci
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { SessionsListResult } from "../gateway/session-utils.js";
 import { createFixedWindowBudget } from "../infra/fixed-window-rate-limit.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -251,11 +251,14 @@ export class AcpGatewayAgent {
       await this.gateway.request("sessions.create", { key: sessionKey, cwd: params.cwd });
     }
 
-    const session = await this.openSession({
-      sessionId,
-      sessionKey,
-      cwd: params.cwd,
-    });
+    const canCreateExplicit =
+      !(meta.requireExisting ?? this.opts.requireExistingSession) &&
+      !meta.sessionLabel &&
+      Boolean(meta.sessionKey || (this.opts.defaultSessionKey && !this.opts.defaultSessionLabel));
+    const session = await this.openSession(
+      { sessionId, sessionKey, cwd: params.cwd },
+      canCreateExplicit,
+    );
     await this.sessionUpdates.startLedgerSession(session, { complete: true, reset: true });
     this.log(`newSession: ${session.sessionId} -> ${session.sessionKey}`);
     const sessionSnapshot = await this.sessionState.getSnapshot(session.sessionKey);
@@ -523,8 +526,22 @@ export class AcpGatewayAgent {
 
   private async openSession(
     params: Parameters<AcpSessionStore["createSession"]>[0] & { sessionId: string },
+    canCreateExplicit = false,
   ) {
-    await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
+    try {
+      await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
+    } catch (err) {
+      if (
+        !canCreateExplicit ||
+        !(err instanceof GatewayClientRequestError) ||
+        err.gatewayCode !== "INVALID_REQUEST" ||
+        !/^Session ".+" was not found\.$/u.test(err.message)
+      ) {
+        throw err;
+      }
+      await this.gateway.request("sessions.create", { key: params.sessionKey });
+      await this.promptStream.subscribeSessionMessages(params.sessionId, params.sessionKey);
+    }
     try {
       return this.sessionStore.createSession(params);
     } catch (err) {

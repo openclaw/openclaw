@@ -1,6 +1,6 @@
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
 import { expect, it, vi } from "vitest";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { GatewaySessionRow } from "../gateway/session-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
@@ -79,6 +79,26 @@ const defaultKey = { defaultSessionKey: "default" };
 const defaultLabel = { defaultSessionLabel: "label" };
 const explicitKey = { sessionKey: "explicit" };
 const existing = { ...defaultKey, requireExistingSession: true };
+
+it("opens a fresh explicit route when its observer requires a materialized session", async () => {
+  let materialized = false;
+  const { agent, sessionStore, request } = fixture([], async (method) => {
+    if (method === "sessions.create") {
+      materialized = true;
+    }
+    if (method === "sessions.messages.subscribe" && !materialized) {
+      throw new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: `Session "${sessionKey}" was not found.`,
+      });
+    }
+    return method === "sessions.list" ? sessions([]) : { ok: true };
+  });
+  const opened = await agent.newSession({ ...createNewSessionRequest(cwd), _meta: { sessionKey } });
+  expect(sessionStore.getSession(opened.sessionId)?.sessionKey).toBe(sessionKey);
+  expect(request.mock.calls).toContainEqual(["sessions.create", { key: sessionKey }]);
+});
+
 type Route = [
   metadata: Record<string, unknown>,
   opts: AcpServerOptions,
