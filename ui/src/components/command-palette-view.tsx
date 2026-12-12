@@ -220,6 +220,7 @@ function PaletteSearch(props: {
     ].filter((notice): notice is string => Boolean(notice));
   const searchSettled = () =>
     Boolean(current().searchQuery.trim()) &&
+    !current().searchDebouncing &&
     !sessionSearchPending() &&
     !catalogSearchPending() &&
     !isPending(props.modelRead) &&
@@ -417,7 +418,12 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
   const results = createMemo(() => readResults(search()));
   const activeIndex = createMemo(() => selectedIndex(results().items, search().activeId));
   const activeItem = () => results().items[activeIndex()];
-  const sessionRequest = createMemo(() => search().sessionSearchRead);
+  const sessionRequest = createMemo(() => {
+    const read = search().sessionSearchRead;
+    return read?.archivedOnly && (search().filter === "messages" || results().items.length > 0)
+      ? undefined
+      : read;
+  });
   const sessionRead = createMemo(() => sessionRequest()?.promise);
   const catalogRequest = createMemo(() => search().catalogSearchRead);
   // Readiness may lag; it must never hold synchronous catalog invalidation.

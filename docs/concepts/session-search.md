@@ -79,6 +79,10 @@ Title searches treat punctuation and repeated whitespace as word separators, so
 controls**. The command palette uses the same matching rule when grouping results
 under Sessions or Messages. Identifier searches retain their literal matching.
 
+The command palette searches archived session titles separately. You can open
+active matches right away. **All** and **Sessions** wait for archived titles
+before showing no results. **Messages** doesn't use the archived title search.
+
 Control UI message searches match the final word as a prefix while requiring the
 preceding words in full. For example, `session communi` finds **session
 communication**. The agent-facing `sessions_search` tool keeps exact-word matching.
