@@ -106,6 +106,7 @@ function definition(command: GatewayServiceCommandConfig | null): string | undef
 export function readDaemonRuntimePin(
   scope: PinScope,
   command: GatewayServiceCommandConfig | null,
+  previousCommand?: GatewayServiceCommandConfig,
 ): DaemonRuntimePinSnapshot {
   const value = readPinValue(scope);
   const snapshot: DaemonRuntimePinSnapshot = {
@@ -117,7 +118,10 @@ export function readDaemonRuntimePin(
     return snapshot;
   }
   const record = recordSchema.parse(value);
-  if (record.definition !== snapshot.definition) {
+  if (
+    record.definition !== snapshot.definition &&
+    (!previousCommand || record.definition !== definition(previousCommand))
+  ) {
     throw new Error(
       "Managed service changed since its runtime pin was saved. Reinstall with an explicit --runtime or --runtime-path to select runtime intent.",
     );

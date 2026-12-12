@@ -2,7 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
 import { assertFutureConfigActionAllowed } from "./future-config-guard.js";
-import { stageLaunchAgentBunRuntime } from "./launchd-service-files.js";
+import { prepareAppLauncherRepair, stageLaunchAgentBunRuntime } from "./launchd-service-files.js";
 import {
   hasInstalledLaunchAgentDefinition,
   installLaunchAgent,
@@ -361,6 +361,21 @@ function guardGatewayServiceMutation<
       );
     });
   };
+}
+
+export async function restoreAppGatewayLauncher(
+  env: GatewayServiceEnv,
+  options?: { serviceRuntime?: string; stdout?: GatewayServiceInstallArgs["stdout"] },
+): Promise<boolean> {
+  const repair =
+    process.platform === "darwin" && (await prepareAppLauncherRepair(env, options?.serviceRuntime));
+  if (!repair) {
+    return false;
+  }
+  await guardGatewayServiceMutation("gateway", "restore the Gateway launcher", true, () =>
+    repair(options?.stdout),
+  )({ env });
+  return true;
 }
 
 export const stageGatewayBunLaunchAgent = guardGatewayServiceMutation(

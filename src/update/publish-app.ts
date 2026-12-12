@@ -3,12 +3,16 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
-import { resolveGatewayService } from "../daemon/service.js";
+import { resolveGatewayService, restoreAppGatewayLauncher } from "../daemon/service.js";
+import { isMissingPathError } from "../infra/errno.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
+import { writeLauncher } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, runCheckRelease } from "./run.js";
 import {
   acquireUpdateLock,
@@ -38,23 +42,43 @@ export async function publishAppRelease(
     throw new Error(`Update ${lock.lock.runId} is already running.`);
   }
   try {
-    // Before conversion the service names its release; afterwards the launcher slot does.
-    const serving =
-      (await fs.realpath(path.join(prefix, "openclaw")).catch(() => null)) ??
-      (await summarizeGatewayServiceLayout(await resolveGatewayService().readCommand(env)))
-        ?.packageRootReal;
-    if (!serving) {
-      throw new Error("The serving Gateway release could not be found.");
-    }
     let release = path.join(prefix, "releases", buildId, "openclaw");
     const target = path.relative(prefix, release);
     const inFlight = await readTrial(prefix);
-    // An interrupted handoff resumes its own trial; an unstarted trial for another build is replaced.
-    if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
+    const restoreLauncher = async () => {
+      if (owner !== "macos-app") {
+        return;
+      }
+      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+      const needsLauncher = await fs
+        .lstat(launcher)
+        .then((file) => file.isFile() && file.size === 0, isMissingPathError);
+      if (needsLauncher) {
+        await writeLauncher(prefix);
+      }
+      await restoreAppGatewayLauncher(env, { serviceRuntime });
+    };
+    const slot = path.join(prefix, "openclaw");
+    if (
+      inFlight?.target === target &&
+      (["pending", "trial", "restoring"].includes(inFlight.phase) ||
+        (owner === "macos-app" &&
+          inFlight.phase === "committed" &&
+          readPackageReleaseSlotSync(slot)?.releaseId === buildId))
+    ) {
+      await restoreLauncher();
       return inFlight;
     }
     if (inFlight?.phase === "trial" || inFlight?.phase === "restoring") {
       throw new Error(`Update ${inFlight.runId} is already running.`);
+    }
+    // Before conversion the service names its release; afterwards the launcher slot does.
+    const serving =
+      (await fs.realpath(slot).catch(() => null)) ??
+      (await summarizeGatewayServiceLayout(await resolveGatewayService().readCommand(env)))
+        ?.packageRootReal;
+    if (!serving) {
+      throw new Error("The serving Gateway release could not be found.");
     }
     // A retry reuses the identical build it already published.
     if (!(await fs.stat(release).catch(() => null))) {
@@ -67,6 +91,7 @@ export async function publishAppRelease(
     if (!verdict.ok) {
       throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
     }
+    await restoreLauncher();
     const { previous } = await attachLauncher({
       prefix,
       runningRoot: serving,
