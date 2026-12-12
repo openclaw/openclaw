@@ -1,11 +1,12 @@
 // Strict cron announcement transport tests cover scheduler-authorized alert delivery.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
+import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
+  type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
-import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
 
@@ -57,15 +58,21 @@ describe("sendCronAnnouncePayloadStrict", () => {
     });
     mocks.deliverOutboundPayloads
       .mockReset()
-      .mockImplementation(async (params: DeliverOutboundPayloadsParams) => {
-        for (const payload of params.payloads) {
-          params.onDeliveredPayload?.({
-            text: payload.text ?? "",
-            mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+      .mockImplementation(
+        async (params: DeliverOutboundPayloadsParams): Promise<OutboundDeliveryResult[]> => {
+          const results = params.payloads.map((payload, index) => {
+            params.onDeliveredPayload?.({
+              text: payload.text ?? "",
+              mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+            });
+            const result = { channel: params.channel, messageId: `notification-${index + 1}` };
+            params.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+            return result;
           });
-        }
-        return [{ ok: true }];
-      });
+          params.onDeliveryBatch?.(true);
+          return results;
+        },
+      );
   });
 
   it("sends all prepared payloads under one destination-scoped intent", async () => {
@@ -191,7 +198,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
       expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
     } finally {
       releaseDelivery();
-      await delivery;
+      await expect(delivery).rejects.toThrow("could not be confirmed as delivered");
     }
     expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
   });
