@@ -110,7 +110,7 @@ it("retains cached channels through retry and retires feedback with the connecti
     fixture.publishEvent({ type: "event", event: "config.changed", payload: {} });
     invalidated.resolve(snapshot());
     await invalidatedRead.completion;
-    await expectState(true, "Discord");
+    await expectState(true, "Discord recovered");
     followup.resolve({ ...snapshot(), channelLabels: { discord: "Configuration refreshed" } });
     await pending;
     await expectState(false, "Configuration refreshed");
