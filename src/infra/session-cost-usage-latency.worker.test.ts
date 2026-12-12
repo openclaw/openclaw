@@ -154,24 +154,52 @@ it("never returns a whole compressed body from a SQL function", async () => {
       }),
     );
     const reply = db.prepare(
-      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES ('big', ?, ?, ?, 'assistant')",
+      "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, created_at, message_role, navigation_json) VALUES ('big', ?, ?, ?, ?, 'assistant', ?)",
     );
     for (let seq = 1; seq <= 100; seq += 1) {
       const at = START + seq * 1_000;
+      const event = JSON.stringify({
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "y".repeat(2_000),
+          timestamp: at,
+          durationMs: seq * 1_000,
+        },
+      });
+      const eventBytes = Buffer.byteLength(event);
       reply.run(
         seq,
-        JSON.stringify({ type: "message", message: { role: "assistant", timestamp: at } }),
+        resolveZstdCodec().compress(Buffer.from(event)),
+        eventBytes,
         at,
+        JSON.stringify({
+          version: 1,
+          report: { kind: "canonical" },
+          navigation: {},
+          reset: {},
+          model: {},
+          modelBytes: eventBytes,
+          modelWithoutCheckpointBytes: eventBytes,
+          withoutCustomDataBytes: eventBytes,
+        }),
       );
     }
-    // Node's node:sqlite keeps every function result until the statement step returns, and
-    // this read scans the range in one step: a returned body per reply OOMs the usage worker.
+    // Every reply stores four scalar fields in one compressed body; the SQL payload reader
+    // must decode once per row rather than once for timestamp, duration, and rewrite status.
     const reader = new DatabaseSync(path, { readOnly: true });
     const longest: number[] = [];
+    let payloadFieldCalls = 0;
     const register = reader.function.bind(reader);
     reader.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
       register(name, { ...options, varargs: true }, (...args: unknown[]) => {
         const value = fn(...args);
+        if (
+          name === "openclaw_transcript_payload_field" ||
+          name === "openclaw_transcript_payload_fields"
+        ) {
+          payloadFieldCalls += 1;
+        }
         longest.push(typeof value === "string" ? value.length : 0);
         return value as never;
       })) as typeof reader.function;
@@ -188,7 +216,177 @@ it("never returns a whole compressed body from a SQL function", async () => {
     } finally {
       reader.close();
     }
+    // Two p95 reads (range + exact session); each sees 100 reply rows and one inherited-cut
+    // check on the compressed question.
+    expect(payloadFieldCalls).toBe(202);
     expect(longest.length).toBeGreaterThan(0);
     expect(Math.max(...longest)).toBeLessThan(1_024);
+  });
+});
+
+it("stops compressed range decoding at the 10,000-turn sample across sessions", async () => {
+  await withOpenClawTestState({ label: "usage-latency-compressed-sample" }, async () => {
+    const { db, path } = openOpenClawAgentDatabase({ agentId: "main" });
+    const sessionCount = 101;
+    const repliesPerSession = 100;
+    const sessionIds = Array.from(
+      { length: sessionCount },
+      (_, index) => `sample-${String(index).padStart(3, "0")}`,
+    );
+    const node = db.prepare(
+      "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, '{}', ?)",
+    );
+    const window = db.prepare(
+      "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    const header = db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?, 0, ?, ?)",
+    );
+    const reply = db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, created_at, message_role, navigation_json) VALUES (?, ?, ?, ?, ?, 'assistant', ?)",
+    );
+    const codec = resolveZstdCodec();
+    const body = "z".repeat(1_024);
+    const payload = (eventBytes: number) =>
+      JSON.stringify({
+        version: 1,
+        report: { kind: "canonical" },
+        navigation: {},
+        reset: {},
+        model: {},
+        modelBytes: eventBytes,
+        modelWithoutCheckpointBytes: eventBytes,
+        withoutCustomDataBytes: eventBytes,
+      });
+    db.exec("BEGIN");
+    for (const [sessionIndex, sessionId] of sessionIds.entries()) {
+      const sessionKey = `agent:main:dashboard:${sessionId}`;
+      const updatedAt = END - sessionIndex;
+      node.run(sessionKey, sessionId, updatedAt);
+      window.run(sessionId, sessionKey, START, updatedAt, updatedAt);
+      header.run(sessionId, JSON.stringify({ type: "session", id: sessionId, version: 3 }), START);
+      for (let index = 0; index < repliesPerSession; index += 1) {
+        const at = START + sessionIndex * 10_000 + index * 1_000;
+        const event = JSON.stringify({
+          type: "message",
+          id: `a-${sessionId}-${index}`,
+          message: { role: "assistant", content: body, timestamp: at, durationMs: 250 },
+        });
+        const eventBytes = Buffer.byteLength(event);
+        reply.run(
+          sessionId,
+          index + 1,
+          codec.compress(Buffer.from(event)),
+          eventBytes,
+          at,
+          payload(eventBytes),
+        );
+      }
+    }
+    db.exec("COMMIT");
+
+    const reader = new DatabaseSync(path, { readOnly: true });
+    let payloadFieldCalls = 0;
+    const register = reader.function.bind(reader);
+    reader.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
+      register(name, { ...options, varargs: true }, (...args: unknown[]) => {
+        const value = fn(...args);
+        if (
+          name === "openclaw_transcript_payload_field" ||
+          name === "openclaw_transcript_payload_fields"
+        ) {
+          payloadFieldCalls += 1;
+        }
+        return value as never;
+      })) as typeof reader.function;
+    try {
+      expect(
+        readUsageLatencyInDatabase(reader, {
+          kind: "latency",
+          startMs: START,
+          endMs: END,
+          population: sessionIds,
+          rows: [],
+        }),
+      ).toEqual({ kind: "latency", range: 250, rows: [] });
+    } finally {
+      reader.close();
+    }
+    // SQLite steps one lookahead row while filling the ordered sample.
+    expect(payloadFieldCalls).toBeLessThanOrEqual(10_001);
+  });
+});
+
+it("uses a compressed previous-user timestamp for an untimed compressed reply", async () => {
+  await withOpenClawTestState({ label: "usage-latency-compressed-fallback" }, async () => {
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const sessionId = "compressed-fallback";
+    const sessionKey = `agent:main:dashboard:${sessionId}`;
+    db.prepare(
+      "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, '{}', ?)",
+    ).run(sessionKey, sessionId, END);
+    db.prepare(
+      "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
+    ).run(sessionId, sessionKey, START, END, END);
+    const codec = resolveZstdCodec();
+    const metadata = (eventBytes: number) =>
+      JSON.stringify({
+        version: 1,
+        report: { kind: "canonical" },
+        navigation: {},
+        reset: {},
+        model: {},
+        modelBytes: eventBytes,
+        modelWithoutCheckpointBytes: eventBytes,
+        withoutCustomDataBytes: eventBytes,
+      });
+    const insertEvent = db.prepare(
+      "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, created_at, message_role, navigation_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    const events = [
+      {
+        seq: 0,
+        at: START,
+        role: "user",
+        event: {
+          type: "message",
+          id: "compressed-question",
+          message: { role: "user", content: "question", timestamp: START },
+        },
+      },
+      {
+        seq: 1,
+        at: START + 1_300,
+        role: "assistant",
+        event: {
+          type: "message",
+          id: "compressed-reply",
+          parentId: "compressed-question",
+          message: { role: "assistant", content: "answer", timestamp: START + 1_000 },
+        },
+      },
+    ];
+    for (const row of events) {
+      const serialized = JSON.stringify(row.event);
+      const eventBytes = Buffer.byteLength(serialized);
+      insertEvent.run(
+        sessionId,
+        row.seq,
+        codec.compress(Buffer.from(serialized)),
+        eventBytes,
+        row.at,
+        row.role,
+        metadata(eventBytes),
+      );
+    }
+
+    expect(
+      readUsageLatencyInDatabase(db, {
+        kind: "latency",
+        startMs: START,
+        endMs: END,
+        rows: [[sessionId]],
+      }),
+    ).toEqual({ kind: "latency", range: 1_000, rows: [1_000] });
   });
 });

@@ -139,7 +139,7 @@ it("disables terminal continuation with query-specific guidance", async () => {
   });
   expect(continuation.disabled).toBe(true);
   expect(continuation.title).toBe(
-    "This Gateway address can’t open a terminal. Use the CLI or a Gateway address without a query string.",
+    "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
   );
 });
 

@@ -119,7 +119,7 @@ it("emits the admitted publication artifact selection at the workflow entry poin
         PUBLICATION_INPUTS_JSON: JSON.stringify({
           trusted_workflow_json: JSON.stringify({
             trustedWorkflow: null,
-            validationPurpose: "diagnostic",
+            validationPurpose: "main-qualification",
             publicationSelection: null,
             laneInputs: { publication_artifact_source_json: selected },
           }),

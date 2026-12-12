@@ -1,10 +1,11 @@
 import {
   optionalPositiveIntegerSchema,
   readPositiveIntegerParam,
+  ToolAuthorizationError,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelAgentTool } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
-import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asBoolean, asRecord, readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { startWebLoginWithQr, waitForWebLogin } from "../login-qr-api.js";
@@ -35,18 +36,20 @@ class WhatsAppToolInputError extends Error {
   }
 }
 
-export function createWhatsAppLoginTool(
-  context: OpenClawPluginToolContext,
-): ChannelAgentTool | null {
-  if (context.senderIsOwner !== true) {
-    return null;
-  }
+const OWNER_ONLY_REFUSAL =
+  "I did not run whatsapp_login. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry whatsapp_login.";
+
+export function createWhatsAppLoginTool(context: OpenClawPluginToolContext): ChannelAgentTool {
   return {
     label: "WhatsApp Login",
     name: "whatsapp_login",
-    description: "Generate a WhatsApp QR code for linking, or wait for the scan to complete.",
+    description:
+      "Generate a WhatsApp QR code for linking, or wait for the scan to complete. Only the Gateway owner can run it.",
     parameters: WhatsAppLoginParameters,
     execute: async (_toolCallId, args, signal) => {
+      if (context.senderIsOwner !== true) {
+        throw new ToolAuthorizationError(OWNER_ONLY_REFUSAL);
+      }
       const beforeCredentialPersistence = async () => {
         context.assertInvocationCurrent?.();
         if (!signal || signal.aborted) {
@@ -98,10 +101,7 @@ export function createWhatsAppLoginTool(
         accountId,
         timeoutMs,
         beforeCredentialPersistence,
-        force:
-          typeof (args as { force?: unknown }).force === "boolean"
-            ? (args as { force?: boolean }).force
-            : false,
+        force: asBoolean(asRecord(args).force) ?? false,
       });
 
       return renderReply(result, { qr: false });

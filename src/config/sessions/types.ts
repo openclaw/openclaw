@@ -412,6 +412,8 @@ type SessionEntryCore = SessionEntryProvenance &
     delegatedToolPolicy?: {
       requesterSessionKey: string;
       targetAgentId: string;
+      allow?: string[][];
+      requesterAllow?: string[];
       deny: string[];
       /** The immediate parent’s effective deny snapshot, separately from revocation fallback. */
       requesterDeny: string[];
@@ -610,6 +612,7 @@ type SessionEntryCore = SessionEntryProvenance &
       /** Successful prewarms since the last human turn. */
       pings: number;
     };
+    promptCacheExpiresAt?: number;
     cliSessionIds?: Record<string, string>;
     cliSessionBindings?: Record<string, CliSessionBinding>;
     /** Initialization fence for seeding canonical ACP metadata; cleared after creation. */

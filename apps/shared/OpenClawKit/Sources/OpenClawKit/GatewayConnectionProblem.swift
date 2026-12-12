@@ -328,6 +328,14 @@ public enum GatewayConnectionProblemMapper {
                 actionLabel: "Repair pairing",
                 actionCommand: self.approvalCommand(requestId: authError.requestId),
                 docsURLString: "https://docs.openclaw.ai/gateway/pairing")
+        case .authDeviceTokenStale, .authDeviceTokenLegacy:
+            AuthProblemDefaults(
+                kind: .deviceTokenMismatch,
+                owner: .both,
+                title: "Pair this device again",
+                message: "Get a new setup code from the Gateway owner, then pair this device again.",
+                actionLabel: "Pair again",
+                docsURLString: "https://docs.openclaw.ai/gateway/pairing")
         case .authScopeMismatch:
             AuthProblemDefaults(
                 kind: .deviceTokenScopeMismatch,

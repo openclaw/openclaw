@@ -29,6 +29,7 @@ export const SESSION_ENTRY_NUMERIC_FIELDS = [
   "estimatedCostUsd",
   "cacheRead",
   "cacheWrite",
+  "promptCacheExpiresAt",
   "contextTokens",
   "compactionCount",
 ] as const satisfies readonly (keyof SessionEntry)[];

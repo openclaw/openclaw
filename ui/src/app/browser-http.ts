@@ -43,7 +43,7 @@ function dedicatedAuthorization(init: RequestInit): RequestInit {
   return { ...init, headers, redirect: "error" };
 }
 
-export function acceptedGatewayHttpAuthorization(response: Response): boolean {
+function acceptedGatewayHttpAuthorization(response: Response): boolean {
   return (
     response.headers.get(GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER) ===
     GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE

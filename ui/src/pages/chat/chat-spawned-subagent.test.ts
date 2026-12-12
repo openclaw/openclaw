@@ -249,7 +249,7 @@ describe("a launched subagent", () => {
     expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(story.key);
     // An incomplete raw card uses the recorded launch outcome.
     for (const [status, expected] of [
-      [undefined, "Subagent launch outcome unknown"],
+      [undefined, "Subagent start not confirmed"],
       ["failed", "Couldn't launch subagent"],
     ] as const) {
       const activity: AgentActivityItem = {
@@ -286,7 +286,7 @@ describe("a launched subagent", () => {
         label: resolveToolOperationLabel,
       }),
     ).toMatchObject({
-      title: `Subagent launch outcome unknown ${label}`,
+      title: `Subagent start not confirmed ${label}`,
       name: "sessions_spawn",
     });
     // A session opened in its own right is not named like a subagent.

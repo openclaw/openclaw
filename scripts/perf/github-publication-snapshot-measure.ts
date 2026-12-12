@@ -98,13 +98,13 @@ if (values.create) {
   }
   const admitted = new Set(git(["ls-files", "-z"]).toString("utf8").split("\0").filter(Boolean));
   const sourceHeadCommit = git(["rev-parse", "HEAD"]).toString("utf8").trim();
-  const sourceIndexTree = git(["write-tree"]).toString("utf8").trim();
+  const workspaceTree = git(["write-tree"]).toString("utf8").trim();
   const sourceIndex = path.resolve(
     root,
     git(["rev-parse", "--git-path", "index"]).toString("utf8").trim(),
   );
   const indexHash = hash(fs.readFileSync(sourceIndex));
-  const expected = { sourceHeadCommit, sourceIndexTree, workspaceTree: sourceIndexTree };
+  const expected = { sourceHeadCommit, workspaceTree };
   const inspector = new Session();
   inspector.connect();
   if (values["cpu-profile"]) {
@@ -147,7 +147,11 @@ if (values.create) {
             0,
           )
         : undefined;
-      assert.deepEqual(actual, expected);
+      // Older modules also return a since-removed index tree; compare the shared contract.
+      assert.deepEqual(
+        { sourceHeadCommit: actual.sourceHeadCommit, workspaceTree: actual.workspaceTree },
+        expected,
+      );
       assert.equal(hash(fs.readFileSync(sourceIndex)), indexHash);
       const result = {
         arm: arm === 0 ? "baseline" : values.control ? "control" : "candidate",

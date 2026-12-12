@@ -12,6 +12,7 @@ import type {
   CompactionPreparation,
   CompactionResult,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
+import { SUMMARY_LANGUAGE_INSTRUCTION } from "../../../../packages/agent-core/src/harness/compaction/summarization-prompts.js";
 import {
   compactionUserRole,
   computeFileLists,
@@ -249,6 +250,7 @@ function buildCheckpointInstruction(params: {
       "- Cite only references listed in the message index. The exact text of each cited message is appended after your reply, so do not quote it.",
       "- Exact identifiers: copy file paths, commands, URLs, IDs, names, numbers and error messages character for character.",
       "- Unverified: claims, guesses and results that nobody checked.",
+      `- Language: ${SUMMARY_LANGUAGE_INSTRUCTION}`,
     ].join("\n"),
   ];
   if (params.previous?.legacy) {
