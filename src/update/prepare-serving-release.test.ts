@@ -896,6 +896,9 @@ describe("preparing the selected Git release", () => {
           ).status,
         ).toBe("current");
         expect(await readTrial()).toBeNull();
+        expect((await exec(node, [entry, "update", "status"])).stdout.trim()).toBe(
+          "rebuilt-release",
+        );
         return;
       }
       if (scenario === "keep") {

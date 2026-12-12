@@ -770,6 +770,10 @@ describe("package release conversion", () => {
       if (gitChannel) {
         await fs.mkdir(runningRoot, { recursive: true });
         await exec("git", ["init", runningRoot]);
+        await fs.copyFile(
+          new URL("../../cli-root-options.mjs", import.meta.url),
+          path.join(runningRoot, "cli-root-options.mjs"),
+        );
       }
       await fs.mkdir(path.join(runningRoot, "dist"), { recursive: true });
       await fs.writeFile(
@@ -1044,6 +1048,11 @@ if (process.argv[2] !== 'install') {
             for (const entry of ["openclaw.mjs", "dist/index.js"]) {
               const result = await exec(node, [path.join(frontend, entry), "--version"], { env });
               expect(result.stdout.trim()).toBe("package runtime");
+              expect(
+                (
+                  await exec(node, [path.join(frontend, entry), "update", "status"], { env })
+                ).stdout.trim(),
+              ).toBe("package runtime");
             }
             expect(await fs.readFile(path.join(runningRoot, "dist", "entry.js"), "utf8")).toBe(
               "console.log('running');",
