@@ -522,6 +522,17 @@ function mockUncertainCleanupAfter(
   });
 }
 
+it("keeps a nonzero exit permanent when cleanup is uncertain", async () => {
+  const runCommand = mockUncertainCleanupAfter({ code: 1, termination: "exit" });
+  try {
+    const result = await runCronCommandJob({ job: makeCommandJob({ argv: ["false"] }) });
+    expect(result.failureNotificationDetail).toEqual({ kind: "command-exit", exitCode: 1 });
+    expect(result.errorClassification).toEqual({ kind: "permanent" });
+  } finally {
+    runCommand.mockRestore();
+  }
+});
+
 it.each([
   ["keeps a timeout terminal and records the later uncertain cleanup", true],
   ["preserves clean-exit output and backup custody when later cleanup is uncertain", false],

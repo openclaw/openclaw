@@ -612,7 +612,7 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
   expect(job.state.oneShotEnded).toBeUndefined();
 });
 
-it("backs off a source-bound recurring command after a nonzero exit but stops on refusal", async () => {
+it("backs off a source-bound recurring command only after confirmed cleanup", async () => {
   const { job, apply } = outcomeFixture(startedAt, {
     payload: { kind: "command", argv: [process.execPath, "-e", "process.exit(1)"] },
     operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
@@ -628,7 +628,7 @@ it("backs off a source-bound recurring command after a nonzero exit but stops on
     enabled: true,
     state: { consecutiveErrors: 10, nextRunAtMs: startedAt + 10 + 60 * 60_000 },
   });
-  apply({ status: "error", errorClassification: { kind: "permanent" } });
+  apply({ ...result, errorClassification: { kind: "permanent" } });
   expect(job.enabled).toBe(false);
   expect(job.state.nextRunAtMs).toBeUndefined();
 });

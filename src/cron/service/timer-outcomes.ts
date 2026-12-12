@@ -347,8 +347,10 @@ export function applyJobResult(
       result.errorClassification?.kind === "permanent" &&
       (isPluginCommandCronJob(job) ||
         (job.operatorSource &&
-          !recurringCommandExit &&
-          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
+          !(
+            result.errorClassification.retryOnEnable &&
+            (job.schedule.kind === "at" || recurringCommandExit)
+          )))
     ) {
       // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
