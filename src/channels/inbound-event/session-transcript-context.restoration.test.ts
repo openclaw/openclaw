@@ -12,16 +12,53 @@ import { mergeSessionTranscriptContext } from "./session-transcript-context.runt
 
 const dirs = useSessionStoreTempDirs(afterAll, "restored-context-");
 
+async function createSession(sessionId: string) {
+  const scope = {
+    agentId: "main",
+    sessionId,
+    sessionKey: "agent:main:main",
+    storePath: path.join(dirs.make(), "sessions.json"),
+  };
+  await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+  return scope;
+}
+
+it("keeps requests pending until the assistant gives a visible final answer", async () => {
+  const scope = await createSession("pending");
+  const history = [];
+  for (const [messageId, body, content, endTurn] of [
+    ["silent", "Check my calendar.", "NO_REPLY", true],
+    ["interim", "Check my mail.", "Checking.", false],
+    ["answered", "Check the weather.", "Sunny.", true],
+  ] as const) {
+    history.push({ sender: "User", messageId, body });
+    await persistTurn(scope, {
+      updateMode: "none",
+      runId: messageId,
+      messages: [
+        { role: "user", content: body, __openclaw: { transport: { messageId } } },
+        { role: "assistant", stopReason: "stop", content, endTurn },
+      ].map((message) => ({ message })),
+    });
+  }
+  const ctx: FinalizedMsgContext = {
+    Body: "Next request",
+    SessionKey: scope.sessionKey,
+    CommandAuthorized: false,
+    SessionTranscriptContext: { historyLimit: 3, historyKind: "pending" },
+    InboundHistory: history,
+  };
+  await mergeSessionTranscriptContext({ ...scope, ctx });
+  const prompt = buildInboundUserContext(ctx).text;
+  expect.soft(prompt).toContain("Check my calendar.");
+  expect.soft(prompt).toContain("Check my mail.");
+  expect(prompt).not.toContain("Check the weather.");
+});
+
 it.each(["empty", "image", "image-page", "answered"])(
   "restores the visible-text window across sessions with %s user turns",
   async (kind) => {
-    const scope = {
-      agentId: "main",
-      sessionId: `cross-session-${kind}`,
-      sessionKey: "agent:main:main",
-      storePath: path.join(dirs.make(), "sessions.json"),
-    };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const scope = await createSession(`cross-session-${kind}`);
     await persistTurn(scope, {
       updateMode: "none",
       messages: [
