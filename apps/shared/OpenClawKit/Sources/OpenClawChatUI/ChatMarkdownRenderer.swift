@@ -434,14 +434,17 @@ struct ChatMarkdownRenderer: View {
             self.attributedReveal(prose, state: reveal.state)
             #endif
         } else {
-            let text = prose.renderedText(
-                fontSize: self.inlineMathFontSize,
-                font: font,
-                environment: self.environment,
-                textColor: self.textColor,
-                colorScheme: self.colorScheme,
-                fileLabels: fileLabels,
-                inlineFonts: inlineFonts)
+            let text = ChatMarkdownInlineChips.text({ favicon in
+                prose.renderedText(
+                    fontSize: self.inlineMathFontSize,
+                    font: font,
+                    environment: self.environment,
+                    textColor: self.textColor,
+                    colorScheme: self.colorScheme,
+                    fileLabels: fileLabels,
+                    inlineFonts: inlineFonts,
+                    favicon: favicon)
+            }, withFavicons: fileLabels != nil && prose.containsLinks)
             #if os(iOS)
             if prose.containsInlineCode {
                 text.textRenderer(ChatInlineCodeRenderer())
@@ -899,6 +902,14 @@ struct ChatMarkdownProse {
         }
     }
 
+    var containsLinks: Bool {
+        guard let inlineContent else { return self.attributed.runs[\.link].contains { $0.0 != nil } }
+        return inlineContent.contains { content in
+            guard case let .text(attributed) = content else { return false }
+            return attributed.runs[\.link].contains { $0.0 != nil }
+        }
+    }
+
     var containsInlineCode: Bool {
         func hasCode(_ attributed: AttributedString) -> Bool {
             attributed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true && $0.link == nil }
@@ -926,7 +937,8 @@ struct ChatMarkdownProse {
         textColor: Color,
         colorScheme: ColorScheme,
         fileLabels: [String: String]?,
-        inlineFonts: ChatMarkdownInlineFonts? = nil) -> SwiftUI.Text
+        inlineFonts: ChatMarkdownInlineFonts? = nil,
+        favicon: (URL) -> CGImage?) -> SwiftUI.Text
     {
         var inlineFonts = inlineFonts
         guard let inlineContent else {
@@ -935,7 +947,8 @@ struct ChatMarkdownProse {
                 fileLabels: fileLabels,
                 font: font,
                 environment: environment,
-                inlineFonts: &inlineFonts)
+                inlineFonts: &inlineFonts,
+                favicon: favicon)
         }
         return inlineContent.reduce(SwiftUI.Text("")) { text, content in
             switch content {
@@ -945,7 +958,8 @@ struct ChatMarkdownProse {
                     fileLabels: fileLabels,
                     font: font,
                     environment: environment,
-                    inlineFonts: &inlineFonts)
+                    inlineFonts: &inlineFonts,
+                    favicon: favicon)
             case let .math(span):
                 guard let rendered = ChatInlineMathImageCache.image(
                     latex: span.latex,
