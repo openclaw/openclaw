@@ -11,6 +11,7 @@ import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { recordModelFallbackStop } from "./failover-error.js";
 import { isSchedulerOwnedRequesterYield } from "./openclaw-tools.requester-yield.js";
 import { createSessionPlacementSettlementClosedAbortError } from "./run-termination.js";
+import { listSubagentRunsForRequester } from "./subagents/registry/subagent-registry-read.js";
 import {
   markRequesterTurnYielded,
   settleRequesterAfterSessionSpawns,
@@ -77,7 +78,8 @@ export async function settleRequesterRun(
   assertCurrent: () => void,
 ): Promise<void> {
   const requesterSessionKey = params.sessionKey;
-  if (requesterSessionKey) {
+  // Only a requester with children can be owed a completion; others never touch the inbox.
+  if (requesterSessionKey && listSubagentRunsForRequester(requesterSessionKey).length > 0) {
     // The drain is queued work admitted when it starts, never under this ending turn's scope.
     void runInDetachedAsyncContext(async () =>
       (await import("./subagents/subagent-completion-inbox.js")).drainSubagentCompletionInbox({
