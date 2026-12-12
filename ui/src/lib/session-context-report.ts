@@ -49,7 +49,6 @@ type Entry = {
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
   incomplete: boolean;
-  accepted?: number;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
@@ -92,9 +91,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const empty = (key?: string): SessionContextReportSnapshot => ({
     report: null,
     cost: null,
-    ...(key && restorable(key)
-      ? { report: restorable(key)!.report, cost: restorable(key)!.cost }
-      : undefined),
+    ...(key && pick(restorable(key))),
     loading: canRead(),
     failed: false,
     offline: gateway.snapshot.phase !== "connected",
@@ -102,6 +99,18 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       ? { blockedReason: formatMissingOperatorReadScopeMessage("the context breakdown") }
       : {}),
   });
+  const pick = (value?: Pick<SessionContextReportSnapshot, "report" | "cost">) =>
+    value && { report: value.report, cost: value.cost };
+  const retryLater = (key: string, entry: Entry, delayMs?: number) => {
+    entry.retry.schedule(() => {
+      if (entries.get(key) === entry && demanded(key) && visible()) {
+        void load(key, entry);
+      }
+    }, delayMs);
+    if (!visible()) {
+      entry.retry.pause();
+    }
+  };
   const demanded = (key: string) =>
     [...watchers.values()].some((watcher) => watcher.key === key && watcher.presented);
   const cancel = (entry: Entry) => {
@@ -156,8 +165,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         const settling = Boolean(
           response.partial ||
           row?.computing ||
-          (response.cacheStatus?.status ?? "fresh") !== "fresh" ||
-          entry.target.used !== target.used,
+          (response.cacheStatus?.status ?? "fresh") !== "fresh",
         );
         const pendingCost =
           !usage && sameInstance && (row?.computing || inconclusive) && entry.snapshot.cost
@@ -189,26 +197,14 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           offline: false,
         };
         known.delete(key);
-        entry.accepted = target.used;
-        known.set(key, {
-          report: entry.snapshot.report,
-          cost: entry.snapshot.cost,
-          used: target.used,
-        });
+        known.set(key, { ...pick(entry.snapshot)!, used: target.used });
         if (known.size > KNOWN_LIMIT) {
           known.delete(known.keys().next().value!);
         }
         entry.resolved = entry.target.used === target.used;
         entry.incomplete = Boolean(sameInstance && (settling || unhydrated) && entry.resolved);
         if (entry.incomplete) {
-          entry.retry.schedule(() => {
-            if (entries.get(key) === entry && demanded(key) && visible()) {
-              void load(key, entry);
-            }
-          });
-          if (!visible()) {
-            entry.retry.pause();
-          }
+          retryLater(key, entry);
         } else {
           entry.retry.reset();
         }
@@ -232,17 +228,11 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         entry.resolved = true;
         entry.incomplete = false;
         if (transient) {
-          entry.retry.schedule(
-            () => {
-              if (entries.get(key) === entry && demanded(key) && visible()) {
-                void load(key, entry);
-              }
-            },
+          retryLater(
+            key,
+            entry,
             error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined,
           );
-          if (!visible()) {
-            entry.retry.pause();
-          }
         } else {
           entry.retry.reset();
         }
@@ -282,7 +272,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       entry.retry.reset();
       entry.resolved = false;
       entry.snapshot = empty(key);
-      entry.accepted = restorable(key)?.used;
     }
     changes.publish();
     for (const [key, entry] of entries) {
@@ -328,9 +317,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     subscribe: changes.subscribe,
     get(target: SessionContextReportTarget): SessionContextReportSnapshot {
       const key = keyFor(target);
-      const entry = entries.get(key);
-      const snapshot = entry?.snapshot ?? empty(key);
-      const accepted = entry ? entry.accepted : restorable(key)?.used;
+      const snapshot = entries.get(key)?.snapshot ?? empty(key);
+      const accepted = restorable(key)?.used;
       return snapshot.cost && accepted !== undefined && accepted !== target.used
         ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
         : snapshot;
@@ -350,7 +338,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           snapshot: empty(key),
           resolved: false,
           incomplete: false,
-          accepted: restorable(key)?.used,
           retry: createGatewayRetryOwner(),
         };
         entries.set(key, entry);
