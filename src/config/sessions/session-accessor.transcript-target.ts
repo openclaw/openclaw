@@ -4,7 +4,6 @@ import { isIncognitoSessionKey, resolveAgentIdFromSessionKey } from "../../routi
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { resolveConcreteSessionStorePath } from "./paths.js";
-import { resolveSqliteDatabaseScopeIdentity } from "./session-accessor.sqlite-read-scope.js";
 import {
   resolveSqliteTranscriptScope,
   resolveSqliteTranscriptReadScope,
@@ -17,14 +16,11 @@ import type {
   SessionTranscriptReadTarget,
   SessionTranscriptRuntimeScope,
   SessionTranscriptRuntimeTarget,
-  SessionTranscriptWriteScope,
 } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
-import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
-import type { InternalSessionEntry } from "./types.js";
 
 /** Binds runtime storage without changing keys that raw ownership checks and read fences validate. */
 export function bindSessionTranscriptStoreScope<
@@ -44,31 +40,6 @@ export function bindSessionTranscriptStoreScope<
       config,
     ),
   };
-}
-
-export function bindSessionTranscriptWriteScope(
-  scope: SessionTranscriptWriteScope,
-  entry: InternalSessionEntry,
-  expected: { sessionId: string; lifecycleRevision?: string | null } = entry,
-): SessionTranscriptWriteScope & { storePath: string } {
-  if (
-    entry.sessionId !== expected.sessionId ||
-    (entry.lifecycleRevision ?? null) !== (expected.lifecycleRevision ?? null)
-  ) {
-    throw new SessionTranscriptWriterClaimReboundError();
-  }
-  const bound = bindSessionTranscriptStoreScope(scope);
-  const { effectiveStorePath, effectiveEnv } = resolveSqliteDatabaseScopeIdentity(bound);
-  return captureSessionTranscriptTargetBinding({
-    ...bound,
-    storePath: effectiveStorePath ?? bound.storePath,
-    env: effectiveEnv,
-    sessionId: entry.sessionId,
-    expectedOwner: {
-      lifecycleRevision: entry.lifecycleRevision,
-      activeWriterRunId: entry.activeWriterRunId,
-    },
-  });
 }
 
 /** Resolves the canonical storage identity for runtime transcript access. */

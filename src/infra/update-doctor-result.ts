@@ -230,6 +230,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
   let unchanged = true;
   let receipt: UpdateDatabaseWriteReceipt | undefined;
   let rebuiltIndexes: Record<string, string> = {};
+  const verifiedDatabases = new Map<string, string>();
   const openedSqlitePaths = new Set<string>();
   const historicalScans = createUpdateDoctorHistoricalScanCapture(options);
   const read = async () => {
@@ -242,7 +243,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
         await import("./update-candidate-state.js");
       observation = await readUpdateDatabaseGenerationPairIsolated(
         Object.keys(expectedGenerations),
-        options,
+        { ...options, verifiedDatabases },
       );
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -298,6 +299,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
         {
           sharedLedger,
           openedSqlitePaths,
+          verifiedDatabases,
           expected: (pathname) => expectedGenerations?.[pathname],
           rebuiltIndex: (pathname) => rebuiltIndexes[pathname],
           assertCurrent: () => options.assertCurrent?.(),

@@ -333,14 +333,25 @@ export function createSlackChannelE2e(params: {
           return uploadedFileIds;
         },
       );
-      const info = await checked("files.info (requires files:read)", () =>
-        params.driverClient.files.info({ file: ids[0]! }),
-      );
-      const file = fileSchema.parse(info.file);
-      const shares = Object.values(file.shares ?? {}).flatMap(
-        (channels) => channels[params.channelId] ?? [],
-      );
-      const sharedId = shares.at(-1)?.ts;
+      // Slack records the channel share asynchronously after a large upload completes.
+      const readShare = async () => {
+        const info = await checked("files.info (requires files:read)", () =>
+          params.driverClient.files.info({ file: ids[0]! }),
+        );
+        const file = fileSchema.parse(info.file);
+        const sharedId = Object.values(file.shares ?? {})
+          .flatMap((channels) => channels[params.channelId] ?? [])
+          .at(-1)?.ts;
+        return { file, sharedId };
+      };
+      const shareDeadline = Date.now() + 30_000;
+      let share = await readShare();
+      while (!share.sharedId && Date.now() < shareDeadline) {
+        await sleep(1000, undefined, { signal: params.signal });
+        assertActive();
+        share = await readShare();
+      }
+      const { file, sharedId } = share;
       if (file.id !== ids[0] || !sharedId) {
         throw new Error("Slack uploaded file lacks a stored share receipt in the leased channel");
       }

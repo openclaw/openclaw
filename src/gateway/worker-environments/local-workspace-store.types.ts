@@ -33,6 +33,7 @@ export type LocalWorkspaceManifestAction =
       canonicalRoot: string;
       capture?: LocalWorkspaceCapture;
       prehash?: true;
+      omitOversizedFiles?: true;
       preparedEntries?: LocalWorkspacePreparedEntry[];
     }
   | { kind: "archive"; canonicalRoot: string; archiveRoot: string; snapshotCommit: string }
@@ -99,7 +100,7 @@ export type LocalWorkspacePreparedUpdate = {
 
 export type LocalWorkspaceManifestScan = {
   existingObjects?: Array<[string, string]>;
-  oversizedFiles?: Array<[path: string, inCanonical: boolean]>;
+  oversizedFiles?: Array<[path: string, inCanonical: boolean, change: string]>;
   preparedEntries?: LocalWorkspacePreparedEntry[];
   version: 1;
   kind: "scan";

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -21,6 +21,7 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
   withLocalWorkspaceReconciliation,
+  withLocalWorkspaceStore,
   type LocalWorkspaceStore,
 } from "./local-workspace-store.js";
 import type {
@@ -30,6 +31,7 @@ import type {
   LocalWorkspacePreparedEntry,
   LocalWorkspaceRejectedResult,
 } from "./local-workspace-store.types.js";
+import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   parseWorkerWorkspaceReconciliationPlan,
@@ -49,22 +51,44 @@ export type LocalWorkspaceSyncTarget = "canonical" | "projection";
 /** Unreferenced Git blobs are speculative input; only paused capture can reserve a result. */
 export async function prehashLocalWorkspaceCheckpoint(
   store: LocalWorkspaceStore,
-  canonicalRoot: string,
-): Promise<LocalWorkspacePreparedEntry[] | undefined> {
-  const row = store.get();
-  if (!row?.tree_root_digest || row.pending_ref || row.journal_json || row.paused_runtimes_json) {
+  owner: LocalWorkspaceOwner,
+  row: LocalWorkspaceProjection,
+): Promise<LocalWorkspacePreparedEntry[] | "unchanged" | undefined> {
+  if (
+    !row.baseline_ref ||
+    !row.tree_root_digest ||
+    row.pending_ref ||
+    row.journal_json ||
+    row.paused_runtimes_json
+  ) {
     return undefined;
   }
+  const canonicalRoot = owner.worktree.path;
+  let snapshot;
   try {
-    const snapshot = await store.manifest(row, {
+    snapshot = await store.manifest(row, {
       kind: "scan",
       target: "canonical",
       canonicalRoot,
       prehash: true,
+      omitOversizedFiles: true,
     });
-    if (snapshot.kind !== "scan" || snapshot.previousRoot === snapshot.resultingRoot) {
-      return undefined;
+  } catch {
+    store.signal.throwIfAborted();
+    store.assertCurrent();
+    return undefined;
+  }
+  if (snapshot.kind !== "scan") {
+    return undefined;
+  }
+  if (snapshot.previousRoot === snapshot.resultingRoot) {
+    if (snapshot.observation) {
+      await store.accept(snapshot.observation, owner.workerAuthority);
     }
+    store.omissions = snapshot.oversizedFiles;
+    return "unchanged";
+  }
+  try {
     const entries = snapshot.preparedEntries!.toSorted((a, b) =>
       a.entry.path.localeCompare(b.entry.path),
     );
@@ -93,7 +117,34 @@ export async function prehashLocalWorkspaceCheckpoint(
   }
 }
 
+export async function withLocalWorkspaceCheckpointStore<T>(
+  owner: LocalWorkspaceOwner,
+  run: (store: LocalWorkspaceStore) => Promise<T>,
+  signal?: AbortSignal,
+) {
+  const { result, omissions } = await withLocalWorkspaceStore(
+    { ...owner, worktreeId: owner.worktree.id, signal },
+    async (store) => ({ result: await run(store), omissions: store.omissions }),
+  );
+  if (!omissions?.length || !owner.reportNote) {
+    return result;
+  }
+  const files = omissions.toSorted(([a], [b]) => a.localeCompare(b));
+  try {
+    await owner.reportNote(
+      `These files exceed the 64 MiB limit and stayed in the sandbox. Other changes were saved. ` +
+        `Earlier copies are unchanged. To save a copy, open Files, select each file, and choose Download.\n\n` +
+        files.map(([entryPath]) => `- ${JSON.stringify(entryPath)}`).join("\n"),
+      createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+    );
+  } catch {
+    log.warn("Workspace changes were saved, but the skipped file notice could not be recorded.");
+  }
+  return result;
+}
+
 export type LocalWorkspaceSyncOptions = {
+  preparedEntries?: LocalWorkspacePreparedEntry[];
   captureRejected?: true;
   afterCapture?: () => Promise<void>;
   capture?: (run: (source?: LocalWorkspaceCapture) => Promise<void>) => Promise<void>;

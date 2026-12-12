@@ -215,7 +215,7 @@ export async function scanActualWorkspaceManifest(
     reuseFile?: (
       entryPath: string,
       stats: BigIntStats,
-    ) => Extract<WorkerWorkspaceManifestEntry, { type: "file" }> | undefined;
+    ) => Extract<WorkerWorkspaceManifestEntry, { type: "file" }> | "omit" | undefined;
   },
 ): Promise<void> {
   const startedAtMs = Date.now();
@@ -386,6 +386,13 @@ export async function scanActualWorkspaceManifest(
       addEntry({ path: relative, type: "symlink", mode: 0o777, target }, Buffer.byteLength(target));
     } else if (stats.isFile()) {
       const reusable = params.reuseFile?.(relative, stats);
+      if (reusable === "omit") {
+        if (realpathSync.native(absolute) !== absolute) {
+          throw new Error("Gateway workspace file changed while it was being read");
+        }
+        addBytes(Number(stats.size));
+        return true;
+      }
       const identity = reusable
         ? undefined
         : workspaceStatIdentity(hashContext?.owner ?? "gateway", stats);

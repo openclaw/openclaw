@@ -18,7 +18,7 @@ import {
   OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX,
   workspaceSizeRecoveryPaths,
 } from "./workspace-manifest-comparison.js";
-import { parseWorkspaceManifestPair } from "./workspace-manifest-worker.js";
+import { parseWorkspaceManifestPair, workspaceManifestPaths } from "./workspace-manifest-worker.js";
 import { manifestPath, MAX_RECONCILIATION_FILE_BYTES } from "./workspace-manifest.js";
 import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
 import { hasWorkerWorkspaceResultRef } from "./workspace-result-staging.js";
@@ -39,7 +39,10 @@ function recoveryPath(value: string) {
   return selectedPath;
 }
 
-async function hasAggregateOverflow(state: RecoveryState): Promise<boolean> {
+async function contributesToAggregateOverflow(
+  state: RecoveryState,
+  selectedPath: string,
+): Promise<boolean> {
   const current = await state.inspectResult();
   if (current.kind !== "scan") {
     throw new Error("Local workspace checkpoint scan is missing");
@@ -57,7 +60,11 @@ async function hasAggregateOverflow(state: RecoveryState): Promise<boolean> {
       error instanceof Error &&
       error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX)
     ) {
-      return true;
+      const paths = await workspaceManifestPaths(
+        { rawManifest: current.currentManifestRaw, manifestRef: current.currentManifestRef },
+        current.buildCacheInputs,
+      );
+      return paths.has(selectedPath);
     }
     throw error;
   }
@@ -89,30 +96,31 @@ async function openRecoverableFile(
       "Recovery requires an unstaged guest checkpoint or a settled local workspace; existing receipts were preserved",
     );
   }
-  if (advice?.inCanonical ?? (await state.canonicalPaths()).has(selectedPath)) {
-    throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
-  }
   const source = path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
   const file = await stateRoot.open(source);
   try {
+    let inCanonical = advice?.inCanonical;
+    if (!advice && file.stat.size > MAX_RECONCILIATION_FILE_BYTES) {
+      const snapshot = await state.inspectResult();
+      if (snapshot.kind === "scan") {
+        inCanonical = snapshot.oversizedFiles?.find(([filePath]) => filePath === selectedPath)?.[1];
+      }
+      if (inCanonical === undefined) {
+        throw new Error("Select a retained workspace file currently left out of synchronization");
+      }
+    }
+    if (inCanonical ?? (await state.canonicalPaths()).has(selectedPath)) {
+      throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
+    }
     if (
       file.stat.size <= MAX_RECONCILIATION_FILE_BYTES &&
       (!selected.pending_ref ||
         file.stat.size === 0 ||
-        !(advice?.aggregateOverflow ?? (await hasAggregateOverflow(state))))
+        !(advice?.aggregateOverflow ?? (await contributesToAggregateOverflow(state, selectedPath))))
     ) {
       throw new Error(
         "Selected file does not exceed the 64 MiB limit and no aggregate overflow requires recovery",
       );
-    }
-    if (!selected.pending_ref) {
-      const snapshot = await state.inspectResult();
-      if (
-        snapshot.kind !== "scan" ||
-        !snapshot.oversizedFiles?.some(([entryPath]) => entryPath === selectedPath)
-      ) {
-        throw new Error("Select a retained workspace file currently left out of synchronization");
-      }
     }
   } catch (error) {
     await file[Symbol.asyncDispose]();

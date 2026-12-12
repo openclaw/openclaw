@@ -56,11 +56,19 @@ import {
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
 import {
+  resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
   withSettledLocalWorkspace,
 } from "./local-workspace-projection.js";
 import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
-import { proveRejectedWorkspaceCheckpoint } from "./local-workspace-recovery.test-support.js";
+import {
+  proveHostWorkspaceOmission,
+  proveLocalWorkspaceNoteOwner,
+  proveOversizedWorkspaceOmission,
+  provePublicationWorkspaceOmission,
+  proveRecurrentWorkspaceOmission,
+  proveRejectedWorkspaceCheckpoint,
+} from "./local-workspace-recovery.test-support.js";
 import {
   proveConcurrentWorkspacePreparation,
   proveColdPreparationCapacityIsolation,
@@ -251,38 +259,78 @@ it.each(["read", "observation", "cancel"] as const)(
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
   proveSharedSandboxCheckpoints(owner, signal));
 
-it("skips oversized files and recovers an unstaged checkpoint before the next command", async () => {
+it("skips oversized files and resumes an unstaged checkpoint", async () => {
   await archiveFixture();
-  const { proveOversizedWorkspaceOmission } =
-    await import("./local-workspace-recovery.test-support.js");
   await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot });
 });
 
-it("reports omissions first observed by publication settlement", async () => {
+it("refuses publication and archive with oversized files", async () => {
   await archiveFixture();
-  const { provePublicationWorkspaceOmission } =
-    await import("./local-workspace-recovery.test-support.js");
   await provePublicationWorkspaceOmission({ owner, canonical, stateRoot });
 });
 
-it("clears unchanged workspace omissions with one persisted report operation", async () => {
+it("reports a new omission after identical bytes shrink and regrow", async ({ signal }) => {
   await archiveFixture();
-  const { proveUnchangedWorkspaceOmissionClear } =
-    await import("./local-workspace-recovery.test-support.js");
-  await proveUnchangedWorkspaceOmissionClear({ owner, canonical, stateRoot });
+  await proveRecurrentWorkspaceOmission({ owner, canonical, stateRoot }, signal);
 });
 
-it("reports a new omission after identical accepted bytes shrink and regrow", async () => {
+it("refuses oversized host imports and preserves accepted guest structure", async () => {
   await archiveFixture();
-  const { proveRecurrentWorkspaceOmission } =
-    await import("./local-workspace-recovery.test-support.js");
-  await proveRecurrentWorkspaceOmission({ owner, canonical, stateRoot });
-});
-
-it("settles host omissions truthfully and retains an accepted ancestor in CAS", async () => {
-  await archiveFixture();
-  const { proveHostWorkspaceOmission } = await import("./local-workspace-recovery.test-support.js");
   await proveHostWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("keeps local omission notes redacted and bound to the selected writer", async () => {
+  await archiveFixture();
+  await proveLocalWorkspaceNoteOwner({ owner, canonical, stateRoot });
+});
+
+it("delivers a private workspace notice through the actor selected at preparation", async () => {
+  const { createMemorySessionActorOwner } =
+    await import("../../config/sessions/session-actor-memory.js");
+  const { runWithSessionActorStorage } =
+    await import("../../config/sessions/session-actor-storage-binding.js");
+  const { memoryStorage } =
+    await import("../../config/sessions/session-actor-memory-publication.test-support.js");
+  const { resolveIncognitoOpenClawAgentSqlitePath } =
+    await import("../../state/openclaw-agent-db.paths.js");
+  const { agentId, sessionId, worktree } = owner;
+  const sessionKey = `agent:main:dashboard:incognito-${sessionId}`;
+  owner.sessionKey = sessionKey;
+  worktree.ownerId = sessionKey;
+  await archiveFixture();
+  const location = { agentId, path: resolveIncognitoOpenClawAgentSqlitePath({ agentId }) };
+  const memory = createMemorySessionActorOwner(location);
+  const actor = await memory.acquire(
+    { database: memory.identity, sessionKey },
+    { assertCurrent() {}, assertReadable() {} },
+  );
+  try {
+    const storage = memoryStorage(actor.storage!);
+    await storage.commit("session.entry.create", {
+      entry: {
+        sessionId,
+        incognito: true,
+        updatedAt: Date.now(),
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: worktree.repoRoot,
+        },
+      },
+    });
+    using selected = await runWithSessionActorStorage(
+      { ...location, actor, authority: { assertCurrent() {}, authorize() {} } },
+      () => resolveLocalWorkspaceOwner({ cfg: {}, agentId, sessionKey, workspaceDir: canonical }),
+    );
+    await selected!.reportNote!("Skipped private.bin", "private");
+    const history = await storage.read("session.history.hydrate", {});
+    expect(history.kind === "full" && history.snapshot.events).toContainEqual(
+      expect.objectContaining({ type: "custom_message", content: "Skipped private.bin" }),
+    );
+  } finally {
+    await actor.release();
+    memory.close();
+  }
 });
 
 it.each([

@@ -1,15 +1,12 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import {
   appendSessionTranscriptReport,
   readLatestSessionTranscriptReport,
   type SessionTranscriptWriteScope,
 } from "../config/sessions/session-accessor.js";
-import type { TranscriptAppendRefusal } from "../config/sessions/session-accessor.sqlite-contract.js";
-import {
-  withSessionTranscriptWriteAssertion,
-  SessionTranscriptWriterClaimReboundError,
-} from "../config/sessions/transcript-write-context.js";
+import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
+import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import { boundedWorkerError } from "./worker-environments/worker-error.js";
 import {
   formatWorkspaceConflictSummary,
@@ -23,42 +20,30 @@ import {
 } from "./worker-environments/workspace-conflicts.js";
 
 export function createWorkerWorkspaceConflictTranscriptHandlers(
-  target: SessionTranscriptWriteScope | undefined,
+  target: SessionTranscriptWriteScope,
   assertCurrent: () => void,
+  sessionEntryCurrent?: SessionEntryCurrentCheck,
 ) {
   async function withWorkerTranscript<T>(
-    run: (scope: SessionTranscriptWriteScope) => Promise<Result<T, TranscriptAppendRefusal>>,
+    run: () => Promise<Result<T, unknown>>,
     missingMessage?: string,
   ): Promise<Result<T, "session-unavailable">> {
     assertCurrent();
     const lostSession = (): Result<T, "session-unavailable"> => {
       if (missingMessage) {
-        throw new Error(`${missingMessage} lost session ${target?.sessionId ?? "(missing)"}`);
+        throw new Error(`${missingMessage} lost session ${target.sessionId}`);
       }
       return err("session-unavailable");
     };
-    if (!target) {
-      return lostSession();
-    }
-    const result = await withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
-      run(target),
-    );
+    const result = await withSessionTranscriptWriteAssertion(target, assertCurrent, run);
     assertCurrent();
-    if (
-      !result.ok &&
-      target.expectedOwner &&
-      !missingMessage &&
-      result.error.code === "session-rebound"
-    ) {
-      throw new SessionTranscriptWriterClaimReboundError(result.error);
-    }
     return result.ok ? ok(result.value) : lostSession();
   }
 
   return {
     resolveConflict: async (): Promise<WorkspaceResultConflictLookup> => {
-      const result = await withWorkerTranscript((scope) =>
-        readLatestSessionTranscriptReport(scope, [
+      const result = await withWorkerTranscript(() =>
+        readLatestSessionTranscriptReport(target, [
           WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
           WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
         ]),
@@ -98,8 +83,8 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
     },
     reportConflict: async (conflict: WorkerWorkspaceConflictReport) => {
       await withWorkerTranscript(
-        (scope) =>
-          appendSessionTranscriptReport(scope, {
+        () =>
+          appendSessionTranscriptReport(target, {
             kind: "custom",
             customTypes: [
               WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
@@ -150,50 +135,43 @@ export function createWorkerWorkspaceConflictTranscriptHandlers(
         "Recovered cloud workspace conflict",
       );
     },
-    reportNote: async (note: string, localTargets?: readonly ("canonical" | "projection")[]) => {
-      await withWorkerTranscript(
-        (scope) =>
-          appendSessionTranscriptReport(scope, {
+    reportNote: async (note: string, omissionId?: string) => {
+      await withWorkerTranscript(async () => {
+        const content = omissionId
+          ? redactSensitiveText(note, { mode: "tools" })
+          : boundedWorkerError(note, 768);
+        const customType = WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE;
+        const matches = (previous?: { content: unknown; details?: unknown }) =>
+          previous?.content === content && (!omissionId || previous.details === omissionId);
+        if (omissionId) {
+          const previous = await readLatestSessionTranscriptReport(target, [customType]);
+          if (!previous.ok || matches(previous.value)) {
+            return previous.ok ? ok(undefined) : previous;
+          }
+        }
+        return appendSessionTranscriptReport(
+          target,
+          {
             kind: "custom",
-            customTypes: [WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE],
-            selectReport: (latestNote) => {
-              const content = localTargets && !note ? "" : boundedWorkerError(note, 768);
-              if (localTargets) {
-                const details = isRecord(latestNote?.details) ? latestNote.details : undefined;
-                const savedNotes = isRecord(details?.localWorkspaceNotes)
-                  ? details.localWorkspaceNotes
-                  : undefined;
-                const notes = {
-                  canonical: typeof savedNotes?.canonical === "string" ? savedNotes.canonical : "",
-                  projection:
-                    typeof savedNotes?.projection === "string" ? savedNotes.projection : "",
-                };
-                if (localTargets.every((localTarget) => notes[localTarget] === content)) {
-                  return undefined;
-                }
-                const localWorkspaceNotes = { ...notes };
-                for (const localTarget of localTargets) {
-                  localWorkspaceNotes[localTarget] = content;
-                }
-                return {
-                  customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
-                  content,
-                  display: content.length > 0,
-                  details: { localWorkspaceNotes },
-                };
-              }
-              return latestNote?.content === content
+            customTypes: [customType],
+            selectReport: (latest) =>
+              matches(latest)
                 ? undefined
-                : { customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE, content, display: true };
-            },
-          }),
-        localTargets && !note ? undefined : "Cloud workspace history note",
-      );
+                : {
+                    customType,
+                    content,
+                    display: true,
+                    ...(omissionId ? { details: omissionId, excludeFromContext: true } : {}),
+                  },
+          },
+          { sessionEntryCurrent },
+        );
+      }, "Cloud workspace history note");
     },
     reportFailure: async (failure: string) => {
       await withWorkerTranscript(
-        (scope) =>
-          appendSessionTranscriptReport(scope, {
+        () =>
+          appendSessionTranscriptReport(target, {
             kind: "custom",
             customTypes: [WORKSPACE_RECOVERY_FAILURE_TRANSCRIPT_TYPE],
             selectReport: (latestRecovery) => {

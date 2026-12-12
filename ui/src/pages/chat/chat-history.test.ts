@@ -89,8 +89,13 @@ function rewindState(history: ChatHistoryResult, response: Promise<SessionsRewin
     ),
   });
 }
-const rewind = (state: ReturnType<typeof rewindState>) =>
-  rewindChatHistory(state, "user-entry", new ChatAttachmentReadLifecycle(() => {}));
+const rewind = (state: ReturnType<typeof rewindState>, onIncompleteRestore?: () => void) =>
+  rewindChatHistory(
+    state,
+    "user-entry",
+    new ChatAttachmentReadLifecycle(() => {}),
+    onIncompleteRestore,
+  );
 
 it("preserves prepared quiet activity through older pages", async () => {
   const result = {
@@ -178,7 +183,7 @@ it.each([100, 101, 107])(
 
     await ready;
     await opening;
-    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(24);
+    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(8);
     expect(request.mock.calls.map(([method, params]) => ({ method, params }))).toMatchObject(
       openingStart === 100
         ? []
@@ -213,6 +218,7 @@ it("rewinds cached history and restores only valid composer attachments", async 
       { mimeType: "application/pdf", data: "JVBERi0xLjQK", fileName: "report.pdf" },
       { mimeType: "not a mime", data: "aW1hZ2U=" },
       { mimeType: "image/png", data: "not base64!!" },
+      { mimeType: "image/png", data: "QQ=Q" },
       { mimeType: "image/png", data: "A" },
     ],
   };
@@ -223,7 +229,9 @@ it("rewinds cached history and restores only valid composer attachments", async 
   state.chatMentions = [{ profileId: "alex-profile", start: 0, end: 5 }];
   state.chatAttachments = [{ id: "old", mimeType: "image/jpeg", dataUrl: "data:old" }];
   const readCache = cached(state);
-  expect(await rewind(state)).toEqual(result);
+  const notice = vi.fn();
+  expect(await rewind(state, notice)).toEqual(result);
+  expect(notice).toHaveBeenCalledOnce();
   expect(state.chatMessage).toBe(result.editorText);
   expect(state.chatMentions).toEqual([]);
   expect(state.chatAttachments).toEqual([

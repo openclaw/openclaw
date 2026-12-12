@@ -13,7 +13,7 @@ import {
 } from "./transcript-write-context.js";
 
 export async function withMemoryReportWorker<T>(
-  scope: SessionTranscriptWriteScope,
+  target: SessionTranscriptWriteScope,
   binding: SessionActorStorageBinding,
   run: (
     operation: Pick<SqliteWorkerStore<TranscriptReportWorkerOperations>, "execute">,
@@ -22,10 +22,10 @@ export async function withMemoryReportWorker<T>(
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
   const targetScope = {
-    ...scope,
+    ...target,
     agentId: binding.agentId,
     storePath: binding.path,
-    sessionId: scope.sessionId ?? binding.actor.snapshot(binding.authority)?.entry?.sessionId,
+    sessionId: target.sessionId ?? binding.actor.snapshot(binding.authority)?.entry?.sessionId,
   };
   if (!targetScope.sessionId) {
     throw new Error("Transcript report requires its selected session window");

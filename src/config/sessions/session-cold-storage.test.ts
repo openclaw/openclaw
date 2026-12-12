@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Worker } from "node:worker_threads";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
@@ -11,8 +10,6 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../gateway/worker-environments/workspace-conflicts.js";
-import { createWorkerWorkspaceConflictTranscriptHandlers } from "../../gateway/worker-workspace-conflict-transcript.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
@@ -41,7 +38,7 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
 import {
   appendSessionTranscriptReport,
-  loadSessionEntry,
+  readLatestSessionTranscriptReport,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.js";
@@ -64,7 +61,6 @@ import {
   appendTranscriptMessage,
 } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
-import { bindSessionTranscriptWriteScope } from "./session-accessor.transcript-target.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import {
   assertSessionTranscriptHot,
@@ -235,6 +231,57 @@ async function embedFixtureArchive(fixture: Fixture) {
 }
 
 describe("cold transcript storage workers", () => {
+  it.each(["notice", "cleared"] as const)(
+    "reads the active %s report without restoring a cold transcript",
+    async (targetId) => {
+      const fixture = await createFixture();
+      const scope = { ...fixture.scope, sessionId: currentId };
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: currentId, version: 3 },
+        {
+          type: "custom_message",
+          id: "notice",
+          parentId: null,
+          customType: "status",
+          content: "retained",
+          display: true,
+        },
+        {
+          type: "custom_message",
+          id: "cleared",
+          parentId: "notice",
+          customType: "status",
+          content: "",
+          display: false,
+        },
+        {
+          type: "custom_message",
+          id: "inactive",
+          parentId: null,
+          customType: "status",
+          content: "other branch",
+          display: true,
+        },
+        { type: "leaf", id: "rewind", parentId: "inactive", targetId },
+      ]);
+      setTranscriptActivity(fixture.options, currentId);
+      await expectCounts(maintain(fixture), 2);
+      const descriptor = readSessionColdTranscript(fixture.database(), currentId);
+      expect(descriptor).toBeDefined();
+      const before = fixture.snapshot();
+      expect(await readLatestSessionTranscriptReport(scope, ["status"])).toMatchObject({
+        ok: true,
+        value: { content: targetId === "notice" ? "retained" : "" },
+      });
+      expect(await readLatestSessionTranscriptReport(scope, ["absent"])).toEqual({
+        ok: true,
+        value: undefined,
+      });
+      expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(descriptor);
+      expect(fixture.snapshot()).toEqual(before);
+    },
+  );
+
   it("reuses cold restoration execution after closing each database lease and preserves every transcript", async () => {
     const fixture = await createBatchFixture();
     const storePath = fixture.scope.storePath;
@@ -1005,120 +1052,10 @@ describe("cold transcript storage workers", () => {
     },
   );
 
-  it.each(["retained", "legacy"] as const)(
-    "keeps empty omission clears cold and clears the active %s episode before recurrence",
-    async (layout) => {
-      const fixture = await createFixture();
-      let now = Date.now();
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      const scope = { ...fixture.scope, sessionId: currentId };
-      const selected = loadSessionEntry(scope);
-      if (!selected) {
-        throw new Error("Missing cold-report session");
-      }
-      expect(selected.lifecycleRevision).toBeUndefined();
-      const target = bindSessionTranscriptWriteScope(scope, selected);
-      const reporter = () => createWorkerWorkspaceConflictTranscriptHandlers(target, () => {});
-      setTranscriptActivity(fixture.options, currentId);
-      await expectCounts(maintain(fixture), 2);
-      const cold = readSessionColdTranscript(fixture.database(), currentId);
-      expect(cold).toBeDefined();
-      const before = fixture.snapshot();
-      await reporter().reportNote("", ["canonical", "projection"]);
-      expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(cold);
-      expect(fixture.snapshot()).toEqual(before);
-
-      const note = "Left out: retained-large.bin";
-      await reporter().reportNote(note, ["canonical"]);
-      await reporter().reportNote("Other direction", ["projection"]);
-      const activeEvents = await loadTranscriptEvents(scope);
-      const activeNote = activeEvents.findLast(
-        (event) => isRecord(event) && event.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
-      );
-      expect(isRecord(activeNote) && typeof activeNote.id).toBe("string");
-      if (!isRecord(activeNote) || typeof activeNote.id !== "string") {
-        throw new Error("Missing active omission report");
-      }
-      await appendTranscriptEvent(scope, {
-        type: "custom_message",
-        id: "discarded-clear",
-        parentId: activeNote.id,
-        customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
-        content: "",
-        details: { localWorkspaceNotes: { canonical: "", projection: "" } },
-        display: false,
-      });
-      await appendTranscriptEvent(scope, {
-        type: "leaf",
-        id: "rewind-omission",
-        parentId: "discarded-clear",
-        targetId: activeNote.id,
-      });
-      await waitForSessionTranscriptIndexReconcile(fixture.options);
-      now += 31 * 24 * 60 * 60 * 1000;
-      setTranscriptActivity(fixture.options, currentId);
-      await expectCounts(maintain(fixture));
-      const activeCold = readSessionColdTranscript(fixture.database(), currentId);
-      expect(activeCold).toBeDefined();
-      if (layout === "legacy") {
-        const database = fixture.database();
-        database.prepare("DELETE FROM transcript_events WHERE session_id=?").run(currentId);
-        database
-          .prepare("DELETE FROM session_transcript_index_state WHERE session_id=?")
-          .run(currentId);
-      }
-      await retireOwner(fixture);
-      const unchanged = fixture.snapshot();
-      await reporter().reportNote("Other direction", ["projection"]);
-      expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(activeCold);
-      expect(fixture.snapshot()).toEqual(unchanged);
-      await reporter().reportNote("", ["canonical"]);
-      expect(readSessionColdTranscript(fixture.database(), currentId)).toBeUndefined();
-      const cleared = await loadTranscriptEvents(scope);
-      expect(cleared.at(-1)).toMatchObject({
-        customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
-        parentId: activeNote.id,
-        content: "",
-        display: false,
-        details: { localWorkspaceNotes: { canonical: "", projection: "Other direction" } },
-      });
-      await retireOwner(fixture);
-      await reporter().reportNote(note, ["canonical"]);
-      const recurrent = await loadTranscriptEvents(scope);
-      expect(recurrent).toHaveLength(cleared.length + 1);
-      expect(recurrent.at(-1)).toMatchObject({
-        customType: WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE,
-        content: note,
-        display: true,
-        details: { localWorkspaceNotes: { canonical: note, projection: "Other direction" } },
-      });
-      await reporter().reportNote(note, ["canonical"]);
-      expect(await loadTranscriptEvents(scope)).toEqual(recurrent);
-      now += 31 * 24 * 60 * 60 * 1000;
-      setTranscriptActivity(fixture.options, currentId);
-      await expectCounts(maintain(fixture));
-      const resetCold = readSessionColdTranscript(fixture.database(), currentId);
-      expect(resetCold).toBeDefined();
-      await replaceSessionEntry(scope, {
-        sessionId: currentId,
-        updatedAt: 2,
-        lifecycleRevision: "replacement-lifecycle",
-      });
-      const reset = fixture.snapshot();
-      await expect(reporter().reportNote("", ["canonical"])).rejects.toThrow(
-        "writer claim changed",
-      );
-      await expect(reporter().reportNote("Stale omission", ["canonical"])).rejects.toThrow(
-        "lost session",
-      );
-      expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(resetCold);
-      expect(fixture.snapshot()).toEqual(reset);
-    },
-  );
-
   it("delivers a child status once to its cold requester", async () => {
     const fixture = await createFixture();
     const scope = { ...fixture.scope, sessionId: currentId };
+    const selections: unknown[] = [];
     const deliver = (
       target: typeof scope & { expectedLifecycleRevision?: string },
       content = "Child finished",
@@ -1127,6 +1064,7 @@ describe("cold transcript storage workers", () => {
         kind: "custom",
         customTypes: ["child-status"],
         selectReport: (latest) => {
+          selections.push(latest?.content);
           return latest?.content === content
             ? undefined
             : { customType: "child-status", content, display: false };
@@ -1145,6 +1083,7 @@ describe("cold transcript storage workers", () => {
     expect(readSessionColdTranscript(fixture.database(), currentId)).toBeDefined();
     await expect(deliver(scope)).resolves.toMatchObject({ ok: true });
     await expect(deliver(scope)).resolves.toMatchObject({ ok: true });
+    expect(selections).toEqual([undefined, "Child started", "Child finished"]);
 
     const after = transcriptRows(fixture, currentId);
     expect(after.slice(0, before.length)).toEqual(before);

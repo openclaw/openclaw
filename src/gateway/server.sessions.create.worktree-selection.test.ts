@@ -5,6 +5,7 @@ import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { captureMethodCall } from "../../test/helpers/capture-method-call.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createClaudeMcpCliBackend } from "../agents/cli-backends.test-support.js";
 import { findLiveRegistryWorktreeByOwner } from "../agents/worktrees/registry.test-support.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
@@ -34,7 +35,6 @@ import {
   testState,
   writeSessionStore,
 } from "./test-helpers.js";
-import { createClaudeCliRegistrationFixture } from "./test-helpers.plugin-registry.js";
 import { sessionStoreEntry, directSessionReq } from "./test/server-sessions.test-helpers.js";
 
 let gitWorkspaceTemplate: string;
@@ -74,6 +74,7 @@ function selection(provider: string, model: string, runtime: string, profile: st
     },
     expectedTitleSelection: {
       regularModelRef: `${provider}/${model}@${profile}`,
+      agentHarnessRuntimeOverride: runtime,
       preferredProfile: profile,
     },
   };
@@ -115,6 +116,7 @@ test.for([
     catalogTarget: undefined,
     parentEntry: {
       ...parentSelection.expectedEntry,
+      agentRuntimeOverrideSource: "user" as const,
       modelOverrideSource: "user" as const,
       authProfileOverrideSource: "user" as const,
     },
@@ -158,7 +160,12 @@ test.for([
             read: vi.fn(async ({ hostId, threadId }) => ({ hostId, threadId, items: [] })),
           },
         });
-        registry.cliBackends.push(createClaudeCliRegistrationFixture());
+        const { pluginId, ...backend } = createClaudeMcpCliBackend();
+        registry.cliBackends.push({
+          pluginId,
+          source: "test",
+          backend: { ...backend, modelProvider: "anthropic" },
+        });
         setActivePluginRegistry(registry);
       }
       const { storePath } = await createSessionStoreDir();
@@ -217,11 +224,11 @@ test.for([
         );
 
         expect(created.ok, JSON.stringify(created.error)).toBe(true);
+        sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
         expect(created.payload?.entry).toMatchObject(expectedEntry);
         expect(created.payload, JSON.stringify(created.payload)).toMatchObject({
           runStarted: true,
         });
-        sessionKey = requireNonEmptyString(created.payload?.key, "created session key");
         await withinTest(preparingWorkspace.promise, signal);
         checkTitle();
         await withinTest(titlePersisted.promise, signal);
@@ -246,15 +253,12 @@ test.for([
         expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledWith(
           expect.objectContaining(expectedTitleSelection),
         );
-        expect(dashboardTitleGenerationMocks.generate.mock.calls[0]?.[0]).not.toHaveProperty(
-          "agentHarnessRuntimeOverride",
-        );
         expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledOnce();
       } finally {
+        worktreeSpy.mockRestore();
         stopTitleObserver();
         releaseWorkspace.resolve();
         await settleWorkspaceRuns(context, storePath, sessionKey, true);
-        worktreeSpy.mockRestore();
         await removeSessionWorktree(sessionKey);
         setActivePluginRegistry(createEmptyPluginRegistry());
         testState.agentConfig = undefined;

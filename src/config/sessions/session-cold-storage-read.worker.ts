@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { err, ok } from "@openclaw/normalization-core/result";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -14,13 +15,14 @@ import type {
   TranscriptEvent,
   LatestTranscriptAssistantText,
 } from "./session-accessor.sqlite-contract.js";
+import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import {
   hasSessionTranscriptMessageInDatabase,
   readLatestAssistantTextFromDatabase,
   readLatestAssistantMessageEvent,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
-import type { TranscriptReportSelection } from "./session-accessor.sqlite-transcript-reports.types.js";
+import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
 import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
@@ -44,9 +46,14 @@ import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-re
 import { selectTranscriptReport } from "./session-transcript-report-policy.js";
 import {
   buildTranscriptReportNavigation,
+  readTranscriptReportEvent,
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
 import type { SessionTranscriptEventMatchRequest } from "./session-transcript-worker-read.types.js";
+import type {
+  SessionTranscriptReportReadInput,
+  SessionTranscriptReportReadResult,
+} from "./session-transcript-worker.types.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
 
 export function readSessionColdStorageInventoryInWorker(
@@ -125,33 +132,57 @@ function hasCurrentSessionColdActiveProjection(
   );
 }
 
-export function readSessionColdTranscriptReport(
-  database: Pick<OpenClawAgentDatabase, "db" | "path">,
-  archive: Omit<SessionColdArchive, "archive_blob">,
-  selection: TranscriptReportSelection,
-) {
-  const navigation = hasCurrentSessionColdActiveProjection(database, archive)
-    ? readTranscriptReportNavigation(database, archive.session_id)
-    : buildTranscriptReportNavigation(
-        (function* () {
-          for (const chunk of readVerifiedSessionColdChunks(database.db, database.path, archive)) {
-            for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
-              if (record.kind === "event") {
-                yield { ...record.row, report_json: null };
-              }
-            }
-          }
-        })(),
-      );
-  const readPayload = createSessionColdPayloadReader(database, archive.session_id);
-  if (!readPayload) {
-    throw new SessionTranscriptColdError(archive.session_id);
-  }
-  return selectTranscriptReport(
-    navigation.facts(),
-    (seq) => asOptionalRecord(JSON.parse(readPayload(seq))),
-    selection,
+export function readSessionTranscriptReportInWorker(
+  request: SessionTranscriptReportReadInput,
+): SessionTranscriptReportReadResult {
+  const resolved = { ...request.resolved, env: request.env };
+  const scope = { ...resolved, ...request.fence };
+  const read = withOpenClawAgentDatabaseReadOnly(
+    (database) =>
+      runSqliteReadSnapshotSync<SessionTranscriptReportReadResult>(database.db, () => {
+        const entry = readSessionEntryRow(database, resolved.sessionKey, "list")?.entry;
+        const refusal = resolveTranscriptAppendRefusal(entry, resolved, scope);
+        if (refusal) {
+          return err(refusal);
+        }
+        const { sessionId } = resolved;
+        const archive = readSessionColdTranscript(database.db, sessionId);
+        const navigation =
+          archive && !hasCurrentSessionColdActiveProjection(database, archive)
+            ? buildTranscriptReportNavigation(
+                (function* () {
+                  for (const chunk of readVerifiedSessionColdChunks(
+                    database.db,
+                    database.path,
+                    archive,
+                  )) {
+                    for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
+                      if (record.kind === "event") {
+                        yield { ...record.row, report_json: null };
+                      }
+                    }
+                  }
+                })(),
+              )
+            : readTranscriptReportNavigation(database, sessionId);
+        const readPayload = archive && createSessionColdPayloadReader(database, sessionId);
+        if (archive && !readPayload) {
+          throw new SessionTranscriptColdError(sessionId);
+        }
+        return ok(
+          selectTranscriptReport(
+            navigation.facts(),
+            (seq) =>
+              readPayload
+                ? asOptionalRecord(JSON.parse(readPayload(seq)))
+                : readTranscriptReportEvent(database, sessionId, seq),
+            { kind: "custom", customTypes: request.customTypes },
+          ).latest,
+        );
+      }),
+    { ...request.database, env: request.env },
   );
+  return read.found ? read.value : err(resolveTranscriptAppendRefusal(undefined, resolved, scope)!);
 }
 
 /** Newest-first matching retains one bounded chunk and verifies each chunk it visits. */

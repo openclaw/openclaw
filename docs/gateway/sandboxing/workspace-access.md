@@ -105,6 +105,12 @@ configuration boundary and does not lazily fetch missing Git objects. If the
 source is incomplete, fetch its objects through the trusted host workflow and
 retry preparation. Git still owns the registered worktree,
 index, HEAD, and snapshot refs; ordinary trusted maintainer checkouts are unchanged.
+Host-side comparisons inspect submodule commit IDs without running Git inside
+populated submodules. When complete nested-content verification is required,
+OpenClaw retains the local branch or rebuilds a fresh source checkout instead
+of reusing an unverified template. Source-only host staging cannot preserve
+submodule worktrees; stage and publish those changes inside the sandbox or from
+a trusted local checkout.
 The guest’s Git commands operate on private metadata. Initial non-ignored source
 paths are admitted before guest execution and retained in the projection binding.
 Later host-created paths enter an existing projection only after the host stages
@@ -223,14 +229,16 @@ Managed binary installers use `.openclaw/tools/` for re-downloadable tools such 
 
 In local managed sandboxes, a changed regular file larger than 64 MiB stays in its
 original folder and is left out of the copied result. Other eligible changes are
-saved, the session continues, and a short notice names the skipped file. Any
-previously saved counterpart stays unchanged. Reducing the file below the limit
-makes it eligible again; concurrent edits still require conflict resolution.
+saved, the session continues, and a notice lists every skipped path. Open Files,
+browse to each path, and choose Download to save the current sandbox bytes,
+including edits to existing files. Earlier saved copies stay unchanged. Reducing
+a file to 64 MiB or less makes it eligible again. Concurrent edits still require
+conflict resolution.
 The 768 MiB aggregate result limit and inventory limits still apply. Remote-worker
-results retain their existing per-file rejection behavior.
+results, host-to-sandbox imports, and GitHub publication retain their existing
+per-file rejection behavior.
 
-Skipped bytes are not a backup: archive and expiry checks still inspect the actual
-files and refuse to remove a workspace containing uncopied changes. For a newly
+Archive and expiry checks refuse to remove a workspace with uncopied changes. For a newly
 created local sandbox file, a Gateway administrator can use
 [`openclaw sandbox recover`](/cli/sandbox#openclaw-sandbox-recover) to preserve it
 outside synchronization. No file is moved automatically.

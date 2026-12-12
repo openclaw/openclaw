@@ -343,6 +343,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "transcript-watermark", ...input }),
     (value) => value.watermark,
   ),
+  readLatestReport: reader(
+    (input) => ({ kind: "transcript-report", ...input }),
+    (value) => value.result,
+  ),
   readStats: reader(
     (input) => ({ kind: "transcript-stats", ...input }),
     (value) => value.stats,
@@ -476,10 +480,6 @@ const readers: Readers & ThisType<ReaderContext> = {
   readConversationDelivery: reader(
     (input) => ({ kind: "conversation-delivery", ...input }),
     (value) => value.record,
-  ),
-  readGoalOperationReceipt: reader(
-    (input) => ({ kind: "goal-operation-receipt", ...input }),
-    (value) => value.result,
   ),
   readEntryResult: reader(
     (input) => ({ kind: "session-entry-read", ...input }),

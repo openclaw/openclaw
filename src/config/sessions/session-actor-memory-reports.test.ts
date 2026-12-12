@@ -6,12 +6,10 @@ import {
   createTranscriptCommitIdentity,
 } from "../../gateway/worker-environments/transcript-commit.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { resolveSessionStorePathCore } from "./paths.js";
 import {
   appendSessionTranscriptReport,
   readLatestSessionTranscriptReport,
 } from "./session-accessor.sqlite-transcript-reports.js";
-import { bindSessionTranscriptWriteScope } from "./session-accessor.transcript-target.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import {
@@ -25,7 +23,6 @@ import { rewritePreparedTranscriptMessageAtAnchor } from "./session-message-rewr
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { withPreparedTranscriptCorrection } from "./session-transcript-correction.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
-import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 
 vi.mock("node:sqlite", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:sqlite")>()),
@@ -125,6 +122,9 @@ describe("memory transcript reports and edits", () => {
       ok: true,
       value: { content: "after second" },
     });
+    expect(
+      await readLatestSessionTranscriptReport({ ...reportScope, sessionId: undefined }, ["status"]),
+    ).toMatchObject({ ok: true, value: { content: "after second" } });
     const selected = await readMemory(storage, "session.report.prepare", {
       scope: reportScope,
       selection: { kind: "custom", customTypes: ["status"] },
@@ -137,44 +137,6 @@ describe("memory transcript reports and edits", () => {
       report: { kind: "custom", eventJson: bytes },
     });
     expect((await hydrate()).eventJson?.at(-1)).toBe(bytes);
-  });
-
-  it("refuses a report from a revision-less memory session after a same-id reset", async () => {
-    const { actor, storage, hydrate } = await fixture();
-    const selected = actor.snapshot(authority)?.entry;
-    assert(selected, "Missing memory session");
-    expect(selected.lifecycleRevision).toBeUndefined();
-    const target = bindSessionTranscriptWriteScope(
-      {
-        ...scope,
-        storePath: resolveSessionStorePathCore(undefined, {
-          agentId: scope.agentId,
-          env: scope.env,
-        }),
-      },
-      selected,
-    );
-    const report = {
-      kind: "custom" as const,
-      customTypes: ["status"],
-      selectReport: () => ({ customType: "status", content: "owned report", display: true }),
-    };
-    await expect(
-      withSessionTranscriptWriteAssertion(
-        target,
-        () => {},
-        () => appendSessionTranscriptReport(target, report),
-      ),
-    ).resolves.toMatchObject({ ok: true });
-    await commitMemory(storage, "session.entry.patch", {
-      operation: { kind: "fields", patch: { lifecycleRevision: "replacement-lifecycle" } },
-    });
-    const before = await hydrate();
-    await expect(appendSessionTranscriptReport(target, report)).resolves.toMatchObject({
-      ok: false,
-      error: { code: "session-rebound" },
-    });
-    expect((await hydrate()).eventJson).toEqual(before.eventJson);
   });
 
   it("refuses durable file authority and does not recreate a missing memory session", async () => {

@@ -37,7 +37,6 @@ import type {
   ConversationRecord,
 } from "./conversation-registry.types.js";
 import type { ArchivedSessionEvictionBatch } from "./disk-budget.types.js";
-import type { SessionGoalOperationLookupResult } from "./goals-operations.types.js";
 import type {
   SessionPendingArchivesWorkerInput,
   SessionArchivePruningWorkerInput,
@@ -48,6 +47,7 @@ import type {
 } from "./session-accessor.sqlite-branches.js";
 import type {
   LatestTranscriptAssistantText,
+  TranscriptAppendRefusal,
   TranscriptEvent,
   SessionTranscriptStats,
   SessionTranscriptRawDeltaResult,
@@ -63,8 +63,13 @@ import type {
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
+import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope-helpers.js";
+import type { CustomMessageReport } from "./session-accessor.sqlite-transcript-reports.types.js";
 import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
+import type {
+  SessionTranscriptReadScope,
+  SessionTranscriptWriteScope,
+} from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type {
   SessionPreparedCompactionInput,
@@ -183,7 +188,6 @@ import type {
 } from "./session-transcript-worker-read.types.js";
 import type {
   ConversationDeliveryWorkerInput,
-  SessionGoalOperationReceiptWorkerInput,
   SessionPendingInputReceiptsWorkerInput,
 } from "./session-transcript-worker-receipts.types.js";
 import type {
@@ -297,6 +301,23 @@ type TrajectoryEventsWorkerInput = {
   scope: SqliteTrajectoryRuntimeReadScope;
 };
 
+export type SessionTranscriptReportReadInput = {
+  kind: "transcript-report";
+  resolved: Omit<ResolvedTranscriptScope, "env">;
+  fence: Pick<
+    SessionTranscriptWriteScope,
+    "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+  >;
+  database: { agentId: string; path: string };
+  env: NodeJS.ProcessEnv;
+  customTypes: readonly string[];
+};
+
+export type SessionTranscriptReportReadResult = Result<
+  CustomMessageReport | undefined,
+  TranscriptAppendRefusal
+>;
+
 export type SessionHistoryWorkerInput =
   | {
       kind: "transcript-facts-discover";
@@ -330,6 +351,7 @@ export type SessionHistoryWorkerInput =
   | SessionArchivedEvictionCandidatesWorkerInput
   | SessionArchivePruningWorkerInput
   | SessionPendingArchivesWorkerInput
+  | SessionTranscriptReportReadInput
   | SessionTranscriptInventoryWorkerInput
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
@@ -369,7 +391,6 @@ export type SessionHistoryWorkerInput =
   | PendingInputOrphansWorkerInput
   | SessionPendingInputReceiptsWorkerInput
   | PendingInputSourceWorker.Input
-  | SessionGoalOperationReceiptWorkerInput
   | ConversationRowsWorkerInput
   | ConversationBindingsWorkerInput
   | ConversationDeliveryWorkerInput
@@ -507,6 +528,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };
     "session-search-titles": { kind: "session-search-titles"; titles: (string | undefined)[] };
     "transcript-watermark": { kind: "transcript-watermark"; watermark: SessionTranscriptWatermark };
+    "transcript-report": { kind: "transcript-report"; result: SessionTranscriptReportReadResult };
     "transcript-stats": { kind: "transcript-stats"; stats: SessionTranscriptStats };
     "transcript-message-presence": { kind: "transcript-message-presence"; present: boolean };
     "transcript-anchors": { kind: "transcript-anchors"; facts: SessionTranscriptAnchorFacts };
@@ -521,10 +543,6 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-reactions": SessionReactionsWorkerResult;
     "session-membership-facts": SessionMembershipFacts;
     "session-progress-card": { kind: "session-progress-card"; card: ProgressCard | null };
-    "goal-operation-receipt": {
-      kind: "goal-operation-receipt";
-      result: SessionGoalOperationLookupResult;
-    };
     "session-pending-input-source": PendingInputSourceWorker.Value;
     "session-pending-input-history": {
       kind: "session-pending-input-history";
@@ -676,6 +694,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;
     readSearchTitles: CancellableSessionHistoryReader<"session-search-titles", "titles">;
     readWatermark: SessionHistoryReader<"transcript-watermark", "watermark">;
+    readLatestReport: SessionHistoryReader<"transcript-report", "result">;
     readStats: SessionHistoryReader<"transcript-stats", "stats">;
     readActivitySummarySource: SessionHistoryReader<"session-activity-summary-source", "source">;
     readEntryPresence: (scope: SessionRowPresenceWorkerInput["scope"]) => Promise<boolean>;
@@ -708,7 +727,6 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readMembershipFacts: SessionHistoryReader<"session-membership-facts">;
     readProgressCard: SessionHistoryReader<"session-progress-card", "card">;
     readConversationDelivery: SessionHistoryReader<"conversation-delivery", "record">;
-    readGoalOperationReceipt: SessionHistoryReader<"goal-operation-receipt", "result">;
     readPendingInputSource: PendingInputSourceWorker.Reader;
     readPendingInputHistory: SessionHistoryReader<"session-pending-input-history", "snapshot">;
     readPendingInputOrphans: SessionHistoryReader<"session-pending-input-orphans", "targets">;
