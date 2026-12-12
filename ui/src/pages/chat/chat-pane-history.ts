@@ -217,6 +217,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     this.olderCursorsSeen.clear();
   }
 
+  private hasCompactOpening(): boolean {
+    const state = this.state;
+    return Boolean(
+      state &&
+      chatHistoryRequests(state).compactOpeningSessionKey === state.sessionKey &&
+      this.transcript.hasMessageRows,
+    );
+  }
+
   protected reconcileHistoryAfterRender(): void {
     this.evaluateHistoryEdge();
     if (this.conversationPresented) {
@@ -230,7 +239,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
    * whichever writer moved the offset (native input, reader-anchor correction, virtual-core), so
    * a reader who reached the edge loads history regardless of which write landed last.
    */
-  protected evaluateHistoryEdge(): void {
+  protected evaluateHistoryEdge(beforeInitialReveal = false): boolean | void {
+    if (beforeInitialReveal) {
+      if (this.historyReaderIntent || !this.hasCompactOpening()) {
+        return false;
+      }
+      if (this.historyViewportFillAttempted) {
+        return this.history.loadingOlder;
+      }
+    }
     const catalogSession = Boolean(this.state && parseCatalogSessionKey(this.state.sessionKey));
     const historyLoading = catalogSession ? this.history.catalogLoading : this.state?.chatLoading;
     if (historyLoading) {
@@ -247,7 +264,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       document.visibilityState === "hidden" ||
       !this.state?.connected ||
       !this.hasOlderMessages() ||
-      !this.transcript.isPositionSettled ||
+      (!beforeInitialReveal && !this.transcript.isPositionSettled) ||
       this.history.loadingOlder ||
       this.historyAutoLoadBlocked
     ) {
@@ -269,9 +286,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         // The scroll owner's observed offset also covers restored/programmatic positions.
         // A native clamp back to zero re-enters the ordinary viewport-fill path.
         (this.transcript.observedScrollTop ?? 0) >= 1 ||
-        (!catalogSession &&
-          chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
-          this.transcript.hasMessageRows) ||
         root.clientHeight <= 0 ||
         root.scrollHeight > root.clientHeight
       ) {
@@ -280,7 +294,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.historyViewportFillAttempted = true;
     }
     this.historyReaderIntent = false;
-    void this.loadOlderMessages(readerIntent);
+    if (!readerIntent && (beforeInitialReveal || this.hasCompactOpening())) {
+      void this.loadOlderMessages(false, true);
+    } else {
+      void this.loadOlderMessages(readerIntent);
+    }
+    return true;
   }
 
   /**
@@ -386,7 +405,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     void this.loadOlderMessages();
   };
 
-  protected async loadOlderMessages(readerIntent = true): Promise<boolean> {
+  protected async loadOlderMessages(readerIntent = true, compactFill = false): Promise<boolean> {
     if (this.activeOlderLoad) {
       return this.activeOlderLoad;
     }
@@ -398,7 +417,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       const pagination = this.state?.chatHistoryPagination;
       const limit = readerIntent ? 3 : pagination?.hasMore && pagination.needsBoundary ? 2 : 1;
       for (let page = 0; page < limit; page += 1) {
-        const loaded = await this.performOlderMessagesLoad(readerIntent);
+        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill);
         if (loaded !== "empty") {
           return loaded;
         }
@@ -415,7 +434,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
   }
 
-  private async performOlderMessagesLoad(readerIntent: boolean): Promise<boolean | "empty"> {
+  private async performOlderMessagesLoad(
+    readerIntent: boolean,
+    compactFill: boolean,
+  ): Promise<boolean | "empty"> {
     const state = this.state;
     const catalogKey = state ? parseCatalogSessionKey(state.sessionKey) : null;
     if (!state || this.history.loadingOlder || !this.hasOlderMessages()) {
@@ -482,7 +504,8 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         const requestedCursor = pagination.olderCursor;
         if (!result) {
           this.history.loadingOlder = true;
-          result = (await loadOlderChatHistoryPage(state, selector, read.signal)) ?? null;
+          result =
+            (await loadOlderChatHistoryPage(state, selector, read.signal, compactFill)) ?? null;
         }
         if (!isCurrent()) {
           return false;

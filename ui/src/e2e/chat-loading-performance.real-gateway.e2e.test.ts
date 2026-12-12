@@ -400,6 +400,8 @@ suite.define(() => {
             metric.inlineAvatar = JSON.stringify(body).includes("data:image/");
           });
         });
+        startedAt = Date.now();
+        measuring = true;
         await page.goto(url.toString());
         await enterControlUiSession(page);
         await waitForControlUiGatewayReady(page);
@@ -432,9 +434,22 @@ suite.define(() => {
         };
         await waitForTail();
         await composer.waitFor();
+        const opening = selectStartupHistory(rpc, selectedKey);
+        expect(opening).toHaveLength(1);
+        expect(opening[0]).toMatchObject({
+          cursorPresent: false,
+          historyOk: true,
+          limit: 8,
+          messages: 8,
+        });
+        expect(opening[0]?.responseBytes).toBeLessThan(64 * 1024);
+        expect(olderHistoryRequests(rpc)).toHaveLength(0);
+        measuring = false;
         await page.locator(".sidebar-footer-bar__home").click();
         await waitForHome();
 
+        rpc.length = 0;
+        pending.clear();
         startedAt = Date.now();
         measuring = true;
         await page.reload();
