@@ -25,8 +25,9 @@ globalThis.decodeGroupQuery = async (frame, decode) => {
   try {
     return await decode(frame);
   } catch (error) {
-    if (!/^Unsupported WhatsApp (dictionary|single-byte) token: [0-9:]+\.$/.test(error.message))
+    if (!/^Unsupported WhatsApp (dictionary|single-byte) token: [0-9:]+\.$/.test(error.message)) {
       throw error;
+    }
     const node = await decodeBinaryNode(frame);
     const query = node.content?.[0];
     if (
@@ -34,8 +35,9 @@ globalThis.decodeGroupQuery = async (frame, decode) => {
       node.attrs.xmlns !== "w:g2" ||
       query?.tag !== "query" ||
       query.attrs.request !== "interactive"
-    )
+    ) {
       throw error;
+    }
     console.log("PROOF simulator group metadata query:", error.message);
     return node;
   }
@@ -43,7 +45,9 @@ globalThis.decodeGroupQuery = async (frame, decode) => {
 const hook = registerHooks({
   load(url, context, next) {
     const result = next(url, context);
-    if (!url.endsWith("/servers/whatsapp-baileys-websocket.js")) return result;
+    if (!url.endsWith("/servers/whatsapp-baileys-websocket.js")) {
+      return result;
+    }
     const source = Buffer.from(result.source).toString();
     const original = "return encodePlaintextConversationMessage(message.conversation);";
     const decode = "decodeBinaryNode(this.#transport.decrypt(frame))";
@@ -80,7 +84,9 @@ const model = createServer(async (req, res) => {
     return;
   }
   let body = "";
-  for await (const chunk of req) body += chunk;
+  for await (const chunk of req) {
+    body += chunk;
+  }
   const input = JSON.parse(body);
   requests.push(
     input.messages
@@ -96,14 +102,16 @@ const model = createServer(async (req, res) => {
     created: Math.floor(Date.now() / 1000),
   };
   const message = { role: "assistant", content: "NO_REPLY" };
-  if (!input.stream)
-    return res.writeHead(200, { "Content-Type": "application/json" }).end(
+  if (!input.stream) {
+    res.writeHead(200, { "Content-Type": "application/json" }).end(
       JSON.stringify({
         ...base,
         object: "chat.completion",
         choices: [{ index: 0, message, finish_reason: "stop" }],
       }),
     );
+    return;
+  }
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   for (const choice of [
     { index: 0, delta: message, finish_reason: null },
@@ -163,7 +171,9 @@ const config = {
   plugins: { entries: { whatsapp: { enabled: true } } },
 };
 writeFileSync(root + "/openclaw.json", JSON.stringify(config), { mode: 0o600 });
-await new Promise((done) => portProbe.close(done));
+await new Promise((done) => {
+  portProbe.close(done);
+});
 const gw = spawn(
   "corepack",
   ["pnpm", "openclaw", "gateway", "run", "--port", String(port), "--bind", "loopback"],
@@ -184,15 +194,17 @@ const gw = spawn(
   },
 );
 let log = "";
-for (const stream of [gw.stdout, gw.stderr])
+for (const stream of [gw.stdout, gw.stderr]) {
   stream.on("data", (chunk) => {
     log = (log + chunk).slice(-32000);
   });
+}
 async function until(predicate, label, ms) {
   const end = Date.now() + ms;
   while (!predicate()) {
-    if (gw.exitCode !== null || gw.signalCode)
+    if (gw.exitCode !== null || gw.signalCode) {
       throw new Error("Gateway exited during " + label + ": " + (gw.signalCode ?? gw.exitCode));
+    }
     if (Date.now() >= end) {
       const health = await fetch("http://127.0.0.1:" + port + "/healthz", {
         signal: AbortSignal.timeout(3000),
@@ -309,15 +321,20 @@ try {
       scenario === "quote" || scenario === "combined",
       "unexpected reply context " + scenario,
     );
-    if (scenario === "control") assert(complete(row), "control missing contact details");
-    else assert(row.question, "missing question in " + scenario);
+    if (scenario === "control") {
+      assert(complete(row), "control missing contact details");
+    } else {
+      assert(row.question, "missing question in " + scenario);
+    }
   }
   if (rows.slice(1).every((row) => !row.name && row.phones === 0)) {
     console.log("PROOF RED reproduced on all three follow-ups, mentioned control passed");
     process.exitCode = 10;
   } else if (rows.every(complete)) {
     console.log("PROOF GREEN all four cases preserved the name and both numbers");
-  } else throw new Error("partial result, inspect rows");
+  } else {
+    throw new Error("partial result, inspect rows");
+  }
 } catch (error) {
   console.error("SETUP_OR_ASSERTION_FAILURE", error.message);
   const safe = log
@@ -341,7 +358,9 @@ try {
     } catch {}
   };
   kill("SIGTERM");
-  if (gw.exitCode === null && !gw.signalCode) await Promise.race([once(gw, "exit"), delay(6000)]);
+  if (gw.exitCode === null && !gw.signalCode) {
+    await Promise.race([once(gw, "exit"), delay(6000)]);
+  }
   kill("SIGKILL");
   await wa.close();
   model.closeAllConnections();

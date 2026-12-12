@@ -602,7 +602,9 @@ export function buildInboundUserContext(
           },
           envelope,
         );
-        if (!line || !entry.structuredContext?.length) return line;
+        if (!line || !entry.structuredContext?.length) {
+          return line;
+        }
         return line + " " + formatContextJson(entry.structuredContext);
       };
       const line = formatLine(entry.body);

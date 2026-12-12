@@ -75,7 +75,9 @@ export function groupHistoryScope(
       );
       return (entry: HistoryEntry) => {
         const source = sources.get(entry);
-        if (!source) return entry.body;
+        if (!source) {
+          return entry.body;
+        }
         entry.structuredContext = source.structuredContext;
         return source.body;
       };
@@ -143,7 +145,9 @@ function editGroupHistoryEntry(
     return;
   }
   for (const part of entry.batchedMessages) {
-    if (part.id === messageId) Object.assign(part, replacement);
+    if (part.id === messageId) {
+      Object.assign(part, replacement);
+    }
   }
   Object.assign(entry, joinGroupText(entry.batchedMessages));
 }

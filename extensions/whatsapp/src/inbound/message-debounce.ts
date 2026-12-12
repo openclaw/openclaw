@@ -176,11 +176,15 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                           )
                           .filter(Boolean)
                           .join("\n"),
-                        batchedMessages: orderedEntries.map(({ event, payload }) => ({
-                          id: event.id,
-                          timestamp: event.timestamp,
-                          ...groupText(payload),
-                        })),
+                        batchedMessages: orderedEntries.map(({ event, payload }) => {
+                          const { body, structuredContext } = groupText(payload);
+                          return {
+                            id: event.id,
+                            timestamp: event.timestamp,
+                            body,
+                            structuredContext,
+                          };
+                        }),
                       }
                     : last.group,
                 event: { ...last.event, isBatched: true },
