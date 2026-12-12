@@ -1,13 +1,33 @@
 import {
   resolveProviderHttpRequestConfig,
+  sanitizeConfiguredModelProviderRequest,
   type ProviderRequestTransportOverrides,
 } from "openclaw/plugin-sdk/provider-http";
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { resolveGoogleApiClientHeaders } from "./google-api-client-header.js";
 import {
   DEFAULT_GOOGLE_API_BASE_URL,
   normalizeGoogleGenerativeAiBaseUrl,
-} from "./provider-policy.js";
+  resolveGoogleGenerativeAiSdkHttpOptions,
+} from "./src/google-api-base-url.js";
+
+export function resolveGoogleGenerationSdkHttpOptions(
+  provider: ModelProviderConfig | undefined,
+  capability: "audio" | "video",
+) {
+  const options = resolveGoogleGenerativeAiSdkHttpOptions(provider?.baseUrl);
+  const { headers } = resolveProviderHttpRequestConfig({
+    baseUrl: options.baseUrl,
+    defaultBaseUrl: DEFAULT_GOOGLE_API_BASE_URL,
+    provider: "google",
+    api: "google-generative-ai",
+    capability,
+    providerHeaders: provider?.headers,
+    request: sanitizeConfiguredModelProviderRequest({ headers: provider?.request?.headers }),
+  });
+  return { ...options, headers: Object.fromEntries(headers) };
+}
 
 export function resolveTrustedGoogleGenerativeAiBaseUrl(baseUrl?: string): string {
   const normalized = normalizeGoogleGenerativeAiBaseUrl(baseUrl) ?? DEFAULT_GOOGLE_API_BASE_URL;
@@ -31,6 +51,7 @@ export function resolveTrustedGoogleGenerativeAiBaseUrl(baseUrl?: string): strin
 export function resolveGoogleGenerativeAiHttpRequestConfig(params: {
   apiKey: string;
   baseUrl?: string;
+  providerHeaders?: ModelProviderConfig["headers"];
   headers?: Parameters<typeof resolveProviderHttpRequestConfig>[0]["headers"];
   request?: ProviderRequestTransportOverrides & {
     allowPrivateNetwork?: boolean;
@@ -43,6 +64,7 @@ export function resolveGoogleGenerativeAiHttpRequestConfig(params: {
     baseUrl,
     defaultBaseUrl: DEFAULT_GOOGLE_API_BASE_URL,
     allowPrivateNetwork: params.request?.allowPrivateNetwork,
+    providerHeaders: params.providerHeaders,
     headers: params.headers,
     request: params.request,
     defaultHeaders: {

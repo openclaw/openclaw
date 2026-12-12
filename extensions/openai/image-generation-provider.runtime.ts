@@ -396,6 +396,7 @@ async function generateOpenAICodexImage(params: {
         Authorization: `Bearer ${apiKey}`,
         Accept: "text/event-stream",
       },
+      providerHeaders: codexProviderConfig?.headers,
       request: sanitizeConfiguredModelProviderRequest(codexProviderConfig?.request),
       provider: "openai",
       api: "openai-chatgpt-responses",

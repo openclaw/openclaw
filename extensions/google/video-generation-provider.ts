@@ -30,8 +30,8 @@ import {
   DEFAULT_GOOGLE_VIDEO_MODEL,
   GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
 } from "./generation-provider-metadata.js";
-import { resolveGoogleApiClientHeaders } from "./google-api-client-header.js";
 import { createGoogleGenAI, type GoogleGenAIClient } from "./google-genai-runtime.js";
+import { resolveGoogleGenerationSdkHttpOptions } from "./http-request.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
 
@@ -127,7 +127,7 @@ function extractGeneratedVideos(operation: unknown): Array<{ video?: unknown }> 
   return Array.isArray(generatedSamples) ? (generatedSamples as Array<{ video?: unknown }>) : [];
 }
 
-function redactGoogleVideoSdkError(error: unknown, headers: Record<string, string>): Error {
+function redactGoogleVideoSdkError(error: unknown, headers: Headers): Error {
   // Preserve diagnostic metadata without retaining credential-bearing SDK causes or responses.
   const safeError = new Error(redactProviderResponseErrorText(formatErrorMessage(error), headers));
   safeError.name = redactProviderResponseErrorText(readErrorName(error) || "Error", headers);
@@ -142,7 +142,7 @@ function redactGoogleVideoSdkError(error: unknown, headers: Record<string, strin
 async function requestGoogleVideoJson(params: {
   url: string;
   method: "GET" | "POST";
-  headers: Record<string, string>;
+  headers: Headers;
   deadline: ReturnType<typeof createProviderOperationDeadline>;
   stage: "create" | "poll";
   body?: unknown;
@@ -225,19 +225,16 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
     }
     const apiKey = await resolveGoogleGenerationApiKey(req, "video-generation");
 
-    const configuredUrl = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
-    const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configuredUrl);
+    const httpOptions = resolveGoogleGenerationSdkHttpOptions(
+      req.cfg?.models?.providers?.google,
+      "video",
+    );
     const configuredBaseUrl = httpOptions.baseUrl;
     const restBaseUrl = resolveGoogleVideoRestBaseUrl(configuredBaseUrl);
-    const authHeaders = {
-      ...parseGeminiAuth(apiKey).headers,
-      ...resolveGoogleApiClientHeaders({
-        baseUrl: restBaseUrl,
-        api: "google-generative-ai",
-        capability: "video",
-        transport: "http",
-      }),
-    };
+    const authHeaders = new Headers(parseGeminiAuth(apiKey).headers);
+    for (const [name, value] of Object.entries(httpOptions.headers)) {
+      authHeaders.set(name, value);
+    }
     const durationSeconds = normalizeVideoGenerationDuration({
       durationSeconds: req.durationSeconds,
       supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,

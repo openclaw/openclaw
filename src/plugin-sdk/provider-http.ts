@@ -13,7 +13,10 @@ type ProviderApiKeyRequest = {
 
 /** Resolve current provider auth and the common Bearer-authenticated HTTP request policy. */
 export async function resolveProviderApiKeyHttpRequestConfig(
-  params: Omit<Parameters<typeof resolveProviderHttpRequestConfig>[0], "transport"> & {
+  params: Omit<
+    Parameters<typeof resolveProviderHttpRequestConfig>[0],
+    "transport" | "providerHeaders"
+  > & {
     provider: string;
     req: ProviderApiKeyRequest;
     missingApiKeyMessage: string;
@@ -33,6 +36,7 @@ export async function resolveProviderApiKeyHttpRequestConfig(
   }
   return resolveProviderHttpRequestConfig({
     ...http,
+    providerHeaders: req.cfg?.models?.providers?.[http.provider]?.headers,
     transport: "http",
     defaultHeaders: {
       Authorization: `Bearer ${auth.apiKey}`,

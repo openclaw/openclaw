@@ -328,6 +328,19 @@ describe("openrouter video generation provider", () => {
     expect(secondRows?.[0]?.model).toBe("google/veo-3.1-quality");
   });
 
+  it("keeps video catalogs separate by provider tenant", async () => {
+    mockCatalog([{ id: "first" }]);
+    mockCatalog([{ id: "second" }]);
+    for (const tenant of ["first", "second", "first"]) {
+      const openrouter = { baseUrl: CUSTOM_BASE, models: [], headers: { "X-Tenant": tenant } };
+      const config = { models: { providers: { openrouter } } };
+      const rows = await listOpenRouterVideoModelCatalog(catalogContext(config));
+      expect(rows?.[0]?.model).toBe(tenant);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requireFetchCallHeaders(1).get("x-tenant")).toBe("second");
+  });
+
   it("cancels oversized OpenRouter video catalog success bodies", async () => {
     const oversized = releasedOversizedJsonStream();
     fetchMock.mockResolvedValueOnce(oversized);

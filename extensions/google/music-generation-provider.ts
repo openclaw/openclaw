@@ -20,7 +20,7 @@ import {
   resolveGoogleMusicSupportedFormats,
 } from "./generation-provider-metadata.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
-import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
+import { resolveGoogleGenerationSdkHttpOptions } from "./http-request.js";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 
@@ -58,8 +58,10 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       }
     }
 
-    const configured = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
-    const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configured);
+    const httpOptions = resolveGoogleGenerationSdkHttpOptions(
+      req.cfg?.models?.providers?.google,
+      "audio",
+    );
     const operationTimeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = createProviderOperationDeadline({
       timeoutMs: operationTimeoutMs,

@@ -154,9 +154,12 @@ export function createOpenAiCompatibleImageGenerationProvider(
         req,
         providerConfig,
       });
-      const configuredRequest = options.useConfiguredRequest
-        ? sanitizeConfiguredModelProviderRequest(providerConfig?.request)
-        : undefined;
+      const overrides = providerConfig?.request;
+      const configuredRequest = sanitizeConfiguredModelProviderRequest(
+        options.useConfiguredRequest
+          ? overrides
+          : { headers: overrides?.headers, auth: overrides?.auth },
+      );
       const {
         baseUrl,
         allowPrivateNetwork: resolvedAllowPrivateNetwork,
@@ -166,6 +169,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
         baseUrl: resolvedBaseUrl,
         defaultBaseUrl: options.defaultBaseUrl,
         allowPrivateNetwork,
+        providerHeaders: providerConfig?.headers,
         request: configuredRequest,
         defaultHeaders: {
           Authorization: `Bearer ${auth.apiKey}`,

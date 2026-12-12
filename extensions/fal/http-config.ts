@@ -27,12 +27,12 @@ export async function resolveFalHttpRequestConfig(params: {
     throw new Error("fal API key missing");
   }
 
+  const provider = params.req.cfg?.models?.providers?.fal;
   return resolveProviderHttpRequestConfig({
-    baseUrl: normalizeOptionalString(params.req.cfg?.models?.providers?.fal?.baseUrl),
+    baseUrl: normalizeOptionalString(provider?.baseUrl),
     defaultBaseUrl: DEFAULT_FAL_BASE_URL,
-    request: sanitizeConfiguredModelProviderRequest(
-      params.req.cfg?.models?.providers?.fal?.request,
-    ),
+    providerHeaders: provider?.headers,
+    request: sanitizeConfiguredModelProviderRequest(provider?.request),
     // Configured relay URLs retain the same strict SSRF policy as public fal endpoints.
     allowPrivateNetwork: false,
     defaultHeaders: {

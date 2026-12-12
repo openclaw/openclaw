@@ -208,6 +208,7 @@ export default definePluginEntry({
             defaultBaseUrl: resolvedBaseUrl,
             allowPrivateNetwork: false,
             defaultHeaders: auth.headers,
+            providerHeaders: providerConfig?.headers,
             request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
             provider: PROVIDER_ID,
             capability: "image",

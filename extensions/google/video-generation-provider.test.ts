@@ -446,12 +446,14 @@ describe("google video generation provider", () => {
       completedVideo({ videoBytes: Buffer.from("mp4").toString("base64"), mimeType: "video/mp4" }),
     );
 
+    const google = { baseUrl, models: [], headers: { "X-Tenant": "studio" } };
     await generateVideo({
       prompt,
-      cfg: { models: { providers: { google: { baseUrl, models: [] } } } },
+      cfg: { models: { providers: { google } } },
       durationSeconds: 3,
     });
 
+    expect(firstGoogleClientHttpOptions().headers).toMatchObject({ "x-tenant": "studio" });
     expect(firstGoogleClientHttpOptions().baseUrl).toBe(expectedBaseUrl);
     expect(firstGoogleClientHttpOptions().apiVersion).toBe(apiVersion);
   });
@@ -721,16 +723,20 @@ describe("google video generation provider", () => {
         .mockResolvedValueOnce(completedRestVideoResponse())
         .mockResolvedValueOnce(videoDownloadResponse("rest-video"));
       vi.stubGlobal("fetch", fetchMock);
+      const contentType = "application/json; charset=utf-8";
+      const google = baseUrl && { baseUrl, models: [], headers: { "content-type": contentType } };
       const result = await generateVideo({
         model: "google/models/veo-3.1-fast-generate-preview",
         durationSeconds: 3,
-        cfg: baseUrl ? { models: { providers: { google: { baseUrl, models: [] } } } } : {},
+        cfg: google ? { models: { providers: { google } } } : {},
       });
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(fetchInputUrl(fetchMock, 0)).toBe(
         `${restBaseUrl}/models/veo-3.1-fast-generate-preview:predictLongRunning`,
       );
+      const headers = new Headers(requireFetchCall(fetchMock, 0)[1]?.headers);
+      expect(headers.get("content-type")).toBe(baseUrl ? contentType : "application/json");
       expect(parseFetchJsonBody(fetchMock, 0)).toEqual({
         instances: [{ prompt: "A tiny robot watering a windowsill garden" }],
         parameters: { durationSeconds: 4 },

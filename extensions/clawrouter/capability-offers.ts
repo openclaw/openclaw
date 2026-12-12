@@ -7,7 +7,6 @@ import {
   resolveProviderHttpRequestConfigWithOriginTrust,
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
-import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { mergeSsrFPolicies, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
@@ -55,19 +54,15 @@ export function resolveClawRouterCapabilityHttpContext(
     transport: "http",
     baseUrl,
     defaultBaseUrl: baseUrl,
+    providerHeaders: provider?.headers,
     request: sanitizeConfiguredModelProviderRequest(provider?.request),
   });
-  const configuredHeaders = sanitizeConfiguredModelProviderRequest({
-    headers: provider?.headers,
-  })?.headers;
-  const headers = new Headers(omitNullRequestHeaders(configuredHeaders));
-  context.headers.forEach((value, name) => headers.set(name, value));
+  const { headers } = context;
   headers.set("Authorization", "Bearer " + apiKey);
   headers.set("X-ClawRouter-Client", "openclaw");
   headers.set("Accept", "application/json");
   return {
     ...context,
-    headers,
     ssrfPolicy: context.trustConfiguredBaseUrlOrigin
       ? { allowedOrigins: [new URL(baseUrl).origin] }
       : undefined,

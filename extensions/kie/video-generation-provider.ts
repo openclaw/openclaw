@@ -341,6 +341,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       const http = resolveProviderHttpRequestConfig({
         baseUrl: normalizeOptionalString(configured?.baseUrl) ?? BASE_URL,
         defaultBaseUrl: BASE_URL,
+        providerHeaders: configured?.headers,
         defaultHeaders,
         request,
         provider: "kie",

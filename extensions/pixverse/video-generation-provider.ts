@@ -214,6 +214,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         resolveProviderHttpRequestConfig({
           baseUrl: configuredBaseUrl,
           defaultBaseUrl: DEFAULT_PIXVERSE_BASE_URL,
+          providerHeaders: providerConfig?.headers,
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
           defaultHeaders: {
             "API-KEY": auth.apiKey,

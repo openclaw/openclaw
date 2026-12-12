@@ -18,8 +18,10 @@ import {
 import {
   buildProviderRequestDispatcherPolicy,
   resolveProviderRequestPolicyConfig,
+  sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { ModelProviderRequestTransportOverrides } from "../agents/provider-request-config.types.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GuardedFetchMode, GuardedFetchResult } from "../infra/net/fetch-guard.js";
 import { fetchWithSsrFGuard, GUARDED_FETCH_MODE } from "../infra/net/fetch-guard.js";
@@ -410,6 +412,7 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
   allowPrivateNetwork?: boolean;
   headers?: HeadersInit | ModelRequestHeaders;
   defaultHeaders?: ModelRequestHeaders;
+  providerHeaders?: ModelProviderConfig["headers"];
   request?: ModelProviderRequestTransportOverrides;
   provider?: string;
   api?: string;
@@ -435,7 +438,10 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
     capability: params.capability ?? "other",
     transport: params.transport ?? "http",
     callerHeaders,
-    providerHeaders: params.defaultHeaders,
+    discoveredHeaders: params.defaultHeaders,
+    providerHeaders: params.providerHeaders
+      ? sanitizeConfiguredProviderRequest({ headers: params.providerHeaders })?.headers
+      : undefined,
     precedence: "caller-wins",
     allowPrivateNetwork: params.allowPrivateNetwork,
     api: params.api,
