@@ -417,13 +417,21 @@ Optional members:
 
 | Member                         | Kind   | Purpose                                                                                                                                      |
 | ------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bootstrap(params)`            | Method | Initialize engine state for a session. Called once when the engine first sees a session (e.g., import history).                              |
+| `bootstrap(params)`            | Method | Prepare engine state for a session, such as importing history. Runs before every turn of a session that already has a transcript.            |
 | `maintain(params)`             | Method | Transcript maintenance after bootstrap, a successful turn, or compaction. Use `runtimeContext.rewriteTranscriptEntries()` for safe rewrites. |
 | `ingestBatch(params)`          | Method | Ingest a completed turn as a batch. Called after a run completes, with all messages from that turn at once.                                  |
 | `afterTurn(params)`            | Method | Post-run lifecycle work (persist state, trigger background compaction).                                                                      |
 | `prepareSubagentSpawn(params)` | Method | Set up shared state for a child session before it starts.                                                                                    |
 | `onSubagentEnded(params)`      | Method | Clean up after a subagent ends.                                                                                                              |
 | `dispose()`                    | Method | Release engine-instance resources when the owning operation ends, after any retained work finishes.                                          |
+
+`bootstrap()` is not a session-start hook. OpenClaw calls it while preparing each
+turn, in the embedded runtime and in CLI backends, whenever the session already
+has a transcript. Make repeated calls safe: keep one-time work behind a
+per-session marker instead of resetting state in `bootstrap()`. To import
+history, store the
+[transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor)
+as a watermark so each call reads only new entries.
 
 The host also disposes instances resolved for standalone compaction, Doctor
 inspection, and subagent lifecycle hooks. A queued subagent spawn keeps its
