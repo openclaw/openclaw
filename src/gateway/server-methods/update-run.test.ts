@@ -582,7 +582,7 @@ it.each(["slack", "discord"] as const)(
         runtimeInfo: { channel },
       });
       const action = expectDefined(
-        prompt.match(/`gateway`\s+([\w.]+)\s+only for built-in-updater installs/u)?.[1],
+        prompt.match(/`gateway` runs `([\w.]+)` \(built-in-updater installs\)/u)?.[1],
         "prompt-advertised update action",
       );
       expect(action).toBe("update.run");

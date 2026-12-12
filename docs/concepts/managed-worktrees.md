@@ -147,12 +147,9 @@ Managed source checkouts also prepare new default-branch tips in the existing id
 pass after a successful accelerated create. The Gateway remembers up to 32 active
 checkout recipes in memory for 24 hours, including source-only checkouts used by
 sandboxes. It discovers repositories serially, at most once per repository every
-two minutes, and defers for foreground work or host I/O pressure. Background
-preparation uses the ordinary template single flight and generation retention;
-requests for the same new commit join that build. A startup send whose accepted
-base already has a ready generation uses that generation, even while a different
-commit is building. This applies to both managed and sandbox templates and keeps
-the session’s HEAD, index, and dependencies on its accepted base. Linux Git and native clone
+two minutes, and defers for foreground work or host I/O pressure. Managed source
+preparation uses the ordinary template single flight and generation retention.
+Worktree creates for the same new commit can join that build. Linux Git and native clone
 children use idle I/O priority, and macOS children use background task policy.
 Restarting the Gateway clears these recipes; the next successful create registers
 the repository again. A create that falls back to a cached default after its fetch
@@ -171,16 +168,25 @@ sandbox policies include creator-role-required sandboxes when the agent's sandbo
 mode is `off`. After each completed pass, the Gateway checks again after one idle
 minute. Background preparation does not renew the 24-hour eligibility window;
 template generations keep the existing cleanup policy. Background dependency installs
-use `ionice -c 3` inside the Linux guest. Images without `ionice` defer dependency
-installation to the foreground, which keeps normal priority. Background passes
+use `ionice -c 3` inside the Linux guest. Images without `ionice` skip background
+dependency installation. Background passes
 run serially and defer for foreground work or host I/O pressure; each build keeps
 the existing disk admission and generation retention. Each pass selects the newest
-default base rather than queuing intervening commits. If the base owner publishes
-a newer commit during a build, that obsolete background build is cancelled and
-settled before another pass. A session arriving during preparation
-waits for the same build; later checkouts reuse `node_modules` and the default
-projection manifest. Other selected commits
-still run dependency installation on first use. When Git attributes are unchanged, OpenClaw clones a prepared template into a separate generation,
+default base rather than queuing intervening commits. A sandbox dependency build
+can finish after the default branch advances. The next idle pass selects the
+latest tip.
+
+Chat startup uses an exact ready template when one exists. Otherwise, it can clone
+the newest compatible ready ancestor template and advance that private clone to
+the session's selected commit. Compatibility requires the same sandbox image and
+build settings, identical pnpm lockfile contents, and unchanged package manifests
+and pnpm configuration. Local file dependencies, patches, pnpm hooks, and project
+install scripts also require unchanged source. A cold or incompatible start uses a source-only checkout
+while eligible default commits prepare in the background. The first chat in a
+source-only checkout can install dependencies explicitly if it needs them. Existing
+projections continue through their normal reconciliation path.
+
+When Git attributes are unchanged, OpenClaw clones a prepared template into a separate generation,
 imports only the new Git objects, and checks out the source delta before reinstalling
 into its retained dependencies against the selected frozen lockfile.
 A lockfile change updates dependencies without rematerializing unchanged source files.
@@ -519,9 +525,9 @@ for a build therefore reports preparation time without running a second install.
 For managed source checkouts, `checkout` includes its child phases; do not add it
 to `templateApply`. Sub-phases separate registration metadata and inspection, commit preparation, clone admission estimates, destination preparation, marker replacement, index location/copy/refresh, prompt publication, template release, and warm-slot acquisition/application. The clone-byte estimate is a disk-admission allowance, not measured bytes written.
 
-The `workspaceWait` phase records waits for private sandbox workspace reconciliation custody and for an already-running preparation. It includes waits behind another caller's dependency-template build, even when the waiting caller ultimately reuses the prepared workspace without selecting a template itself.
+The `workspaceWait` phase records waits for private sandbox workspace reconciliation custody and for an already-running preparation. Accelerated sandbox setup reserves the workspace's initial commit, then looks for a ready dependency template outside the session's reconciliation and worktree mutation locks. A second turn in the same workspace can wait for projection preparation. OpenClaw rechecks the reservation and manifest inputs before publishing the private checkout.
 
-Slow chat startup details under `attempt.setup.sandbox.workspace_selection.prepare.reconcile` also name source admission, reservation, initialization, baseline persistence, and checkpoint synchronization. Checkpoint children separate directory validation, rejected-result repair, canonical export, and projection import; warm reuse reports these children under `reuse.reconcile`. These fixed, cumulative phase names appear on the existing slow chat line, including preparation during media staging. Initial projection custody waits precede `prepare.reconcile` in `prepare.acquire`; nested template selection and cloning remain inclusive, so do not add parent and child durations.
+Slow chat startup details under `attempt.setup.sandbox.workspace_selection.prepare.reconcile` also name source admission, reservation, initialization, baseline persistence, and checkpoint synchronization. Checkpoint children separate directory validation, rejected-result repair, canonical export, and projection import; warm reuse reports these children under `reuse.reconcile`. These fixed, cumulative phase names appear on the existing slow chat line, including preparation during media staging. Template selection is measured separately from final reconciliation; it is not time spent holding projection custody. Durations within nested phases remain inclusive, so do not add parent and child durations.
 
 Under `attempt.setup.sandbox`, `layout.skills_sync` measures skill synchronization,
 while `layout.mount_sources` and `layout.checkpoint` identify subsequent mount preparation
@@ -876,7 +882,7 @@ a prompt never restores a removed workspace or starts the agent there.
 
 `sessions.create` may include an absolute `cwd` to run directly in another Gateway folder or to choose the source checkout together with `worktree: true`. Connections with `operator.write` may use a Gateway `cwd` contained in any configured agent workspace; realpath containment prevents symlinks from escaping that boundary. Gateway paths outside those workspaces require `operator.admin`. Ordinary worktree chat creation remains `operator.write` and stays anchored to the configured workspace. For a Gateway source, New Session dispatches the completed worktree session to paired devices or cloud profiles instead of passing a paired-node working directory to creation. The separate `repository: { url, ref? }` create input starts a remote-owned repository session without a Gateway path or `worktree: true`.
 
-`sessions.create` also accepts `worktreeBaseRef` and `worktreeName` alongside `worktree: true` to pick the base ref and the worktree name (the branch becomes `openclaw/<name>`); both stay at `operator.write`. If `worktreeName` is omitted, the session label or generated first-message title supplies the readable branch name, followed by a six-character worktree ID suffix, with a two-word, crustacean-themed fallback if naming fails or exceeds the 30-second wait. Raw first-message text is never a branch-name fallback. A title that arrives later updates the session without renaming its existing branch. For a new session with an initial message or task, creation returns the admitted session and run before worktree preparation finishes. The chat shows the submitted message and repository-update, checkout, and setup progress, including after reopening the session; failures remain visible and retryable in the same session. The agent starts only after the finalized worktree is bound. Creation without an initial turn still waits for preparation and returns the worktree in the create result. The bound checkout is persisted on the session row as `worktree: { id, branch, repoRoot }`, so session lists can show its checkout and branch. Ordinary session deletion waits for cleanup; if it cannot finish, `worktreePreserved` identifies the active worktree record that needs attention and reports one bounded reason: owner mismatch, active use or competing cleanup, a foreign Git lock, snapshot failure, or another cleanup failure. These reasons describe cleanup and ownership, not whether the checkout is dirty or has unpushed commits.
+`sessions.create` also accepts `worktreeBaseRef` and `worktreeName` alongside `worktree: true` to pick the base ref and the worktree name (the branch becomes `openclaw/<name>`); both stay at `operator.write`. If `worktreeName` is omitted, the session label or generated first-message title supplies the readable branch name (at most 40 characters, cut at a word boundary), followed by a six-character worktree ID suffix, with a two-word, crustacean-themed fallback if naming fails or exceeds the 30-second wait. Raw first-message text is never a branch-name fallback. A title that arrives later updates the session without renaming its existing branch. For a new session with an initial message or task, creation returns the admitted session and run before worktree preparation finishes. The chat shows the submitted message and repository-update, checkout, and setup progress, including after reopening the session; failures remain visible and retryable in the same session. The agent starts only after the finalized worktree is bound. Creation without an initial turn still waits for preparation and returns the worktree in the create result. The bound checkout is persisted on the session row as `worktree: { id, branch, repoRoot }`, so session lists can show its checkout and branch. Ordinary session deletion waits for cleanup; if it cannot finish, `worktreePreserved` identifies the active worktree record that needs attention and reports one bounded reason: owner mismatch, active use or competing cleanup, a foreign Git lock, snapshot failure, or another cleanup failure. These reasons describe cleanup and ownership, not whether the checkout is dirty or has unpushed commits.
 
 For `sessions.delete` with `archivedOnly: true`, the response confirms durable session deletion and transcript export before worktree cleanup finishes. The Gateway retains the cleanup operation and blocks same-key successors until it settles. Inspect `worktrees.list` for the retained worktree and its `runEndCleanup` outcome; a snapshot failure preserves the checkout and records the failure there. A crash leaves the registry binding available to lossless garbage collection, which also runs hourly or through `worktrees.gc`. Removal still requires a completed snapshot; the early response does not authorize discarding unsaved work. Incognito deletion keeps its existing synchronous cleanup behavior.
 
@@ -922,7 +928,7 @@ Sandbox-created ignored files (including symlinks) and empty directories already
 
 Ordinary removal is archival: after a successful snapshot it uses Git's forced checkout removal so dirty files can be restored later. The CLI's `--force` option permits snapshot loss; omitting it does **not** select non-force Git removal. Use `openclaw worktrees remove <id> --if-lossless` when deletion must be non-force. This uses the same owner as run-end cleanup, retains dirty or unpublished work, and never retries a Git refusal with force. It cannot be combined with `--force`.
 
-Ordinary removal requires HEAD to remain on the recorded managed branch. Switching branches or detaching HEAD preserves the checkout and recorded branch during ordinary removal and idle cleanup, but does not exempt the checkout from cap eviction. Branch deletion uses native `git branch -d` against the completed snapshot, so a tip advanced beyond that snapshot remains intact. Without a snapshot, the branch stays retained. Removal deletes only its own Git worktree registration and never runs repository-wide `git worktree prune`.
+Removal snapshots the checked-out HEAD, including after the session branch is renamed, switched, or detached. If the recorded managed branch still exists with commits HEAD lacks, is checked out in another worktree, or cannot be re-created because a renamed branch occupies its ref namespace (for example `openclaw/task` renamed to `openclaw/task/continued`), ordinary removal and idle cleanup preserve the checkout and branch as `branch-moved`; cap eviction still applies. Otherwise removal deletes the recorded branch with native `git branch -d` against the completed snapshot, so a tip advanced beyond that snapshot remains intact. A locally renamed branch stays in the repository, and restore re-creates the recorded branch at the snapshotted HEAD. Without a snapshot, the branch stays retained. Removal deletes only its own Git worktree registration and never runs repository-wide `git worktree prune`.
 
 Idle cleanup preserves an outer worktree containing a user nested Git repository or linked worktree, even when it shares the same Git common directory. Untracked or ignored clones under the checkout’s `.openclaw/tmp/` are disposable scratch: they are excluded from nested-repository inspection and snapshots, and leave with an eligible checkout. Existing stopped nested-repository records are re-evaluated once per maintenance-owner lifetime and after their checkout fingerprint changes; real user repositories remain protected. Re-armed removals use the ordinary pacing and leases. Cap eviction can purge unmanaged nested repositories. Nested OpenClaw-managed checkouts retire individually through their own claims and snapshots; a live nested checkout also protects its enclosing checkout. Capacity admission holds live custody of managed source and destination containers needed by creation or restoration.
 
@@ -999,7 +1005,7 @@ A missing-object failure pauses further idle snapshots for the shared repository
 
 Listing and cleanup mark a missing checkout as removed only if its recorded path, activity, and repository identity still match the earlier check. A restore or repository repair that completes during that check preserves the newer live record.
 
-Idle cleanup retains a checkout whose HEAD has detached or switched away from its registered branch as `branch-moved`. If a linked checkout's Git metadata directory is gone but its source repository remains available, idle cleanup retires the orphan record while preserving checkout files and the normal snapshot retention period. These dispositions do not fail `openclaw worktrees gc`; genuine inspection or cleanup failures still return a nonzero exit status. The summary and JSON output include orphan retirement counts and totals for every protection reason, even when individual details are truncated. Capacity eviction also requires a successful recovery snapshot.
+If a linked checkout's Git metadata directory is gone but its source repository remains available, idle cleanup retires the orphan record while preserving checkout files and the normal snapshot retention period. These dispositions do not fail `openclaw worktrees gc`; genuine inspection or cleanup failures still return a nonzero exit status. The summary and JSON output include orphan retirement counts and totals for every protection reason, even when individual details are truncated. Capacity eviction also requires a successful recovery snapshot.
 
 Permission-denied idle inspections (`EACCES` or `EPERM`) retain the checkout, with bounded error detail including the offending path in the persisted disposition. Later sweeps report that detail without repeating the inspection during backoff or after the third failed attempt. If a registered path cannot be resolved, orphan deletion also waits. Repair access for the Gateway user, then run `openclaw worktrees gc --retry-deferred`. Capacity eviction honors the same preservation receipt and requires a successful recovery snapshot.
 
@@ -1009,7 +1015,7 @@ An orphan retired without a snapshot no longer appears in `worktrees list` and c
 
 Run-end cleanup records its outcome on the worktree record: lossless removal, retention because the checkout is busy, dirty, unpushed, or has provisioned-file drift, or failure with an error reason. Inspect the recorded outcome with `openclaw worktrees list --json` or `worktrees.list`.
 
-Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. In the default state-owned worktree root, the Gateway’s startup and periodic garbage collection can resume deletion after a restart. It preserves directories that still have a `.git` marker because those may contain interrupted removals, and does not sweep unregistered directories in custom roots. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
+Ordinary forced checkout removal first renames the captured file tree, then lets Git remove the original registration. File deletion runs serially in the background, so cleanup can release the checkout name without waiting for every file to be unlinked. A deletion failure logs the retained directory. In the default state-owned worktree root, the Gateway’s startup and periodic garbage collection can resume deletion after a restart. If the retired directory still has a `.git` marker, GC resumes only when its name identifies an already-removed registry record in the same parent, the marker is a plain linked-worktree pointer to missing metadata in that record's verified repository, and Git lists neither path. GC preserves legacy retired directories that still have a marker and leaves unregistered directories in custom roots alone. Non-force lossless removal and explicit interrupted-removal recovery keep Git's final check and joined file deletion.
 
 Retired-tree deletion pauses for 100 ms between batches of at most 128 entries
 or 8 MiB of apparent file bytes. An individual larger file occupies its own batch;

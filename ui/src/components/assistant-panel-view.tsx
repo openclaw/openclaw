@@ -36,7 +36,8 @@ export function AssistantPanelView(props: {
 }): JSX.Element {
   const state = () => props.state();
   const visible = () => state().available() && state().dockLayout.open;
-  const dock = () => state().dockLayout.dock;
+  const frame = () => state().dockLayout.frame;
+  const dock = () => frame().dock;
   // Matches the sheet layout in assistant-panel.css. Importing createMediaQuery here
   // pushes chat boot JS over its size budget.
   const media = matchMedia("(max-width: 640px)");
@@ -56,10 +57,7 @@ export function AssistantPanelView(props: {
     const destination = state().destination();
     return typeof destination === "string" ? destination : "session";
   };
-  const style = () =>
-    dock() === "bottom"
-      ? `height:${state().dockLayout.height}px`
-      : `width:${state().dockLayout.width}px`;
+  const style = () => `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
   return (
     <section
       class={["assistant-panel", `assistant-panel--${dock()}`]}
@@ -69,7 +67,7 @@ export function AssistantPanelView(props: {
       onPointerDown={() => state().claimInput("dock")}
       onFocusIn={() => state().claimInput("dock")}
     >
-      <Show when={state().dockLayout.resizer}>
+      <Show when={!(phone() && frame().rightOnly) && state().dockLayout.resizer}>
         {(geometry) => (
           <resizable-divider
             class={["assistant-panel-resizer", `assistant-panel-resizer--${dock()}`]}
@@ -83,7 +81,7 @@ export function AssistantPanelView(props: {
             onResize={(event: CustomEvent<{ splitRatio: number }>) =>
               state().dockLayout.resize(event)
             }
-            onResize-end={() => state().dockLayout.persist()}
+            onResize-end={() => state().dockLayout.finishResize()}
           />
         )}
       </Show>
@@ -141,26 +139,32 @@ export function AssistantPanelView(props: {
           )}
         </div>
         <div class="rail-header__actions assistant-panel-actions">
-          <button
-            class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
-            type="button"
-            aria-label={
-              phone()
-                ? t(dock() === "bottom" ? "assistantPanel.expand" : "assistantPanel.collapse")
-                : t(dock() === "bottom" ? "assistantPanel.dockRight" : "assistantPanel.dockBottom")
-            }
-            onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
-          >
-            <Icon
-              name={
-                dock() === "right"
-                  ? "panelBottomOpen"
-                  : phone()
-                    ? "panelBottomClose"
-                    : "panelRightOpen"
+          <Show when={!frame().rightOnly}>
+            <button
+              class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
+              type="button"
+              aria-label={
+                phone()
+                  ? t(dock() === "bottom" ? "assistantPanel.expand" : "assistantPanel.collapse")
+                  : t(
+                      dock() === "bottom"
+                        ? "assistantPanel.dockRight"
+                        : "assistantPanel.dockBottom",
+                    )
               }
-            />
-          </button>
+              onClick={() => state().dockLayout.setDock(dock() === "bottom" ? "right" : "bottom")}
+            >
+              <Icon
+                name={
+                  dock() === "right"
+                    ? "panelBottomOpen"
+                    : phone()
+                      ? "panelBottomClose"
+                      : "panelRightOpen"
+                }
+              />
+            </button>
+          </Show>
           <button
             class="oc-icon-button oc-icon-button--28 rail-header__action assistant-panel-icon"
             type="button"

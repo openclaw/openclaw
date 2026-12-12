@@ -18,9 +18,6 @@ import {
 } from "../config/sessions/session-input-actor.js";
 import {
   composeSessionSourceAssertion,
-  runWithSessionSourceScope,
-  prepareSessionSourceAuthority,
-  type SessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -462,8 +459,6 @@ export function createUserTurnTranscriptRecorder(
             ...resolvedTarget,
             logicalTurnId,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
-            // Rejection records an audit message, not an admitted Goal.
-            sessionTurnMutation: blocked ? undefined : params.sessionTurnMutation,
             expectedSessionId:
               options.expectedSessionId ||
               activeDeferredAdmission?.target?.sessionId ||
@@ -565,21 +560,7 @@ export function createUserTurnTranscriptRecorder(
     }
   };
   const persistPrepared = (options: Parameters<typeof persistPreparedWithoutActor>[0]) => {
-    const persist = () =>
-      withSessionInputActor(inputActorBinding, () => persistPreparedWithoutActor(options));
-    const guard: SessionSourceAssertion | undefined = params.sessionTurnMutation?.assertCurrent;
-    if (!guard?.prepareSessionSourceScope || (!options.message && persistedResult)) {
-      return persist();
-    }
-    // Goal admission may enter a worker-owned database runtime. Prepare sharing
-    // predicates before that boundary, rather than recursively reading its writer.
-    const source = Object.assign(() => guard(), {
-      async prepareSessionSourceScope() {
-        const prepared = await prepareSessionSourceAuthority(guard);
-        return { ...prepared, scopedSources: new Map([[guard, prepared]]) };
-      },
-    });
-    return runWithSessionSourceScope(source, persist);
+    return withSessionInputActor(inputActorBinding, () => persistPreparedWithoutActor(options));
   };
   const recorder: UserTurnTranscriptRecorder = {
     get message() {
@@ -626,7 +607,7 @@ export function createUserTurnTranscriptRecorder(
             requestFingerprint: params.pendingInputRequestFingerprint,
             reclaimCancelledSourceTurn: params.reclaimCancelledSourceTurn,
             trackCompletion: params.trackInputCompletion,
-            retryCancelled: options.retryCancelled || params.sessionTurnMutation?.kind === "goal",
+            retryCancelled: options.retryCancelled,
             replaySourceSessionKeys: params.pendingInputReplaySourceSessionKeys,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             onCommitted: adopt,
