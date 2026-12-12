@@ -90,9 +90,12 @@ do not yield expecting one.
 `sessions_create` has the same authority as `sessions_spawn` with `visible: true`.
 Any turn that can start a visible spawn can create a session, including a channel
 turn from a sender without a linked operator profile. The new session records the
-requesting session as its parent. It inherits that turn's sandbox requirement, tool
-policy, and permission mode, so it is never less contained than the turn that
-created it. Agent targets, spawn depth, and child limits follow the same
+requesting session as its parent and inherits its sandbox requirement and permission
+mode. By default it also inherits the requester's tool limits. For a different
+configured agent, a [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent)
+can waive the requester's deny list. Waiving its local allowlist also requires
+`delegateToolsWithoutOwnAllowlist: true`. The worker's rules and
+all independent limits still apply. Agent targets, spawn depth, and child limits follow the same
 `subagents` admission rules. Unlike a visible spawn, the session is not registered
 as a supervised run. Its `sessions_send` reports are visible updates, not private
 subagent coordination. This distinction is recorded when the session is created;
@@ -130,6 +133,8 @@ and `running` indicate current work; `done` (success), `failed` (error),
 `timeout` (time limit), and `killed` (cancellation) describe the last run's
 outcome. A run outcome does not establish that the overall task is complete
 or that the session is unusable.
+
+A child with `subagentRunState: "paused"` still has unfinished work, even when its last turn shows `status: "done"` and no wait reason appears. Rows can also include `backgroundProcessCount`, `waitingForBackgroundProcess`, and `yieldWaitReasons` (`children`, `background-command`, or `message`). Missing fields do not prove a session is idle. The `activeOnly` filter can miss background work.
 
 A report from another conversation is context for the current request, not a new instruction.
 
@@ -377,7 +382,7 @@ the original chat says whether the time isn’t set or couldn’t be confirmed.
 When the deadline passes, the session returns to the Active sidebar; the deadline
 does not start an agent run.
 
-Use `sessions_create` for independent sessions. For deliberately supervised child work, use `sessions_spawn` with `visible: true`. Pass `group` to place that child in a sidebar group atomically; omit `group` or pass an empty string to leave it ungrouped. The spawn path enforces the parent's tool policy, sandbox, concurrency limits, and run timeout.
+Use `sessions_create` for independent sessions. For deliberately supervised child work, use `sessions_spawn` with `visible: true`. Pass `group` to place that child in a sidebar group atomically; omit `group` or pass an empty string to leave it ungrouped. The spawn path uses the same native target grant rules and enforces the parent's sandbox, concurrency limits, and run timeout.
 
 If startup or registration fails, cleanup removes only the child created by that spawn. A session reset or replaced meanwhile is preserved. When cleanup cannot be confirmed, the error includes the child session key for inspection before retrying.
 
@@ -659,6 +664,8 @@ the guidance was already admitted.
 ## Status and orchestration helpers
 
 `session_status` is the lightweight `/status`-equivalent tool for the current or another visible session. It reports usage, time, model/runtime state, and linked background-task context when present. Like `/status`, it can backfill sparse token/cache counters from the latest transcript usage entry, and `model=default` clears a per-session override. Use `sessionKey="current"` for the caller's current session; visible client labels such as `openclaw-tui` are not session keys.
+
+Status reports known background commands and what the session is waiting for. It reads current-session activity locally. For another session, it uses the visible session row only when its session ID matches the one being reported.
 
 During a turn, the current session's card shows the thinking level and fast mode in use for that turn. This does not change the saved settings. Looking up another session shows that session's settings instead.
 
