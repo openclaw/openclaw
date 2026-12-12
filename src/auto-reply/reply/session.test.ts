@@ -1614,7 +1614,7 @@ describe("initSessionState reset policy", () => {
       expect(entry?.runtimeMs).toBeUndefined();
     } else if (scenario.expectRecovered) {
       expect(result.abortedLastRun).toBe(false);
-      expect(entry?.abortedLastRun).toBeUndefined();
+      expect(entry?.abortedLastRun).toBe(false);
       expect(result.sessionId).toBe(existingSessionId);
       expect(entry?.status).toBeUndefined();
       expect(entry?.startedAt).toBeUndefined();
