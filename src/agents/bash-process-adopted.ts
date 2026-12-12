@@ -298,9 +298,12 @@ export function adoptExecSurvivors(
       adopted.push(`${formatProcess(survivor)} as session ${session.id}`);
     }
   }
-  return adopted.length > 0
-    ? [
-        `Still running: ${adopted.join(", ")}. process kill <session> stops one; their later output is discarded.`,
-      ]
-    : [];
+  if (adopted.length === 0) {
+    return [];
+  }
+  const stop =
+    retainedRun && process.platform === "linux"
+      ? "process kill <session> requests stopping one. A child whose parent is still running may remain unconfirmed; request Stop ends the whole command"
+      : "process kill <session> stops one";
+  return [`Still running: ${adopted.join(", ")}. ${stop}; their later output is discarded.`];
 }
