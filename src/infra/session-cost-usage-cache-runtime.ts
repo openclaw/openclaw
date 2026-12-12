@@ -866,8 +866,17 @@ async function runQueuedUsageCostRefresh(
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
-        if (signal?.aborted && !(error instanceof AggregateError) && isAbortError(error)) {
-          return;
+        if (signal?.aborted) {
+          if (
+            !(error instanceof AggregateError) &&
+            (error === signal.reason || isAbortError(error))
+          ) {
+            return;
+          }
+          for (const completion of state.readingSessionFiles.values()) {
+            completion.reject(error);
+          }
+          state.readingSessionFiles.clear();
         }
         logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
         if (isUsageCostMemoryFailure(error)) {
@@ -914,6 +923,10 @@ async function runQueuedUsageCostRefresh(
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
+      if (signal?.aborted) {
+        completion.resolve();
+        continue;
+      }
       completion.reject(
         new Error("Usage refresh ended before the requested session was refreshed"),
       );
