@@ -44,38 +44,43 @@ const deliveredMessage = {
   },
 };
 
+const original = { messageId: "original", sender: "User", body: "Acknowledge my message." };
+const steer = { messageId: "steer", sender: "User", body: "Use a thumbs up." };
+const other = { messageId: "other", sender: "User", body: "What time is it?" };
+
 it.each([
-  { identified: true, mirrored: false },
-  { identified: false, mirrored: false },
-  { identified: true, mirrored: true },
-  { identified: false, mirrored: true },
+  { identity: "run", mirrored: false, history: [original, steer, other] },
+  { identity: "missing", mirrored: false, history: [original, steer, other] },
+  { identity: "run", mirrored: true, history: [original, steer, other] },
+  { identity: "missing", mirrored: true, history: [original, steer, other] },
+  { identity: "source", mirrored: true, history: [original, other] },
+  { identity: "none", mirrored: true, history: [original] },
 ])(
-  "keeps the intervening request pending when only the original run was answered (%j)",
-  async ({ identified, mirrored }) => {
+  "attributes a delivered reply once with $identity identity and mirrored=$mirrored",
+  async ({ identity, mirrored, history }) => {
     const { scope } = await createSession("interleaved");
-    const history = [
-      { messageId: "original", sender: "User", body: "Acknowledge my message." },
-      { messageId: "steer", sender: "User", body: "Use a thumbs up." },
-      { messageId: "other", sender: "User", body: "What time is it?" },
-    ];
     await persistTurn(scope, {
       updateMode: "none",
-      messages: history.map(({ messageId, body }) => ({
-        message: {
-          role: "user",
-          content: body,
-          __openclaw: {
-            transport: { messageId },
-            runId: messageId === "other" && !identified ? undefined : `run-${messageId}`,
-            ...(messageId === "steer" ? { steerTargetRunId: "run-original" } : {}),
+      messages: history.map(({ messageId, body }) => {
+        const hasRun = identity === "run" || (identity === "missing" && messageId !== "other");
+        return {
+          message: {
+            role: "user",
+            content: body,
+            idempotencyKey: identity === "source" ? `${messageId}-turn` : undefined,
+            __openclaw: {
+              transport: { messageId },
+              runId: hasRun ? `run-${messageId}` : undefined,
+              steerTargetRunId: messageId === "steer" ? "run-original" : undefined,
+            },
           },
-        },
-      })),
+        };
+      }),
     });
     if (mirrored) {
-      const result = await appendAssistantMessageToSessionTranscript({
+      const mirror = await appendAssistantMessageToSessionTranscript({
         ...scope,
-        text: "👍",
+        text: "Confirmed.",
         deliveryMirror: {
           kind: "message-tool-source-reply",
           final: true,
@@ -83,26 +88,32 @@ it.each([
           toolCallId: deliveredMessage.toolCallId,
         },
       });
-      expect(result.ok).toBe(true);
+      expect(mirror.ok).toBe(true);
     }
     await persistTurn(scope, {
       updateMode: "none",
       runId: "run-original",
       messages: [{ message: deliveredMessage }],
     });
-    for (const historyKind of ["pending", "recent"] as const) {
+    const unanswered = history.filter((entry) => entry.messageId === "other");
+    for (const [historyKind, entries] of [
+      ["pending", history],
+      ["recent", history],
+      ["pending", history.slice(-1)],
+    ] as const) {
       const ctx: FinalizedMsgContext = {
         Body: "Next request",
         SessionKey: scope.sessionKey,
         CommandAuthorized: false,
         SessionTranscriptContext: { historyLimit: 3, historyKind },
-        InboundHistory: history.slice(),
+        InboundHistory: entries.slice(),
       };
       await mergeSessionTranscriptContext({ ...scope, ctx });
+      expect(ctx.InboundHistory).toEqual(unanswered);
       const prompt = buildInboundUserContext(ctx).text;
-      expect(prompt).toContain("What time is it?");
-      expect(prompt).not.toContain("Acknowledge my message.");
-      expect(prompt).not.toContain("Use a thumbs up.");
+      expect(prompt.includes(other.body)).toBe(unanswered.length > 0);
+      expect(prompt).not.toContain(original.body);
+      expect(prompt).not.toContain(steer.body);
     }
   },
 );

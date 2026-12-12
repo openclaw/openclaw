@@ -77,7 +77,7 @@ export type ReadRecentSessionConversationTurnOptions = ReadRecentSessionConversa
 
 type ExtractedRecentConversationText = {
   deliveryOnly: boolean;
-  mirrorToolCallId?: string;
+  sourceReplyMirror?: ReturnType<typeof readTerminalSourceReplyDeliveryMirror>;
   entry: SessionRecentConversationTurn;
 };
 
@@ -175,7 +175,7 @@ function extractRecentConversationText(
       entry.isCompletedAnswer = true;
     }
   }
-  return { deliveryOnly, entry, mirrorToolCallId: sourceReplyMirror?.toolCallId };
+  return { deliveryOnly, entry, sourceReplyMirror };
 }
 
 /** Select recent text inside the caller's single transcript snapshot. */
@@ -199,11 +199,11 @@ export function readRecentTranscriptConversationText(
   const answers =
     options.includeTurnIdentity && !options.role ? new TranscriptAnswerMatcher() : undefined;
   let visibleMessages = 0;
-  scan: for (
-    let offset = 0;
-    offset < maxMessages && (pending ? pending.size > 0 : visibleMessages < limit);
-    offset += pageSize
-  ) {
+  const needsMore = () => {
+    const unresolved = answers?.pendingMirrorCount ?? 0;
+    return pending ? pending.size > 0 || unresolved > 0 : visibleMessages - unresolved < limit;
+  };
+  scan: for (let offset = 0; offset < maxMessages && needsMore(); offset += pageSize) {
     const page = readPage({
       maxMessages: Math.min(pageSize, maxMessages - offset),
       maxBytes: pending ? remainingBytes : Number.MAX_SAFE_INTEGER,
@@ -226,6 +226,10 @@ export function readRecentTranscriptConversationText(
       if (pending && tooOld) {
         break scan;
       }
+      const seekingMirrorOwner = pending?.size === 0;
+      if (seekingMirrorOwner && message?.role !== "user") {
+        continue;
+      }
       const inWindow =
         !tooOld &&
         (timestamp === undefined ||
@@ -234,12 +238,9 @@ export function readRecentTranscriptConversationText(
       const extracted = inWindow ? extractRecentConversationText(event.event, options) : undefined;
       const entry = extracted?.entry;
       if (answers && message?.role === "user") {
-        const answered = answers.consumeUser(entry?.steerTargetRunId ?? entry?.runId);
-        if (answered && entry?.messageId) {
-          entry.isAnswered = true;
-        }
+        answers.consumeUser(entry, message.idempotencyKey);
       } else if (entry?.isCompletedAnswer) {
-        answers?.recordTextReply(entry.runId, extracted?.mirrorToolCallId);
+        answers?.recordTextReply(entry.runId, extracted?.sourceReplyMirror);
       } else if (
         inWindow &&
         options.includeMessageToolSourceReplies &&
@@ -247,7 +248,7 @@ export function readRecentTranscriptConversationText(
       ) {
         answers?.recordMessageToolResult(message);
       }
-      if (extracted) {
+      if (extracted && !seekingMirrorOwner) {
         recent.push(extracted);
         if (extracted.entry.text && !extracted.entry.isAnswered) {
           visibleMessages++;
@@ -257,9 +258,9 @@ export function readRecentTranscriptConversationText(
             pending.delete(id);
           }
         }
-        if (pending ? pending.size === 0 : visibleMessages >= limit) {
-          break;
-        }
+      }
+      if (!needsMore()) {
+        break scan;
       }
     }
     if (pending) {
@@ -272,6 +273,7 @@ export function readRecentTranscriptConversationText(
       break;
     }
   }
+  answers?.resolveUnclaimedMirrors();
   return recent
     .toReversed()
     .flatMap(({ deliveryOnly, entry }) => (!options.deliveryOnly || deliveryOnly ? [entry] : []));
