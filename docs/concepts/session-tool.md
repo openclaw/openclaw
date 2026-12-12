@@ -525,7 +525,10 @@ A follow-up can wait for a background command in the same chat, even if a
 previous request started it or a subagent has already resumed the follow-up.
 The request stays pending until a command wakes the agent and it answers.
 If another follow-up is already waiting for every running command, the new
-turn stays active and can check the result with `process`.
+turn stays active and can check the result with `process`. When two destinations
+share a session, a command can still wake the chat. Its answer stays in the
+conversation where the command started. A follow-up from the other destination
+finishes without receiving a copy.
 A positive wait can transfer to asynchronous delivery without a second consumer.
 This custody is process-local: it does not restore caller authority after a
 Gateway restart, and it closes when that authority or either conversation changes.

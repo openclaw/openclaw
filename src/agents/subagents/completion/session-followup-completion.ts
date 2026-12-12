@@ -7,6 +7,7 @@ import {
 } from "../../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
+import { channelRouteTargetsMatchExact } from "../../../plugin-sdk/channel-route.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
@@ -200,7 +201,7 @@ export class SessionFollowupCompletion<
           !owner.terminal
         );
       },
-      start(nextRunId) {
+      start(nextRunId, origin) {
         if (!wake.active || !predecessor.yielded) {
           return undefined;
         }
@@ -212,7 +213,22 @@ export class SessionFollowupCompletion<
         }
         owner.replaceExecution(nextRunId);
         owner.acceptedExecution = true;
-        return (reply) => owner.settleFinishedExecution(nextRunId, reply);
+        const selfOrigin = owner.request.selfOrigin;
+        const differentDestination =
+          selfOrigin?.channel &&
+          origin?.channel &&
+          !channelRouteTargetsMatchExact({ left: selfOrigin, right: origin });
+        return (reply) =>
+          owner.settleFinishedExecution(
+            nextRunId,
+            differentDestination && reply.status === "ok" && !reply.yielded
+              ? {
+                  status: "ok",
+                  terminalReply: { disposition: "silent" },
+                  sourceReplyDelivered: reply.sourceReplyDelivered,
+                }
+              : reply,
+          );
       },
       release() {
         if (--remaining === 0 && owner.execution === predecessor && predecessor.execWake === wake) {

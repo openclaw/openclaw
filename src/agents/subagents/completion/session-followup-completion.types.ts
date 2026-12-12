@@ -1,7 +1,7 @@
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/source-reply-delivery-mode.types.js";
 import type { ChatRef } from "../../../sessions/chat-ref.js";
-import type { FinalDelivery } from "../../../utils/delivery-context.types.js";
+import type { DeliveryContext, FinalDelivery } from "../../../utils/delivery-context.types.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
@@ -28,13 +28,15 @@ export type FollowupReply = AgentWaitResult & {
     lifecycleRevision?: string;
     payloads: ReplyPayload[];
   };
-  wakeDelivery?: FinalDelivery;
   finalParts?: readonly FollowupReplyPart[];
   streamedParts?: readonly FollowupStreamedPart[];
 };
 export type FollowupExecWake = {
   ready: Promise<void>;
-  start(runId: string): ((reply: FollowupReply) => Promise<void>) | undefined;
+  start(
+    runId: string,
+    origin?: DeliveryContext,
+  ): ((reply: FollowupReply) => Promise<void>) | undefined;
   release: () => void;
 };
 type FollowupCustody = {
@@ -52,6 +54,7 @@ export type FollowupRequesterAuthority = {
   run<T>(runId: string, run: () => Promise<T>): Promise<T>;
 };
 export type FollowupRequest = {
+  selfOrigin?: DeliveryContext;
   runId: string;
   requesterSessionKey: string;
   requesterSessionId: string;
@@ -62,7 +65,10 @@ export type FollowupRequest = {
   requesterAuthority?: FollowupRequesterAuthority | undefined;
   completion?: FollowupCompletionOwner<FollowupRequest>;
 };
-export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetSessionKey"> & {
+export type FollowupCompletionRequest = Pick<
+  FollowupRequest,
+  "runId" | "targetSessionKey" | "selfOrigin"
+> & {
   targetAgentId?: string;
   custody: FollowupCustody & Partial<Pick<RequesterCustody, "run">>;
   getSourceReplyDeliveryMode?: () => SourceReplyDeliveryMode;

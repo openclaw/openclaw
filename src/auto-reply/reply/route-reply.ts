@@ -14,13 +14,17 @@ import { normalizeChatChannelId } from "../../channels/registry.js";
 import { runAdmittingGatewayDelivery } from "../../channels/turn/admitting-gateway-delivery.js";
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { findPlatformMessageRejectedError } from "../../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
-  type OutboundPayloadDeliveryOutcome,
   isOutboundDeliveryError,
   isPlatformMessageNotDispatchedError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
+import {
+  mediaResultsByOutcome,
+  type MediaSendResult,
+} from "../../infra/outbound/delivery-media-results.js";
 import {
   createStructuredOutboundPayloadPlan,
   resolveOutboundPayloadMirrorText,
@@ -351,7 +355,7 @@ async function routeReplyOperation(
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
-  let mediaResults: OutboundPayloadDeliveryOutcome["mediaResults"];
+  let mediaResults: readonly MediaSendResult[] | undefined;
   const receiptRoute = (receipt?: MessageReceipt) => {
     const recipients = listMessageReceiptSourceTargets(receipt);
     const thread = receipt?.threadId ?? resolvedThreadId ?? undefined;
@@ -365,13 +369,15 @@ async function routeReplyOperation(
     }
     return undefined;
   };
-  const reportFinalDelivery = (status: FinalDelivery["status"], receipt?: MessageReceipt) => {
+  const reportFinalDelivery = (status: "confirmed" | "pending", receipt?: MessageReceipt) => {
     if (!params.onFinalDelivery) {
       return;
     }
     if (mediaResults) {
-      const mediaRoutes = mediaResults.map(
-        (results) => results && receiptRoute(createMessageReceiptFromOutboundResults({ results })),
+      const mediaRoutes = mediaResults.map((results) =>
+        results === "rejected"
+          ? results
+          : results && receiptRoute(createMessageReceiptFromOutboundResults({ results })),
       );
       params.onFinalDelivery({ status, mediaRoutes });
       return;
@@ -447,6 +453,11 @@ async function routeReplyOperation(
             durability: "required" as const,
           }
         : {}),
+      onPayloadDeliveryOutcome: params.onFinalDelivery
+        ? (outcome) => {
+            mediaResults = mediaResultsByOutcome.get(outcome);
+          }
+        : undefined,
       onDeliveredPayload: deliveredPayloads
         ? (delivered: NormalizedOutboundPayload) => deliveredPayloads.push(delivered)
         : undefined,
@@ -466,9 +477,6 @@ async function routeReplyOperation(
             undefined,
             params.sessionGeneration,
           );
-    if (send.status !== "failed" && send.payloadOutcomes?.length === 1) {
-      mediaResults = send.payloadOutcomes[0]?.mediaResults;
-    }
     if (params.sessionKey && deliveredPayloads && deliveredPayloads.length > 0) {
       const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
       await mirrorDeliveredReplyToTranscript({
@@ -495,7 +503,9 @@ async function routeReplyOperation(
       const queueCustody = isOutboundDeliveryError(send.error)
         ? send.error.queueCustody
         : undefined;
-      if (ambiguous || queueCustody === "held") {
+      if (findPlatformMessageRejectedError(send.error) && !mediaResults) {
+        params.onFinalDelivery?.({ status: "rejected" });
+      } else if (ambiguous || queueCustody === "held" || mediaResults?.includes("rejected")) {
         reportFinalDelivery("pending", send.status === "partial_failed" ? send.receipt : undefined);
       }
       return {

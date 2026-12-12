@@ -985,13 +985,17 @@ test.for([
   "prior command",
   "message same chat",
   "message other chat",
+  "other chat",
 ] as const)(
   "returns the command wake's answer to the follow-up that yielded when channel delivery is %s",
   async (mode, { signal }) => {
     const key = "agent:main:retained-command";
     const runId = "command-followup";
+    const otherChat = mode === "message other chat" || mode === "other chat";
+    const selfOrigin = { channel: "telegram", to: otherChat ? "456" : "123" };
     await seedOrigin(key);
     const owner = SessionFollowupCompletion.bind({
+      selfOrigin,
       runId,
       targetAgentId: "main",
       targetSessionKey: key,
@@ -1098,7 +1102,7 @@ test.for([
       });
       await backgroundExec(key, {
         agentId: "main",
-        runId: mode === "prior command" || byMessage ? "prior-request" : runId,
+        runId: mode === "prior command" || otherChat ? "prior-request" : runId,
         messageProvider: "telegram",
         currentChannelId: "123",
       })("retained", waitForRelease(release));
@@ -1115,7 +1119,15 @@ test.for([
       owner.finishExecution(runId);
       await fs.writeFile(release, "release");
       const reply = await withinTest(owner.take(), signal);
-      expect(reply, reply?.error).toMatchObject({ status: "ok", replyText: answer });
+      if (otherChat) {
+        expect(reply).toEqual({
+          status: "ok",
+          terminalReply: { disposition: "silent" },
+          sourceReplyDelivered: byMessage ? true : undefined,
+        });
+      } else {
+        expect(reply, reply?.error).toMatchObject({ status: "ok", replyText: answer });
+      }
       const callGateway = vi.fn().mockResolvedValue({});
       await runSessionsSendA2AFlow({
         callGateway,
@@ -1124,7 +1136,7 @@ test.for([
         requesterAgentId: "main",
         targetSessionKey: key,
         requesterSessionKey: key,
-        requesterOrigin: { channel: "telegram", to: mode === "message other chat" ? "456" : "123" },
+        requesterOrigin: selfOrigin,
         requesterDeliveryGeneration: chatRef({
           agentId: "main",
           sessionKey: key,
@@ -1137,7 +1149,7 @@ test.for([
       if (mode === "streamed") {
         expect(blocks).toContain(answer);
       }
-      if (mode === "streamed" || mode === "message same chat") {
+      if (mode === "streamed" || byMessage || otherChat) {
         expect(callGateway).not.toHaveBeenCalled();
       } else {
         expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
@@ -1145,7 +1157,7 @@ test.for([
             method: "send",
             params: multipart
               ? { message: "", mediaUrls: [mediaUrl] }
-              : { message: answer, to: mode === "message other chat" ? "456" : "123" },
+              : { message: answer, to: "123" },
           },
         ]);
       }

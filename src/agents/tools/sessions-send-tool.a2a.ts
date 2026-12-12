@@ -6,7 +6,8 @@ import {
   blockReplyMessageRuns,
   blockReplySourceTextKey,
 } from "../../infra/outbound/reply-payload-parts.js";
-import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
+import { shouldSkipReplyPart } from "../../infra/outbound/source-delivery-plan.js";
+import type { SourceDeliveryTarget } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
@@ -15,7 +16,7 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
-import type { DeliveryContext, FinalDelivery } from "../../utils/delivery-context.types.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import type {
@@ -37,29 +38,11 @@ import type { AgentStepSession } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
 
-type SourceTarget = Parameters<typeof sourceDeliveryTargetsMatch>[1];
-
-function coversPart(delivery: FinalDelivery | undefined, target: SourceTarget, index = 0): boolean {
-  const route =
-    delivery && ("mediaRoutes" in delivery ? delivery.mediaRoutes[index] : delivery.route);
-  return Boolean(
-    route &&
-    route.accountId === target.accountId &&
-    sourceDeliveryTargetsMatch(
-      { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
-      target,
-    ),
-  );
-}
-
 function resolveSelfReplyParts(
   text: string,
   retained: FollowupReply | undefined,
-  target: SourceTarget,
+  target: SourceDeliveryTarget,
 ): readonly FollowupReplyPart[] {
-  if (coversPart(retained?.wakeDelivery, target)) {
-    return [];
-  }
   const finals = retained?.finalParts ?? [];
   const blocks = retained?.streamedParts;
   if (!blocks?.length) {
@@ -77,12 +60,12 @@ function resolveSelfReplyParts(
     group.push(block);
     messages.set(block.assistantMessageIndex, group);
     for (const [index, url] of block.mediaUrls.entries()) {
-      if (coversPart(block.delivery, target, index)) {
+      if (shouldSkipReplyPart(block.delivery, target, index)) {
         coveredMedia.add(normalizeMediaReferenceForComparison(url));
       }
     }
     if (
-      coversPart(block.delivery, target) &&
+      shouldSkipReplyPart(block.delivery, target) &&
       blockReplySourceTextKey(block.sourceText) === sourceText
     ) {
       matchedStream = true;
@@ -98,15 +81,26 @@ function resolveSelfReplyParts(
       continue;
     }
     matchedStream = true;
-    const outstanding = group.map((block) =>
-      coversPart(block.delivery, target) ? undefined : block.sourceText,
-    );
-    if (outstanding.includes(undefined)) {
-      textOwed = outstanding
-        .map((fragment) => fragment ?? " ")
-        .join("")
-        .trim();
+    let offset = 0;
+    textOwed = "";
+    for (const block of group) {
+      const start = offset;
+      for (const char of block.sourceText) {
+        if (/\s/u.test(char)) {
+          continue;
+        }
+        while (/\s/u.test(reply.text.charAt(offset))) {
+          offset++;
+        }
+        offset += char.length;
+      }
+      if (!shouldSkipReplyPart(block.delivery, target)) {
+        textOwed += reply.text.slice(start, offset);
+      } else if (textOwed && !/\s/u.test(reply.text.charAt(offset))) {
+        textOwed += " ";
+      }
     }
+    textOwed = textOwed.trim();
     break;
   }
   const preparedText = blockReplySourceTextKey(finals.map((part) => part.text).join(""));
@@ -114,10 +108,10 @@ function resolveSelfReplyParts(
     const caption =
       matchedStream && blockReplySourceTextKey(part.text) === sourceText ? textOwed : part.text;
     return {
-      text: coversPart(part.delivery, target) ? "" : caption,
+      text: shouldSkipReplyPart(part.delivery, target) ? "" : caption,
       mediaUrls: part.mediaUrls?.filter(
         (url, index) =>
-          !coversPart(part.delivery, target, index) &&
+          !shouldSkipReplyPart(part.delivery, target, index) &&
           !coveredMedia.has(normalizeMediaReferenceForComparison(url)),
       ),
       audioAsVoice: part.audioAsVoice,
@@ -261,9 +255,9 @@ export async function runSessionsSendA2AFlow(params: {
           deliveryTarget,
         );
         for (const [index, part] of parts.entries()) {
-          const message = coversPart(part.delivery, deliveryTarget) ? "" : part.text;
+          const message = shouldSkipReplyPart(part.delivery, deliveryTarget) ? "" : part.text;
           const mediaUrls = part.mediaUrls?.filter(
-            (_, i) => !coversPart(part.delivery, deliveryTarget, i),
+            (_, i) => !shouldSkipReplyPart(part.delivery, deliveryTarget, i),
           );
           if (!message && !mediaUrls?.length) {
             continue;

@@ -178,9 +178,13 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     },
   );
 
-  it.each([false, true])(
-    "preserves missing spans when a different topic gets the caption ($0)",
-    async (caption) => {
+  it.each([
+    { caption: false, covered: 1, expected: "alpha gamma" },
+    { caption: true, covered: 1, expected: "alpha gamma" },
+    { caption: true, covered: 2, expected: "alpha beta" },
+  ])(
+    "preserves missing spans across topics (caption=$caption, covered=$covered)",
+    async ({ caption, covered, expected }) => {
       const mediaUrl = "https://example.org/result.png";
       const text = "alpha beta gamma";
       const sent = (threadId: number) => ({
@@ -191,16 +195,22 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
         ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
         reply: {
           ...visibleReply(`${text}\nMEDIA:${mediaUrl}`),
-          streamedParts: ["alpha", " beta ", "gamma"].map((sourceText, i) => ({
+          streamedParts: ["alpha", "beta", "gamma"].map((sourceText, i) => ({
             sourceText,
             mediaUrls: [],
-            delivery: sent(i === 1 ? 554 : 555),
+            delivery: sent(i === covered ? 554 : 555),
           })),
           finalParts: caption ? [{ text, mediaUrls: [mediaUrl], delivery: sent(555) }] : [],
         },
       });
       expect(gatewayCalls.filter((call) => call.method === "send")).toMatchObject([
-        { params: { message: "alpha gamma", mediaUrls: [mediaUrl], threadId: "554" } },
+        {
+          params: {
+            message: expected,
+            mediaUrls: [mediaUrl],
+            threadId: "554",
+          },
+        },
       ]);
     },
   );

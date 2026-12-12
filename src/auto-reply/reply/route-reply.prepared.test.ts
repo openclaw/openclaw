@@ -1,6 +1,5 @@
 import path from "node:path";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
-import { runSessionsSendA2AFlow } from "../../agents/tools/sessions-send-tool.a2a.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -8,7 +7,9 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { shouldSkipReplyPart } from "../../infra/outbound/source-delivery-plan.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import type { FinalDelivery } from "../../utils/delivery-context.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { installRouteReplyFixture } from "./route-reply.fixture.test-support.js";
@@ -92,11 +93,11 @@ describe("prepared reply routing", () => {
     },
   );
 
-  it.each(["decline", "throw", "other room"])(
+  it.each(["decline", "throw", "other room", "permanent"])(
     "recovers only the unsent attachments after a partial send (%s)",
     async (mode) => {
       const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
-      if (mode === "throw") {
+      if (mode === "throw" || mode === "permanent") {
         mediaUrls.push("https://example.invalid/three.png");
       }
       fixtures.register({
@@ -117,67 +118,29 @@ describe("prepared reply routing", () => {
               target: { kind: "room", id: "!other:example.invalid" },
             };
           }
-          if (mode === "throw") {
+          if (mode === "throw" || mode === "permanent") {
             throw new PlatformMessageNotDispatchedError("declined", {
               cause: new Error("offline"),
+              retryable: mode !== "permanent",
             });
           }
           return { channel: "matrix", messageId: "", outcome: "not_sent" };
         },
       });
-      const scope = { agentId: "main", sessionKey: "agent:main:retained" };
-      const route = { channel: destination.channel, to: destination.to };
-      setRuntimeConfigSnapshot({});
-      try {
-        const delivery = createSessionEventReplyDelivery({
-          ...scope,
-          options: {
-            ...scope,
-            source: "exec",
-            followupWake: { ready: Promise.resolve(), start: vi.fn(), release: vi.fn() },
-          },
-          signal: new AbortController().signal,
-          target: () => undefined,
-          route: () => route,
-          prepareCurrent: async () => {},
-          assertCurrent: () => {},
-          assertEffectCurrent: () => {},
-          sourceReplyDelivered: () => false,
-        });
-        const text = "Two results";
-        const send = delivery.deliver({ text, mediaUrls }, "final");
-        if (mode === "throw") {
-          await expect(send).rejects.toThrow("declined");
-        } else {
-          await send;
-        }
-        const callGateway = vi.fn().mockResolvedValue({});
-        await runSessionsSendA2AFlow({
-          callGateway,
-          targetAgentId: scope.agentId,
-          targetSessionKey: scope.sessionKey,
-          requesterSessionKey: scope.sessionKey,
-          requesterOrigin: route,
-          requesterDeliveryGeneration: chatRef({
-            ...scope,
-            storePath: path.join(fixtures.tmpDir(), "sessions.json"),
-          }),
-          runId: "wake",
-          displayKey: scope.sessionKey,
-          replyTimeoutMs: 1000,
-          reply: {
-            status: "ok",
-            terminalReply: { disposition: "visible", text },
-            replyText: text,
-            finalParts: delivery.finalParts,
-          },
-        });
-        expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
-          { method: "send", params: { message: "", mediaUrls: mediaUrls.slice(1) } },
-        ]);
-      } finally {
-        clearRuntimeConfigSnapshot();
+      let delivery: FinalDelivery | undefined;
+      const result = await routePreparedReply({
+        ...destination,
+        plan: prepare({ text: "Results", mediaUrls }),
+        onFinalDelivery: (outcome) => {
+          delivery = outcome;
+        },
+      });
+      if (mode === "permanent") {
+        expect(result.error).toContain("declined");
       }
+      expect(
+        mediaUrls.filter((_, index) => !shouldSkipReplyPart(delivery, destination, index)),
+      ).toEqual(mediaUrls.slice(mode === "permanent" ? 2 : 1));
     },
   );
 

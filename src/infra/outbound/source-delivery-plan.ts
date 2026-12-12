@@ -3,6 +3,7 @@
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import type { FinalDelivery } from "../../utils/delivery-context.types.js";
 import type {
   SourceDeliveryMessageToolTarget,
   SourceDeliveryOutcome,
@@ -96,6 +97,28 @@ export function sourceDeliveryTargetsMatch(
     return inheritsThread;
   }
   return deliveryThreadId === explicitTargetThreadId;
+}
+
+export function shouldSkipReplyPart(
+  delivery: FinalDelivery | undefined,
+  target: SourceDeliveryTarget,
+  index = 0,
+): boolean {
+  if (!delivery || delivery.status === "rejected") {
+    return delivery?.status === "rejected";
+  }
+  const route = "mediaRoutes" in delivery ? delivery.mediaRoutes[index] : delivery.route;
+  return (
+    route === "rejected" ||
+    Boolean(
+      route &&
+      route.accountId === target.accountId &&
+      sourceDeliveryTargetsMatch(
+        { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
+        target,
+      ),
+    )
+  );
 }
 
 /** Evaluates whether observed message-tool sends satisfy the source delivery plan. */

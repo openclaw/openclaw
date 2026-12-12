@@ -31,12 +31,14 @@ import {
 } from "./deliver-payload.js";
 import {
   isPlatformMessageNotDispatchedError,
+  isPlatformMessageRejectedError,
   OutboundDeliveryError,
   type OutboundDeliveryResult,
   type OutboundPayloadDeliveryKind,
   type OutboundPayloadDeliveryOutcome,
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
+import { mediaResultsByOutcome, type MediaSendResult } from "./delivery-media-results.js";
 import { createDeliveryPlacementEvidenceRecorder } from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
@@ -362,7 +364,7 @@ export async function deliverOutboundPayloadsCore(
     let effectivePayload: typeof payload | null | undefined;
     let payloadSummary = buildPayloadSummary(payload);
     const originalMediaCount = preparedEntry.preparedMediaCount;
-    let mediaResults: (OutboundDeliveryResult[] | undefined)[] | undefined;
+    let mediaResults: MediaSendResult[] | undefined;
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
@@ -370,7 +372,7 @@ export async function deliverOutboundPayloadsCore(
           ? { ...outcome, deliveryKind: effectiveDeliveryKind }
           : outcome;
       if (mediaResults) {
-        recordedOutcome.mediaResults = mediaResults;
+        mediaResultsByOutcome.set(recordedOutcome, mediaResults);
       }
       payloadOutcomes.push(recordedOutcome);
       params.onPayloadDeliveryOutcome?.(recordedOutcome);
@@ -557,7 +559,9 @@ export async function deliverOutboundPayloadsCore(
           } catch (error) {
             const refused =
               results.length === resultIndex && isPlatformMessageNotDispatchedError(error);
-            if (!refused) {
+            if (refused && isPlatformMessageRejectedError(error)) {
+              mediaResults?.push("rejected");
+            } else if (!refused) {
               mediaResults?.push(results.slice(resultIndex));
             }
             throw error;
