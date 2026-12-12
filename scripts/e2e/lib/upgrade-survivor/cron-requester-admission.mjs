@@ -580,7 +580,7 @@ async function prove(p, packageRoot) {
     const { chromium } = createRequire("/app/package.json")("playwright-core");
     browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-    const ui = { grants: [], enableResults: [] };
+    const ui = { grants: [], updateResults: [] };
     page.on("websocket", (socket) => {
       const connection = { granted: undefined, pending: new Map() };
       socket.on("framesent", ({ payload }) => {
@@ -590,7 +590,7 @@ async function prove(p, packageRoot) {
           (frame.method === "connect" ||
             (frame.method === "cron.update" &&
               frame.params?.id === fixture.jobId &&
-              frame.params?.patch?.enabled === true))
+              typeof frame.params?.patch?.enabled === "boolean"))
         ) {
           connection.pending.set(frame.id, frame);
         }
@@ -604,8 +604,14 @@ async function prove(p, packageRoot) {
             connection.granted = boundedScopes(frame.payload.auth.scopes);
             ui.grants.push(connection.granted);
           }
-          if (request.method === "cron.update" && frame.ok) {
-            ui.enableResults.push({ params: request.params, granted: connection.granted });
+          if (request.method === "cron.update") {
+            ui.updateResults.push({
+              params: request.params,
+              granted: connection.granted,
+              ok: frame.ok,
+              error: frame.error,
+            });
+            writeJson(path.join(p.artifacts, "cron-requester-ui-updates.json"), ui.updateResults);
           }
         }
       });
@@ -620,26 +626,43 @@ async function prove(p, packageRoot) {
       path: path.join(p.artifacts, "cron-requester-denied.png"),
       fullPage: true,
     });
-    if (await toggle.isChecked()) {
-      await toggle.uncheck();
+    async function setEnabled(enabled) {
+      const before = await client.call("cron.get", { id: fixture.jobId });
+      assert.equal(typeof before.configRevision, "string");
+      assert.notEqual(before.enabled, enabled);
       await until(
-        async () => !(await client.call("cron.get", { id: fixture.jobId })).enabled,
-        "UI pause did not settle",
+        async () => (await toggle.isChecked()) === before.enabled,
+        "Control UI does not show the saved cron state",
       );
+      const resultCount = ui.updateResults.length;
+      await toggle.click();
+      const result = await until(
+        () =>
+          ui.updateResults.slice(resultCount).find((item) => item.params.patch.enabled === enabled),
+        `Authenticated Control UI ${enabled ? "enable" : "pause"} did not settle`,
+      );
+      assert.equal(result.ok, true, JSON.stringify(result.error));
+      assert.deepEqual(result.params, {
+        id: fixture.jobId,
+        expectedConfigRevision: before.configRevision,
+        patch: { enabled },
+      });
+      boundedScopes(result.granted);
+      await until(
+        async () => (await client.call("cron.get", { id: fixture.jobId })).enabled === enabled,
+        "Control UI update did not reach the Gateway's saved state",
+      );
+      await until(
+        async () => (await toggle.isChecked()) === enabled,
+        "Control UI did not render the saved cron state",
+      );
+      return result;
     }
-    const paused = await client.call("cron.get", { id: fixture.jobId });
+    if ((await client.call("cron.get", { id: fixture.jobId })).enabled) {
+      await setEnabled(false);
+    }
     assertUnrecorded(stored(p, fixture.jobId), fixture.profileId, false);
-    assert.equal(typeof paused.configRevision, "string");
-    await toggle.check();
-    const enabled = await until(
-      () => ui.enableResults.at(-1),
-      "Authenticated Control UI enable did not succeed",
-    );
-    assert.deepEqual(enabled.params, {
-      id: fixture.jobId,
-      expectedConfigRevision: paused.configRevision,
-      patch: { enabled: true },
-    });
+    const enabled = await setEnabled(true);
     const retained = sourceReceipt(
       stored(p, fixture.jobId),
       fixture.profileId,

@@ -438,3 +438,172 @@ module.exports = class WebSocket extends EventEmitter {
     expect(result.stderr).toContain(failure);
   },
 );
+
+it.skipIf(process.platform === "win32").each([false, true])(
+  "settles controlled Control UI toggles through the matching RPC (rejected pause: %s)",
+  (rejectPause) => {
+    const root = tempDirs.make("cron-requester-ui-");
+    const packageRoot = path.join(root, "package");
+    const state = path.join(root, "state");
+    mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+    mkdirSync(path.join(state, "state"), { recursive: true });
+    const installed = {
+      version: "2026.12.6",
+      commit: "dfd1af4f47939828f9d7ea9cd48bf8777d4580a4",
+      buildId: "candidate-build",
+    };
+    writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: "openclaw" }));
+    writeFileSync(path.join(packageRoot, "dist/build-info.json"), JSON.stringify(installed));
+    writeFileSync(
+      path.join(root, "cron-requester-fixture.json"),
+      JSON.stringify({ jobId: "saved-job", profileId: "profile", effects: 0 }),
+    );
+    writeFileSync(
+      path.join(root, "cron-requester-service.json"),
+      JSON.stringify({ requests: 0, effects: 0, authorityResults: [] }),
+    );
+    const db = new DatabaseSync(path.join(state, "state/openclaw.sqlite"));
+    try {
+      db.exec(
+        "CREATE TABLE cron_jobs(job_id TEXT, job_json TEXT, state_json TEXT, enabled INTEGER)",
+      );
+      db.prepare("INSERT INTO cron_jobs VALUES (?, ?, ?, ?)").run(
+        "saved-job",
+        JSON.stringify({
+          createdActor: { type: "human", source: "profile", id: "profile" },
+          ownerProfileId: "profile",
+        }),
+        "{}",
+        1,
+      );
+    } finally {
+      db.close();
+    }
+    const preload = path.join(root, "preload.mjs");
+    writeFileSync(
+      preload,
+      `
+import { registerHooks } from "node:module";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+const root = process.env.UNIT_ROOT;
+const scopes = ["operator.read", "operator.sessions.read", "operator.sessions.write", "operator.cron"];
+const refusal = "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
+const db = new DatabaseSync(path.join(root, "state/state/openclaw.sqlite"));
+let enabled = true, checked = true, revision = "initial", lastRunAtMs;
+let uiSocket, clickCount = 0, nextId = 0, enabledReads = 0, enabledRenderObserved = false;
+const events = [];
+const saveEvents = () => fs.writeFileSync(path.join(root, "events.json"), JSON.stringify(events));
+const hello = { auth: { scopes }, server: { version: "2026.12.6", commit: "dfd1af4", buildId: "candidate-build" } };
+const get = () => ({ id: "saved-job", enabled, configRevision: revision, state: lastRunAtMs ? { lastRunAtMs, lastRunStatus: "error", lastError: refusal } : {} });
+const emit = (socket, event, frame) => socket.emit(event, event === "message" ? JSON.stringify(frame) : { payload: JSON.stringify(frame) });
+class WebSocket extends EventEmitter {
+  static CLOSED = 3;
+  constructor() { super(); this.readyState = 1; queueMicrotask(() => emit(this, "message", { type: "event", event: "connect.challenge", payload: { nonce: "fixture" } })); }
+  send(text) {
+    const request = JSON.parse(text);
+    let payload;
+    if (request.method === "connect") payload = hello;
+    else if (request.method === "cron.get") {
+      if (clickCount === 2 && enabled && ++enabledReads > 1) {
+        queueMicrotask(() => emit(this, "message", { type: "res", id: request.id, ok: false, error: { message: enabledRenderObserved ? "FIXTURE_AFTER_AUTHENTICATED_ENABLE" : "FIXTURE_RENDER_NOT_OBSERVED" } }));
+        return;
+      }
+      payload = get();
+    } else if (request.method === "cron.run" && !lastRunAtMs) { lastRunAtMs = 1; payload = {}; }
+    else throw Error("Unexpected fixture RPC " + request.method);
+    queueMicrotask(() => emit(this, "message", { type: "res", id: request.id, ok: true, payload }));
+  }
+  close() { this.readyState = 3; this.emit("close"); }
+  terminate() { this.close(); }
+}
+function click() {
+  const next = !checked, id = "toggle-" + ++nextId;
+  clickCount++;
+  events.push({ event: "click", enabled: next, checked }); saveEvents();
+  const params = { id: "saved-job", expectedConfigRevision: revision, patch: { enabled: next } };
+  emit(uiSocket, "framesent", { type: "req", id, method: "cron.update", params });
+  setTimeout(() => {
+    if (!next && process.env.UNIT_REJECT_PAUSE === "true") {
+      events.push({ event: "rejected", enabled: next }); saveEvents();
+      emit(uiSocket, "framereceived", { type: "res", id, ok: false, error: { message: "PAUSE_REJECTED" } });
+      return;
+    }
+    enabled = next; revision = next ? "enabled" : "paused";
+    const job = { createdActor: { type: "human", source: "profile", id: "profile" }, ownerProfileId: "profile", ...(next ? { operatorSource: { source: { kind: "gateway", snapshot: { profileId: "profile", scopes } } } } : {}) };
+    db.prepare("UPDATE cron_jobs SET job_json = ?, enabled = ? WHERE job_id = ?").run(JSON.stringify(job), next ? 1 : 0, "saved-job");
+    events.push({ event: "committed", enabled: next }); saveEvents();
+    emit(uiSocket, "framereceived", { type: "res", id, ok: true, payload: get() });
+    if (!next) setTimeout(() => { checked = false; events.push({ event: "rendered", enabled: false }); saveEvents(); }, 20);
+  }, 20);
+}
+async function isChecked() {
+  if (clickCount === 2 && enabled && !enabledRenderObserved) {
+    enabledRenderObserved = true;
+    events.push({ event: "enabled-render-read", checked }); saveEvents();
+    checked = true;
+    events.push({ event: "rendered", enabled: true }); saveEvents();
+  }
+  return checked;
+}
+const toggle = { waitFor: async () => {}, isChecked, click: async () => click(), uncheck: async () => { click(); throw Error("Clicking the checkbox did not change its state"); }, check: async () => { click(); throw Error("Clicking the checkbox did not change its state"); } };
+let onSocket;
+const page = { on: (event, callback) => { if (event === "websocket") onSocket = callback; }, goto: async () => { uiSocket = new EventEmitter(); onSocket(uiSocket); emit(uiSocket, "framesent", { type: "req", id: "hello", method: "connect" }); emit(uiSocket, "framereceived", { type: "res", id: "hello", ok: true, payload: hello }); }, locator: (selector) => selector.includes("cron-toggle-enabled") ? toggle : { click: async () => {}, textContent: async () => refusal }, screenshot: async () => {}, reload: async () => {} };
+globalThis.__cronUiFixture = { WebSocket, chromium: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } };
+const ws = pathToFileURL(path.join(root, "ws.cjs")).href;
+const browser = pathToFileURL(path.join(root, "browser.cjs")).href;
+registerHooks({ resolve(specifier, context, nextResolve) { if (specifier === "ws") return { url: ws, shortCircuit: true }; if (specifier === "playwright-core") return { url: browser, shortCircuit: true }; return nextResolve(specifier, context); } });
+`,
+    );
+    writeFileSync(
+      path.join(root, "ws.cjs"),
+      "module.exports = globalThis.__cronUiFixture.WebSocket;\n",
+    );
+    writeFileSync(
+      path.join(root, "browser.cjs"),
+      "module.exports = { chromium: globalThis.__cronUiFixture.chromium };\n",
+    );
+    const result = runProcess(
+      process.versions.bun ? "node" : process.execPath,
+      [
+        "--import",
+        preload,
+        "scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs",
+        "prove",
+        packageRoot,
+      ],
+      {
+        ...process.env,
+        UNIT_ROOT: root,
+        UNIT_REJECT_PAUSE: String(rejectPause),
+        OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
+        OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+        OPENCLAW_STATE_DIR: state,
+        OPENCLAW_CONFIG_PATH: path.join(state, "config.json"),
+      },
+      10_000,
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      rejectPause ? "PAUSE_REJECTED" : "FIXTURE_AFTER_AUTHENTICATED_ENABLE",
+    );
+    const updates = JSON.parse(
+      readFileSync(path.join(root, "cron-requester-ui-updates.json"), "utf8"),
+    );
+    expect(updates.map((item: { ok: boolean }) => item.ok)).toEqual(
+      rejectPause ? [false] : [true, true],
+    );
+    const events = JSON.parse(readFileSync(path.join(root, "events.json"), "utf8"));
+    expect(
+      events
+        .filter((item: { event: string }) => item.event === "click")
+        .map((item: { enabled: boolean }) => item.enabled),
+    ).toEqual(rejectPause ? [false] : [false, true]);
+    expect(
+      events.filter((item: { event: string }) => item.event === "enabled-render-read"),
+    ).toEqual(rejectPause ? [] : [{ event: "enabled-render-read", checked: false }]);
+  },
+);
