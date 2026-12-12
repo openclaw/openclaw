@@ -83,3 +83,20 @@ describe.each(["login", "logout"])("channels %s channel selection", (verb) => {
     expect(requireValidConfigForWrite).toHaveBeenCalledTimes(1);
   });
 });
+
+it("rejects an explicit account that would fall back to default before channels add loads config", async () => {
+  const run = runChannelMutation("add", { channel: "whatsapp", account: "客服" });
+
+  await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+  await expect(run).rejects.toThrow("--account must be a valid account ID");
+  expect(requireValidConfigForWrite).not.toHaveBeenCalled();
+});
+
+it.each(["default", "Support", "Team Chat"])(
+  "keeps a usable channels add account ID %s",
+  async (account) => {
+    await runChannelMutation("add", { channel: "whatsapp", account });
+
+    expect(requireValidConfigForWrite).toHaveBeenCalledTimes(1);
+  },
+);
