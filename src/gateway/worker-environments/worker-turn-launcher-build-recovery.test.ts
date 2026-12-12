@@ -124,24 +124,22 @@ function refreshPlacementBundle(bundleHash: string) {
   );
 }
 
-async function createBuildRecoveryHarness(
-  options: {
-    rejection?:
-      | "recorded"
-      | "admission"
-      | "pending refresh"
-      | "disconnected"
-      | "handoff"
-      | "interrupted";
-    repeated?: boolean;
-    pendingResult?: boolean;
-    refreshInPlace?: boolean;
-    afterReconcile?: () => void | Promise<void>;
-    waitForAdmissionNode?: worker.WorkerTurnLauncherOptions["waitForAdmissionNode"];
-    replyOperation?: ReplyOperation;
-    duringRetryPreparation?: () => void;
-  } = {},
-) {
+async function createBuildRecoveryHarness(options: {
+  rejection?:
+    | "recorded"
+    | "admission"
+    | "pending refresh"
+    | "disconnected"
+    | "handoff"
+    | "interrupted";
+  repeated?: boolean;
+  pendingResult?: boolean;
+  refreshInPlace?: boolean;
+  afterReconcile?: () => void | Promise<void>;
+  waitForAdmissionNode?: worker.WorkerTurnLauncherOptions["waitForAdmissionNode"];
+  replyOperation?: ReplyOperation;
+  duringRetryPreparation?: () => void;
+}) {
   // Recovery reads durable Git refs; this fixture must own its repository root.
   await gitInit(worker.root);
   await worker.seedActivePlacement();
