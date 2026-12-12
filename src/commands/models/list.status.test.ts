@@ -463,6 +463,11 @@ describe("modelsStatusCommand auth overview", () => {
       { jeremiah: { model: { primary: "openai/gpt-4", fallbacks: ["openai/gpt-3.5"] } } },
     );
     mocks.resolveAgentDir.mockReturnValue("/tmp/openclaw-agent-custom");
+    mocks.resolveEnvApiKey.mockImplementation((provider) =>
+      provider === "openai"
+        ? { apiKey: "synthetic-openai-key", source: "shell env: OPENAI_API_KEY" }
+        : null,
+    );
 
     const { payload } = await jsonStatus({ agent: "Jeremiah" });
     expect(payload).toMatchObject({
