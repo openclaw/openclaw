@@ -357,7 +357,7 @@ export async function readSystemdGatewayCommand(
   return { ...command, programArguments, environment: serviceEnv };
 }
 
-async function inspectSystemdGatewayCommandLayout(
+export async function inspectSystemdGatewayCommandLayout(
   command: GatewayServiceCommandConfig,
 ): Promise<string> {
   const executable = command.programArguments[0] ?? "";
