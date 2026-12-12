@@ -59,7 +59,7 @@ type StoredEntry = SessionEntry & ReturnType<typeof projectSessionDeliveryFields
 
 type StoreEntries = Parameters<typeof writeSessionStore>[0]["entries"];
 
-async function prepareSessionStore(entries: StoreEntries = {}): Promise<void> {
+async function prepareSessionStore(entries: StoreEntries): Promise<void> {
   setRegistry(defaultRegistry);
   testState.sessionStorePath = gatewaySuite.sessionStorePath;
   await writeSessionStore({ entries });
