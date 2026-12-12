@@ -173,7 +173,20 @@ describe("routeReply delivery result", () => {
           return [];
         },
       );
-      expect(await routeReply()).toEqual({ ok: true, delivered: false, ...outcome });
+      const onFinalDelivery = vi.fn();
+      expect(await routeReply({ onFinalDelivery })).toEqual({
+        ok: true,
+        delivered: false,
+        ...outcome,
+      });
+      if (reason === "adapter_returned_no_identity") {
+        expect(onFinalDelivery).toHaveBeenCalledExactlyOnceWith({
+          status: "pending",
+          route: expect.objectContaining({ channel: "telegram", to: "chat-1" }),
+        });
+      } else {
+        expect(onFinalDelivery).not.toHaveBeenCalled();
+      }
     },
   );
 

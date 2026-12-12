@@ -23,3 +23,10 @@ export type DeliveryContext = Pick<
     queuePolicy?: "required" | "best_effort";
   };
 };
+
+export type FinalDelivery =
+  | { status: "rejected" }
+  | ({ status: "confirmed" | "pending" } & (
+      | { route: DeliveryContext }
+      | { mediaRoutes: readonly (DeliveryContext | "rejected" | undefined)[] }
+    ));

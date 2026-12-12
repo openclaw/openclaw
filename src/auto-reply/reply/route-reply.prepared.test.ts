@@ -5,8 +5,11 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { shouldSkipReplyPart } from "../../infra/outbound/source-delivery-plan.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import type { FinalDelivery } from "../../utils/delivery-context.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { installRouteReplyFixture } from "./route-reply.fixture.test-support.js";
@@ -87,6 +90,57 @@ describe("prepared reply routing", () => {
           replyToId: "routed-target",
         },
       ]);
+    },
+  );
+
+  it.each(["decline", "throw", "other room", "permanent"])(
+    "recovers only the unsent attachments after a partial send (%s)",
+    async (mode) => {
+      const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
+      if (mode === "throw" || mode === "permanent") {
+        mediaUrls.push("https://example.invalid/three.png");
+      }
+      fixtures.register({
+        deliveryMode: "direct",
+        sendText: vi.fn(),
+        sendMedia: async ({ mediaUrl }) => {
+          if (mediaUrl === mediaUrls[0]) {
+            return {
+              channel: "matrix",
+              messageId: "first",
+              target: { kind: "room", id: destination.to },
+            };
+          }
+          if (mode === "other room") {
+            return {
+              channel: "matrix",
+              messageId: "second",
+              target: { kind: "room", id: "!other:example.invalid" },
+            };
+          }
+          if (mode === "throw" || mode === "permanent") {
+            throw new PlatformMessageNotDispatchedError("declined", {
+              cause: new Error("offline"),
+              retryable: mode !== "permanent",
+            });
+          }
+          return { channel: "matrix", messageId: "", outcome: "not_sent" };
+        },
+      });
+      let delivery: FinalDelivery | undefined;
+      const result = await routePreparedReply({
+        ...destination,
+        plan: prepare({ text: "Results", mediaUrls }),
+        onFinalDelivery: (outcome) => {
+          delivery = outcome;
+        },
+      });
+      if (mode === "permanent") {
+        expect(result.error).toContain("declined");
+      }
+      expect(
+        mediaUrls.filter((_, index) => !shouldSkipReplyPart(delivery, destination, index)),
+      ).toEqual(mediaUrls.slice(mode === "permanent" ? 2 : 1));
     },
   );
 

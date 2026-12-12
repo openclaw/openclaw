@@ -30,12 +30,15 @@ import {
   resolveChannelHandlerParams,
 } from "./deliver-payload.js";
 import {
+  isPlatformMessageNotDispatchedError,
+  isPlatformMessageRejectedError,
   OutboundDeliveryError,
   type OutboundDeliveryResult,
   type OutboundPayloadDeliveryKind,
   type OutboundPayloadDeliveryOutcome,
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
+import { mediaResultsByOutcome, type MediaSendResult } from "./delivery-media-results.js";
 import { createDeliveryPlacementEvidenceRecorder } from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
@@ -361,12 +364,16 @@ export async function deliverOutboundPayloadsCore(
     let effectivePayload: typeof payload | null | undefined;
     let payloadSummary = buildPayloadSummary(payload);
     const originalMediaCount = preparedEntry.preparedMediaCount;
+    let mediaResults: MediaSendResult[] | undefined;
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
         effectiveDeliveryKind && outcome.status !== "suppressed"
           ? { ...outcome, deliveryKind: effectiveDeliveryKind }
           : outcome;
+      if (mediaResults) {
+        mediaResultsByOutcome.set(recordedOutcome, mediaResults);
+      }
       payloadOutcomes.push(recordedOutcome);
       params.onPayloadDeliveryOutcome?.(recordedOutcome);
     };
@@ -536,16 +543,36 @@ export async function deliverOutboundPayloadsCore(
           consumeReplyTo: applyReplyToConsumption,
         });
         const sendMedia = deliveryHandler.sendFormattedMedia ?? deliveryHandler.sendMedia;
+        if (mediaUnits.length > 1 && originalMediaCount === mediaUnits.length) {
+          mediaResults = [];
+        }
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
-          const delivery = await sendMedia(
-            unit.caption ?? "",
-            unit.mediaUrl,
-            withPreparedTarget(unit.overrides),
-          );
+          let delivery: OutboundDeliveryResult;
+          try {
+            delivery = await sendMedia(
+              unit.caption ?? "",
+              unit.mediaUrl,
+              withPreparedTarget(unit.overrides),
+            );
+          } catch (error) {
+            const refused =
+              results.length === resultIndex && isPlatformMessageNotDispatchedError(error);
+            if (refused && isPlatformMessageRejectedError(error)) {
+              mediaResults?.push("rejected");
+            } else if (!refused) {
+              mediaResults?.push(results.slice(resultIndex));
+            }
+            throw error;
+          }
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
+          mediaResults?.push(
+            !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
+              ? undefined
+              : results.slice(resultIndex),
+          );
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
