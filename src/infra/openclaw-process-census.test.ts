@@ -573,6 +573,43 @@ it.each([
   },
 );
 
+it.each([
+  { threads: "1", clear: true },
+  { threads: "2", clear: false },
+])(
+  "carries a foreign-owned zombie through the real Linux death check ($threads threads)",
+  async ({ threads, clear }) => {
+    mockProcessPlatform("linux");
+    const actual =
+      await vi.importActual<typeof import("../shared/pid-alive.js")>("../shared/pid-alive.js");
+    definitelyDead.mockImplementation(actual.isPidDefinitelyDead);
+
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      throw Object.assign(new Error("process probe failed"), {
+        code: pid === peer ? "EPERM" : "ESRCH",
+      });
+    });
+    processRow(peer, [], { state: "Z", uid: 0 });
+    const inspect = read.getMockImplementation()!;
+    read.mockImplementation((file: string) =>
+      file === `/proc/${peer}/status`
+        ? `State:\tZ (zombie)\nTgid:\t${peer}\nUid:\t0\t0\t0\t0\nThreads:\t${threads}\n`
+        : inspect(file),
+    );
+    try {
+      if (clear) {
+        expectPids([], undefined, "/tmp/openclaw-update-runtime-Free01");
+      } else {
+        expect(inspectOtherOpenClawProcesses("/tmp/openclaw-update-runtime-Free01")).toEqual({
+          error: expect.stringContaining("OpenClaw process census is incomplete."),
+        });
+      }
+    } finally {
+      kill.mockRestore();
+    }
+  },
+);
+
 it("uses native Darwin arguments and explicit foreign system-service facts", () => {
   mockProcessPlatform("darwin");
   const foreignUid = (process.getuid?.() ?? 501) + 1;
