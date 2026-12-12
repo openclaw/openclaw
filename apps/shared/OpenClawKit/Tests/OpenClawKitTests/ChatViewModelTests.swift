@@ -13664,6 +13664,53 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `a rejected pick after a refresh keeps the latest model and effort`(changeModel: Bool) async {
+        let gate = AsyncGate()
+        let levels = ["low", "medium", "high"].map { thinkingOption($0) }
+        let session = sessionEntry(
+            key: "main",
+            updatedAt: 1,
+            model: "a",
+            modelProvider: "openai",
+            thinkingLevel: "low",
+            thinkingLevels: levels)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [],
+            sessionsResponses: [sessionsResponse(session)],
+            sessionSettingsPatchHook: { patch in
+                guard let model = patch.model, model == "openai/b" else {
+                    throw OpenClawChatTransportSendError.notDispatched
+                }
+                return openAIModelPatchResult("b", thinking: "high", levels: levels)
+            },
+            listSessionsHook: { _ in
+                await gate.wait()
+                return nil
+            })
+        vm.modelChoices = ["a", "b", "c"].map { modelChoice(id: $0, name: $0, provider: "openai", reasoning: true) }
+        let refresh = Task { await vm.fetchSessions(limit: nil) }
+        await transport.waitForState { !$0.listSessionsQueries.isEmpty }
+        vm.selectModel("openai/b")
+        await vm.waitForPendingSessionSettings(in: "main")
+        await gate.open()
+        await refresh.value
+        #expect(vm.thinkingLevel == "high")
+
+        await vm.fetchSessions(limit: nil)
+        #expect(vm.thinkingLevel == "low")
+        if changeModel {
+            vm.selectModel("openai/c")
+        } else {
+            vm.selectThinkingLevel("medium")
+        }
+        await vm.waitForPendingSessionSettings(in: "main")
+        #expect(await transport.sessionSettingsPatches().count > 1)
+        #expect(vm.sessions.first?.model == "a")
+        #expect(vm.sessions.first?.thinkingLevel == "low")
+        #expect(vm.thinkingLevel == "low")
+    }
+
     @Test func `sessions refresh preserves a patch that succeeds while retry waits`() async throws {
         let staleListGate = AsyncGate()
         let modelPatchGate = AsyncGate()
