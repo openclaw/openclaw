@@ -467,8 +467,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
-          ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-            resolveCronOperatorExecutionRevision(currentJob)
+          ? sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) ||
+            resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+              resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||
             (!sealed &&
               (patch.enabled === true ||
