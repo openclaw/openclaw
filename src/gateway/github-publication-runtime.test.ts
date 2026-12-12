@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
@@ -5,6 +6,7 @@ import {
   useMixedAgentPair,
 } from "../infra/database-engine/mixed-agent.conformance.test-support.js";
 import * as hostMemory from "../infra/host-memory.js";
+import * as settlement from "../shared/settle-within.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
 import { repositoryRow } from "../state/github-publication.worker.test-support.js";
 import {
@@ -58,6 +60,38 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it("yields a slow shared recovery to later sweeps but joins it on close", async ({ signal }) => {
+    withEngineStoreAdmission(() => insertSharedWorktreeReceipt("slow-recovery"));
+    const runtime = createRecoveryRuntime();
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    vi.spyOn(settlement, "settlesWithin").mockImplementationOnce(async () => {
+      await entered.promise;
+      return false;
+    });
+    signal.addEventListener("abort", () => gate.resolve(), { once: true });
+    const resolve = githubPublicationTestMocks().resolveRepository;
+    resolve.mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+      throw new Error("repository unavailable");
+    });
+    try {
+      await runtime.reconcilePublications();
+      await runtime.reconcilePublications();
+      expect(resolve).toHaveBeenCalledOnce();
+      const closed = vi.fn();
+      const close = runtime.close().then(closed);
+      await nextTurn();
+      expect(closed).not.toHaveBeenCalled();
+      gate.resolve();
+      await close;
+      expect(closed).toHaveBeenCalledOnce();
+    } finally {
+      gate.resolve();
+    }
+  });
 
   it("reads pending queues serially once during empty startup and still reads unreported results", async () => {
     const placements = withEngineStoreAdmission(() =>

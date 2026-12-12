@@ -362,6 +362,7 @@ describe("Gateway GitHub publication", () => {
       let stopObserving: (() => void) | undefined;
       try {
         await withinTest(Promise.race([repositoryEntered.promise, ...requests]), signal);
+        await withinTest(second.resumeSessionRequests(), signal);
         const duplicateSettled = createDeferred();
         let duplicateOperation: string | undefined;
         stopObserving = githubPublicationReceipts.subscribeFacts((change) => {
