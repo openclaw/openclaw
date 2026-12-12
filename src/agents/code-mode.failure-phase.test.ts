@@ -5,20 +5,27 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as diagnostics from "../logging/code-mode-diagnostic.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { execSchema } from "./bash-tools.schemas.js";
+import { bindCodeModeSessionStore } from "./code-mode-session-store.js";
 import {
   createCatalogCodeModeHarness,
   expectFailure,
   expectCompleted,
   expectCodeModeSharedBudget,
+  mcpTool,
   pluginToolWithExecute,
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
+import { projectMcpCallToolResult } from "./mcp-content.js";
 import { createAgentRunDirectAbortError } from "./run-termination.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
+import { markToolExecutionRefused } from "./tool-effect-receipt.js";
+import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 import { jsonResult, ToolInputError } from "./tools/common.js";
 
 afterEach(resetCodeModeTestState);
@@ -63,6 +70,90 @@ function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   });
   return { target, ...createCatalogCodeModeHarness([target], { codeMode: { executor } }) };
 }
+
+it("warns on tool rejections but logs projection and session-store replay failures at error", async () => {
+  const file = path.join(tempDirs.make("code-mode-severity-"), "gateway.log");
+  const { catalogRef, ctx, run, target } = phaseHarness("node", true);
+  const raw = fakeTool("raw_failure", "Client failure fixture");
+  raw.execute = vi.fn(async () => {
+    throw new Error("client failed");
+  });
+  const wrapped = wrapToolWithBeforeToolCallHook(
+    pluginToolWithExecute("wrapped_failure", "Parameterless client tool", async () => {
+      throw new Error("wrapped client failed");
+    }),
+  );
+  addClientToolsToToolCatalog({ enabled: true, ...ctx, tools: [raw, wrapped] });
+  const mcpError = { content: [{ type: "text" as const, text: "fixture failed" }], isError: true };
+  const { run: runMcp } = createCatalogCodeModeHarness(
+    [
+      mcpTool({
+        name: "docs__failed",
+        serverName: "docs",
+        toolName: "failed",
+        execute: async () => projectMcpCallToolResult(mcpError),
+      }),
+    ],
+    { codeMode: { executor: "node" } },
+  );
+  const manager = SessionManager.inMemory();
+  await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
+    set: { key: "x".repeat(256 * 1024) },
+    delete: [],
+    networkContent: { key: false },
+  });
+  bindCodeModeSessionStore(catalogRef, manager);
+  setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+  try {
+    expectFailure(await run("await phase_fixture({});", "tool"), "bridge");
+    expect(target.execute).toHaveBeenCalledOnce();
+    expectFailure(await run("await raw_failure({});", "client"), "bridge");
+    expect(raw.execute).toHaveBeenCalledOnce();
+    expectFailure(await run("await wrapped_failure();", "wrapped"), "bridge");
+    expectCompleted(await runMcp("return await MCP.docs.failed({});", "mcp-result"), mcpError);
+    const returned = { ...mcpError, details: { error: "fixture failed" } };
+    vi.mocked(raw.execute).mockResolvedValueOnce(returned);
+    expectCompleted(await run("return await raw_failure({});", "native-result"), returned.details);
+    const blocked = markToolExecutionRefused(
+      { ...returned },
+      { kind: "blocked", reason: "policy fixture" },
+    );
+    vi.mocked(raw.execute).mockResolvedValueOnce(blocked);
+    expectCompleted(await run("return await raw_failure({});", "policy"), returned.details);
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    vi.mocked(raw.execute).mockResolvedValueOnce({ content: [], details: cycle });
+    const projection = await run("await raw_failure({});", "projection");
+    expectFailure(projection, "bridge");
+    expect(projection.error).toContain("transcript projection");
+    const replay = await run('await load("key");', "replay");
+    expectFailure(replay, "bridge");
+    expect(replay.error).toContain("session store replay failed");
+    await flushLogger();
+    const records = (await fs.readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((record) => record["1"]?.failurePhase === "bridge");
+    expect(
+      records.map((record) => [
+        record["1"].toolCallId,
+        record["1"].failureCode,
+        record._meta.logLevelName,
+      ]),
+    ).toEqual([
+      ["tool", "tool_error", "WARN"],
+      ["client", "tool_error", "WARN"],
+      ["wrapped", "tool_error", "WARN"],
+      ["mcp-result", "tool_error", "WARN"],
+      ["native-result", "tool_error", "WARN"],
+      ["projection", "bridge_error", "ERROR"],
+      ["replay", "bridge_error", "ERROR"],
+    ]);
+  } finally {
+    setLoggerOverride(null);
+  }
+});
 
 describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (executor) => {
   it.each(["add", "delete", "values", "next"])(
