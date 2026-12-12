@@ -246,6 +246,57 @@ describe("Code Mode MCP namespace model", () => {
     },
   );
 
+  it("reports a missing required MCP argument instead of injecting its null default", async () => {
+    const runtime = createCodeModeNamespaceRuntime([
+      mcpCatalogEntry({
+        id: "github__list_calendars",
+        toolName: "list_calendars",
+        parameters: {
+          type: "object",
+          properties: { page_token: { type: "string", default: null } },
+          required: ["page_token"],
+        },
+      }),
+    ]);
+    const executeTool = vi.fn(async () => "unexpected");
+
+    await expect(
+      runtime.invoke("mcp", ["github", "listCalendars"], [{}], executeTool),
+    ).rejects.toThrow("Missing required MCP namespace argument: page_token");
+    expect(executeTool).not.toHaveBeenCalled();
+  });
+
+  it("leaves an omitted argument with a null default for the server to apply", async () => {
+    const runtime = createCodeModeNamespaceRuntime([
+      mcpCatalogEntry({
+        id: "github__list_calendars",
+        toolName: "list_calendars",
+        parameters: {
+          type: "object",
+          properties: {
+            user_google_email: { type: "string" },
+            page_token: { type: "string", default: null },
+            max_results: { type: "integer", default: null },
+            cursor: { type: ["string", "null"], default: null },
+          },
+          required: ["user_google_email"],
+        },
+      }),
+    ]);
+    const executeTool = vi.fn(async ({ input }: { input: unknown }) => input);
+
+    await expect(
+      runtime.invoke(
+        "mcp",
+        ["github", "listCalendars"],
+        [{ user_google_email: "user@example.com", max_results: 10 }],
+        executeTool,
+      ),
+    ).resolves.toEqual({ user_google_email: "user@example.com", max_results: 10 });
+    const input = executeTool.mock.calls[0]?.[0]?.input as Record<string, unknown>;
+    expect(Object.hasOwn(input, "page_token")).toBe(false);
+  });
+
   it("keeps forbidden and JavaScript-keyword namespace identifiers callable and escaped", async () => {
     const catalog = [
       mcpCatalogEntry({

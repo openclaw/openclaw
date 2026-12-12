@@ -165,6 +165,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     if (
       !isRecord(descriptor) ||
       !Object.hasOwn(descriptor, "default") ||
+      descriptor.default === null ||
       (Object.hasOwn(input, key) && input[key] !== undefined)
     ) {
       continue;
