@@ -4,6 +4,8 @@ export type LegacyDeviceIdentitySource = {
   sourcePath: string;
   claimPath: string;
   nativeClaimPath: string;
+  /** Retained JSON whose recorded import makes it settled, not pending. Absent means pending. */
+  consumed?: boolean;
   hasLegacy: boolean;
   hasInvalidCanonical: boolean;
 };

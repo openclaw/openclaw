@@ -26,6 +26,10 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
+import {
+  canonicalDeviceIdentitiesReadable,
+  readClientCredentialFacts,
+} from "./state-migrations.device-identity-repair.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import { readLegacyMigrationSourceSnapshot } from "./state-migrations.source-snapshot.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
@@ -38,6 +42,8 @@ const LEGACY_SOURCES = [
 ] as const;
 type LegacyDeviceAuthSource = (typeof LEGACY_SOURCES)[number];
 const MAX_BYTES = 256 * 1024;
+const CONSUMED_NOTICE =
+  "Retained legacy device-auth JSON is already consumed; local credentials remain authoritative.";
 type DeviceAuthMigrationDatabase = Pick<ClientCredentialDatabase, "device_auth_tokens">;
 
 function sourceCandidates(stateDir: string, source: LegacyDeviceAuthSource): string[] {
@@ -45,9 +51,24 @@ function sourceCandidates(stateDir: string, source: LegacyDeviceAuthSource): str
   return [sourcePath, `${sourcePath}.doctor-importing`, `${sourcePath}.native-importing`];
 }
 
+/** Retained JSON is consumed when the receipt records its import, no claim file remains and every identity row reads valid. */
+function consumedProfiles(stateDir: string, env = process.env): string[] {
+  const retained = LEGACY_SOURCES.filter((source) => {
+    const exists = sourceCandidates(stateDir, source).map((candidate) => fs.existsSync(candidate));
+    return exists[0] === true && !exists.slice(1).some(Boolean);
+  });
+  if (retained.length === 0) {
+    return [];
+  }
+  const facts = readClientCredentialFacts({ ...env, OPENCLAW_STATE_DIR: stateDir });
+  const claimed = retained.filter((source) => facts.legacyImports[`auth:${source.profile}`]);
+  return canonicalDeviceIdentitiesReadable(facts) ? claimed.map((source) => source.profile) : [];
+}
+
 /** Detect the retired device-auth store only when an explicit Doctor flow opts in. */
 export function detectLegacyDeviceAuth(params: {
   stateDir: string;
+  env?: NodeJS.ProcessEnv;
   doctorOnlyStateMigrations?: boolean;
 }): LegacyStateDetection["deviceAuth"] {
   const existingSourcePath = LEGACY_SOURCES.flatMap((source) =>
@@ -56,10 +77,20 @@ export function detectLegacyDeviceAuth(params: {
   const sourcePath =
     existingSourcePath ?? path.join(params.stateDir, LEGACY_SOURCES[0].relativePath);
   const sourcePresent = existingSourcePath !== undefined;
+  const consumed =
+    params.doctorOnlyStateMigrations === true && sourcePresent
+      ? consumedProfiles(params.stateDir, params.env)
+      : [];
   return {
     sourcePath,
     sourcePresent,
-    hasLegacy: params.doctorOnlyStateMigrations === true && sourcePresent,
+    hasLegacy:
+      params.doctorOnlyStateMigrations === true &&
+      LEGACY_SOURCES.some(
+        (source) =>
+          !consumed.includes(source.profile) &&
+          sourceCandidates(params.stateDir, source).some((candidate) => fs.existsSync(candidate)),
+      ),
   };
 }
 
@@ -169,7 +200,13 @@ export async function migrateLegacyDeviceAuth(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<MigrationMessages> {
   if (!params.detected.hasLegacy) {
-    return { changes: [], warnings: [] };
+    // Explicit Doctor still reports consumed JSON that detection no longer plans.
+    const consumed = params.detected.sourcePresent
+      ? consumedProfiles(params.stateDir, params.env)
+      : [];
+    return consumed.length > 0
+      ? { changes: [], warnings: [], notices: consumed.map(() => CONSUMED_NOTICE) }
+      : { changes: [], warnings: [] };
   }
   const results: MigrationMessages[] = [];
   for (const source of LEGACY_SOURCES) {
@@ -214,13 +251,7 @@ async function migrateLegacyDeviceAuthSource(params: {
             assertClientCredentialStoreReady(owner.database, env, false),
           );
           if (prior.receipt.legacyImports[claimKey]) {
-            return {
-              changes: [],
-              warnings: [],
-              notices: [
-                "Retained legacy device-auth JSON is already consumed; local credentials remain authoritative.",
-              ],
-            };
+            return { changes: [], warnings: [], notices: [CONSUMED_NOTICE] };
           }
         }
         const prepared = await readLegacyDeviceAuthSource(params.stateDir, params.source);
