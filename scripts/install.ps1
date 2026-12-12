@@ -936,22 +936,21 @@ function Add-InstalledNodeToProcessPath {
     return $false
 }
 
+function Get-SavedWindowsPath {
+    return @(
+        [Environment]::GetEnvironmentVariable("Path", "Machine"),
+        [Environment]::GetEnvironmentVariable("Path", "User")
+    ) -join ";"
+}
+
 function Refresh-ProcessPath {
     $entries = New-Object System.Collections.Generic.List[string]
-    $pathValues = @(
-        [Environment]::GetEnvironmentVariable("Path", "Machine"),
-        [Environment]::GetEnvironmentVariable("Path", "User"),
-        $env:Path
-    )
-
-    foreach ($pathValue in $pathValues) {
-        foreach ($entry in @($pathValue -split ";")) {
-            if (
-                -not [string]::IsNullOrWhiteSpace($entry) -and
-                -not ($entries | Where-Object { $_ -ieq $entry })
-            ) {
-                $entries.Add($entry)
-            }
+    foreach ($entry in ("$(Get-SavedWindowsPath);$env:Path" -split ";")) {
+        if (
+            -not [string]::IsNullOrWhiteSpace($entry) -and
+            -not ($entries | Where-Object { $_ -ieq $entry })
+        ) {
+            $entries.Add($entry)
         }
     }
     $env:Path = $entries -join ";"
@@ -2716,7 +2715,7 @@ function Main {
     }
 
     try {
-        $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
+        $installedVersion = (Invoke-OpenClawCommand --version).Trim()
     } catch { }
     if ($InstallMethod -eq "git") {
         $selected = Get-OpenClawCommandPath
@@ -2725,6 +2724,21 @@ function Main {
             Write-Host "Selected command: $selected" -ForegroundColor Cyan
             Write-Host "Selected version: $installedVersion" -ForegroundColor Cyan
             Write-Host "Source checkout prepared at: $GitDir" -ForegroundColor Cyan
+            Fail-Install
+            return
+        }
+        $processPath = $env:Path
+        try {
+            $env:Path = Get-SavedWindowsPath
+            $savedCommand = Get-OpenClawCommandPath
+        } finally {
+            $env:Path = $processPath
+        }
+        $sharedWrapper = $npmShimBackup -and $savedCommand -ieq $npmShimBackup.Path
+        if ($savedCommand -ine $gitWrapper -and -not $sharedWrapper) {
+            Write-Host "[!] Git switch incomplete. Check PATH so new terminals use the Git command below." -ForegroundColor Red
+            if ($savedCommand) { Write-Host "New terminals use: $savedCommand" -ForegroundColor Cyan }
+            Write-Host "Git wrapper: $gitWrapper" -ForegroundColor Cyan
             Fail-Install
             return
         }

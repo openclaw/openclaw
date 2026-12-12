@@ -299,6 +299,7 @@ function Ensure-Pnpm {
 }
 function Test-ShouldPreferOfflinePnpmInstall { return $false }
 function Add-ToUserPath { param([string]$PathEntry); Add-ToProcessPath $PathEntry; return $false }
+function Get-SavedWindowsPath { return $script:SavedPath }
 function Get-Command {
     param([string]$Name)
     $nativePath = $env:PATH
@@ -385,19 +386,24 @@ try {
         $script:SavedCommand = Join-Path $env:USERPROFILE 'saved-task-command'
         [IO.File]::WriteAllText($script:SavedCommand, $npmEntry)
         $env:Path = $script:NpmPrefix
+        $script:SavedPath = "$script:NpmPrefix;$gitBin"
         $script:RefreshReached = $script:DoctorRan = $false
         if ($layout -eq 'coexisting') {
             [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
-            $env:Path = "$gitBin;$env:Path"
+            $script:SavedPath = $env:Path = "$gitBin;$env:Path"
             $script:PublicationFails = $false
             $null = Main
             if ($script:RefreshReached -or -not (Test-Path -LiteralPath $script:PackageRoot) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Coexisting npm was treated as a cutover' }
             [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
-            $env:Path = "$script:NpmPrefix;$gitBin"
+            $script:SavedPath = $env:Path = "$script:NpmPrefix;$gitBin"
             $script:DoctorRan = $false
+            $output = (Main *>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+            if (-not $script:DoctorRan -or (Get-OpenClawCommandPath) -ne $gitWrapper -or -not (Test-Path $npmEntry)) { throw 'Custom shim displaced Git or authorized npm removal' }
+            if ($script:InstallExitCode -eq 0 -or $output -match 'installed successfully|Upgrade complete' -or !$output.Contains($gitWrapper) -or !$output.Contains($npmShim)) { throw 'Only the installer selected Git' }
+            $script:SavedPath = $gitBin
+            $script:InstallExitCode = 0
             $script:VersionFails = $true
             $output = Main 6>&1 | Out-String
-            if (-not $script:DoctorRan -or (Get-OpenClawCommandPath) -ne $gitWrapper -or -not (Test-Path $npmEntry)) { throw 'Custom shim displaced Git or authorized npm removal' }
             if ($script:InstallExitCode -eq 0 -or $output -match 'installed successfully|Upgrade complete') { throw 'Failed version check reported success' }
             continue
         }
