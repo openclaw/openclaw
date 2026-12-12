@@ -346,7 +346,10 @@ describe.runIf(phase === "rollback")("fold cohorts under an older build", () => 
         });
       });
       report.afterRecover = dumpFiles(stateDir);
-      report.annotate = await attempt(() => annotateQueuedDelegatesChainTokensFold(OWNER, 300));
+      // Older builds take (session, fold, cutoff) and overwrite every queued row's fold.
+      report.annotate = await attempt(() =>
+        annotateQueuedDelegatesChainTokensFold(OWNER, 300, {}, "continuation-fold-older-build"),
+      );
       report.entryAfterWrites = await attempt(readEntry);
       report.prune = await attempt(
         async () =>
