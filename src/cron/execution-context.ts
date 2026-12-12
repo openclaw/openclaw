@@ -15,6 +15,7 @@ import {
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -82,7 +83,7 @@ type ScheduledAutomationsScope =
 
 type ScheduledToolPolicy = Readonly<{
   /** Resolved run cap; undefined means the agent's own policy applies uncapped. */
-  allow?: readonly string[];
+  allow?: ToolGrant<readonly string[]>;
   policy?: CronScheduledToolPolicy;
   callerOrigin: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
@@ -158,7 +159,7 @@ export type ScheduledAdmissionFacts = Readonly<{
   agentSandboxMode: "off" | "non-main" | "all";
   creatorRoleSandbox?: "required";
   /** Output of resolveCronRunToolsAllow for this occurrence. */
-  resolvedToolsAllow?: readonly string[];
+  resolvedToolsAllow?: ToolGrant<readonly string[]>;
   /** Required for parent principals; undefined means the caller did not read it. */
   parentRow?: ScheduledParentRowFacts;
   /** Result of the requester's current owner check, by its existing owner. */
@@ -358,7 +359,7 @@ function resolveAutomationsScope(
   job: BuilderJob,
   principal: ScheduledPrincipal,
   authority: ScheduledAuthority,
-  allow: readonly string[] | undefined,
+  allow: ToolGrant<readonly string[]> | undefined,
 ): ScheduledAutomationsScope {
   if (!isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, allow)) {
     return { scope: "none" };

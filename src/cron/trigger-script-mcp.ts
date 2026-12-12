@@ -13,6 +13,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 
 export type CronScriptMcpTools = {
   /** Settles once the named servers have connected and listed tools, or names each that failed. */
@@ -29,7 +30,7 @@ type AcquireCronScriptMcpToolsParams = {
   config: OpenClawConfig;
   workspaceDir: string;
   agentDir: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   capabilityProfile: ResolvedConversationCapabilityProfile;
   reservedToolNames: readonly string[];
   hookContext: HookContext;
@@ -46,7 +47,7 @@ type AcquireCronScriptMcpToolsParams = {
 export function acquireCronScriptMcpTools(
   params: AcquireCronScriptMcpToolsParams,
 ): CronScriptMcpTools | undefined {
-  const allowed = (params.toolsAllow ?? []).map(normalizeToolPolicyName);
+  const allowed = (toolGrantNames(params.toolsAllow) ?? []).map(normalizeToolPolicyName);
   const explicitToolDenylist = params.capabilityProfile.policy.explicitToolDenylist;
   // Metadata only: no transport starts until acquisition below.
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
