@@ -56,6 +56,7 @@ import { prepareSessionParticipantInput } from "../../sessions/session-participa
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { hasControlCommand } from "../command-detection.js";
 import { runReplyAgent } from "./agent-runner-run.js";
+import { resolveAgentTurnAttachments } from "./agent-turn-attachments.js";
 import {
   loadAgentRunnerRuntime,
   loadEmbeddedAgentRuntime,
@@ -295,10 +296,18 @@ vi.mock("../command-detection.js", () => ({
   hasControlCommand: vi.fn().mockReturnValue(false),
 }));
 
-const resolveCurrentTurnImagesMock = vi.hoisted(() => vi.fn().mockResolvedValue({}));
-vi.mock("./current-turn-images.js", () => ({
-  resolveCurrentTurnImages: resolveCurrentTurnImagesMock,
+vi.mock("./agent-turn-attachments.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent-turn-attachments.js")>()),
+  resolveAgentTurnAttachments: vi.fn(async () => ({ attachments: [], recentHistoryImages: [] })),
 }));
+
+function resolveSecondAttachment() {
+  vi.mocked(resolveAgentTurnAttachments).mockResolvedValueOnce({
+    attachments: [{ data: "c3ludGhldGlj", mediaType: "image/png" }],
+    attachmentIndexes: [1],
+    recentHistoryImages: [],
+  });
+}
 
 vi.mock("./get-reply-fast-path.js", () => ({
   shouldUseReplyFastTestRuntime: vi.fn().mockReturnValue(false),
@@ -799,7 +808,6 @@ describe("runPreparedReply media-only handling", () => {
     vi.mocked(buildInboundUserContext).mockReset().mockReturnValue({ text: "", hasHistory: false });
     vi.mocked(resolveInboundUserContextPromptJoiner).mockReturnValue(undefined);
     vi.mocked(hasControlCommand).mockReturnValue(false);
-    resolveCurrentTurnImagesMock.mockReset().mockResolvedValue({});
     controllerTesting.resetSessionControllerForTest();
   });
 
@@ -1188,27 +1196,20 @@ describe("runPreparedReply media-only handling", () => {
     expect(vi.mocked(runReplyAgent)).not.toHaveBeenCalled();
   });
 
+  const webchatRoute = {
+    OriginatingChannel: "webchat",
+    OriginatingTo: "webchat:local",
+    ChatType: "direct",
+  };
+
   it("allows webchat pure-image turns when image content is carried outside MediaPath", async () => {
     mockInboundUserContext(
       jsonContext("Conversation info:", { provider: "webchat", chat_id: "webchat:local" }),
     );
 
-    const { resolveCurrentTurnImages } = await vi.importActual<
-      typeof import("./current-turn-images.js")
-    >("./current-turn-images.js");
-    resolveCurrentTurnImagesMock.mockImplementationOnce(resolveCurrentTurnImages);
     const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
     const result = await runPrepared({
-      ...turn(
-        "",
-        {},
-        {
-          Provider: "webchat",
-          OriginatingChannel: "webchat",
-          OriginatingTo: "webchat:local",
-          ChatType: "direct",
-        },
-      ),
+      ...turn("", {}, { ...webchatRoute, Provider: "webchat" }),
       opts: { images: [image] },
     });
 
@@ -1243,21 +1244,12 @@ describe("runPreparedReply media-only handling", () => {
       { path: "/tmp/described-image.png", contentType: "image/png", workspaceDir: "/tmp" },
       { path: "/tmp/undescribed-image.png", contentType: "image/png", workspaceDir: "/tmp" },
     ];
-    const image = {
-      type: "image" as const,
-      data: Buffer.from("second image bytes").toString("base64"),
-      mimeType: "image/png",
-    };
-    resolveCurrentTurnImagesMock.mockResolvedValueOnce({
-      images: [image],
-      imageOrder: ["inline"],
-      imageSourceIndexes: [1],
-    });
+    resolveSecondAttachment();
 
-    const result = await runPrepared({
-      ...turn(
+    const result = await runPrepared(
+      turn(
         "describe this\n\n[Image]\nDescription:\na tiny dot image",
-        { OriginatingChannel: "webchat", OriginatingTo: "webchat:local", ChatType: "direct" },
+        webchatRoute,
         { Provider: "webchat", media: media() },
         {
           media: media(),
@@ -1272,12 +1264,14 @@ describe("runPreparedReply media-only handling", () => {
           ],
         },
       ),
-    });
+    );
 
     expect(result).toEqual({ text: "ok" });
     expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
     const { followupRun } = requireRunReplyAgentCall();
-    expect(followupRun.images).toEqual([image]);
+    expect(followupRun.images).toEqual([
+      { type: "image", data: "c3ludGhldGlj", mimeType: "image/png" },
+    ]);
     expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
       __openclaw: {
         mediaImageLayout: {
@@ -1303,12 +1297,7 @@ describe("runPreparedReply media-only handling", () => {
         ? createOperation(sessionId, { target: preparedTarget(sessionId) })
         : undefined;
       previousRun?.setPhase("running");
-      resolveCurrentTurnImagesMock.mockResolvedValueOnce({
-        images: [{ type: "image", data: "c3ludGhldGlj", mimeType: "image/png" }],
-        imageOrder: ["inline"],
-        imageSourceIndexes: [1],
-        unresolvedSourceIndexes: [2],
-      });
+      resolveSecondAttachment();
       const running = runPrepared({
         isNewSession: false,
         sessionId,
