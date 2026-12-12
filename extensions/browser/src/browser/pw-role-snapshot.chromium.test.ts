@@ -419,15 +419,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           const assertFramesAllowed = (urls: string[]) =>
             assertBrowserFramesAllowed({ urls, ssrfPolicy });
           await expectPolicyDenied(
-            snapshotRoleViaPlaywright({ ...target, cdpPolicy: {}, ssrfPolicy, refsMode: "aria" }),
+            snapshotRoleViaPlaywright({ ...target, ssrfPolicy, refsMode: "aria" }),
           );
           await expectPolicyDenied(snapshotRoleViaCdp({ wsUrl, assertFramesAllowed }));
           // Without a policy the capture is unchanged, which is what the guard above withholds.
-          const unguarded = await snapshotRoleViaPlaywright({
-            ...target,
-            cdpPolicy: {},
-            refsMode: "aria",
-          });
+          const unguarded = await snapshotRoleViaPlaywright({ ...target, refsMode: "aria" });
           expect(unguarded.snapshot).toContain("INTERNAL-SECRET");
           expect((await snapshotRoleViaCdp({ wsUrl })).snapshot).toContain("INTERNAL-SECRET");
           // Allowing every frame host restores the capture.
@@ -437,7 +433,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           };
           const allowed = await snapshotRoleViaPlaywright({
             ...target,
-            cdpPolicy: {},
             ssrfPolicy: allowAll,
             refsMode: "aria",
           });
