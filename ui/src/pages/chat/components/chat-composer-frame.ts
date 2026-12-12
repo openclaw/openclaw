@@ -296,7 +296,11 @@ export function createChatComposerContext(
     submissionAction?: Event,
     followUpModeOverride?: ChatFollowUpMode,
   ): boolean => {
-    if (state.composerDraftScope !== draftScope || !canSubmitDraft(draft)) {
+    if (
+      state.composerDraftScope !== draftScope ||
+      state.pendingRecallRevision === state.editRevision ||
+      !canSubmitDraft(draft)
+    ) {
       return false;
     }
     state.composerComposing = false;
