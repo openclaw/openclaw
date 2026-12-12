@@ -115,6 +115,7 @@ export function createSessionRosterEventPacing() {
       if (active.size > 0) {
         return Promise.all(active).then(() => undefined);
       }
+      return undefined;
     },
   };
 }

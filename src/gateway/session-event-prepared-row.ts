@@ -145,6 +145,7 @@ export function closeSessionRosterPublications(projection: SessionRowProjection 
   if (projection) {
     return sessionEventPublicationRows(projection).roster.close();
   }
+  return undefined;
 }
 
 export async function withPreparedEventRow(
