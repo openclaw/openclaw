@@ -987,7 +987,7 @@ if (process.argv[2] !== 'install') {
             });
             expect(preparedRun?.steps.find(({ step }) => step === "forwarding")).toMatchObject({
               status: "failed",
-              detail: expect.stringContaining("It remains a separate CLI"),
+              detail: expect.stringContaining("could not be confirmed"),
             });
           } else {
             expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(

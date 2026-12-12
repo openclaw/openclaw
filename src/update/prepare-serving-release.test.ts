@@ -17,6 +17,7 @@ import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
 import * as gatewayCall from "../gateway/call.js";
+import * as fsSafe from "../infra/fs-safe.js";
 import * as gitCommit from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
@@ -50,6 +51,28 @@ import { failTrialPublication } from "./trial-publication.test-support.js";
 const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
+
+async function observeMarkerCreates(failAt?: string) {
+  const failedPath = failAt
+    ? path.join(await fs.realpath(path.dirname(failAt)), path.basename(failAt))
+    : undefined;
+  const creates: string[] = [];
+  const makeRoot = fsSafe.root;
+  vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
+    const owner = await makeRoot(...args);
+    const create = owner.create.bind(owner);
+    vi.spyOn(owner, "create").mockImplementation(async (...input) => {
+      const file = path.join(args[0], input[0]);
+      creates.push(file);
+      if (file === failedPath) {
+        throw new Error("frontend marker write failed");
+      }
+      return Reflect.apply(create, owner, input);
+    });
+    return owner;
+  });
+  return creates;
+}
 
 async function selectedRelease(versions = { serving: servingVersion, target: targetVersion }) {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -256,13 +279,7 @@ it.each(
       targetSha = await sourceGit("rev-parse", "HEAD");
     }
     if (outcome === "marker-failure") {
-      const write = fs.writeFile.bind(fs);
-      vi.spyOn(fs, "writeFile").mockImplementation(async (file, ...args) => {
-        if (file === frontendMarker) {
-          throw new Error("frontend marker write failed");
-        }
-        return write(file, ...args);
-      });
+      await observeMarkerCreates(frontendMarker);
     }
     let preservedMarker: string | undefined;
     if (outcome === "foreign-marker" || outcome === "tracked-marker") {
@@ -303,6 +320,11 @@ it.each(
         expect(renderUpdateRunSummary(record!)).toContain("The update could not be completed");
         expect(await readTrial()).toBeNull();
         if (preservedMarker) {
+          expect(stageService).not.toHaveBeenCalled();
+          await expect(fs.lstat(path.join(fixture.prefix, "openclaw"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+          await expect(fs.lstat(servingMarker)).rejects.toMatchObject({ code: "ENOENT" });
           expect(await fs.readFile(frontendMarker, "utf8")).toBe(preservedMarker);
           const env = Object.fromEntries(
             Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
@@ -1433,7 +1455,7 @@ describe("preparing the selected Git release", () => {
         before: { version: invoker === "serving" ? servingVersion : targetVersion },
       });
 
-      const writes = vi.spyOn(fs, "writeFile");
+      const creates = await observeMarkerCreates();
       const result = await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture[invoker],
@@ -1462,8 +1484,8 @@ describe("preparing the selected Git release", () => {
       expect(worktrees).toContain(`worktree ${fixture.serving}\n`);
       expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
       if (invoker === "checkout") {
-        const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
-        expect(writes.mock.calls.filter(([file]) => file === marker)).toHaveLength(1);
+        const marker = path.join(await fs.realpath(fixture.checkout), ".git", "openclaw-launcher");
+        expect(creates.filter((file) => file === marker)).toHaveLength(1);
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
       }
     },

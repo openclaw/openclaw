@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +20,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -32,10 +34,11 @@ it.each(["main", "linked", "package"])("creates an absent %s marker exclusively"
     frontend,
     kind === "main" ? ".git/openclaw-launcher" : ".openclaw-launcher",
   );
-  const write = vi.spyOn(fs, "writeFile");
   await markForwarding(frontend, launcher, prefix);
-  expect(write).toHaveBeenCalledWith(marker, `${launcher}\n`, { flag: "wx" });
   expect(await fs.readFile(marker, "utf8")).toBe(`${launcher}\n`);
+  if (process.platform !== "win32") {
+    expect((await fs.stat(marker)).mode & 0o777).toBe(0o666 & ~process.umask());
+  }
 });
 
 it("preserves a root marker naming the same launcher through an alias", async () => {
@@ -46,9 +49,7 @@ it("preserves a root marker naming the same launcher through an alias", async ()
   const bytes = `  ${path.join(alias, "openclaw-launcher.mjs")}\n\n`;
   await fs.writeFile(marker, bytes);
   await fs.writeFile(path.join(frontend, ".git/openclaw-launcher"), "lower-priority marker\n");
-  const write = vi.spyOn(fs, "writeFile");
   await markForwarding(frontend, launcher, prefix);
-  expect(write).not.toHaveBeenCalled();
   expect(await fs.readFile(marker, "utf8")).toBe(bytes);
 });
 
@@ -67,42 +68,97 @@ it.each(["root", "git", "dangling", "empty"])("preserves a conflicting %s marker
   if (kind !== "git") {
     await fs.writeFile(path.join(frontend, ".git/openclaw-launcher"), `${launcher}\n`);
   }
-  const write = vi.spyOn(fs, "writeFile");
   await expect(markForwarding(frontend, launcher, prefix)).rejects.toThrow("was preserved");
-  expect(write).not.toHaveBeenCalled();
   expect(await fs.readFile(marker, "utf8")).toBe(bytes);
 });
 
 it.each([false, true])(
-  "rechecks an exclusively-created competing marker (owned=%s)",
+  "preserves a competing atomic publication and permits an owned retry (owned=%s)",
   async (owned) => {
+    vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
     const marker = path.join(frontend, ".openclaw-launcher");
+    const canonicalMarker = path.join(await fs.realpath(frontend), ".openclaw-launcher");
     const bytes = owned ? `${launcher}\n` : "operator-edited-marker\n";
-    const write = fs.writeFile.bind(fs);
-    vi.spyOn(fs, "writeFile").mockImplementationOnce(async (file, ...args) => {
-      await write(marker, bytes);
-      return write(file, ...args);
+    const link = fsSync.linkSync.bind(fsSync);
+    let raced = false;
+    vi.spyOn(fsSync, "linkSync").mockImplementation((source, destination) => {
+      if (destination === canonicalMarker && !raced) {
+        raced = true;
+        fsSync.writeFileSync(marker, bytes);
+      }
+      return link(source, destination);
     });
-    const result = markForwarding(frontend, launcher, prefix);
+    await expect(markForwarding(frontend, launcher, prefix)).rejects.toBeInstanceOf(Error);
+    expect(raced).toBe(true);
+    expect(await fs.readFile(marker, "utf8")).toBe(bytes);
+    vi.restoreAllMocks();
     if (owned) {
-      await result;
+      await markForwarding(frontend, launcher, prefix);
     } else {
-      await expect(result).rejects.toThrow("was preserved");
+      await expect(markForwarding(frontend, launcher, prefix)).rejects.toThrow("was preserved");
     }
     expect(await fs.readFile(marker, "utf8")).toBe(bytes);
   },
 );
 
-it.each(["directory", "symlink"])("refuses a %s marker without opening it", async (kind) => {
+it.each(["directory", "symlink"])("refuses and preserves a %s marker", async (kind) => {
   const marker = path.join(frontend, ".openclaw-launcher");
   if (kind === "directory") {
     await fs.mkdir(marker);
   } else {
     await fs.symlink(launcher, marker);
   }
-  const read = vi.spyOn(fs, "readFile");
   await expect(markForwarding(frontend, launcher, prefix)).rejects.toThrow("was preserved");
-  expect(read).not.toHaveBeenCalled();
   const preserved = await fs.lstat(marker);
   expect(kind === "directory" ? preserved.isDirectory() : preserved.isSymbolicLink()).toBe(true);
+});
+
+it("removes an incomplete private stage and allows a complete retry", async () => {
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
+  const canonicalRoot = await fs.realpath(frontend);
+  const open = fs.open.bind(fs);
+  let failedStage: string | undefined;
+  vi.spyOn(fs, "open").mockImplementation(async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (
+      typeof file === "string" &&
+      path.dirname(file) === canonicalRoot &&
+      path.basename(file).startsWith(".fs-safe-") &&
+      !failedStage
+    ) {
+      failedStage = file;
+      await handle.write("partial marker");
+      vi.spyOn(handle, "write").mockRejectedValueOnce(new Error("marker write failed"));
+    }
+    return handle;
+  });
+  await expect(markForwarding(frontend, launcher, prefix)).rejects.toBeInstanceOf(Error);
+  expect(failedStage).toBeDefined();
+  expect(await fs.readdir(frontend)).toEqual([]);
+  vi.restoreAllMocks();
+  await markForwarding(frontend, launcher, prefix);
+  expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(
+    `${launcher}\n`,
+  );
+});
+
+it("preserves a complete marker when publication acknowledgment is lost", async () => {
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
+  const marker = path.join(frontend, ".openclaw-launcher");
+  const canonicalMarker = path.join(await fs.realpath(frontend), ".openclaw-launcher");
+  const link = fsSync.linkSync.bind(fsSync);
+  let published = false;
+  vi.spyOn(fsSync, "linkSync").mockImplementation((source, destination) => {
+    link(source, destination);
+    if (destination === canonicalMarker && !published) {
+      published = true;
+      throw new Error("publication acknowledgment lost");
+    }
+  });
+  await expect(markForwarding(frontend, launcher, prefix)).rejects.toBeInstanceOf(Error);
+  expect(published).toBe(true);
+  expect(await fs.readFile(marker, "utf8")).toBe(`${launcher}\n`);
+  vi.restoreAllMocks();
+  await markForwarding(frontend, launcher, prefix);
+  expect(await fs.readFile(marker, "utf8")).toBe(`${launcher}\n`);
 });

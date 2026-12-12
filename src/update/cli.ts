@@ -245,7 +245,7 @@ async function delegateInstalledPackageUpdate(
   if (sameBuild || order === -1) {
     await markForwarding(opts.runningRoot, launcher, prefix).catch((error: unknown) =>
       notice(
-        `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
+        `The installed CLI attachment to the resident launcher could not be confirmed: ${formatErrorMessage(error)}. Check ${formatCliCommand("openclaw update status")} before retrying.`,
       ),
     );
   }

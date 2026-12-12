@@ -254,7 +254,9 @@ export async function previewUpdateCommand(params: {
     const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
-        ? "Git dry-runs do not select a build-tested target version."
+        ? gitTarget?.sha && !gitTarget.version
+          ? "The selected Git commit has no readable package version."
+          : "Git dry-runs do not select a build-tested target version."
         : canResolveRegistryVersionForPackageTarget(target.packageInstallSpec ?? target.tag)
           ? "The package target version could not be resolved."
           : "The package artifact is not staged during a dry-run.";

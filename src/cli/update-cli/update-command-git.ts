@@ -241,6 +241,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
           nodeEngine: target.nodeEngine,
         }
       : {
+          sha: revision,
           metadataUnreadable: target.reason,
           ...(target.reason.startsWith("git show ")
             ? { failureCode: "target-git-cache-stale" as const }

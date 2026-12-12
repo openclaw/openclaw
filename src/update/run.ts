@@ -717,25 +717,19 @@ export async function prepareUpdate(params: {
       }
       // Preserve the selected runtime even when a newer linked worktree invoked this update.
       const warnings: string[] = [];
+      const forwardingRoots = target.kind === "git" ? [target.checkout] : [];
+      if (install.kind === "git") {
+        forwardingRoots.push(admittedRoot);
+      }
       const { launcher, previous } = await attachLauncher({
         prefix,
         runningRoot,
+        forwardingRoots,
         selected: serving.selection?.capture.target,
         convertService: globalPackage,
         env,
         warn: (message) => warnings.push(message),
       });
-      // The invoking and target checkouts can differ from the serving worktree. Retain each
-      // physical frontend once, while the serving worktree stays the service and rollback source.
-      const frontends = target.kind === "git" ? [await fs.realpath(target.checkout)] : [];
-      if (install.kind === "git") {
-        frontends.push(admittedRoot);
-      }
-      for (const frontendRoot of new Set(frontends)) {
-        if (frontendRoot !== runningRoot) {
-          await markForwarding(frontendRoot, launcher, prefix);
-        }
-      }
       if (warnings.length > 0) {
         await recordStep({
           step: "service-definition",
@@ -775,7 +769,7 @@ export async function prepareUpdate(params: {
           await recordStep({
             step: "forwarding",
             status: "failed",
-            detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
+            detail: `The npm entry attachment to the resident launcher could not be confirmed: ${formatErrorMessage(error)}. Check openclaw update status before retrying.`,
           });
         }
       }

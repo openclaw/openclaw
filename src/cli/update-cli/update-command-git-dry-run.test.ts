@@ -337,6 +337,22 @@ it.each([
     risk: null,
   },
   { channel: "stable", target: "tag-sha", tracked: false, selected: true },
+  {
+    channel: "stable",
+    target: "tag-sha",
+    tracked: false,
+    selected: true,
+    metadataFailure: "unparseable",
+    risk: null,
+  },
+  {
+    channel: "stable",
+    target: "tag-sha",
+    tracked: false,
+    selected: true,
+    metadataFailure: "missing",
+    risk: null,
+  },
   { channel: "dev", target: "implicit", tracked: true, selected: true },
   { channel: "stable", target: "implicit", tracked: true, selected: false },
 ] as const)(
@@ -349,6 +365,7 @@ it.each([
       objectFormat: sha256 ? "sha256" : "sha1",
     });
     const legacy = "legacy" in scenario;
+    const metadataFailure = "metadataFailure" in scenario ? scenario.metadataFailure : undefined;
     const releasedVersion =
       "version" in scenario ? scenario.version : legacy ? "2026.9.1-2" : "2026.9.1";
     const currentVersion = legacy ? "2026.9.1.beta.1" : "2026.9.3";
@@ -366,6 +383,12 @@ it.each([
         "package.json",
         JSON.stringify({ name: "openclaw", version: releasedVersion }),
       );
+    }
+    if (metadataFailure === "unparseable") {
+      commitFile(source, "package.json", "{");
+    } else if (metadataFailure === "missing") {
+      git(source, "rm", "package.json");
+      git(source, "commit", "-m", "remove target manifest");
     }
     const releasedSha = git(source, "rev-parse", "HEAD");
     git(source, "tag", "-a", `v${releasedVersion ?? "2026.9.1"}`, "-m", "release");
@@ -477,7 +500,11 @@ it.each([
       opts,
     });
     expect(preflight?.gitTarget).toMatchObject({
-      version: channel === "dev" ? currentVersion : (releasedVersion ?? undefined),
+      version: metadataFailure
+        ? undefined
+        : channel === "dev"
+          ? currentVersion
+          : (releasedVersion ?? undefined),
       sha: channel === "dev" ? servingSha : releasedSha,
     });
     const preview: Parameters<typeof previewUpdateCommand>[0] = {
@@ -499,7 +526,7 @@ it.each([
     expect(output).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         currentVersion: observedCurrentVersion,
-        targetVersion: channel === "dev" ? null : releasedVersion,
+        targetVersion: metadataFailure || channel === "dev" ? null : releasedVersion,
         ...(opts.sha ? { targetSha: releasedSha } : {}),
         downgradeRisk:
           "risk" in scenario ? scenario.risk : legacy ? false : channel === "dev" ? null : true,
@@ -519,7 +546,12 @@ it.each([
           : {}),
       }),
     );
-    if (!refused) {
+    if (metadataFailure) {
+      expect(output.mock.calls[0]?.[0]).toMatchObject({
+        targetVersionReason: "The selected Git commit has no readable package version.",
+        failures: [expect.objectContaining({ reason: "target-metadata-preflight" })],
+      });
+    } else if (!refused) {
       expect(output.mock.calls[0]?.[0]).not.toHaveProperty("failures");
     }
     if (sha256) {
