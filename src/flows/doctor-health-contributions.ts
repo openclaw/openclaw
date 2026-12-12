@@ -1,13 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 // Doctor health contributions preserve the ordered interactive doctor flow while
 // exposing the same checks to structured lint and repair commands.
-import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
-import { shouldManageGatewayService } from "../commands/doctor-service-repair-policy.js";
-import { isUpdateDoctorInspectionReportMode } from "../commands/doctor/shared/update-phase.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
-import { copyConfigResolutionFactsThroughRewrite } from "../config/resolution-facts.js";
 import {
   DoctorStateMigrationRefusalError,
   throwIfDoctorStateMigrationRefused,
@@ -34,8 +29,9 @@ import type {
 import {
   isUpdateDoctorRun,
   noteDoctorRepairResult,
-  resolveDoctorMode,
   resolveDoctorWorkspaceDir,
+  shouldDeferPostActivationInspections,
+  measureDoctorContribution,
 } from "./doctor-health-contribution-utils.js";
 import {
   recordDoctorHealthWarnings,
@@ -44,11 +40,10 @@ import {
 } from "./doctor-health-contribution.js";
 import { resolveFinalDoctorHealthContributions } from "./doctor-health-contributions-final.js";
 import { resolveInitialDoctorHealthContributions } from "./doctor-health-contributions-initial.js";
-import { withDoctorProgress } from "./doctor-health-startup.js";
+import { isDoctorRepairRefused, withDoctorProgress } from "./doctor-health-startup.js";
 import { admitDoctorUpdateInspection, resolveDoctorUpdateBudget } from "./doctor-update-budget.js";
 import { normalizeHealthCheck } from "./health-check-adapter.js";
 import type { DoctorHealthCheck } from "./health-check-runner-types.js";
-import type { HealthCheckContext, HealthFinding } from "./health-checks.js";
 
 export type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 
@@ -99,122 +94,6 @@ async function reportDeferredLegacyState(ctx: DoctorHealthFlowContext): Promise<
 
 async function runGatewayConfigHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   await runCoreHealthFindingNote(ctx, "core/doctor/gateway-config");
-}
-
-async function runGatewayAuthHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  if (!ctx.sourceConfigValid) {
-    return;
-  }
-  const { detectGatewayAuthHealth } = await import("./doctor-gateway-auth.js");
-  const [finding] = await detectGatewayAuthHealth({
-    cfg: ctx.cfg,
-    env: ctx.env,
-    allowExecSecretRefs: ctx.options.allowExec,
-  });
-  const { resolveSecretInputRef } = await import("../config/types.secrets.js");
-  const gatewayTokenRef = resolveSecretInputRef({
-    value: ctx.cfg.gateway?.auth?.token,
-    defaults: ctx.cfg.secrets?.defaults,
-  }).ref;
-  if (!finding) {
-    if (gatewayTokenRef && ctx.options.generateGatewayToken === true) {
-      note(
-        `Gateway token generation skipped because gateway.auth.token is managed by SecretRef ${gatewayTokenRef.source}:${gatewayTokenRef.provider}:${gatewayTokenRef.id}. The referenced credential was left unchanged.`,
-        "Gateway auth",
-      );
-    }
-    return;
-  }
-  note([finding.message, finding.fixHint].filter(Boolean).join("\n"), "Gateway auth");
-  if (finding.path !== "gateway.auth.token") {
-    recordDoctorHealthWarnings(ctx, [finding]);
-    return;
-  }
-  if (gatewayTokenRef) {
-    if (
-      gatewayTokenRef.source === "store" &&
-      finding.requirement === "SECRET_REF_REDACTED_VALUE" &&
-      (ctx.options.generateGatewayToken === true ||
-        ctx.options.repair === true ||
-        ctx.options.yes === true)
-    ) {
-      const { isRedactedSecretValue } = await import("../config/redact-sentinel.js");
-      const { readSecretStoreValue, writeSecretStoreEntry } =
-        await import("../secrets/store/secret-store.js");
-      const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
-      const { resolveOpenClawStateSqlitePath } =
-        await import("../state/openclaw-state-db.paths.js");
-      const { randomToken } = await import("../commands/onboard-helpers.js");
-      const database = { env: ctx.env ?? process.env };
-      const entry = { scope: { kind: "team" as const }, name: gatewayTokenRef.id, database };
-      try {
-        const current = await readSecretStoreValue(entry);
-        if (!current.ok || !isRedactedSecretValue(current.value)) {
-          note(
-            `Secret store entry "${entry.name}" changed; rerun Doctor to inspect it.`,
-            "Gateway auth",
-          );
-          return;
-        }
-        const databasePath = resolveOpenClawStateSqlitePath(database.env);
-        const backup = await createVerifiedSqliteSnapshot({
-          sourcePath: databasePath,
-          targetPath: `${databasePath}.doctor-gateway-token.${randomUUID()}.bak`,
-          preserveRowIds: true,
-        });
-        const nextToken = randomToken();
-        await writeSecretStoreEntry({
-          ...entry,
-          value: nextToken,
-          expectedValue: current.value,
-          kind: "secret",
-          updatedBy: "doctor",
-        });
-        note(
-          `Regenerated Gateway token in secret store entry "${entry.name}"; gateway.auth.token remains a SecretRef. Backup: ${backup.path}\nRestart the Gateway, then reconnect or re-pair devices with the new token.`,
-          "Gateway auth",
-        );
-      } catch (error) {
-        const warning = `Could not repair Gateway token in secret store entry "${entry.name}": ${scrubDoctorErrorMessage(error)}. Rerun \`openclaw doctor --fix\` after resolving the reported problem.`;
-        note(warning, "Gateway auth");
-        recordDoctorHealthWarnings(ctx, [], [warning]);
-      }
-      return;
-    }
-    note(
-      `${ctx.options.generateGatewayToken === true ? "Gateway token generation skipped because a SecretRef is configured. " : ""}Doctor will not overwrite gateway.auth.token with a plaintext value.`,
-      "Gateway auth",
-    );
-    return;
-  }
-  const shouldSetToken =
-    ctx.options.generateGatewayToken === true
-      ? true
-      : ctx.options.nonInteractive === true
-        ? false
-        : await ctx.prompter.confirmAutoFix({
-            message: "Generate and configure a gateway token now?",
-            initialValue: true,
-          });
-  if (!shouldSetToken) {
-    return;
-  }
-  const { randomToken } = await import("../commands/onboard-helpers.js");
-  const nextToken = randomToken();
-  const config: typeof ctx.cfg = {
-    ...ctx.cfg,
-    gateway: {
-      ...ctx.cfg.gateway,
-      auth: {
-        ...ctx.cfg.gateway?.auth,
-        mode: "token",
-        token: nextToken,
-      },
-    },
-  };
-  copyConfigResolutionFactsThroughRewrite(ctx.cfg, config);
-  ctx.cfg = config;
-  note("Gateway token configured.", "Gateway auth");
 }
 
 async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void> {
@@ -297,86 +176,6 @@ async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void>
   }
 }
 
-async function shouldInspectSystemdLinger(
-  ctx: Pick<HealthCheckContext, "cfg" | "env">,
-): Promise<boolean> {
-  if (
-    process.platform !== "linux" ||
-    resolveDoctorMode(ctx.cfg) !== "local" ||
-    !(await shouldManageGatewayService(ctx.env ?? process.env))
-  ) {
-    return false;
-  }
-  const env = ctx.env ?? process.env;
-  const { findInstalledSystemdGatewayScope } = await import("../daemon/systemd.js");
-  return (await findInstalledSystemdGatewayScope(env))?.scope === "user";
-}
-
-async function runSystemdLingerHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  if (ctx.options.nonInteractive === true || !(await shouldInspectSystemdLinger(ctx))) {
-    return;
-  }
-  const { readGatewayServiceState, resolveGatewayService } = await import("../daemon/service.js");
-  const { ensureSystemdUserLingerInteractive } = await import("../commands/systemd-linger.js");
-  const service = resolveGatewayService();
-  const state = await readGatewayServiceState(service, { env: process.env });
-  if (state.loadState.status !== "loaded") {
-    return;
-  }
-  await ensureSystemdUserLingerInteractive({
-    runtime: ctx.runtime,
-    prompter: {
-      confirm: async (p) => ctx.prompter.confirm(p),
-      note,
-    },
-    reason:
-      "Gateway runs as a systemd user service. Without lingering, systemd stops the user session on logout/idle and kills the Gateway.",
-    requireConfirm: true,
-  });
-}
-
-async function detectSystemdLingerFindings(
-  ctx: HealthCheckContext,
-): Promise<readonly HealthFinding[]> {
-  if (!(await shouldInspectSystemdLinger(ctx))) {
-    return [];
-  }
-  const { readGatewayServiceState, resolveGatewayService } = await import("../daemon/service.js");
-  const service = resolveGatewayService();
-  const state = await readGatewayServiceState(service, { env: process.env });
-  if (state.loadState.status !== "loaded") {
-    return [];
-  }
-  const {
-    isSystemdUserServiceAvailable,
-    readSystemdUserLingerStatus,
-    resolveSystemdUserServiceAccount,
-  } = await import("../daemon/systemd.js");
-  if (!(await isSystemdUserServiceAvailable(process.env))) {
-    return [];
-  }
-  // Doctor must inspect the same user manager as the Gateway service operation.
-  const user = resolveSystemdUserServiceAccount(process.env);
-  if (!user) {
-    return [];
-  }
-  const status = await readSystemdUserLingerStatus({ env: process.env, user });
-  if (!status || status.linger === "yes") {
-    return [];
-  }
-  return [
-    {
-      checkId: "core/doctor/systemd-linger",
-      severity: "warning",
-      source: "doctor",
-      message: `Systemd lingering is disabled for ${status.user}.`,
-      target: `systemd.user.${status.user}`,
-      requirement: "systemd user lingering enabled",
-      fixHint: `Run: sudo loginctl enable-linger ${status.user}`,
-    },
-  ];
-}
-
 async function runShellCompletionHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { doctorShellCompletion } = await import("../commands/doctor-completion.js");
   await doctorShellCompletion(ctx.prompter, {
@@ -413,14 +212,6 @@ async function runGatewayHealthChecks(ctx: DoctorHealthFlowContext): Promise<voi
     : { checked: false, ready: false, skipped: healthOk };
 }
 
-function shouldDeferPostActivationInspections(env: NodeJS.ProcessEnv): boolean {
-  return (
-    isUpdateDoctorRun(env) &&
-    !resolveUpdateRehearsalRoot(env) &&
-    isUpdateDoctorInspectionReportMode(env)
-  );
-}
-
 function resolveDoctorHealthContributions(): DoctorHealthContribution[] {
   return [
     ...resolveInitialDoctorHealthContributions({
@@ -429,12 +220,9 @@ function resolveDoctorHealthContributions(): DoctorHealthContribution[] {
       runGatewayConfigHealth,
       runAuthProfileMigration,
       runAuthProfileHealth,
-      runGatewayAuthHealth,
       runLegacyStateHealth,
     }),
     ...resolveFinalDoctorHealthContributions({
-      runSystemdLingerHealth,
-      detectSystemdLingerFindings,
       runShellCompletionHealth,
       runGatewayHealthChecks,
     }),
@@ -476,42 +264,10 @@ export async function resolveDoctorContributionHealthChecks(): Promise<
   );
 }
 
-/**
- * Optional inspections whose every finding `doctor --lint` reproduces, so an
- * updater can run them after the restarted Gateway is ready. Repairs, readiness
- * checks and inspections without a lint check stay in the stopped window.
- */
-async function selectPostActivationInspections(
-  contributions: readonly DoctorHealthContribution[],
-): Promise<{ contribution: DoctorHealthContribution; checks: DoctorHealthCheck[] }[]> {
-  const checksById = await loadCoreHealthChecksById();
-  return contributions.flatMap((contribution) => {
-    if (
-      contribution.required ||
-      contribution.updateWork?.kind !== "inspection" ||
-      contribution.updateWork.repairs
-    ) {
-      return [];
-    }
-    // These runners also report diagnostics their lint checks do not preserve:
-    // snapshot scan errors and the identities of errored workspace plugins.
-    if (
-      contribution.id === "doctor:session-snapshots" ||
-      contribution.id === "doctor:workspace-status"
-    ) {
-      return [];
-    }
-    const checks = resolveContributionHealthChecks(contribution, checksById);
-    return checks.length > 0 &&
-      checks.every((check) => check.updateReadiness === undefined && check.repair === undefined)
-      ? [{ contribution, checks }]
-      : [];
-  });
-}
-
 async function runDoctorHealthContributionList(
   ctx: DoctorHealthFlowContext,
   contributions: readonly DoctorHealthContribution[],
+  afterRestart = false,
 ): Promise<void> {
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   const retirementOnly = ctx.retirementOnly === true;
@@ -534,20 +290,20 @@ async function runDoctorHealthContributionList(
         )
       : [],
   );
-  // Without an owned receipt, the marker cannot defer any inspections.
-  let deferredCheckIds = shouldDeferPostActivationInspections(env)
-    ? recordUpdateDoctorDeferredInspectionChecks([])
-    : undefined;
-  const postActivationInspections = new Map(
-    deferredCheckIds
-      ? (await selectPostActivationInspections(contributions)).map(
-          ({ contribution, checks }) => [contribution, checks.map((check) => check.id)] as const,
-        )
-      : [],
-  );
+  if (shouldDeferPostActivationInspections(env)) {
+    recordUpdateDoctorDeferredInspectionChecks([]);
+  }
   const deferred = updateDoctorRun
-    ? contributions.filter((contribution) => contribution.updateWork?.kind === "standalone")
+    ? contributions.filter(
+        (contribution) =>
+          contribution.updateWork?.kind === "standalone" ||
+          contribution.placement !== undefined ||
+          (!contribution.required &&
+            contribution.updateWork?.kind === "inspection" &&
+            !contribution.updateWork.repairs),
+      )
     : [];
+  const skipped = new Set(deferred);
   if (deferred.length > 0) {
     note(
       `Omitted during update: ${deferred.map((contribution) => contribution.label).join(", ")}.\nRun \`openclaw doctor\` after the update to inspect these diagnostics.`,
@@ -566,20 +322,74 @@ async function runDoctorHealthContributionList(
         ...contributions.filter((entry) => entry.updateWork?.kind === "finalize"),
       ]
     : contributions;
-  try {
-    for (const contribution of ordered) {
-      signal?.throwIfAborted();
-      const inspectionIds = postActivationInspections.get(contribution);
-      if (inspectionIds) {
-        deferredCheckIds = recordUpdateDoctorDeferredInspectionChecks(inspectionIds);
+  const collectAhead =
+    afterRestart && !ctx.updateBudget && !updateDoctorRun && !isDoctorRepairRefused(ctx);
+  const preparedReports = new Map<DoctorHealthContribution, () => void | Promise<void>>();
+  const runWithProgress = (contribution: DoctorHealthContribution, run: () => Promise<void>) => {
+    const runInScope = () => {
+      if (!runWithPluginMetadataSnapshot) {
+        return run();
+      }
+      const workspaceDir = resolveDoctorWorkspaceDir(ctx.cfg, ctx.env);
+      return runWithPluginMetadataSnapshot({ config: ctx.cfg, workspaceDir }, run);
+    };
+    return withDoctorProgress(
+      contribution.label,
+      () => measureDoctorContribution(ctx, contribution, runInScope),
+      ctx.options.json !== true,
+    );
+  };
+  // A physical scan owns its worker. Use its wait for one serial lane of independent
+  // reports, and settle both lanes before continuing with the ordered interactive flow.
+  const collectDuringScan = async (
+    scan: Promise<void>,
+    remaining: readonly DoctorHealthContribution[],
+    scanId: string,
+  ) => {
+    let scanning = true;
+    const settled = Promise.allSettled([scan]).then(([result]) => {
+      scanning = false;
+      return result;
+    });
+    for (const contribution of remaining) {
+      if (!scanning || signal?.aborted) {
+        break;
+      }
+      const background = contribution.backgroundReport;
+      if (background?.during !== scanId) {
         continue;
       }
-      // Skip before opening a plugin snapshot; these diagnostics cannot establish
-      // required migration readiness and have their own standalone invocation.
-      if (
-        rehearsalInspections.has(contribution) ||
-        (updateDoctorRun && contribution.updateWork?.kind === "standalone")
-      ) {
+      try {
+        await runWithProgress(contribution, async () => {
+          signal?.throwIfAborted();
+          preparedReports.set(contribution, await background.prepare(ctx));
+        });
+      } catch (error) {
+        // Keep optional warnings and fatal errors at the contribution's own position.
+        preparedReports.set(contribution, () => {
+          throw error;
+        });
+        if (
+          error instanceof DoctorStateMigrationRefusalError ||
+          error instanceof ConfigWritePostCommitError
+        ) {
+          break;
+        }
+      }
+    }
+    const result = await settled;
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+  };
+  try {
+    for (const [index, contribution] of ordered.entries()) {
+      signal?.throwIfAborted();
+      if (!afterRestart && contribution.placement && ctx.afterRestartContributions) {
+        ctx.afterRestartContributions.push(contribution);
+        continue;
+      }
+      if (skipped.has(contribution) || rehearsalInspections.has(contribution)) {
         continue;
       }
       if (
@@ -596,37 +406,40 @@ async function runDoctorHealthContributionList(
         continue;
       }
       try {
+        const report = preparedReports.get(contribution);
         const run = async () => {
           signal?.throwIfAborted();
           try {
-            await contribution.run(ctx);
+            if (report) {
+              await report();
+            } else {
+              await contribution.run(ctx);
+            }
           } finally {
             // Deferred session writers settle here. An optional diagnostic cannot
             // turn their recorded refusal into permission for later repairs.
             throwIfDoctorStateMigrationRefused(ctx.configResult.stateMigrationStepReceipts);
           }
-          if (ctx.configWriteRefusal) {
+          if (ctx.configWriteRefusal && !afterRestart) {
             await reportDeferredLegacyState(ctx);
           }
         };
-        await withDoctorProgress(
-          contribution.label,
-          () =>
-            measureGatewayBootstrapStep(`doctor.contribution.${contribution.id}`, async () => {
-              if (!runWithPluginMetadataSnapshot) {
-                await run();
-              } else {
-                const workspaceDir = resolveDoctorWorkspaceDir(ctx.cfg, ctx.env);
-                await runWithPluginMetadataSnapshot({ config: ctx.cfg, workspaceDir }, run);
-              }
-            }),
-          ctx.options.json !== true,
-        );
+        // A prepared report has already announced and timed its collection.
+        const work = report ? run() : runWithProgress(contribution, run);
+        if (
+          collectAhead &&
+          !report &&
+          ordered.some((entry) => entry.backgroundReport?.during === contribution.id)
+        ) {
+          await collectDuringScan(work, ordered.slice(index + 1), contribution.id);
+        } else {
+          await work;
+        }
         signal?.throwIfAborted();
         if (retirementOnly && (ctx.healthFindings?.length || ctx.updateWarnings?.length)) {
           ctx.retirementOnly = false;
         }
-        if (ctx.configWriteRefusal) {
+        if (ctx.configWriteRefusal && !afterRestart) {
           // Later repairs consume the candidate. Stop before they persist state
           // derived from config that the writer deliberately left non-durable.
           return;
@@ -671,11 +484,6 @@ async function runDoctorHealthContributionList(
         `Deferred advisory inspections during copied-state rehearsal: ${[...rehearsalInspections].map((entry) => entry.id).join(", ")}. The live post-swap Doctor retains these checks.`,
       );
     }
-    if (deferredCheckIds?.length) {
-      ctx.runtime.log(
-        `Deferred advisory inspections until the restarted Gateway is ready: ${deferredCheckIds.join(", ")}. The updater runs their \`openclaw doctor --lint\` checks after restart.`,
-      );
-    }
     const findings = [...(ctx.updateBudget?.deferred.values() ?? [])];
     // Preserve the deferred set before the existing bounded advisory digest.
     recordDoctorHealthWarnings(ctx, findings, [], { prepend: true });
@@ -687,6 +495,20 @@ async function runDoctorHealthContributionList(
         "Run `openclaw doctor --fix` after activation to complete deferred checks and repairs.",
       );
     }
+  }
+}
+
+/**
+ * Runs the after-restart contributions the stopped pass reached. A refused pass would have
+ * reached them before its refusal, so they run as they did there, without refusal handling.
+ */
+export async function runDoctorAfterRestartContributions(
+  ctx: DoctorHealthFlowContext,
+): Promise<void> {
+  const deferred = ctx.afterRestartContributions ?? [];
+  ctx.afterRestartContributions = undefined;
+  if (deferred.length > 0) {
+    await runDoctorHealthContributionList(ctx, deferred, true);
   }
 }
 

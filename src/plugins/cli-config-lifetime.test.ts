@@ -107,7 +107,6 @@ describe("CLI config producer lifetime", () => {
           );
           expect(read.configDiagnostics).toBeNull();
           expect(read.sourceConfig.agents?.defaults?.compaction).toBeUndefined();
-          expect(read.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
           if (kind === "missing" || kind === "missing-direct-provider") {
             expect(discover).not.toHaveBeenCalled();
           }

@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 describe("method scope resolution and authorization", () => {
-  it("admits own PR preparation while retaining full-write admission for privileged actions", () => {
+  it("admits every own-PR action at session write while merge keeps full-write admission", () => {
     for (const action of [
       "inspect_pr",
       "prepare_pr",
@@ -114,16 +114,17 @@ describe("method scope resolution and authorization", () => {
       "request_review",
       "ready",
       "upload_evidence",
+      "inspect",
+      "close",
+      "add_assignee",
     ]) {
       allow("sessions.github.action", [OWN_WRITE], { action });
     }
-    deny(WRITE, "sessions.github.action", [OWN_WRITE], {
+    allow("sessions.github.action", [OWN_WRITE], {
       action: "ready",
       publishingSessionKey: "agent:main:child",
     });
-    for (const action of ["inspect", "merge", "close", "unknown"]) {
-      deny(WRITE, "sessions.github.action", [OWN_WRITE], { action });
-    }
+    deny(WRITE, "sessions.github.action", [OWN_WRITE], { action: "merge" });
   });
   const incognitoKey = "agent:main:dashboard:incognito-parent";
   const guarded = {
@@ -145,6 +146,7 @@ describe("method scope resolution and authorization", () => {
     ["talk.config", { includeSecrets: true }, [READ, SECRETS], READ],
     ["channels.pairing.approve", {}, PAIRING],
     ["channels.pairing.approve", { bootstrapCommandOwner: true }, [PAIRING, ADMIN], PAIRING],
+    ["channels.pairing.approve", { linkProfileId: "person" }, [PAIRING, ADMIN], PAIRING],
     ["agent", { message: "hello" }, WRITE],
     ["agent", { message: "/reset" }, ADMIN, WRITE],
     ["agent", { message: "/new follow up" }, ADMIN],
@@ -162,13 +164,6 @@ describe("method scope resolution and authorization", () => {
     [
       "sessions.create",
       { deviceFolder: { deviceId: "paired-device", path: "~/project" } },
-      WRITE,
-      OWN_WRITE,
-    ],
-    // URL clones reuse or register repositories with the Gateway's GitHub identity.
-    [
-      "sessions.create",
-      { projectGitUrl: "https://github.com/openclaw/openclaworg.git" },
       WRITE,
       OWN_WRITE,
     ],
@@ -258,6 +253,7 @@ describe("method scope resolution and authorization", () => {
       { ...archivedParams, archivedOnly: "yes" },
       { ...archivedParams, emitLifecycleHooks: false },
       { ...archivedParams, expectedSessionId: "sess-1", futureField: true },
+      { ...archivedParams, expectedSessionId: "sess-1", purge: true },
     ]) {
       deny(ADMIN, "sessions.delete", [WRITE], params);
     }
@@ -268,6 +264,11 @@ describe("method scope resolution and authorization", () => {
     expectScope(ADMIN, "sessions.delete", {
       ...archivedParams,
       emitLifecycleHooks: false,
+    });
+    allow("sessions.delete", [ADMIN], {
+      ...archivedParams,
+      expectedSessionId: "sess-1",
+      purge: true,
     });
     allow("sessions.delete", [ADMIN]);
   });
@@ -332,6 +333,7 @@ describe("session-scoped method admission", () => {
 
   it.each([
     ["sessions.diff", ownSession, true],
+    ["openclawId.status", {}, true],
     ["controlUi.sessionPullRequests.subscribe", { sessionKeys: [ownKey.key] }, true],
     ["controlUi.sessionPullRequests.checks", ownSession, true],
     ["sessions.files.assets", { ...ownSession, path: "index.html", refs: ["a.png"] }, true],
@@ -362,6 +364,8 @@ describe("session-scoped method admission", () => {
 
   it.each([
     ["chat.send", { ...ownSession, message: "hello" }, WRITE],
+    // The handler opens only registered projects by URL without operator.write.
+    ["sessions.create", { projectGitUrl: "https://github.com/openclaw/openclaworg.git" }, WRITE],
     ["question.resolve", {}, QUESTIONS],
   ] as const)("requires the narrow write grant for %s", (method, params, broad) => {
     admission(method, [OWN_WRITE], params).toEqual({ allowed: true, sessionScope: OWN_WRITE });
@@ -385,6 +389,8 @@ describe("session-scoped method admission", () => {
     ["sessions.delete", { ...ownKey, archivedOnly: true }],
     ["agent", { message: "/reset" }],
     ["tools.invoke", {}],
+    ["openclawId.people", {}],
+    ["openclawId.authority", {}],
     ["plugins.sessionAction", { pluginId: "custom", actionId: "protected" }],
   ] as const)("does not turn the session grant into broader authority for %s", (method, params) => {
     admission(method, [OWN_WRITE], params).toMatchObject({ allowed: false });
@@ -433,6 +439,17 @@ describe("session-only dictation admission", () => {
     ],
     ["talk.session.appendAudio", { sessionId: "recording", audioBase64: "AAA=" }],
     ["talk.session.close", { sessionId: "recording" }],
+    [
+      "talk.session.create",
+      {
+        sessionKey,
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+        recoverDraft: true,
+      },
+    ],
+    ["talk.dictation.recovery", { sessionKey, recordingId: "recording" }],
   ])("admits %s through the session scope", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(true);
   });
@@ -444,6 +461,11 @@ describe("session-only dictation admission", () => {
     ["talk.session.create", { sessionKey, mode: "realtime" }],
     ["talk.session.create", { sessionKey, mode: "transcription", provider: "other" }],
     ["talk.session.create", { sessionKey, mode: "transcription", model: "other" }],
+    ["talk.dictation.recovery", {}],
+    ["talk.dictation.recovery", { sessionKey }],
+    ["talk.dictation.recovery", { sessionKey: " ", recordingId: "recording" }],
+    ["talk.dictation.recovery", { sessionKey, recordingId: " " }],
+    ["talk.dictation.recovery", { sessionKey, recordingId: "recording", recoveryScope: "other" }],
     ["talk.config", {}],
   ])("does not grant broad access via %s", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(false);

@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { StateDatabaseAccessError } from "./gateway-state-owner-errors.js";
 import { POSTGRES_QUERY_CANCELED_ERROR_NAME } from "./postgres-sync/protocol.js";
 import {
   hasSqliteWorkerErrorCode,
@@ -199,6 +200,13 @@ function classifyStorageFailure(error: unknown): GatewayStorageFailure | undefin
   }
   if (code === "ENOSPC") {
     return "SQLITE_FULL";
+  }
+  if (error instanceof StateDatabaseAccessError) {
+    const cause = readOwnErrorDataProperty(error, "cause");
+    const causeCode = isRecord(cause) ? readOwnErrorDataProperty(cause, "code") : undefined;
+    if (causeCode === "ENFILE" || causeCode === "EMFILE") {
+      return "SQLITE_IOERR";
+    }
   }
   if (code === "EIO") {
     return "SQLITE_IOERR";
@@ -396,4 +404,9 @@ export function isSqliteLockError(error: unknown): boolean {
 export function isSqliteCorruptionError(error: unknown): boolean {
   const primaryCode = sqlitePrimaryResultCode(error);
   return primaryCode === SQLITE_CORRUPT_RESULT_CODE || primaryCode === SQLITE_NOTADB_RESULT_CODE;
+}
+
+/** SQLite read a file whose header is not a database header. */
+export function isSqliteNotADatabaseError(error: unknown): boolean {
+  return sqlitePrimaryResultCode(error) === SQLITE_NOTADB_RESULT_CODE;
 }

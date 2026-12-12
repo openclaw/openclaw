@@ -7,6 +7,7 @@ import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixture
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { openAiAuthor } from "./chat-flow.test-support.ts";
 import { openMockAbortableRun } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -185,6 +186,7 @@ suite.define(() => {
       },
       {
         ...historyMessage("The release notes are ready for review.", startedAt + 22_000),
+        ...openAiAuthor,
         __openclaw: { id: "reply", runId, recordTimestampMs: startedAt + 34_000 },
       },
     ];
@@ -320,22 +322,14 @@ suite.define(() => {
       state: "error",
       errorMessage: diagnostic,
     });
-    const failedAlert = page.getByRole("alert").filter({ hasText: renderedDiagnostic });
+    const failedAlert = page.locator(".chat-error--reply");
     await failedAlert.waitFor();
-    await failedAlert
-      .locator(".app-toast__message")
-      .getByText("Couldn't finish this reply.", { exact: true })
-      .waitFor();
-    await failedAlert
-      .locator(".app-toast__description")
-      .getByText("Check the conversation before trying again.", { exact: true })
-      .waitFor();
-    expect(await failedAlert.locator("details").getAttribute("open")).toBeNull();
-    await failedAlert.locator("summary").click();
-    await failedAlert.getByLabel("Error details", { exact: true }).waitFor();
-    expect(await failedAlert.getByLabel("Error details", { exact: true }).textContent()).toContain(
-      renderedDiagnostic,
-    );
+    expect(await failedAlert.locator(".app-toast__message").textContent()).toBe(renderedDiagnostic);
+    expect(await failedAlert.locator(".app-toast__message").getAttribute("role")).toBe("alert");
+    expect(await failedAlert.locator(".app-toast__description").count()).toBe(0);
+    expect(
+      await failedAlert.getByRole("button", { name: "Show details", exact: true }).count(),
+    ).toBe(0);
     expect(await page.locator(".chat-group.assistant").count()).toBe(0);
     expect(await stopButton(page).count()).toBe(0);
 
@@ -367,6 +361,7 @@ suite.define(() => {
     const reply = {
       // Creation precedes the long final request; the saved write marks its completion.
       ...historyMessage("Success after the earlier failure.", firstStartedAt + 983_000),
+      ...openAiAuthor,
       __openclaw: { id: "successful-reply", runId, recordTimestampMs: firstStartedAt + 994_000 },
     };
     messages.push(reply);
@@ -451,7 +446,7 @@ suite.define(() => {
     expect(await page.locator(".chat-turn-recap").allTextContents()).not.toEqual(
       expect.arrayContaining([expect.stringContaining("Done in")]),
     );
-    expect(await page.locator(".chat-turn-recap").textContent()).toBe("42 output tokens");
+    expect(await page.locator(".chat-turn-recap").count()).toBe(0);
     await gateway.setSessionsListResponse({ sessions: [completedSession] });
 
     await page.reload();
@@ -481,7 +476,7 @@ suite.define(() => {
 
     expect(await assistantGroup.count()).toBe(1);
     expect(await page.locator(".chat-reading-indicator").count()).toBe(0);
-    await assistantGroup.getByText("Working…", { exact: true }).waitFor();
+    await assistantGroup.getByText("Working", { exact: true }).waitFor();
     expect(
       await assistantGroup.getByText("Waiting for turn to start", { exact: true }).count(),
     ).toBe(0);
@@ -535,17 +530,22 @@ suite.define(() => {
     await stopButton(page).waitFor();
   });
 
-  it("queues an exact-run Stop while offline and replays it after reconnecting", async () => {
+  it("replays the exact-run Stop and keeps the follow-up paused after reconnect", async () => {
     const page = await newPage({});
     const sessionKey = "agent:main:main";
     const gateway = await installMockGateway(page, { sessionKey });
 
+    await page.goto(suite.server.baseUrl + "settings/appearance");
+    await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     const runId = await sendPrompt(page, gateway, "keep this run stoppable");
     const stop = stopButton(page);
     await stop.waitFor({ state: "visible" });
     const composer = page.locator(".agent-chat__input textarea");
 
+    await composer.fill("wait for Resume");
+    await composer.press("Enter");
+    await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
     await gateway.setOnline(false);
     await expect
       .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
@@ -561,7 +561,9 @@ suite.define(() => {
     await gateway.setOnline(true);
     const abort = await gateway.waitForRequest("chat.abort");
     expect(abort.params).toEqual({ runId, sessionKey, userInitiated: true });
+    await page.getByText("Queue paused", { exact: true }).waitFor();
     await stop.waitFor({ state: "detached" });
+    expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
     expect(await composer.inputValue()).toBe("keep this draft");
   });
@@ -715,7 +717,7 @@ suite.define(() => {
     await gateway.deferNext("sessions.abort");
     await stop.click();
     const abort = await gateway.waitForRequest("sessions.abort");
-    expect(abort.params).toEqual({ key: sessionKey, clearQueued: true, userInitiated: true });
+    expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
     // Post-Stop reads begin when the Gateway answers Stop. Publishing them earlier
     // lets a still-pending startup read settle the run before Stop is clicked.
@@ -756,11 +758,13 @@ suite.define(() => {
     });
 
     await page.goto(`${suite.server?.baseUrl ?? ""}chat`);
+    const compaction = page.locator(".chat-compaction-activity");
+    await compaction.locator("summary").click();
     await page.getByText("saved 875.3k tokens (97.3%)", { exact: true }).waitFor();
     const frame = await takeControlUiScreenshotFrame(
       page,
       page.locator(".chat-thread"),
-      [page.locator(".chat-compaction")],
+      [compaction],
       { animations: "disabled" },
     );
     await writeFile(join(suite.artifactDir, "compaction-savings.png"), frame.png);
@@ -779,7 +783,7 @@ suite.define(() => {
       .poll(() => page.locator(".chat-working-indicator__elapsed").textContent())
       .toBe("2m 57s");
     const workingLabel = page.locator(".chat-working-indicator__status > span:first-child");
-    expect(await workingLabel.textContent()).toBe("Working…");
+    expect(await workingLabel.textContent()).toBe("Working");
     expect(await workingLabel.getAttribute("class")).toContain("sr-only");
     expect(
       await page.locator(".chat-working-indicator__status > span:not(.sr-only)").allTextContents(),
@@ -936,7 +940,7 @@ suite.define(() => {
 
     const alert = page.getByRole("alert").filter({ hasText: diagnostic });
     await alert.waitFor();
-    expect((await alert.textContent())?.trim()).toContain(`Error: ${diagnostic}`);
+    expect((await alert.textContent())?.trim()).toContain(diagnostic);
     expect(await page.getByLabel("Run status: Interrupted").count()).toBe(0);
     expect(await stopButton(page).count()).toBe(0);
   });

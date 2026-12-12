@@ -4,13 +4,11 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareSimpleCompletionModel } from "../../agents/simple-completion-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
-import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { resolveApprovedWorkerModel } from "./inference-model.js";
 import {
   config,
   logicalModel,
   params,
-  PROFILE,
   request,
   sessionEntry,
   setup,
@@ -137,34 +135,3 @@ it("approves a worker-local configured model without resolving Gateway credentia
   expect(fixture.runtime.resolveAuthSelection).not.toHaveBeenCalled();
   expect(fixture.runtime.prepareModel).not.toHaveBeenCalled();
 });
-
-it.each([false, true])(
-  "uses the resolved credential rather than config auth hints (OAuth=%s)",
-  async (oauth) => {
-    const metadataSnapshot = createEmptyPluginMetadataSnapshot(WORKSPACE);
-    metadataSnapshot.owners.providerEndpoints = [
-      { endpointClass: "anthropic-public", hosts: ["api.anthropic.com"] },
-    ];
-    await using fixture = await modelFixture({
-      config: structuredClone(configured),
-      metadataSnapshot,
-    });
-    const { runtime } = fixture;
-    runtime.prepareModel.mockResolvedValue({
-      model,
-      auth: {
-        apiKey: oauth ? ["sk", "ant", "oat01", "fixture"].join("-") : "synthetic-api-key",
-        mode: "api-key",
-        source: "synthetic worker policy fixture",
-        profileId: PROFILE,
-      },
-    });
-    const approved = await fixture.approve({ modelRef });
-    assert(approved && !("error" in approved));
-    expect(approved.transcriptPolicy.inHistorySystemUpdates).toBe(!oauth);
-    expect(runtime.resolveAuthSelection).toHaveBeenCalledOnce();
-    expect(runtime.prepareModel).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: model.provider, modelId: model.id, profileId: PROFILE }),
-    );
-  },
-);

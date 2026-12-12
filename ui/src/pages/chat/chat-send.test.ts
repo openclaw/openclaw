@@ -1373,7 +1373,6 @@ describe("handleSendChat", () => {
       chatRunId: null,
       chatHasAutoScrolled: true,
       chatFollowLocked: true,
-      chatUserNearBottom: false,
       chatScrollElement: () => container,
       chatScrollToEnd: scrollToEnd,
       pendingSettingsPatches: { "agent:main": settings.promise },
@@ -3238,7 +3237,7 @@ describe("handleSendChat", () => {
         expect(host.chatAttachments).toStrictEqual(attachments);
         expect(host.lastError).toBe(
           kind === "cold file"
-            ? "Browser attachment storage is unavailable. Allow browser storage and close older dashboard tabs before reconnecting and retrying. No new message was sent."
+            ? "Browser attachment storage is unavailable. Allow browser storage and close older OpenClaw tabs before reconnecting and retrying. No new message was sent."
             : storageError,
         );
       }
@@ -3430,7 +3429,7 @@ describe("handleSendChat", () => {
         "chat.history",
         {
           sessionKey: "agent:main",
-          ...historyBudget,
+          ...historyBudget(80),
           knownState: {},
           inputRunIds: [
             findRequestPayload(host.request, "chat.send", "rejected send").idempotencyKey,
@@ -3515,7 +3514,7 @@ describe("handleSendChat", () => {
       if (agentId) {
         expect(host.request).toHaveBeenCalledWith(
           "chat.history",
-          { ...target, ...historyBudget, knownState: {} },
+          { ...target, ...historyBudget(8), knownState: {} },
           { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
         );
         expect(host.chatMessagesBySession?.has(resolveChatSnapshotKey(host, target))).toBe(false);
@@ -3565,7 +3564,7 @@ describe("handleSendChat", () => {
         "chat.history",
         {
           sessionKey: sourceSessionKey,
-          ...historyBudget,
+          ...historyBudget(8),
           knownState: {},
         },
         { timeoutMs: 30_000, signal: expect.any(AbortSignal) },
@@ -3845,5 +3844,3 @@ describe("handleSendChat", () => {
     document.body.replaceChildren();
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

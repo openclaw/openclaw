@@ -21,7 +21,7 @@ export const PHASES = [
 export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 export type FakeStep = {
-  bin: "git" | "gh" | "npm" | "pnpm";
+  bin: "git" | "gh" | "npm" | "pnpm" | "node";
   match: string[];
   stdout?: string;
   stderr?: string;
@@ -191,8 +191,7 @@ export const CANDIDATE_COMMAND =
   -f npm_dist_tag=latest \
   -f plugin_publish_scope=all-publishable \
   -f publish_openclaw_npm=true \
-  -f finalize_release_before_docker=true \
-  -f wait_for_clawhub=true`.replaceAll("\\`", "`");
+  -f finalize_release_before_docker=true`.replaceAll("\\`", "`");
 
 export const publishParentRun = () => ({
   ...workflowRun("openclaw-release-publish.yml", 301, `Publish v${RELEASE}`),
@@ -236,6 +235,7 @@ export const publishPreparation = (createTag = false): FakeStep[] => [
   ),
   ...(createTag
     ? [
+        step("node", ["scripts/check-release-notes-range.mts", `v${RELEASE}`, CUT_SHA, REPOSITORY]),
         step("git", ["tag", "-s", `v${RELEASE}`, CUT_SHA, "-m", `OpenClaw ${RELEASE}`]),
         step("git", ["push", "origin", `refs/tags/v${RELEASE}`]),
       ]
@@ -322,7 +322,7 @@ process.stdout.write(expected.stdout ?? '');
 process.stderr.write(expected.stderr ?? '');
 process.exit(expected.exit ?? 0);
 `;
-  for (const bin of ["gh", "git", "npm", "pnpm"]) {
+  for (const bin of ["gh", "git", "npm", "pnpm", "node"]) {
     writeFileSync(join(binDir, bin), fake, { mode: 0o755 });
   }
   writeFileSync(join(root, "calls.log"), "");

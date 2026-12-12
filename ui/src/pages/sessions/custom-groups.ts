@@ -45,10 +45,7 @@ export function createSessionGroups(host: {
       return "completed";
     }
     try {
-      const written = await scope.sessions.groupsPut([
-        ...(scope.sessions.state.groups ?? []),
-        name,
-      ]);
+      const written = await scope.sessions.groupsCreate(name);
       // Both the catalog and page must still own this write before a row can move.
       return written === "completed" && host.isCurrent(scope) ? "completed" : "stale";
     } catch (error) {
@@ -83,7 +80,7 @@ export function createSessionGroups(host: {
     if (!scope) {
       return undefined;
     }
-    if (category) {
+    if (category && !known().includes(category)) {
       const remembered = await remember(category, scope);
       if (remembered !== "completed") {
         return remembered;

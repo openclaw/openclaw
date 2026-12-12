@@ -555,14 +555,14 @@ describe("prepared harness source delivery", () => {
         sourceReplyDeliveryMode: "automatic",
       });
     } else if (testCase.preparedVisibleReplies === "automatic") {
-      expect(modelVisiblePrompt).toContain("Current-session final text normally routes to source");
+      expect(modelVisiblePrompt).toContain("Final text normally goes to the source conversation");
       expect(modelVisiblePrompt).toContain(
         "Your replies are automatically sent to this conversation",
       );
       expect(modelVisiblePrompt).not.toContain("Normal final replies are private");
     } else {
       expect(modelVisiblePrompt).toContain(
-        "Current source visible reply MUST use `message(action=send)`",
+        "Current-source visible replies MUST use `message(action=send)`",
       );
       expect(modelVisiblePrompt).toContain("Normal final replies are private");
       expect(modelVisiblePrompt).not.toContain(

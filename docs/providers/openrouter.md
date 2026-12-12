@@ -46,8 +46,9 @@ or invalid, correct it in the same sign-in attempt and submit again.
 
         OpenClaw opens OpenRouter's browser sign-in flow (PKCE), exchanges the
         code for an OpenRouter API key, and stores it in the default
-        OpenRouter auth profile. On remote/headless hosts, OpenClaw prints the
-        sign-in URL and asks you to paste the redirect URL after signing in.
+        OpenRouter auth profile. While it waits for the browser to return, it
+        also asks for the redirect URL, so a browser on another computer can
+        finish sign-in by pasting the address it ended on.
       </Step>
       <Step title="(Optional) Switch to a specific model">
         Onboarding defaults to `openrouter/auto`. Pick a concrete model later:
@@ -129,6 +130,18 @@ fields, so optional inputs stay optional. Custom proxy endpoints keep their
 existing compatibility policy. An explicit `compat.supportsStrictMode: false`
 omits the strict field.
 
+## Spending budget errors
+
+OpenRouter can return HTTP 403 when a guardrail, workspace, or API-key spending
+budget is exhausted. OpenClaw classifies these documented budget failures as
+billing problems, not failed sign-ins. Signing in again does not raise the budget.
+Wait for the reported reset time, or ask your organization administrator to raise
+the applicable limit. A lifetime workspace budget does not reset automatically.
+Other permission or content-policy refusals are not spending-budget failures.
+
+See OpenRouter's [budget error reference](https://openrouter.ai/docs/api_reference/errors-and-debugging#budget-errors)
+and [workspace budgets](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets).
+
 ## Typed decisions
 
 ### Parallel Decisions Fast
@@ -163,6 +176,8 @@ See [Parallel on OpenRouter](https://parallel.ai/blog/decisions-openrouter),
 [Parallel question types](https://docs.parallel.ai/decisions/question-types), and
 [OpenRouter Decisions adapters](https://openrouter.ai/docs/guides/community/multimodal-decisions#what-each-endpoint-accepts)
 for the upstream contracts.
+
+<a id="typed-decisions-with-jev" />
 
 ### Jev
 
@@ -378,6 +393,36 @@ media understanding preflight.
 OpenClaw sends OpenRouter STT requests as JSON with base64 audio under
 `input_audio` (OpenRouter's STT contract), not as multipart OpenAI form
 uploads.
+
+`providerOptions.openrouter` on `tools.media.audio` or an audio entry in
+`tools.media.models[]` sets `temperature` on the request; every other key is
+sent to the upstream provider as OpenRouter `provider.options.<slug>`, where
+`<slug>` is the model's prefix (`elevenlabs` for `elevenlabs/scribe-v2`).
+OpenRouter drops options when a different provider serves the model. For
+example, to turn off ElevenLabs Scribe's audio-event tags such as
+`(laughter)`:
+
+```json5
+{
+  tools: {
+    media: {
+      models: [
+        {
+          provider: "openrouter",
+          model: "elevenlabs/scribe-v2",
+          capabilities: ["audio"],
+        },
+      ],
+      audio: {
+        enabled: true,
+        providerOptions: {
+          openrouter: { tag_audio_events: false },
+        },
+      },
+    },
+  },
+}
+```
 
 ## Fusion router
 

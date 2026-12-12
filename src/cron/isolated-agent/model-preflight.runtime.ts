@@ -14,12 +14,17 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { isManagedProxyActive } from "../../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../../infra/net/proxy-env.js";
 import { resolvePinnedHostnameWithPolicy } from "../../infra/net/ssrf.js";
+import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 
 const PREFLIGHT_CACHE_TTL_MS = 5 * 60_000;
 const PREFLIGHT_TIMEOUT_MS = 2_500;
 const MAX_PREFLIGHT_ERROR_CAUSE_DEPTH = 8;
 const MAX_PREFLIGHT_ERROR_CHARS = 1_000;
+
+const providerRuntimeLoader = createLazyImportLoader(
+  () => import("../../plugins/provider-runtime.js"),
+);
 
 type PreflightApi = "ollama" | "openai-completions";
 
@@ -177,6 +182,7 @@ export async function preflightCronModelProvider(params: {
   provider: string;
   model: string;
   nowMs?: number;
+  manualRun?: boolean;
 }): Promise<CronModelProviderPreflightResult> {
   const providerConfig = resolveProviderConfig(params.cfg, params.provider);
   if (!providerConfig) {
@@ -187,50 +193,54 @@ export async function preflightCronModelProvider(params: {
   if (
     !baseUrl ||
     !api ||
+    providerConfig.localService ||
     !isLocalProviderBaseUrl(baseUrl) ||
     (isManagedProxyActive() && shouldUseEnvHttpProxyForUrl(baseUrl))
   ) {
-    // Inference owns remote and proxy-routed connectivity; a direct local
-    // socket cannot establish whether a managed proxy can reach its target.
+    // Inference owns on-demand service startup and remote/proxy connectivity.
+    // A stopped localService is idle, not unavailable; bypass cached failures too.
+    return { status: "available" };
+  }
+  const providerRuntime = await providerRuntimeLoader.load();
+  if (
+    providerRuntime.providerOwnsCustomTransport({
+      provider: params.provider,
+      config: params.cfg,
+    })
+  ) {
     return { status: "available" };
   }
 
   const nowMs = params.nowMs ?? Date.now();
   const cacheKey = `${api}\0${baseUrl}`;
   const cached = preflightCache.get(cacheKey);
-  if (cached && nowMs - cached.checkedAtMs < PREFLIGHT_CACHE_TTL_MS) {
-    // Cache by endpoint, not model: this probe only verifies local server
-    // reachability, while model availability is handled by the runner.
-    if (cached.result.status === "available") {
-      return { status: "available" };
-    }
-    return buildUnavailableResult({
-      provider: params.provider,
-      model: params.model,
-      baseUrl,
-      error: cached.result.error,
-    });
-  }
-
   let result: EndpointPreflightResult;
-  try {
-    await probeLocalProviderEndpoint(baseUrl);
-    result = { status: "available" };
-  } catch (error) {
-    result = { status: "unavailable", error };
+  if (
+    cached &&
+    nowMs - cached.checkedAtMs < PREFLIGHT_CACHE_TTL_MS &&
+    (cached.result.status === "available" || !params.manualRun)
+  ) {
+    result = cached.result;
+  } else {
+    preflightCache.delete(cacheKey);
+    try {
+      await probeLocalProviderEndpoint(baseUrl);
+      result = { status: "available" };
+    } catch (error) {
+      result = { status: "unavailable", error };
+    }
+    if (result.status === "available" || !isPreflightTimeout(result.error)) {
+      preflightCache.set(cacheKey, { checkedAtMs: nowMs, result });
+    }
   }
-  if (result.status === "available" || !isPreflightTimeout(result.error)) {
-    preflightCache.set(cacheKey, { checkedAtMs: nowMs, result });
-  }
-  if (result.status === "available") {
-    return { status: "available" };
-  }
-  return buildUnavailableResult({
-    provider: params.provider,
-    model: params.model,
-    baseUrl,
-    error: result.error,
-  });
+  return result.status === "available"
+    ? result
+    : buildUnavailableResult({
+        provider: params.provider,
+        model: params.model,
+        baseUrl,
+        error: result.error,
+      });
 }
 
 /** Clears the local-provider preflight cache for deterministic tests. */

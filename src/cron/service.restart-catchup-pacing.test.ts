@@ -23,7 +23,7 @@ type RestartCase = {
 
 describe("CronService restart catch-up with dynamic cadence", () => {
   it.each([
-    "Session target preparation outlived its attempt: admitted run authority is no longer active",
+    "Session target preparation outlived its attempt: This agent run is no longer active. Start a new turn to retry.",
     "temporary timeout",
   ])("retries a failed paced check across restart: %s", async (error) => {
     const { storePath } = await makeStorePath();
@@ -221,7 +221,7 @@ function commandService(
 describe("CronService restart catch-up after a schedule change", () => {
   beforeEach(() => vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z")));
   it("does not replay a cron slot that predates the new schedule", async () => {
-    // Real report (#91944): a daily 19:00 job edited to 21:00 at 10:18 fired
+    // Real report: a daily 19:00 job edited to 21:00 at 10:18 fired
     // immediately when the gateway restarted at 13:18. Yesterday's 21:00 slot
     // never existed under the old schedule, so it is not a missed run.
     const store = await makeStorePath();

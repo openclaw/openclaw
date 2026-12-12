@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readGatewayServiceCommand } from "../daemon/service-command.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
   inspectGatewayServiceInstallationDrift,
@@ -7,13 +8,16 @@ import {
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
-import { resolveGatewayService } from "../daemon/service.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import type { GatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
 import { compareOpenClawReleaseVersions } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
-import { lstatIfExists, statIfExists } from "../infra/path-existence.js";
+import {
+  lstatIfExists,
+  resolveIdentityPathViaExistingAncestorSync,
+  statIfExists,
+} from "../infra/path-existence.js";
+import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { isGatewayRunInvocationArgv } from "./gateway-run-argv.js";
@@ -111,12 +115,22 @@ export async function readOwnGatewayServiceCommand(
 export async function inspectCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
 ): Promise<GatewayServiceInstallation | undefined> {
+  // CLI startup reads the service manager before the same process becomes a node.
+  // These probes cannot write its prepared workspace or leave workspace writers.
+  return await withWorkspaceNeutralProcessExecution(() => readCliGatewayServiceInstallation(env));
+}
+
+async function readCliGatewayServiceInstallation(
+  env: NodeJS.ProcessEnv,
+): Promise<GatewayServiceInstallation | undefined> {
   try {
-    const service = resolveGatewayService();
     const ownCommand = await readOwnGatewayServiceCommand(env);
-    const command = ownCommand ?? (await service.readCommand(env, { inspectStateIdentity: true }));
-    const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+    const command =
+      ownCommand ?? (await readGatewayServiceCommand(env, { inspectStateIdentity: true }));
     const layout = await summarizeGatewayServiceLayout(command);
+    const root = layout?.packageRootReal
+      ? await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })
+      : null;
     const drift = root ? await inspectGatewayServiceInstallationDrift(layout, root) : undefined;
     if (
       !drift?.serviceVersion ||
@@ -124,20 +138,12 @@ export async function inspectCliGatewayServiceInstallation(
     ) {
       return undefined;
     }
-    // A separate installed service does not inherit this CLI's state selectors.
-    // A positively identified running Gateway uses its own live process environment.
+    // Inspect a foreign unit's state without adopting its environment for caller probes.
     const serviceEnv = ownCommand
       ? env
-      : mergeGatewayServiceEnv(
-          {
-            ...env,
-            OPENCLAW_HOME: undefined,
-            OPENCLAW_STATE_DIR: undefined,
-            OPENCLAW_PROFILE: undefined,
-            OPENCLAW_CONFIG_PATH: undefined,
-          },
-          command,
-        );
+      : command?.foreignServiceAccount !== undefined
+        ? { ...command.environment }
+        : mergeGatewayServiceEnv(env, command);
     // The Windows service projection already applies command-line profiles.
     if (!ownCommand && command && process.platform !== "win32") {
       const entrypoint = resolveServiceEntrypointIndex(command.programArguments);

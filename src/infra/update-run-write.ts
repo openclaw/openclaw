@@ -9,9 +9,9 @@ import { createUpdateErrorFact } from "./update-failure-facts.js";
 import { completeUpdateFailureSummary } from "./update-failure-result.js";
 import { claimUpdateResultInTransaction } from "./update-result-claim.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
-import { isNeverActivatedFailedUpdate } from "./update-run-activation.js";
 import { encodeRun, type UpdateRunLedgerOptions } from "./update-run-codec.js";
 import type { UpdateRunPhasePatch } from "./update-run-mutation.types.js";
+import { updateOwedStepRow, updateRunOwesSteps } from "./update-run-owed-step.js";
 import { decodeRun, readUpdateRunRecord } from "./update-run-read.kernel.js";
 import {
   finishUpdateRunRecord,
@@ -83,21 +83,31 @@ export function applyUpdateRunStep(
   record: UpdateRunRecord,
   { reason, ...step }: UpdateRunStep & { reason?: string },
 ): void {
-  // Post-completion retirement is advisory; it may add diagnostics, never change the terminal outcome.
+  // Post-completion advice may add diagnostics, never change the terminal outcome.
   if (
     record.finishedAtMs !== null &&
     (record.status === "succeeded" ||
       (record.status === "skipped" && record.reason === "already-current") ||
-      isNeverActivatedFailedUpdate(record) ||
-      (record.status === "failed" && record.reason === "handoff-terminated")) &&
-    step.status === "completed" &&
+      record.status === "failed" ||
+      record.status === "rolled-back") &&
+    (step.status === "completed" ||
+      (step.step === "plugins" && step.status === "failed") ||
+      (step.status === "skipped" && step.step === "warning:recovery-artifact-cleanup")) &&
     [
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
       "diagnostic:recovery-artifact-cleanup",
-    ].includes(step.step)
+      "plugins",
+    ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
     upsertStep(record, step);
+    if (step.step === "plugins" && step.status === "failed" && updateRunOwesSteps(record)) {
+      const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
+      upsertStep(
+        record,
+        updateOwedStepRow("plugin-convergence", cause.filter(Boolean).join(" ") || "failed"),
+      );
+    }
     return;
   }
   if (record.status === "running") {

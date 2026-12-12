@@ -25,6 +25,52 @@ export function androidReleaseCommandFacts(
   return {
     tool,
     operation,
+    // Stable-client build output is private too; retain only fixed failure classes.
+    buildFailure:
+      (
+        [
+          [
+            "dependency-resolution",
+            /could not resolve|could not download|could not get resource/iu,
+          ],
+          ["daemon", /daemon disappeared|unable to start the daemon|daemon.*unexpectedly/iu],
+          ["compilation", /compilation error|compilation failed|compile.*failed/iu],
+          ["sdk", /SDK location not found|failed to find.*SDK|license.*not accepted/iu],
+          ["java-version", /unsupported class file|requires Java|invalid source release/iu],
+          ["module-resolution", /cannot find (?:module|package)|ERR_MODULE_NOT_FOUND/iu],
+          ["tls", /PKIX path building failed|SSLHandshakeException/iu],
+          ["lock", /timeout waiting to lock|could not acquire.*lock/iu],
+        ] as const
+      ).find(([, pattern]) => pattern.test(output))?.[0] ?? "unknown",
+    buildHttpStatus:
+      /(?:status code|HTTP response code)\D{0,8}(401|403|404|429|500|502|503|504)\b/iu.exec(
+        output,
+      )?.[1] ?? undefined,
+    buildResolutionCause:
+      (
+        [
+          [
+            "dns",
+            /UnknownHostException|unknown host|name or service not known|temporary failure in name resolution/iu,
+          ],
+          ["tls", /PKIX path building failed|SSLHandshakeException|peer not authenticated/iu],
+          ["connection-refused", /ConnectException|connection refused/iu],
+          ["timeout", /SocketTimeoutException|connect timed out|read timed out/iu],
+          ["variant", /no matching variant|no matching toolchains/iu],
+          ["missing-artifact", /could not find [^\r\n]+:[^\r\n]+/iu],
+        ] as const
+      ).find(([, pattern]) => pattern.test(output))?.[0] ?? undefined,
+    buildRepositories: (
+      [
+        ["google", /https:\/\/(?:dl\.google\.com|maven\.google\.com)\//iu],
+        ["maven-central", /https:\/\/(?:repo\.maven\.apache\.org|repo1\.maven\.org)\//iu],
+        ["gradle-plugins", /https:\/\/(?:plugins\.gradle\.org|plugins-artifacts\.gradle\.org)\//iu],
+        ["gradle-distribution", /https:\/\/(?:services\.gradle\.org|downloads\.gradle\.org)\//iu],
+        ["nuget", /https:\/\/api\.nuget\.org\//iu],
+      ] as const
+    )
+      .filter(([, pattern]) => pattern.test(output))
+      .map(([name]) => name),
     permissionDenied: /permission denied/iu.test(output),
     missingFile: /no such file or directory/iu.test(output),
     deviceOffline: /device offline/iu.test(output),
@@ -45,16 +91,42 @@ export function androidReleaseCommandFacts(
 }
 
 export function androidReleaseErrorFacts(error: unknown) {
-  const names = ["Error", "TypeError", "RangeError", "SyntaxError", "AggregateError", "AbortError"];
+  const names = [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "AggregateError",
+    "AbortError",
+    "GatewayTransportError",
+    "GatewayClientRequestError",
+    "GatewayProtocolRequestError",
+    "GatewayClientRequestTimeoutError",
+  ];
   const code: unknown =
     error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
   return {
     class: error instanceof Error && names.includes(error.name) ? error.name : "unknown",
     code:
       typeof code === "string" &&
-      ["ETIMEDOUT", "ABORT_ERR", "EPROCESSGROUP_CLEANUP_FAILED"].includes(code)
+      [
+        "ETIMEDOUT",
+        "ABORT_ERR",
+        "EPROCESSGROUP_CLEANUP_FAILED",
+        "CLIENT_TIMEOUT",
+        "UNAVAILABLE",
+        "INVALID_REQUEST",
+        "NOT_PAIRED",
+        "UNAUTHORIZED",
+        "FORBIDDEN",
+      ].includes(code)
         ? code
-        : undefined,
+        : typeof code === "number" &&
+            [1000, 1001, 1002, 1003, 1006, 1007, 1008, 1009, 1011, 1012, 1013, 1014, 1015].includes(
+              code,
+            )
+          ? code
+          : undefined,
   };
 }
 
