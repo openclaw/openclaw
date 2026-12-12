@@ -650,7 +650,7 @@ async function handleTranscriptUpdateBroadcast(
                   !historyReset &&
                   activeRunState?.active === true &&
                   !sessionRow?.incognito &&
-                  !!receipt &&
+                  receipt !== undefined &&
                   receipt.isError !== true &&
                   !receipt.subagentCompletions &&
                   !receipt.subagentCollectionErrors &&
