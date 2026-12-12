@@ -924,7 +924,8 @@ suite.define(() => {
     });
     requestCount = (await gateway.getRequests("sessions.github.publish")).length;
     await selectPublicationAccount(page, "personal");
-    await retry.click();
+    // A different account than the failed receipt's is named instead of Retry.
+    await page.getByRole("button", { name: /^Publish as @/ }).click();
     const third = await gateway.waitForRequest("sessions.github.publish", {
       after: requestCount,
     });

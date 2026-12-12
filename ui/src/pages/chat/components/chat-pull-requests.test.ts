@@ -52,7 +52,7 @@ function failedResult(nextAction: string) {
     code: "unavailable" as const,
     message: "GitHub publication failed.",
     nextAction,
-    publisher: { source: "agent-override" as const, accountId: 3, login: "agent-bot" },
+    publisher: { source: "system-configured" as const, accountId: 1, login: "system-bot" },
   };
 }
 
@@ -93,7 +93,7 @@ describe("ChatPullRequests", () => {
     "keeps the current PR distinct from its %s publication receipt",
     (kind) => {
       const onDismiss = vi.fn();
-      const publish = vi.fn();
+      const retry = vi.fn();
       paint({
         pullRequests: [
           pullRequest(
@@ -116,7 +116,7 @@ describe("ChatPullRequests", () => {
             kind === "older receipt" ? "https://github.com/openclaw/openclaw/pull/1" : undefined,
           ),
           error: kind === "recovery" ? "Response lost." : null,
-          publish,
+          retry,
         }),
       });
       expect(container.querySelectorAll(".chat-pr")).toHaveLength(1);
@@ -126,7 +126,7 @@ describe("ChatPullRequests", () => {
         expect(recovery?.closest("article")).toBeNull();
         expect(text(".chat-pr__publication-status")).toBe("Response lost.");
         click(".chat-pr__publication-recovery .chat-pr__create");
-        expect(publish).toHaveBeenCalledOnce();
+        expect(retry).toHaveBeenCalledOnce();
         return;
       }
       expect(query(".chat-pr__publication-status, .chat-pr__create")).toBeNull();
@@ -155,7 +155,7 @@ describe("ChatPullRequests", () => {
       }
       const status = query(".chat-pr__publication-recovery .chat-pr__publication-status");
       expect(status?.getAttribute("role")).toBe("alert");
-      expect(status?.textContent).toBe("Couldn’t publish: GitHub publication failed.");
+      expect(status?.textContent).toBe("Couldn’t publish: Retry");
     }
   });
 
@@ -222,9 +222,7 @@ describe("ChatPullRequests", () => {
 
     draw({ result: { ...failedResult("Retry"), code: "push_rejected" } });
     expect(query(".chat-pr__publication-status")?.closest("article")?.dataset.state).toBe("branch");
-    expect(text(".chat-pr__publication-status")).toBe(
-      "Couldn’t publish: GitHub publication failed.",
-    );
+    expect(text(".chat-pr__publication-status")).toBe("Couldn’t publish: Retry");
     expect(text(".chat-pr__create")).toBe("Retry");
 
     draw({ error: "Repository write permission is missing." });

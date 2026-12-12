@@ -323,7 +323,10 @@ suite.define(() => {
           if (captureUiProof) {
             await writeFile(path.join(suite.artifactDir, status + ".png"), frame.png);
           }
-          expect.soft(await environment.locator(".chat-pr__publication-actions").count()).toBe(0);
+          // A failure stays visible with Retry beside the live PR; a published receipt does not.
+          expect
+            .soft(await environment.locator(".chat-pr__publication-actions").count())
+            .toBe(status === "failed" ? 1 : 0);
           const changes = environment.locator(".chat-pr__diff");
           await expect.poll(() => changes.textContent()).toContain("+18");
           expect(await changes.textContent()).toContain("−4");
