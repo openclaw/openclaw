@@ -258,7 +258,7 @@ export async function handleSendChat(
   // Commands own the raw composer text. Annotation context is model input and must not
   // turn a recognized command into an ordinary message.
   const message =
-    rawParsedCommand || intent
+    rawParsedCommand || intent || isInlineEditSubmission
       ? userMessage
       : [...draft.attachments.map(annotationMessageContext), userMessage]
           .filter(Boolean)
