@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { z } from "zod";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import type { BackupCreateOptions, BackupCreateResult } from "../infra/backup-create.js";
@@ -67,10 +68,16 @@ async function openBackupLocation(name: string, namespace?: string): Promise<Sto
   }
 }
 
-async function listBackupObjects(location: StorageLocation): Promise<StorageLocationObjectInfo[]> {
+async function listBackupObjects(
+  location: StorageLocation,
+  beforeMs?: number,
+): Promise<StorageLocationObjectInfo[]> {
   const objects = [];
   for await (const object of location.list(undefined, {
-    acceptKey: (key) => parseRemoteBackupTimestamp(key) !== undefined,
+    acceptKey: (key) => {
+      const timestamp = parseRemoteBackupTimestamp(key);
+      return timestamp !== undefined && (beforeMs === undefined || timestamp < beforeMs);
+    },
   })) {
     objects.push(object);
   }
@@ -248,24 +255,37 @@ export async function backupListCommand(runtime: RuntimeEnv, opts: RemoteBackupO
   }
 }
 
+function parseBackupCutoff(archive: string): number | undefined {
+  if (!archive.startsWith("before:")) {
+    return undefined;
+  }
+  const value = archive.slice("before:".length).replace(/\.000Z$/u, "Z");
+  if (!z.iso.datetime({ precision: 0 }).safeParse(value).success) {
+    throw new Error("Use a UTC cutoff in whole seconds, for example before:2026-12-12T10:00:00Z.");
+  }
+  return Date.parse(value);
+}
+
 async function withDownloadedBackup<T>(
   runtime: RuntimeEnv,
   opts: RemoteBackupOptions & { archive: string },
-  consume: (archive: string) => Promise<T>,
+  consume: (archive: string, remoteKey?: string) => Promise<T>,
 ): Promise<T> {
   const namespace = resolveBackupNamespace(opts.namespace);
-  if (opts.archive !== "latest" && parseRemoteBackupTimestamp(opts.archive) === undefined) {
+  const beforeMs = parseBackupCutoff(opts.archive);
+  const selectLatest = opts.archive === "latest" || beforeMs !== undefined;
+  if (!selectLatest && parseRemoteBackupTimestamp(opts.archive) === undefined) {
     throw new Error(
-      "Expected a backup key from `openclaw backup list --from <location>` or latest.",
+      "Expected a backup key from `openclaw backup list --from <location>`, latest, or before:<UTC timestamp>.",
     );
   }
   const location = await openBackupLocation(opts.from, namespace);
   let scratch: BackupScratch | undefined;
   try {
-    const key =
-      opts.archive === "latest" ? (await listBackupObjects(location))[0]?.key : opts.archive;
+    const key = selectLatest ? (await listBackupObjects(location, beforeMs))[0]?.key : opts.archive;
     if (!key) {
-      throw new Error(`No backups in ${opts.from}/${namespace}.`);
+      const cutoff = beforeMs === undefined ? "" : ` before ${new Date(beforeMs).toISOString()}`;
+      throw new Error(`No backups${cutoff} in ${opts.from}/${namespace}.`);
     }
     const body = await location.getObject(key);
     if (!body) {
@@ -274,7 +294,7 @@ async function withDownloadedBackup<T>(
     scratch = await createBackupScratchDirectory(os.tmpdir());
     const archive = path.join(scratch.directory, "archive.tar.gz");
     await pipeline(body, createWriteStream(archive, { flags: "wx", mode: 0o600 }));
-    return await consume(archive);
+    return await consume(archive, beforeMs === undefined ? undefined : key);
   } finally {
     try {
       if (scratch) {
@@ -290,9 +310,9 @@ export async function backupRemoteVerifyCommand(
   runtime: RuntimeEnv,
   opts: RemoteBackupOptions & { archive: string },
 ) {
-  return await withDownloadedBackup(runtime, opts, async (archive) => {
+  return await withDownloadedBackup(runtime, opts, async (archive, remoteKey) => {
     const { backupVerifyCommand } = await import("./backup-verify.js");
-    return await backupVerifyCommand(runtime, { archive, json: opts.json });
+    return await backupVerifyCommand(runtime, { archive, remoteKey, json: opts.json });
   });
 }
 
@@ -305,10 +325,11 @@ export async function backupRemoteRestoreCommand(
     postgresConnectionEnv?: string;
   },
 ) {
-  return await withDownloadedBackup(runtime, opts, async (archive) => {
+  return await withDownloadedBackup(runtime, opts, async (archive, remoteKey) => {
     const { backupRestoreCommand } = await import("./backup-restore.js");
     return await backupRestoreCommand(runtime, {
       archive,
+      remoteKey,
       target: opts.target,
       json: opts.json,
       localCompanion: opts.localCompanion,

@@ -47,7 +47,7 @@ import {
   assertSnapshotExtractionBudget,
 } from "./backup-verify-spool.js";
 
-type BackupVerifyResult = Awaited<ReturnType<typeof verifyBackupArchive>>;
+type BackupVerifyResult = Awaited<ReturnType<typeof verifyBackupArchive>> & { remoteKey?: string };
 
 type SqliteSnapshotIdentity = { role: "global" } | { role: "agent"; agentId: string };
 
@@ -56,6 +56,7 @@ type SqliteSnapshotEntry = NormalizedArchiveEntry & SqliteSnapshotOwner;
 function formatResult(result: BackupVerifyResult): string {
   return [
     terminalText`Backup archive OK: ${result.archivePath}`,
+    ...(result.remoteKey ? [terminalText`Remote key: ${result.remoteKey}`] : []),
     terminalText`Archive root: ${result.archiveRoot}`,
     terminalText`Created at: ${result.createdAt}`,
     terminalText`Runtime version: ${result.runtimeVersion}`,
@@ -710,7 +711,7 @@ export async function verifyBackupArchive(
 /** Verify a backup archive, including snapshot shape and canonical SQLite integrity checks. */
 export async function backupVerifyCommand(
   runtime: RuntimeEnv,
-  opts: { archive: string; json?: boolean },
+  opts: { archive: string; remoteKey?: string; json?: boolean },
 ): Promise<BackupVerifyResult> {
   const onProgress = createBackupProgressLogger((message) =>
     opts.json ? runtime.error(message) : runtime.log(message),
@@ -722,6 +723,9 @@ export async function backupVerifyCommand(
     onProgress.finish();
   }
 
+  if (opts.remoteKey) {
+    result.remoteKey = opts.remoteKey;
+  }
   if (opts.json) {
     writeRuntimeJson(runtime, result);
   } else {

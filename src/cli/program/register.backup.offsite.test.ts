@@ -248,6 +248,46 @@ describe("offsite backup CLI", () => {
     });
   });
 
+  it("verifies and stages the newest offsite backup strictly before an incident", async () => {
+    await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+      const scratch = state.path("scratch");
+      const { destination, create, from, errors } = await prepareStorage(state, scratch);
+      const created = await create("drill", "--only-config");
+      const dir = path.join(destination, "backups", "drill");
+      const key = "20261212T095959Z-ffffffff.tar.gz";
+      await fs.rename(path.join(dir, created.location!.key), path.join(dir, key));
+      await fs.writeFile(path.join(dir, "20261212T095959Z-11111111.tar.gz"), Buffer.alloc(200));
+      await fs.writeFile(path.join(dir, "20261212T100000Z-aaaaaaaa.tar.gz"), "truncated");
+      const selector = "before:2026-12-12T10:00:00Z";
+      expect(await from("verify", "drill", selector)).toMatchObject({ ok: true, remoteKey: key });
+
+      const target = state.path("staged");
+      await expect(
+        from("restore", "drill", "before:2026-12-12T09:59:59Z", "--target", target),
+      ).rejects.toThrow("CLI exit 1");
+      expect(errors.mock.calls.flat().join(" ")).toContain("No backups before");
+      await expectAbsent(target);
+
+      expect(await from("restore", "drill", selector, "--target", target)).toMatchObject({
+        remoteKey: key,
+      });
+      await expectFile(
+        path.join(target, created.assets[0]!.archivePath),
+        await fs.readFile(state.configPath, "utf8"),
+      );
+      await expectListing(scratch, []);
+    });
+  });
+
+  it.each(["2026-02-30T09:00:00Z", "2026-12-12T10:00:00", "2026-12-12T10:00:00.500Z"])(
+    "rejects a noncanonical cutoff %s before opening storage",
+    async (cutoff) => {
+      const { from, errors } = createCliHarness();
+      await expect(from("verify", "drill", `before:${cutoff}`)).rejects.toThrow("CLI exit 1");
+      expect(errors.mock.calls.flat().join(" ")).toContain("UTC");
+    },
+  );
+
   it("refuses uninitialized storage, then uploads, lists, verifies and stages an encrypted archive", async () => {
     await withOpenClawTestState({ layout: "state-only" }, async (state) => {
       const destination = state.path("offsite");

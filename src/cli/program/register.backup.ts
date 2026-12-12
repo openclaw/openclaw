@@ -93,7 +93,10 @@ export function registerBackupCommand(program: Command) {
           ? "Restore a verified backup archive to a fresh staging directory"
           : "Validate a backup archive and its embedded manifest",
       )
-      .option("--from <location>", "Read a backup key or latest from a storage location")
+      .option(
+        "--from <location>",
+        "Read a backup key, latest, or before:<UTC timestamp> from a storage location",
+      )
       .option("--namespace <name>", "Backup namespace (default: sanitized hostname)");
     if (restore) {
       command.option(
