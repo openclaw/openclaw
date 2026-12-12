@@ -121,7 +121,7 @@ describe("skills-clawhub", () => {
     },
   );
 
-  it.for(["SKILL.md", "skills.md"])(
+  it.for(["SKILL.md", "Skill.md"])(
     "refuses conflicting %s and SKILL.MD before installation",
     async (marker, context) => {
       const source = path.join(workspaceDir, "extracted-skill");
@@ -140,6 +140,26 @@ describe("skills-clawhub", () => {
       expect(await fs.readFile(path.join(source, marker), "utf8")).toBe("# Selected\n");
     },
   );
+
+  it("preserves a plural file beside one singular marker", async () => {
+    const source = path.join(workspaceDir, "extracted-skill");
+    const intermediate = path.join(source, "renaming");
+    await fs.rename(path.join(source, "SKILL.md"), intermediate);
+    await fs.rename(intermediate, path.join(source, "SKILL.MD"));
+    await fs.writeFile(path.join(source, "skills.md"), "# Separate plural file\n");
+    mocks.install.mockImplementationOnce(async ({ sourceDir, targetDir }) => {
+      await fs.cp(sourceDir, targetDir, { recursive: true });
+      return { ok: true, targetDir };
+    });
+
+    expect((await install("agentreceipt")).ok).toBe(true);
+    const target = path.join(workspaceDir, "skills/agentreceipt");
+    expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# Test skill\n");
+    expect(await fs.readFile(path.join(target, "skills.md"), "utf8")).toBe(
+      "# Separate plural file\n",
+    );
+    expect(await fs.readdir(target)).not.toContain("SKILL.MD");
+  });
 
   it.each(["directory receipt", "ClawHub receipt", "rollback failure"] as const)(
     "preserves incomplete recovery from %s",

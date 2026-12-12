@@ -64,9 +64,8 @@ async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
     throw error;
   });
   const singular = entries.filter((name) => name.toLowerCase() === "skill.md");
-  const marker =
-    CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find((name) => entries.includes(name)) ?? singular[0];
-  if (singular.length > 1 || (marker === "skills.md" && singular.length > 0)) {
+  const marker = singular[0] ?? (entries.includes("skills.md") ? "skills.md" : undefined);
+  if (singular.length > 1) {
     throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
   }
   if (marker === "skills.md") {
