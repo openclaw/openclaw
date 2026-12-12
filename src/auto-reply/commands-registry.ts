@@ -151,6 +151,7 @@ export function listNativeCommandSpecsForConfig(
 export function mergeNativeCommandSpecs(params: {
   primary: readonly NativeCommandSpec[];
   secondary: readonly NativeCommandSpec[];
+  reservedSecondaryNames?: ReadonlySet<string>;
   onCollision?: (normalizedName: string) => void;
 }): NativeCommandSpec[] {
   const merged: NativeCommandSpec[] = [];
@@ -164,7 +165,10 @@ export function mergeNativeCommandSpecs(params: {
       if (!normalizedName) {
         continue;
       }
-      if (names.has(normalizedName)) {
+      if (
+        names.has(normalizedName) ||
+        (reportCollision && params.reservedSecondaryNames?.has(normalizedName))
+      ) {
         if (reportCollision) {
           params.onCollision?.(normalizedName);
         }

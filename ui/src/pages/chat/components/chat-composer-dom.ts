@@ -12,6 +12,7 @@ import { observeResize } from "../../../lib/reactive/observers.ts";
 import {
   captureChatSessionScrollPosition,
   publishTranscriptScroll,
+  writeTranscriptScroll,
 } from "./chat-transcript-scroll-events.ts";
 
 const COMPOSER_CHROME_INTERACTIVE_SELECTOR =
@@ -426,7 +427,7 @@ export function adjustTextareaHeight(
   // resizing its viewport, so ResizeObserver has no correction to apply.
   if (thread) {
     if (scrollPosition?.anchorToEnd) {
-      thread.scrollTop = thread.scrollHeight;
+      writeTranscriptScroll(thread, thread.scrollHeight);
     }
     const after = thread.scrollTop;
     const clientHeight = thread.clientHeight;
@@ -664,6 +665,10 @@ export function restoreHistoryCaret(target: HTMLTextAreaElement, key: "ArrowUp" 
     adjustTextareaHeight(target);
     const caret = key === "ArrowUp" ? 0 : target.value.length;
     selectComposerInput(target, caret, caret);
+    if (key === "ArrowDown" && !readComposerEditor(target)) {
+      // Unlike the rich editor, setting a native selection does not reveal it.
+      target.scrollTop = target.scrollHeight;
+    }
   });
 }
 

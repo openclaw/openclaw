@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { highlightJsonHtml } from "../../components/markdown-code-blocks.ts";
 import { KeyboardShortcut, ShortcutText } from "../../components/solid/kbd.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
@@ -33,6 +34,7 @@ import {
 } from "../../lib/gateway-diagnostics.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../lib/keyboard-shortcut-contract.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { formatEventPayload } from "../../lib/presenter.ts";
 import { projectGateway, projectGatewayEventLog } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -90,6 +92,7 @@ export function DebugPage() {
     callMethod: string;
     callParams: string;
     callOutcomeMethod: string;
+    callPending: boolean;
     callResult: string | null;
     callError: string | null;
   } = {
@@ -99,6 +102,7 @@ export function DebugPage() {
     callMethod: "",
     callParams: "{}",
     callOutcomeMethod: "",
+    callPending: false,
     callResult: null,
     callError: null,
   };
@@ -106,7 +110,6 @@ export function DebugPage() {
   let agent = context.settingsAgentSelection.state.selectedId;
   let client = context.gateway.snapshot.client;
   let needsRefresh = true;
-  let disposed = false;
   const polling = useVisiblePoll(3000, () => void loadLiveDiagnostics());
   const diagnostics = createPageRequest(publish, {
     task: ([source, selectedAgent]: Parameters<typeof loadGatewayDiagnostics>, { signal }) =>
@@ -170,11 +173,19 @@ export function DebugPage() {
     live.cancel();
     needsRefresh = true;
     callEpoch += 1;
+    state.callPending = false;
   }
 
   async function loadDiagnostics() {
     const scope = lifecycle.capture();
     if (!scope || diagnostics.pending) {
+      return;
+    }
+    if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
+      // These diagnostics need operator.read; show the Gateway's denial without the calls.
+      needsRefresh = false;
+      state.diagnosticsError = formatMissingOperatorReadScopeMessage("gateway diagnostics");
+      publish();
       return;
     }
     live.cancel();
@@ -184,7 +195,13 @@ export function DebugPage() {
 
   async function loadLiveDiagnostics() {
     const scope = lifecycle.capture();
-    if (!scope || diagnostics.pending || live.pending || document.visibilityState === "hidden") {
+    if (
+      !scope ||
+      diagnostics.pending ||
+      live.pending ||
+      document.visibilityState === "hidden" ||
+      !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)
+    ) {
       return;
     }
     await live.run(scope.client);
@@ -229,7 +246,6 @@ export function DebugPage() {
     syncPolling();
     void loadDiagnostics();
     return () => {
-      disposed = true;
       invalidate();
       stopSelection();
       stopGateway();
@@ -239,11 +255,12 @@ export function DebugPage() {
 
   async function callDebugMethod() {
     const scope = lifecycle.capture();
-    if (!scope) {
+    if (!scope || state.callPending) {
       return;
     }
     const epoch = ++callEpoch;
     const method = state.callMethod.trim();
+    state.callPending = true;
     state.callOutcomeMethod = method;
     state.callError = state.callResult = null;
     publish();
@@ -257,9 +274,11 @@ export function DebugPage() {
       if (lifecycle.isCurrent(scope) && epoch === callEpoch) {
         state.callError = formatUiError(error);
       }
-    }
-    if (!disposed) {
-      publish();
+    } finally {
+      if (epoch === callEpoch) {
+        state.callPending = false;
+        publish();
+      }
     }
   }
 
@@ -427,13 +446,23 @@ export function DebugPage() {
             control={
               <>
                 <button
-                  class="btn primary"
+                  class="btn primary debug-call"
+                  aria-busy={read("callPending") ? "true" : "false"}
                   disabled={
-                    gateway.read().snapshot.phase !== "connected" || !read("callMethod").trim()
+                    read("callPending") ||
+                    gateway.read().snapshot.phase !== "connected" ||
+                    !read("callMethod").trim()
                   }
                   onClick={() => void callDebugMethod()}
                 >
                   {t("common.call")}
+                  <span
+                    class="btn__spinner"
+                    aria-hidden="true"
+                    style={
+                      read("callPending") ? undefined : { visibility: "hidden", animation: "none" }
+                    }
+                  />
                 </button>
               </>
             }

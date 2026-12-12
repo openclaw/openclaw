@@ -17,11 +17,14 @@ export type ChatComposerRecoveryOwner = {
 };
 
 export type ChatSendSubmitOptions = {
+  recoveryRunId?: string;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;
   attachmentsOverride?: readonly ChatAttachment[];
   mentionsOverride?: readonly HumanMention[];
   replyTargetOverride?: ChatHost["chatReplyTarget"];
+  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+  widgetPrompt?: true;
   /** Ordinary message admission transfers retry custody, including volatile sends. */
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
@@ -34,6 +37,7 @@ export type ChatHost = ToolStreamHost &
     chatSubmissions: ApplicationChatSubmissions;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    cancelScheduledRetry?: () => void;
     /** Captures this composer's identity while its presentation may hand ownership off. */
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
     /** Captured once at submit; queued delivery never re-reads the current page. */

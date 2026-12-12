@@ -34,7 +34,6 @@ export const EditToolOutputSchema = Type.Union([
     {
       changed: Type.Literal(true),
       diff: Type.String(),
-      patch: Type.String(),
       firstChangedLine: Type.Optional(Type.Integer({ minimum: 1 })),
     },
     { additionalProperties: false },
@@ -161,19 +160,8 @@ export const WriteToolOutputSchema = Type.Union([
   Type.Object(
     {
       changed: Type.Literal(true),
-      created: Type.Literal(true),
-      diff: Type.String(),
-      patch: Type.String(),
-      firstChangedLine: Type.Optional(Type.Integer({ minimum: 1 })),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      changed: Type.Literal(true),
       created: Type.Literal(false),
       diff: Type.String(),
-      patch: Type.String(),
       firstChangedLine: Type.Optional(Type.Integer({ minimum: 1 })),
     },
     { additionalProperties: false },

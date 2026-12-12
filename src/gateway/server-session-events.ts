@@ -16,6 +16,8 @@ import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-m
 import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requiresChannelMentionDisplayRead } from "./chat-display-projection.channel-mentions.js";
@@ -375,9 +377,7 @@ async function handleTranscriptUpdateBroadcast(
   const targetStorePath = normalizeOptionalString(update.target?.storePath);
   const completeTarget = hasCompleteTranscriptTarget(update);
   if (legacyMarker && !completeTarget && projection) {
-    do {
-      await projection.prepareMembership();
-    } while (projection.needsMembershipPreparation());
+    await projection.prepareMembership();
     if (params.getSessionRowProjection?.() !== projection) {
       return;
     }
@@ -562,7 +562,7 @@ async function handleTranscriptUpdateBroadcast(
     routingAgentId
       ? { key: sessionKey, agentId: routingAgentId, storePath: publicationStorePath }
       : undefined,
-    (read, ancestors) => {
+    (read, ancestors, record) => {
       if (params.getSessionRowProjection?.() !== projection) {
         return;
       }
@@ -573,13 +573,6 @@ async function handleTranscriptUpdateBroadcast(
       if (!lifecycleIsCurrent()) {
         return;
       }
-      const record = routingAgentId
-        ? read?.describe({
-            key: sessionKey,
-            agentId: routingAgentId,
-            storePath: publicationStorePath,
-          })
-        : undefined;
       const sessionRow = record && read?.present(record);
       const activeRunState =
         record &&
@@ -612,18 +605,6 @@ async function handleTranscriptUpdateBroadcast(
         !broadcastKeys.some((key) =>
           params.sessionMessageSubscribers.get(key).has(client.connId ?? ""),
         );
-      const broadcastOptions = {
-        sessionEventSubscriptionKeys: broadcastKeys,
-        prepareSessionProjection:
-          read && projection
-            ? prepareSessionEventProjection(projection, read, {
-                ancestors,
-                encodeMessage: true,
-                reuseEnvelope: true,
-                omitMessage,
-              })
-            : undefined,
-      };
       const messageProjectionParams =
         message === undefined
           ? undefined
@@ -649,6 +630,36 @@ async function handleTranscriptUpdateBroadcast(
         message === undefined ||
         projected?.requiresHistoryReset ||
         (Boolean(projected?.payload) && requiresChannelMentionDisplayRead(message));
+      const tool = asOptionalRecord(message);
+      const receipt =
+        tool?.role === "toolResult"
+          ? tool
+          : tool?.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE
+            ? asOptionalRecord(tool.details)
+            : undefined;
+      const broadcastOptions = {
+        sessionEventSubscriptionKeys: broadcastKeys,
+        prepareSessionProjection:
+          read && projection
+            ? prepareSessionEventProjection(projection, read, {
+                ancestors,
+                encodeMessage: true,
+                reuseEnvelope: true,
+                omitMessage,
+                skipRosterFrame:
+                  !historyReset &&
+                  activeRunState?.active === true &&
+                  !sessionRow?.incognito &&
+                  receipt !== undefined &&
+                  receipt.isError !== true &&
+                  !receipt.subagentCompletions &&
+                  !receipt.subagentCollectionErrors &&
+                  receipt.toolName !== "agents_wait" &&
+                  receipt.toolName !== "sessions_spawn" &&
+                  !parseCronRunScopeSuffix(sessionKey).runId,
+              })
+            : undefined,
+      };
       if (!historyReset && projected?.payload) {
         params.broadcastToConnIds("session.message", projected.payload, connIds, broadcastOptions);
         return;

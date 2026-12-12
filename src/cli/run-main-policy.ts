@@ -8,7 +8,9 @@ import {
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import type {
@@ -33,6 +35,16 @@ import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
 
 export const TUI_REQUIRES_TTY =
   "OpenClaw TUI needs an interactive TTY. Use `openclaw agent --local ...` for automation.";
+
+export function requireInteractiveTty(message: string): boolean {
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    return true;
+  }
+  console.error(message);
+  process.exitCode = 1;
+  return false;
+}
+
 const ROOT_HELP_ALIASES = new Set(["help"]);
 const SETUP_ONBOARD_CONFIGURE_HELP_COMMANDS = new Set(["setup", "onboard", "configure"]);
 const BARE_PARENT_DEFAULT_HELP_COMMANDS = new Set([
@@ -61,7 +73,15 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   if (cwd && existsSync(path.join(cwd, ".env"))) {
     return true;
   }
-  return loadGlobalEnv && existsSync(path.join(resolveStateDir(), ".env"));
+  if (!loadGlobalEnv) {
+    return false;
+  }
+  const stateEnvPath = path.join(resolveStateDir(), ".env");
+  if (existsSync(stateEnvPath)) {
+    return true;
+  }
+  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir());
+  return gatewayEnvPath !== undefined && existsSync(gatewayEnvPath);
 }
 
 export function isGatewayRunFastPathArgv(argv: string[]): boolean {

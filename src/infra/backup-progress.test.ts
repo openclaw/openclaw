@@ -80,3 +80,34 @@ it("does not claim an 8 GiB source was copied when acquisition fails before prog
     "Backup progress: stage=sqlite-source-acquisition phase=summary runs=0 bytes=0 outputBytes=0 elapsedMs=20000 complete=false",
   );
 });
+
+it("keeps discovery counters visible after the ordinary progress budget is exhausted", () => {
+  vi.useFakeTimers();
+  const log = vi.fn();
+  const report = createBackupProgressLogger(log);
+  for (let index = 0; index < 90; index += 1) {
+    vi.advanceTimersByTime(15_000);
+    report({ stage: "plan", phase: "progress", bytes: index });
+  }
+  report({
+    stage: "sqlite-discovery",
+    phase: "start",
+    discovery: { directories: 0, files: 0, probes: 0 },
+  });
+  vi.advanceTimersByTime(15_000);
+  report({
+    stage: "sqlite-discovery",
+    phase: "progress",
+    discovery: { directories: 50, files: 9000, probes: 8192 },
+  });
+  report({
+    stage: "sqlite-discovery",
+    phase: "done",
+    discovery: { directories: 51, files: 9200, probes: 9180 },
+  });
+  expect(log.mock.calls.slice(-3).flat()).toEqual([
+    "Backup progress: stage=sqlite-discovery phase=start directories=0 files=0 probes=0",
+    "Backup progress: stage=sqlite-discovery phase=progress directories=50 files=9000 probes=8192",
+    "Backup progress: stage=sqlite-discovery phase=done directories=51 files=9200 probes=9180",
+  ]);
+});

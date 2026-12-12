@@ -163,7 +163,10 @@ export async function prepareFollowupRunOperatorAuthority(
   context: OperatorAdmissionContext,
 ): Promise<void> {
   const state = run.controllerClaim?.custody ?? run.controllerInput?.custody;
-  if (!state?.enqueued || state.adopted || !run.operatorAuthority) {
+  const recoveredWrite =
+    run.run.inputProvenance?.sourceTool === "restart" &&
+    run.run.internalEventExecution?.requiredQueuedStartScope === "operator.write";
+  if (!state || (!state.enqueued && !recoveredWrite) || state.adopted || !run.operatorAuthority) {
     return;
   }
   if (state.completed) {
@@ -181,6 +184,7 @@ export async function prepareFollowupRunOperatorAuthority(
         : restoreGatewayQueuedOperatorRecovery;
     const restored = await restore({
       context,
+      requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
       agentId: run.run.agentId,
       source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
       liveAuthority: run.operatorAuthority,
@@ -200,6 +204,7 @@ export async function prepareFollowupRunOperatorAuthority(
     state.failure = undefined;
   } catch (error) {
     state.failure = error;
+    run.run.internalEventExecution?.onFailed?.(error);
     const input = run.controllerInput;
     if (
       input &&

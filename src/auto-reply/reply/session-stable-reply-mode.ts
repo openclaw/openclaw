@@ -14,7 +14,6 @@ import { isToolAllowedByPolicies } from "../../agents/tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
@@ -91,7 +90,6 @@ export function resolveStableMessageToolAvailability(params: {
   sessionKey?: string;
 }): boolean {
   const { cfg, ctx, sessionEntry } = params;
-  // Bare command/wake contexts need the same persisted group/account facts as live dispatch.
   const groupPolicy = resolveGroupToolPolicy({
     config: cfg,
     sessionKey: params.sessionKey,
@@ -101,7 +99,6 @@ export function resolveStableMessageToolAvailability(params: {
         normalizeOptionalString(ctx.Provider ?? ctx.Surface) ??
         sessionDeliveryOrigin(sessionEntry)?.provider,
     }),
-    groupId: resolveGroupSessionKey(ctx)?.id ?? sessionEntry?.groupId,
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ??
       normalizeOptionalString(ctx.GroupSubject) ??

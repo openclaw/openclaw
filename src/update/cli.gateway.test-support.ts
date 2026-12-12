@@ -49,7 +49,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       supportsConsent?: () => boolean;
     },
     run: (peer: {
-      update: (options?: Partial<ReleaseUpdateOptions>) => Promise<void>;
+      update: (options?: Partial<ReleaseUpdateOptions>) => ReturnType<typeof runReleaseUpdateCli>;
       runId: string;
       output: UpdateRunRecord;
       requests: string[];
@@ -178,6 +178,75 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       });
     },
   );
+
+  it("follows the Gateway run when its acknowledgement takes more than 30 seconds", async ({
+    signal,
+  }) => {
+    let held: WireRequest | undefined;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method === "update.run") {
+            held = request;
+            return true;
+          }
+          return false;
+        },
+      },
+      async (peer) => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        let completed = false;
+        const settled = Promise.allSettled([peer.update({ timeoutMs: 60_000 })]).finally(() => {
+          completed = true;
+        });
+        try {
+          await waitForFast(() => expect(held).toBeDefined());
+          await vi.advanceTimersByTimeAsync(31_000);
+          if (held!.ws.readyState === WebSocket.OPEN) {
+            sendMinimalGatewayResponse(held!.ws, held!.id, { ok: true, runId: peer.runId });
+          }
+          await waitForFast(() => expect(completed).toBe(true));
+          expect(await withinTest(settled, signal)).toEqual([
+            { status: "fulfilled", value: undefined },
+          ]);
+          expect(peer.requests).toEqual(["update.run", "update.runs.get"]);
+          expect(peer.json).toEqual([peer.output]);
+          expect(process.exitCode).toBe(0);
+          expect(context().createRun).not.toHaveBeenCalled();
+          expect(context().prepared).toEqual([]);
+        } finally {
+          if (held?.ws.readyState === WebSocket.OPEN) {
+            sendMinimalGatewayResponse(held.ws, held.id, { ok: true, runId: peer.runId });
+          }
+          await vi.advanceTimersByTimeAsync(60_000);
+          await settled;
+        }
+      },
+    );
+  });
+
+  it("does not start a local update when the dispatched Gateway request loses its connection", async () => {
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method === "update.run") {
+            request.ws.close();
+            return true;
+          }
+          return false;
+        },
+      },
+      async (peer) => {
+        await expect(peer.update()).rejects.toThrow(
+          "The update did not finish in time. Run `openclaw update status` to see it.",
+        );
+        expect(peer.requests).toEqual(["update.run"]);
+        expect(peer.json).toEqual([]);
+        expect(context().createRun).not.toHaveBeenCalled();
+        expect(context().prepared).toEqual([]);
+      },
+    );
+  });
 
   it.for([
     { scenario: "acknowledgement", json: true },

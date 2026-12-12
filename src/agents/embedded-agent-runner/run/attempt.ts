@@ -313,6 +313,7 @@ async function runEmbeddedAttemptOwned(
         codeModeSkills,
         installedSkills,
         reviewTranscript: sessionResources.reviewTranscript,
+        getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
     );
@@ -330,6 +331,7 @@ async function runEmbeddedAttemptOwned(
     if (
       flush &&
       (toolSearchControlsEnabledForRun ||
+        codeModeControlsEnabledForRun ||
         toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
     ) {
       params = { ...params, ...flush };
@@ -402,10 +404,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
+      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
+          readTurnInstructionReferenceSupport,
           activeContextEngine,
           attempt: params,
           setup,

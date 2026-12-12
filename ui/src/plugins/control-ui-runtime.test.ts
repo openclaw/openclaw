@@ -129,7 +129,7 @@ function initializeWith(
 it("completes an unavailable catalog without requests or diagnostics for a limited connection", async () => {
   const request = vi.fn();
   const context = connectedContext(clientFor(request));
-  context.gateway.snapshot.hello!.auth!.scopes = ["operator.sessions.read"];
+  context.gateway.snapshot.hello!.auth!.scopes = ["operator.approvals"];
   const runtime = runtimeFor(context);
   runtime.start();
   await runtime.refresh();
@@ -721,5 +721,55 @@ it.each([true, false])(
     await pending;
     expect(runtime.errors).toContainEqual(expect.objectContaining({ message }));
     expect(translate).toHaveBeenCalledWith("pluginUi.activationTimedOut");
+  },
+);
+
+it.each(["config publication", "grant renewal"] as const)(
+  "activates a native plugin whose asset grant arrives by %s",
+  async (source) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.stubGlobal("isSecureContext", true);
+    let granted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          basePath: "",
+          pluginAssetsRequireAuth: true,
+          pluginFrameGrants: granted ? grants() : [],
+        }),
+      ),
+    );
+    const config = createApplicationConfigCapability({ resourceBasePath: "" });
+    const request = vi.fn(async (method: string, _params: unknown) =>
+      method === "plugins.controlUi.list"
+        ? catalog([pluginDescriptor("one", `${assetPath()}index.js`)])
+        : { ok: true },
+    );
+    initializeWith((host) => {
+      host.ui.registerNavigation(navigation());
+    });
+    const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+    runtime.start();
+    await runtime.refresh();
+    expect(runtime.errors).toEqual([diagnostic("Native plugin asset grant unavailable: review")]);
+    expect(controlUiLoader.initializeControlUiPlugin).not.toHaveBeenCalled();
+    granted = true;
+    if (source === "config publication") {
+      await config.refresh();
+    } else {
+      await vi.advanceTimersByTimeAsync(150_000);
+    }
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    expect(runtime.errors).toEqual([]);
+    await vi.waitFor(() =>
+      expect(request.mock.calls.at(-1)).toEqual([
+        "plugins.controlUi.report",
+        { reports: [activationReport("review")] },
+      ]),
+    );
   },
 );

@@ -16,6 +16,9 @@ struct GatewayAttachmentLimitsTests {
             (
                 #"{"maxPayload":262151,"attachments":{"maxBytes":8,"maxImageBytes":8}}"#,
                 GatewayAttachmentLimits(maxBytes: 5, maxImageBytes: 5)),
+            (
+                #"{"maxPayload":26214400,"attachments":{"maxBytes":19464192,"maxImageBytes":5000000,"maxVideoUploadBytes":40000000}}"#,
+                GatewayAttachmentLimits(maxBytes: 19_464_192, maxImageBytes: 5_000_000, maxVideoUploadBytes: 40_000_000)),
             (#"{"maxPayload":16777216}"#, nil),
             (#"{"attachments":{"maxBytes":0,"maxImageBytes":5242880}}"#, nil),
             (

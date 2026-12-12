@@ -9,7 +9,6 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { getAgentScopedMediaLocalRoots } from "../media/local-roots.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
@@ -94,26 +93,31 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     };
 
     try {
-      const localRoots = getAgentScopedMediaLocalRoots(config, "arthur");
       const prepared = await prepareCliPromptImagePayload({
         backend: { command: "claude", input: "stdin" },
         prompt: "describe the attachment",
         workspaceDir,
-        localRoots,
+        config,
+        agentId: "arthur",
         media: [{ path: imagePath, contentType: "image/png" }],
       });
 
       expect(prepared.imagePaths).toHaveLength(1);
       await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
-      await expect(
-        prepareCliPromptImagePayload({
-          backend: { command: "claude", input: "stdin" },
-          prompt: "describe the attachment",
-          workspaceDir,
-          localRoots,
-          media: [{ path: siblingImagePath, contentType: "image/png" }],
-        }),
-      ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+      const degraded = await prepareCliPromptImagePayload({
+        backend: { command: "claude", input: "stdin" },
+        prompt: "describe the attachment",
+        workspaceDir,
+        config,
+        agentId: "arthur",
+        media: [{ path: siblingImagePath, contentType: "image/png" }],
+      });
+      expect(degraded.imagePaths).toBeUndefined();
+      expect(degraded.prompt).toBe(
+        `describe the attachment
+
+${promptImageUtils.buildPromptImageFailureNotice(1)}`,
+      );
     } finally {
       envSnapshot.restore();
     }
@@ -148,28 +152,27 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
   });
 
-  it("surfaces inline sanitization failure when a preceding image fact is suppressed", async () => {
-    await expect(
-      prepareCliPromptImagePayload({
-        backend: { command: "codex" },
-        prompt: "already described",
-        workspaceDir: "/tmp",
-        images: [pngImage("%%%")],
-        imageOrder: ["inline"],
-        media: [
-          {
-            path: "/tmp/described-missing.png",
-            contentType: "image/png",
-            hydrationSuppressed: true,
-          },
-          { path: "/tmp/inline.png", contentType: "image/png" },
-        ],
-      }),
-    ).rejects.toThrow(
-      new Error(
-        "failed to hydrate 1 structured image attachment(s) for CLI input (invalid image payload)",
-      ),
-    );
+  it("degrades to a failure notice when inline sanitization fails after a suppressed image fact", async () => {
+    const result = await prepareCliPromptImagePayload({
+      backend: { command: "codex" },
+      prompt: "already described",
+      workspaceDir: "/tmp",
+      images: [pngImage("%%%")],
+      imageOrder: ["inline"],
+      media: [
+        {
+          path: "/tmp/described-missing.png",
+          contentType: "image/png",
+          hydrationSuppressed: true,
+        },
+        { path: "/tmp/inline.png", contentType: "image/png" },
+      ],
+    });
+
+    expect(result.imagePaths).toBeUndefined();
+    expect(result.prompt).toBe(`already described
+
+${promptImageUtils.buildPromptImageFailureNotice(1)}`);
   });
 });
 

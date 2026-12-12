@@ -1,6 +1,7 @@
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
@@ -158,16 +159,22 @@ export async function prepareDoctorDatabaseMigrations(
               // Version-only preparation has no asynchronous integrity steps.
               await runUpdateSqliteMigrationAsync(database, target.path, () => {
                 lease.assertOwned();
-                return runSqliteIntegrityOperationSync(
-                  ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                    agentId: target.agentId,
-                    path: target.path,
-                    env: params.env,
-                    versionMigrationOnly: true,
-                    integrityCheck: params.check ?? "quick",
-                    onMigrationWarning: (warning) => result.warnings.push(warning),
-                  }),
-                );
+                try {
+                  return runSqliteIntegrityOperationSync(
+                    ensureOpenClawAgentDatabaseSchemaSteps(database, {
+                      agentId: target.agentId,
+                      path: target.path,
+                      env: params.env,
+                      versionMigrationOnly: true,
+                      integrityCheck: params.check ?? "quick",
+                      onMigrationWarning: (warning) => result.warnings.push(warning),
+                    }),
+                  );
+                } catch (error) {
+                  // Backup kept the live full verification for a committed step only.
+                  revokeSqliteDatabaseAdmissions(database);
+                  throw error;
+                }
               });
             }
           } finally {

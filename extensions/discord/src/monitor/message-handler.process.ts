@@ -180,7 +180,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     beginDiscordActiveTurnThreadRoute(ctxPayload.SessionKey, {
       accountId,
       sourceChannelId: messageChannelId,
-      sourceMessageId: ctx.canonicalMessageId ?? message.id,
+      sourceMessageId: message.id,
       onThreadAdopted: async (threadId) => {
         // Route identity must change before migration so a successful thread
         // reply remains current-source even when moving the draft later fails.
@@ -644,10 +644,13 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
-        queuedOriginReply:
-          replyToMode === "batched" && sourceReplyToId
-            ? { source: "implicit", replyToId: sourceReplyToId, mode: "first" }
-            : undefined,
+        queuedOriginReply: sourceReplyToId
+          ? {
+              source: "implicit",
+              replyToId: sourceReplyToId,
+              mode: replyToMode === "all" ? "all" : "first",
+            }
+          : undefined,
         typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
         // The primary turn already owns one correlation; each queued followup
         // needs a fresh owner so its eventual delivery clears room history.

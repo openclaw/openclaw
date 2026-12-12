@@ -21,7 +21,7 @@ import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
 } from "./github-publication-requester.js";
 import { prepareSelectedGitHubPullRequestReader } from "./github-publication-selected-read.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -102,12 +102,11 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     agentId: loaded.agentId,
     lifecycleRevision: entry.lifecycleRevision ?? null,
   };
-  const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+  const admitted = await admitGitHubPublicationRequester(session, { request: options });
   resources.defer(admitted.release);
   // Rights come from the tool caller's turn grant (or this direct request's admission).
   if (
-    !ownPublicationAction &&
-    !(params.action === "ready" && params.publishingSessionKey === undefined) &&
+    params.action === "merge" &&
     !captureGitHubPublicationActionAuthority(admitted.requester).operatorWrite
   ) {
     throw new OperatorRefusalError("role-denies", {
@@ -150,7 +149,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       ? undefined
       : ownPublicationAction
         ? await service.latestPublishedShared(session, readCurrent)
-        : await service.latestShared(session, undefined, undefined, readCurrent);
+        : await service.latestShared(session, undefined, readCurrent);
   // A failed later push leaves the published PR as it was; an in-flight one still refuses.
   if (receipt?.result.status === "failed") {
     receipt = await service.latestPublishedShared(session, readCurrent);

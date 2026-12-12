@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
-import type { App } from "@slack/bolt";
+import { App } from "@slack/bolt";
 import type { RichTextBlock, RichTextSection } from "@slack/types";
+import { WebAPIRateLimitedError, LogLevel, type WebClientOptions } from "@slack/web-api";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -8,9 +9,15 @@ import {
   type SessionBindingAdapter,
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { transcribeFirstAudio } from "openclaw/plugin-sdk/media-runtime";
 import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { slackPlugin } from "../../channel.js";
@@ -112,6 +119,7 @@ function trackMedia(media: ReadonlyArray<{ path?: string }>) {
   }
 }
 afterEach(async () => {
+  clearRuntimeConfigSnapshot();
   await Promise.all([...mediaPaths].map((path) => fs.rm(path, { force: true })));
   mediaPaths.clear();
 });
@@ -204,6 +212,15 @@ describe("slack prepareSlackMessage inbound contract", () => {
     params: Partial<Parameters<typeof createInboundSlackTestContext>[0]> = {},
   ) {
     return createInboundSlackTestContext({ cfg: slackConfig(), ...params });
+  }
+
+  function createLookupApp(fetch: NonNullable<WebClientOptions["fetch"]>) {
+    return new App({
+      token: "synthetic-token",
+      signingSecret: "synthetic-signing-secret",
+      tokenVerificationEnabled: false,
+      clientOptions: { fetch, logLevel: LogLevel.ERROR },
+    });
   }
 
   function nameContext(ctx: SlackMonitorContext) {
@@ -915,18 +932,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     "checks bot membership in user-group mentions: %s",
     async (botIsMember) => {
       const usergroup = botIsMember ? "S0AGENTS" : "S123";
-      const usergroupsUsersList = vi
-        .fn()
-        .mockResolvedValue({ ok: true, users: botIsMember ? ["U_OTHER", "B1"] : ["U456"] });
+      const usergroupsUsersList = vi.fn(async (_url: string | URL, _init: unknown) =>
+        Response.json({ ok: true, users: botIsMember ? ["U_OTHER", "B1"] : ["U456"] }),
+      );
+      const app = createLookupApp(usergroupsUsersList);
       const ctx = createInboundSlackCtx({
         cfg: slackConfig(
           botIsMember
             ? { groupPolicy: "open", channels: { C0AGENTS: { requireMention: true } } }
             : {},
         ),
-        appClient: {
-          usergroups: { users: { list: usergroupsUsersList } },
-        } as unknown as App["client"],
+        app,
         defaultRequireMention: botIsMember,
         ...(botIsMember ? {} : { channelsConfig: { "*": { ignoreOtherMentions: true } } }),
       });
@@ -947,7 +963,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           : { channel: "C123", channel_type: "channel", text: "<!subteam^S123|team> hey" },
         botIsMember ? createSlackAccount() : defaultAccount,
       );
-      expect(usergroupsUsersList).toHaveBeenCalledWith({ usergroup, team_id: "T1" });
+      const membershipCalls = usergroupsUsersList.mock.calls.filter(([url]) =>
+        String(url).endsWith("usergroups.users.list"),
+      );
+      expect(membershipCalls).toHaveLength(1);
+      expect(membershipCalls[0]?.[1]).toMatchObject({
+        body: expect.stringContaining(`usergroup=${usergroup}`),
+      });
       if (!botIsMember) {
         expect(prepared).toBeNull();
         return;
@@ -961,6 +983,86 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(prepared.ctxPayload.MentionedSubteamIds).toEqual(["S0AGENTS"]);
     },
   );
+
+  it("rejects denied senders before expanding user-group mentions", async () => {
+    const fetch = vi.fn(async (_url: string | URL) => {
+      return Response.json({ ok: true, users: ["B1"], messages: [] });
+    });
+    const app = createLookupApp(fetch);
+    const channels = { C123: { users: ["UOWNER"], requireMention: true } };
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({ groupPolicy: "allowlist", channels }),
+      channelsConfig: channels,
+      groupPolicy: "allowlist",
+      app,
+    });
+    ctx.resolveChannelName = async () => ({ name: "release", type: "channel" });
+    ctx.resolveUserName = async () => ({ name: "owner" });
+    const mentions = Array.from({ length: 40 }, (_, index) => `<!subteam^S${index}>`).join("");
+    for (const text of ["plain text", mentions]) {
+      expect(
+        await prepareInbound(ctx, {
+          channel: "C123",
+          channel_type: "channel",
+          user: "UGUEST",
+          text,
+        }),
+      ).toBeNull();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    const allowed = await prepareInbound(ctx, {
+      channel: "C123",
+      channel_type: "channel",
+      user: "UOWNER",
+      text: "<!subteam^SOWNER> help",
+    });
+    expect(allowed?.ctxPayload).toMatchObject({
+      WasMentioned: true,
+      ExplicitlyMentionedBot: true,
+      MentionSource: "subteam",
+    });
+    expect(
+      fetch.mock.calls.filter(([url]) => String(url).endsWith("usergroups.users.list")),
+    ).toHaveLength(1);
+  });
+
+  it("keeps rate-limited subteam lookups off Bolt's event queue", async () => {
+    const calls: string[] = [];
+    let membershipCalls = 0;
+    const fetch = vi.fn(async (url: string | URL) => {
+      const method = new URL(url).pathname.split("/").at(-1)!;
+      calls.push(method);
+      if (method === "usergroups.users.list" && ++membershipCalls === 1) {
+        return new Response("", { status: 429, headers: { "retry-after": "60" } });
+      }
+      return Response.json({ ok: true, users: ["B1"] });
+    });
+    const app = createLookupApp(fetch);
+    const client = app.client;
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({ groupPolicy: "open" }),
+      app,
+    });
+    ctx.resolveChannelName = async () => ({ name: "release", type: "channel" });
+    const message = {
+      channel: "C123",
+      channel_type: "channel" as const,
+      text: "<!subteam^S1> <!subteam^S2>",
+    };
+    await expect(prepareInbound(ctx, message)).rejects.toBeInstanceOf(WebAPIRateLimitedError);
+    await expect(client.auth.test()).resolves.toMatchObject({ ok: true });
+    await expect(prepareInbound(ctx, message)).rejects.toBeInstanceOf(WebAPIRateLimitedError);
+    expect(calls).toEqual(["usergroups.users.list", "auth.test"]);
+    const directMention = await prepareInbound(ctx, {
+      ...message,
+      text: "<@B1> <!subteam^S1> help",
+    });
+    expect(directMention?.ctxPayload).toMatchObject({
+      ExplicitlyMentionedBot: true,
+      MentionSource: "explicit_bot",
+    });
+    expect(membershipCalls).toBe(1);
+  });
 
   it("keeps channel metadata out of GroupSystemPrompt", async () => {
     const slackCtx = createInboundSlackCtx({
@@ -1108,7 +1210,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
 
   function dmHistoryFixture(
     config: ResolvedSlackAccount["config"],
-    messages: Array<{ text: string; ts: string; user?: string; bot_id?: string }>,
+    messages: Array<Pick<SlackMessageEvent, "text" | "blocks" | "ts" | "user" | "bot_id">>,
   ) {
     const { storePath } = storeFixture.makeTmpStorePath();
     const history = vi.fn().mockResolvedValue({ messages });
@@ -1150,6 +1252,52 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ]);
   });
 
+  it.each(["Deployment summary", undefined])(
+    "keeps complete rich-text DM history with preview %s",
+    async (text) => {
+      const body = "Deployment summary\nRelease code ORCHID-742";
+      const { ctx, account } = dmHistoryFixture({ dmHistoryLimit: 1 }, [
+        { user: "U1", ts: "299.000", text, blocks: richText([{ type: "text", text: body }]) },
+      ]);
+      const prepared = await prepareInbound(
+        ctx,
+        { text: "What release code?", ts: "300.000" },
+        account,
+      );
+
+      expect(prepared?.ctxPayload.InboundHistory).toEqual([
+        { sender: "Alice (user)", body, timestamp: 299000 },
+      ]);
+      expect(prepared?.ctxPayload.Body).toContain(body);
+    },
+  );
+
+  it("keeps earlier DM history outside a batched request", async () => {
+    const messages = [
+      { text: "second", user: "U1", ts: "300.000002" },
+      { text: "first", user: "U1", ts: "300.000001" },
+      { text: "The project codename is ORCHID-742.", user: "U1", ts: "299.000000" },
+    ];
+    const { ctx, history, account } = dmHistoryFixture({ dmHistoryLimit: 1 }, messages);
+    history.mockImplementation(async ({ latest, inclusive, limit }) => ({
+      messages: messages
+        .filter(({ ts }) => !latest || ts < latest || (inclusive && ts === latest))
+        .slice(0, limit),
+    }));
+    const prepared = await prepareInbound(
+      ctx,
+      { text: "first\nsecond", ts: "300.000002" },
+      account,
+      { source: "message", sourceMessageIds: ["300.000001", "300.000002"] },
+    );
+
+    expect(prepared?.ctxPayload.InboundHistory).toEqual([
+      { sender: "Alice (user)", body: "The project codename is ORCHID-742.", timestamp: 299000 },
+    ]);
+    expect(prepared?.ctxPayload.Body).toContain("The project codename is ORCHID-742.");
+    expect(prepared?.ctxPayload.Body?.split("first")).toHaveLength(2);
+  });
+
   it("uses per-DM Slack history limits and skips existing DM sessions", async () => {
     const { ctx, history, account, storePath } = dmHistoryFixture(
       { dmHistoryLimit: 4, dms: { U1: { historyLimit: 1 } } },
@@ -1183,11 +1331,19 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(existing.ctxPayload.InboundHistory).toBeUndefined();
   });
 
-  it.each([false, true])(
-    "preserves thread context in an existing session (MPIM: %s)",
-    async (mpim) => {
+  it.each([
+    { mpim: false, history: "unseen", threadNumber: 650 },
+    { mpim: false, history: "rich-preview", threadNumber: 651 },
+    { mpim: true, history: "unseen", threadNumber: 400 },
+    { mpim: false, history: "answered-window", threadNumber: 660 },
+    { mpim: false, history: "no-usable-history", threadNumber: 670 },
+    { mpim: false, history: "unchanged-window", threadNumber: 680 },
+  ])(
+    "prepares $history context before session reuse is decided (MPIM: $mpim)",
+    async ({ mpim, history: historyKind, threadNumber }) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
+      const rootTs = `${threadNumber}.000`;
       await seedSessionEntries(
         storePath,
         mpim
@@ -1199,16 +1355,61 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               },
             }
           : {
-              "agent:main:main": { sessionId: "existing-dm-session", updatedAt: now },
-              "agent:main:main:thread:650.000": {
+              "agent:main:main": {
+                sessionId: "existing-dm-session",
+                updatedAt: now,
+                lastInteractionAt: now,
+              },
+              [`agent:main:main:thread:${rootTs}`]: {
                 sessionId: "existing-dm-thread-session",
                 updatedAt: now,
               },
             },
       );
-      const rootText = mpim ? "starter from mpim" : "starter topic";
-      const followUpText = mpim ? "mpim follow-up" : "user follow-up";
-      const rootTs = mpim ? "400.000" : "650.000";
+      const rootText = mpim
+        ? "starter from mpim"
+        : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
+      const richReply = historyKind === "rich-preview" ? `  ${"x".repeat(198)}STOP!` : undefined;
+      const followUpText = richReply?.trim() ?? (mpim ? "mpim follow-up" : "ask <@U2>");
+      const second =
+        historyKind === "answered-window"
+          ? { text: "  indented reply", user: "U1", ts: `${threadNumber}.900` }
+          : undefined;
+      const firstId = `${threadNumber}.800`;
+      const hasUnseenReply = historyKind === "unseen" || historyKind === "rich-preview";
+      if (!mpim && historyKind !== "unchanged-window") {
+        const storedText = richReply?.trim() ?? "ask <@U2> (Alice)";
+        const target = {
+          agentId: "main",
+          sessionId: "existing-dm-session",
+          sessionKey: "agent:main:main",
+          storePath,
+        };
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: second ? `${storedText}\n${second.text}` : storedText,
+            timestamp: now,
+            __openclaw: {
+              transport: {
+                channel: "slack",
+                messageId: second?.ts ?? firstId,
+                ...(second && { messageIds: [firstId, second.ts] }),
+              },
+            },
+          },
+        });
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "answered" }],
+            stopReason: "stop",
+            timestamp: now,
+          },
+        });
+      }
       const sender = mpim ? "U5" : "U1";
       const root = { text: rootText, user: sender, ts: rootTs };
       const replies = vi
@@ -1217,9 +1418,21 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         .mockResolvedValueOnce(
           slackReply([
             root,
-            { text: "assistant reply", bot_id: "B1", ts: mpim ? "400.500" : "650.500" },
-            { text: followUpText, user: sender, ts: mpim ? "400.800" : "650.800" },
-            { text: "current message", user: mpim ? "U4" : "U1", ts: mpim ? "401.000" : "651.000" },
+            { text: "assistant reply", bot_id: "B1", ts: `${threadNumber}.500` },
+            ...(historyKind === "no-usable-history"
+              ? [{ text: "assistant status", bot_id: "B1", ts: firstId }]
+              : [
+                  {
+                    text: richReply ? `${richReply.slice(0, 200)}...` : followUpText,
+                    blocks: richReply ? richText([{ type: "text", text: richReply }]) : undefined,
+                    user: sender,
+                    ts: firstId,
+                  },
+                ]),
+            hasUnseenReply || historyKind === "unchanged-window"
+              ? { text: "unseen discussion", user: sender, ts: `${threadNumber}.900` }
+              : (second ?? { text: "assistant answer", bot_id: "B1", ts: `${threadNumber}.900` }),
+            { text: "current message", user: mpim ? "U4" : "U1", ts: `${threadNumber + 1}.000` },
           ]),
         );
       const ctx = createInboundSlackCtx({
@@ -1234,6 +1447,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         defaultRequireMention: !mpim,
         replyToMode: "all",
       });
+      setRuntimeConfigSnapshot(ctx.cfg);
       if (mpim) {
         ctx.historyLimit = 50;
         ctx.allowFrom = ["U4"];
@@ -1241,6 +1455,10 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       ctx.resolveUserName = async (id) => ({
         name: mpim ? (id === "U4" ? "Evan" : "Owner") : "Alice",
       });
+      const account = createThreadAccount();
+      if (historyKind === "answered-window" || historyKind === "no-usable-history") {
+        account.config.thread = { ...account.config.thread, initialHistoryLimit: 2 };
+      }
       const prepared = await prepareInbound(
         ctx,
         {
@@ -1248,24 +1466,46 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           channel_type: mpim ? "mpim" : "im",
           user: mpim ? "U4" : "U1",
           text: "current message",
-          ts: mpim ? "401.000" : "651.000",
+          ts: `${threadNumber + 1}.000`,
           thread_ts: rootTs,
         },
-        createThreadAccount(),
+        account,
       );
       assert(prepared);
       const payload = prepared.ctxPayload;
       expect(payload.ThreadStarterBody).toBe(mpim ? "starter from mpim" : undefined);
-      expect(payload.ThreadHistoryBody).toContain(rootText);
-      expect(payload.ThreadHistoryBody).toContain(followUpText);
-      expect(payload.ThreadHistoryBody).not.toContain("current message");
+      const history = payload.ThreadHistoryBody;
+      const reused = payload.ThreadHistoryBodyForReusedSession;
+      expect(payload.ChannelContext?.chat).not.toHaveProperty("threadHistoryForReusedSession");
+      expect(history).not.toContain("current message");
+      if (historyKind === "answered-window") {
+        expect(history).toContain(followUpText);
+        expect(history).toContain("indented reply");
+        expect(history).not.toContain(rootText);
+        expect(reused).toEqual({ sessionKey: "agent:main:main", body: "" });
+      } else {
+        expect(history).toContain(rootText);
+        if (hasUnseenReply || historyKind === "unchanged-window") {
+          expect(history).toContain(followUpText);
+          expect(history).toContain("unseen discussion");
+        }
+      }
       if (mpim) {
-        expect(payload.ThreadHistoryBody).toContain("assistant reply");
-        expect(payload.ThreadHistoryBody).toContain("Bot (this assistant) (assistant)");
+        expect(history).toContain("assistant reply");
+        expect(history).toContain("Bot (this assistant) (assistant)");
+        expect(reused).toBeUndefined();
       } else {
         expect(payload.SessionKey).toBe("agent:main:main");
         expect(payload.MessageThreadId).toBeUndefined();
-        expect(payload.ThreadHistoryBody).not.toContain("assistant reply");
+        expect(history).not.toContain("assistant reply");
+        if (hasUnseenReply) {
+          assert(reused);
+          expect(reused.body).toContain(rootText);
+          expect(reused.body).toContain("unseen discussion");
+          expect(reused.body).not.toContain(followUpText);
+        } else if (historyKind === "no-usable-history" || historyKind === "unchanged-window") {
+          expect(payload).not.toHaveProperty("ThreadHistoryBodyForReusedSession");
+        }
       }
       expect(replies).toHaveBeenCalledTimes(2);
     },
@@ -1776,6 +2016,78 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["direct", "deny", "im", "D123"],
+    ["group", "deny", "mpim", "G123"],
+    ["direct", "allow", "im", "D123"],
+  ] as const)(
+    "honors a %s %s scope rule for Slack voice notes before mention checks",
+    async (chatType, action, channelType, channel) => {
+      const peer = channelType === "im" ? "U1" : channel;
+      const allow = action === "allow";
+      const transcript = "Please review the summary";
+      const transcribeAudio = vi.fn(async () => ({
+        ok: true as const,
+        value: { text: transcript },
+      }));
+      transcribeFirstAudioMock.mockImplementation(
+        (request: Parameters<typeof transcribeFirstAudio>[0]) =>
+          transcribeFirstAudio({
+            ...request,
+            providers: {
+              fixture: {
+                id: "fixture",
+                capabilities: ["audio"],
+                transcribeAudioWithContext: transcribeAudio,
+              },
+            },
+          }),
+      );
+      mediaFetchMock.mockImplementation(
+        async () =>
+          new Response(Buffer.alloc(2048, 0xab), {
+            headers: { "content-type": "audio/mp4" },
+          }),
+      );
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig(
+          {},
+          {
+            broadcast: { [`slack:${peer}`]: ["main", "analyst"] },
+            plugins: { enabled: false },
+            tools: {
+              media: {
+                models: [{ provider: "fixture", model: "fixture-audio" }],
+                audio: {
+                  scope: {
+                    default: allow ? "deny" : "allow",
+                    rules: [{ action, match: { chatType } }],
+                  },
+                },
+              },
+            },
+          },
+        ),
+      });
+      ctx.mediaLimit = { ...ctx.mediaLimit, maxBytes: 4096 };
+      ctx.resolveChannelName = async () => ({ name: "voice chat", type: channelType });
+      ctx.resolveUserName = async () => ({ name: "Sender" });
+
+      const prepared = await prepareAudioMessage(ctx, {
+        channel,
+        channel_type: channelType,
+        user: "U1",
+        files: [slackFile("voice.mp4", "video/mp4", { id: "FVOICE", subtype: "slack_audio" })],
+      });
+
+      assert(prepared);
+      expect(transcribeAudio).toHaveBeenCalledTimes(allow ? 1 : 0);
+      await expect(transcribeFirstAudioMock.mock.results[0]?.value).resolves.toBe(
+        allow ? transcript : undefined,
+      );
+    },
+  );
+
   it("does not download or transcribe denied senders' captionless audio", async () => {
     const mockFetch = mediaFetchMock.mockImplementation(async () => {
       throw new Error("denied audio must not be downloaded");
@@ -1841,7 +2153,12 @@ describe("prepareSlackMessage sender prefix", () => {
     ctx.useAccessGroups = false;
     ctx.threadHistoryScope = "channel";
     ctx.textLimit = 2000;
-    ctx.mediaMaxBytes = 1000;
+    ctx.mediaLimit = {
+      maxBytes: 1000,
+      source: "channel" as const,
+      channel: "slack",
+      configKey: "channels.slack.mediaMaxMb",
+    };
     ctx.resolveChannelName = async () => ({ name: "general", type: "channel" });
     return ctx;
   }
@@ -1932,7 +2249,12 @@ describe("prepareSlackMessage sender prefix", () => {
       threadStarter: null,
       isBotMessage: false,
       botToken: "xoxb-test",
-      mediaMaxBytes: 1000,
+      mediaLimit: {
+        maxBytes: 1000,
+        source: "channel" as const,
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
       resolveUserName,
     });
 

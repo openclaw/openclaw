@@ -266,6 +266,12 @@ it.each<SignatureCase>([
     true,
   ],
   [
+    "prose separated by an empty signed text part",
+    [[textPart("one "), textPart("", signature1), textPart("two")]],
+    [textOutput("one "), textOutput("", signature1), textOutput("two")],
+    true,
+  ],
+  [
     "signed then unsigned text",
     [[textPart("signed", signature1), textPart("unsigned")]],
     [textOutput("signed", signature1), textOutput("unsigned")],
@@ -388,13 +394,17 @@ it("forwards stop sequences to Google generation config", () => {
   expect(params.config?.stopSequences).toEqual(["STOP"]);
 });
 
-it("strips the internal cache boundary marker from systemInstruction", () => {
+it("keeps the SDK system prefix free of cache markers and session Runtime facts", () => {
   const params = buildParams(model, {
-    systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic`,
+    systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->\nRuntime: session=alpha\n<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->`,
     messages: [user("hello")],
   });
   expect(params.config?.systemInstruction).toBe("Stable\nDynamic");
   expect(JSON.stringify(params)).not.toContain("OPENCLAW_CACHE_BOUNDARY");
+  expect(params.contents).toEqual([
+    { role: "user", parts: [{ text: "Runtime: session=alpha" }] },
+    { role: "user", parts: [{ text: "hello" }] },
+  ]);
 });
 
 type GoogleSharedTestModel = ReturnType<typeof makeModel> | ReturnType<typeof makeGeminiCliModel>;
@@ -660,9 +670,10 @@ it.each([
     "weather",
   ]);
   expect(contents[1]?.parts?.map((part) => part.functionCall?.id)).toEqual(["call_1", "call_2"]);
-  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual(
-    deferred ? [undefined, undefined] : ["skip_thought_signature_validator", undefined],
-  );
+  expect(contents[1]?.parts?.map((part) => part.thoughtSignature)).toEqual([
+    "skip_thought_signature_validator",
+    undefined,
+  ]);
   expect(contents[2]?.parts?.map((part) => part.functionResponse?.id)).toEqual([
     "call_1",
     "call_2",

@@ -125,7 +125,7 @@ A separate WhatsApp number is recommended (setup and metadata are optimized for 
   </Accordion>
 
   <Accordion title="Personal-number fallback">
-    Onboarding supports personal-number mode and writes a self-chat-friendly baseline: `dmPolicy: "allowlist"`, `allowFrom` including your own number, `selfChatMode: true`. See [Personal-number and self-chat behavior](/channels/whatsapp#personal-number-and-self-chat-behavior) for admission and safeguard rules.
+    Onboarding supports personal-number mode and writes a self-chat-friendly baseline: `dmPolicy: "allowlist"`, `allowFrom` including your own number, `selfChatMode: true`. Setup in the Control UI does not ask for your number; it adds the linked number to `allowFrom` when the QR link completes. See [Personal-number and self-chat behavior](/channels/whatsapp#personal-number-and-self-chat-behavior) for admission and safeguard rules.
   </Accordion>
 </AccordionGroup>
 
@@ -234,7 +234,7 @@ WhatsApp can render exec and plugin approval prompts as `👍`/`👎` reactions,
 
 `approvals.exec` and `approvals.plugin` are independent; enabling WhatsApp as a channel only links the transport and sends nothing unless the matching approval family is enabled and routed there. Session mode delivers native emoji approvals only for approvals that originate from WhatsApp. Target mode uses the shared forwarding pipeline for explicit targets and does not create separate approver-DM fanout.
 
-WhatsApp approval reactions require explicit approvers in `allowFrom` (or `"*"`). `defaultTo` sets ordinary default message targets, not an approver list. Manual `/approve` commands still pass the normal WhatsApp sender-authorization path before approval resolution.
+WhatsApp approval reactions require explicit approvers in `allowFrom` (or `"*"`). In groups, the approver must also satisfy the effective `groupPolicy` and `groupAllowFrom` sender policy. Opening DMs does not override a restricted group's sender list; deliberately open groups remain open. `defaultTo` sets ordinary default message targets, not an approver list. Manual `/approve` commands still pass the normal WhatsApp sender-authorization path before approval resolution.
 
 <a id="question-reactions" />
 
@@ -400,12 +400,19 @@ A liveness check sent to your own number can therefore become agent input with `
 
     Authorized group voice notes are transcribed before mention gating when the body is only `<media:audio>`, so saying the bot mention in the voice note can trigger the reply. If the transcript still does not mention the bot, it stays in pending group history instead of the raw placeholder.
 
-    Location bodies render as terse coordinate text. Location labels/comments and contact/vCard details render as fenced untrusted metadata, not inline prompt text.
+    Location bodies render as terse coordinate text. Location labels and comments, and the names and numbers on directly shared or quoted contact cards, appear in fenced blocks of untrusted metadata. Ad titles, descriptions, and source URLs also stay in this metadata when a quick follow-up text is combined with the ad reply.
 
   </Accordion>
 
   <Accordion title="Pending group history injection">
-    Unprocessed group messages buffer and inject as context when the bot is finally triggered.
+    If the original sender edits a group message without mentioning the bot, the next mention uses the corrected text. A queued follow-up uses the corrected text when it starts. To get a reply to the edit itself, @mention the bot while the original message is still pending. Once the bot has used the original, send a new message mentioning the bot. Later edits leave previously submitted history intact.
+
+    If someone shares a contact card, mention the assistant and ask for the name and phone numbers, or quote the card in your question. In pending history, the name and numbers appear as untrusted JSON beside the contact placeholder on the same line. The same sender visibility rules apply as for other messages.
+
+    Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
+    If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
+
+    If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.
 
     - default limit: `50`
     - config: `channels.whatsapp.historyLimit`, fallback `messages.groupChat.historyLimit`
@@ -433,6 +440,7 @@ A liveness check sent to your own number can therefore become agent input with `
   <Accordion title="Text chunking">
     - default chunk limit: `channels.whatsapp.textChunkLimit = 4000`
     - Markdown is converted before chunks are sent, preserving styles across message boundaries and counting WhatsApp formatting markers toward the limit
+    - Markdown table rendering mode: `channels.whatsapp.markdown.tables = "off" | "bullets" | "code"` (default `bullets`); `"block"` falls back to `"code"` because WhatsApp has no native block tables. Per-account override: `channels.whatsapp.accounts.<id>.markdown.tables`
     - `channels.whatsapp.streaming.chunkMode = "length" | "newline"`; `newline` prefers paragraph boundaries (blank lines), then falls back to length-safe chunking
 
   </Accordion>
@@ -744,7 +752,7 @@ Primary reference: [Configuration reference - WhatsApp](/gateway/config-channels
 | Area             | Fields                                                                                                         |
 | ---------------- | -------------------------------------------------------------------------------------------------------------- |
 | Access           | `dmPolicy`, `allowFrom`, `groupPolicy`, `groupAllowFrom`, `groups`                                             |
-| Delivery         | `textChunkLimit`, `streaming.chunkMode`, `mediaMaxMb`, `sendReadReceipts`, `reactionLevel`                     |
+| Delivery         | `textChunkLimit`, `streaming.chunkMode`, `markdown.tables`, `mediaMaxMb`, `sendReadReceipts`, `reactionLevel`  |
 | Multi-account    | `accounts.<id>.enabled`, `accounts.<id>.authDir`, and other per-account overrides                              |
 | Operations       | `configWrites`, `enabled`                                                                                      |
 | Inbound batching | `messages.inbound.debounceMs`, `messages.inbound.byChannel.whatsapp`                                           |

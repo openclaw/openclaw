@@ -115,6 +115,9 @@ export function handleMessageEnd(
   }
 
   ctx.state.commentaryTextProjection = undefined;
+  ctx.state.commentaryDelta = undefined;
+  ctx.state.commentaryStreams = undefined;
+  ctx.state.commentaryAppend = undefined;
   // Transcript-only messages never reach the provider, so this counts exactly
   // the completed model round trips consumers see as `assistantTurns`.
   ctx.state.assistantTurnCount += 1;

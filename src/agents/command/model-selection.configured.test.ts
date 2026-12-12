@@ -272,6 +272,40 @@ describe("subagent completion turn with its spawning run's model", () => {
     await expect(fixture.unchanged()).resolves.toMatchObject(expectedRoute("base"));
   });
 
+  it("runs a settle turn naming the child as its source on the spawning run's model", async () => {
+    spawnChild();
+    const fixture = createCompletionFixture(sessionEntry());
+    const settle = {
+      message: "Continue after the child settled",
+      allowModelOverride: false,
+      inputProvenance: {
+        kind: "inter_session" as const,
+        sourceSessionKey: childSessionKey,
+        sourceTool: "subagent_settle",
+      },
+    };
+    await expect(fixture.unchanged({ opts: settle })).resolves.toMatchObject(
+      expectedRoute("child"),
+    );
+  });
+
+  it("keeps an ordinary message from the child on the agent default", async () => {
+    spawnChild();
+    const fixture = createCompletionFixture(sessionEntry());
+    const message = {
+      message: "A note from the child",
+      allowModelOverride: false,
+      inputProvenance: {
+        kind: "inter_session" as const,
+        sourceSessionKey: childSessionKey,
+        sourceTool: "sessions_send",
+      },
+    };
+    await expect(fixture.unchanged({ opts: message })).resolves.toMatchObject(
+      expectedRoute("base"),
+    );
+  });
+
   it("uses the agent default once the custody is gone", async () => {
     subagentRuns.releaseCompletionAuthority(spawnChild());
     const fixture = createCompletionFixture(sessionEntry());

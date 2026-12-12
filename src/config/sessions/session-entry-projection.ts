@@ -126,13 +126,14 @@ export const COMPACTION_RUN_USAGE_CLEAR_PATCH = {
   cacheRead: undefined,
   cacheWrite: undefined,
   estimatedCostUsd: undefined,
+  promptCacheExpiresAt: undefined,
 } satisfies Partial<InternalSessionEntry>;
 
 export function projectCompactionAccountingPatch(
   current: InternalSessionEntry,
   params: {
     amount?: number;
-    compactionKind?: "context-engine" | "native-harness" | "server-endpoint";
+    compactionKind?: "context-engine" | "native-harness";
     now?: number;
     /** Null invalidates an earlier estimate without incrementing the boundary count. */
     tokensAfter?: number | null;

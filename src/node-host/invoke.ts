@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   createExecApprovalPolicySnapshot,
   ensureExecApprovalsSnapshot,
+  getLegacyExecApprovalsAgentError,
   minSecurity,
   maxAsk,
   normalizeExecApprovals,
@@ -376,6 +377,11 @@ export async function handleInvoke(
         params = decodeParams<SystemExecApprovalsSetParams>(frame.paramsJSON);
         if (!params.file || typeof params.file !== "object") {
           throw new Error("INVALID_REQUEST: exec approvals file required");
+        }
+        const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+        if (legacyAgentError) {
+          await response.invalid(legacyAgentError);
+          return;
         }
         normalized = normalizeExecApprovals(params.file);
       } catch (err) {

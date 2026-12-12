@@ -62,23 +62,18 @@ export function createCodeExecutionTool(options?: {
         defaultModel: XAI_DEFAULT_MODEL_ID,
       });
       const maxTurns = resolvePositiveIntegerToolConfig(codeExecutionConfig, "maxTurns");
-      const timeoutSeconds =
-        typeof codeExecutionConfig?.timeoutSeconds === "number" &&
-        Number.isFinite(codeExecutionConfig.timeoutSeconds)
-          ? codeExecutionConfig.timeoutSeconds
-          : 30;
       const startedAt = Date.now();
       const result = await requestXaiResponsesTool(
         {
           apiKey,
           model,
-          timeoutSeconds,
+          timeoutSeconds: codeExecutionConfig?.timeoutSeconds,
           maxTurns,
           endpoint: XAI_RESPONSES_ENDPOINT,
           inputText: task,
           tools: [{ type: "code_interpreter" }],
           reasoningEffort: resolveXaiToolDefaultReasoningEffort(model, "low"),
-          errorLabel: "xAI code execution failed",
+          label: "xAI code execution",
         },
         (data) => {
           const { content, citations } = requireResponsesSearchTextAndCitations(

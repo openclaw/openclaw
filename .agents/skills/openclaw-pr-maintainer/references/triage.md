@@ -1,7 +1,5 @@
 # Triage, assignment, and closure
 
-- Queue discovery, related-item research, assignment, explicitly authorized labels/closes. review/list = read-only.
-
 ## Discovery
 
 - Local Gitcrawl candidates → narrow live `ghx` verification. Broad sync/enrichment only if requested or freshness blocks decision. Search title/body first; comments when relevant. Similarity score ≠ duplication/closure proof.
@@ -28,7 +26,7 @@ Use this recovery when the PR reports an older base SHA and its file list disagr
 - Read current response/label policy before mutation. Choose one route: an authorized reason label lets Barnacle own the standard comment/close/optional lock, or an explicitly authorized manual comment+close uses the same message once as the authenticated human. Never combine both routes. A copied human warning is human activity, not an authenticated Barnacle grace receipt. Families: skill/support/third-party integration routing, submission limits, spam, invalid/dirty items. Verify actual label; never invent.
 - Fixed issue/superseded PR: prove same-or-better current main. Inspect symptom/surfaces, preserve unique proof, comment canonical fix + proof before authorized close. Mitigation/diagnostic ≠ primary repair. Uncertain/actively held work stays open.
 - Product rejection, won't-implement/out-of-scope = maintainer judgment. Explicit decision/close scope → handle directly associated cluster consistently; state rationale, supported alternative, reopening evidence. Keyword ≠ neighborhood closure authority.
-- Root bulk-mutation approval limits apply. Uncertain ownership/evidence/trust/authority → stop; vague instruction ≠ mass closures.
+- Apply [bulk limits](../SKILL.md#maintainer-authority). Stop for uncertain ownership, evidence, trust or authority.
 
 ## Administrative inactivity
 

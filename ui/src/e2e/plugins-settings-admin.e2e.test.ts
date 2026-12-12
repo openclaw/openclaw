@@ -181,7 +181,9 @@ suite.define(() => {
       await actions
         .getByRole("button", { name: "Ask OpenClaw", exact: true })
         .waitFor({ timeout: 3000 });
-      await actions.getByRole("switch", { name: "Linear" }).waitFor();
+      // Until the account connects, Sign in stands in for the Enabled switch.
+      await actions.getByRole("button", { name: "Sign in to linear-mcp", exact: true }).waitFor();
+      expect(await actions.getByRole("switch", { name: "Linear" }).count()).toBe(0);
       if (captureUiProof) {
         await page.screenshot({
           animations: "disabled",
@@ -218,6 +220,69 @@ suite.define(() => {
         serverName: "linear-mcp",
       });
       await dialog.getByRole("button", { name: "Cancel sign-in", exact: true }).click();
+    });
+  });
+
+  it("hands plugin sign-in to one browser tab without flashing a generic wizard", async () => {
+    await suite.withPage(createSettingsPageOptions(), async ({ page, context }) => {
+      await page.setViewportSize({ width: 400, height: 820 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const authorize = "https://example.test/workboard/authorize";
+      await context.route(authorize, (route) =>
+        route.fulfill({ contentType: "text/html", body: "<h1>Authorize Workboard</h1>" }),
+      );
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...pluginMethods, "mcp.authLogin", "wizard.next", "wizard.cancel"],
+        methodResponses: {
+          ...pluginResponses(),
+          "plugins.inspect": {
+            ...inspection,
+            mcpAuth: [{ serverName: "workboard", state: "requires-authorization" }],
+          },
+          "mcp.authLogin": { done: false, status: "running" },
+          "wizard.next": {
+            done: false,
+            status: "running",
+            step: {
+              id: "authorize",
+              type: "progress",
+              executor: "gateway",
+              externalUrl: authorize,
+            },
+          },
+          "wizard.cancel": { status: "cancelled" },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/plugins/workboard`);
+      await gateway.setMethodDelay("wizard.next", "forever");
+      await page.getByRole("button", { name: "Sign in to workboard", exact: true }).first().click();
+      await expect.poll(async () => (await gateway.getRequests("wizard.next")).length).toBe(1);
+      const dialog = page.locator("openclaw-modal-dialog dialog");
+      await dialog.getByRole("heading", { name: "Continue in your browser" }).waitFor();
+      expect(await dialog.getByRole("link").count()).toBe(0);
+      const copy = dialog.getByRole("button", { name: "Copy sign-in link" });
+      expect(await copy.isDisabled()).toBe(true);
+      const bounds = () => dialog.boundingBox();
+      const pending = await bounds();
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(proofDir, "oauth-pending.png") });
+      }
+      await gateway.setMethodDelay("wizard.next", null);
+      await dialog.getByRole("link", { name: "Reopen browser tab" }).waitFor();
+      expect(await copy.isEnabled()).toBe(true);
+      await expect
+        .poll(() =>
+          context
+            .pages()
+            .map((tab) => tab.url())
+            .filter((url) => url === authorize),
+        )
+        .toHaveLength(1);
+      if (captureUiProof) {
+        await page.screenshot({ path: path.join(proofDir, "oauth-ready.png") });
+      }
+      expect(await bounds()).toEqual(pending);
+      await dialog.getByRole("button", { name: "Cancel sign-in" }).click();
     });
   });
 
@@ -455,7 +520,9 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}settings/plugins/${manifest.id}#configuration`);
         if (readOnly) {
           // A read-scope config.get carries no plugin config, so no form of defaults is shown.
-          await page.getByText("These settings are managed by Gateway operators.").waitFor();
+          await page
+            .getByText("These settings require Gateway admin access. Ask an admin for help.")
+            .waitFor();
           expect(await page.locator(".plugin-editor").count()).toBe(0);
           expect(await gateway.getRequests("config.set")).toHaveLength(0);
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
@@ -910,9 +977,12 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/plugins`);
       await page.getByRole("tab", { name: "Advanced", exact: true }).click();
       // A read-scope config.get carries no plugin load paths or entry config: no default form.
-      const managed = page.getByText("These settings are managed by Gateway operators.", {
-        exact: true,
-      });
+      const managed = page.getByText(
+        "These settings require Gateway admin access. Ask an admin for help.",
+        {
+          exact: true,
+        },
+      );
       await managed.waitFor();
       expect(
         await page.locator(".settings-row__title").getByText("Plugin system enabled").count(),

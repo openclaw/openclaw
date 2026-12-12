@@ -58,6 +58,25 @@ The baseline list should stay broad enough to cover:
 - repo-reading and docs-reading
 - one small build task such as Lobster Invaders
 
+### Gateway update outcomes
+
+A flow that updates its Gateway gets an independent serving check before QA Lab records a pass.
+An `update.run` acknowledgement starts work; it does not prove the update activated. QA Lab follows
+that run ID, checks its launcher trial, and compares the live Gateway version and build ID with
+`package/dist/build-info.json` in the selected `OPENCLAW_CURRENT_PACKAGE_TGZ`. An already-current
+run can pass without a new trial only when the selected build is already serving. Unrelated flows
+do not poll the update service.
+For a process-isolated Gateway, QA reads the trial through the authenticated, read-only
+`qa-lab.update.trial` method. The Gateway reads its own private state; the scenario host does not
+need filesystem access, and missing or invalid evidence still fails verification.
+
+Set `scenario.execution.expectedUpdateOutcome` to `preparation` for a deliberately staged
+release or `rollback` for a deliberately rejected candidate. These require the corresponding new
+trial and must leave the previous build serving; they do not disable verification. Use
+`activation` when a flow drives an update outside
+its Gateway RPC adapter and specifically requires a fresh activation. Installed-package Docker
+scenarios verify their own serving process before teardown, not the outer QA Gateway.
+
 ### Native tool discovery proof
 
 A flow can declare a model-specific configured runtime route:
@@ -95,11 +114,45 @@ selection before starting either cell.
 
 Generate the efficiency report from the second suite summary with
 `qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
-A live pair contributes
-to the comparison only when both cells record configured selection and their
-billed assistant turns came from the expected runtimes. The report lists
-missing or mismatched evidence and fails the gate. Mock estimates remain
-available for offline comparisons.
+A live pair counts only when both cells pass, record configured selection, and their
+billed assistant turns came from the expected runtimes. Failed or skipped cells
+appear under **Cache Continuity Failures**; their pairs receive no efficiency grade and do not
+enter the aggregate. If either runtime records
+no usage for a required scenario, the report names the scenario and runtime under
+**Cache Continuity Failures**. The pair does not count as a saving or enter the aggregate.
+A resumed Codex turn cannot supply the missing usage for a turn that yielded.
+Mock estimates remain available offline.
+
+The live command uses the report’s `pass` verdict to reject measured zero-read
+cache loss after proven warmth in the same session, provider/model, and known
+compaction segment. A positive cache write on the miss does not hide the loss.
+Only committed transcript compaction entries or completed native compaction
+activities start a new segment. Replacing a retained provider checkpoint does
+not establish a boundary. Failed, incomplete, or unknown checkpoints cannot
+reset warmth. Missing selected transcripts, unknown model identity, unmeasured
+post-warm turns, and incoherent accounting fail the live verdict. Explicit malformed
+counters fail evidence checks before normalization; absent optional counters keep
+their existing fallbacks.
+
+A native Codex turn can bill responses from both sides of compaction in one
+assistant row. Its full bill remains, but that turn cannot establish warmth in
+the new segment. QA matches the completed activity’s native turn ID to the
+assistant’s existing mirror metadata; missing identity fails evidence checks.
+Later identified turns can establish warmth and expose a subsequent zero-read loss.
+
+Warm compaction summaries are billed auxiliary calls. Their usage remains with
+the session accounting owner, not ordinary assistant history or the conversational
+warm-cache baseline. QA does not record or reconstruct provider wire histories.
+Focused transport tests protect request prefixes, affinity, and replay behavior;
+this transcript gate does not certify those properties or detect partial cache
+loss within a billed turn.
+
+The report’s `costDiagnosticPass` retains the unchanged processed-token
+calculation and 15% cross-session cost comparison. Partial cache-read decreases,
+including intentional upstream Codex reasoning retention, do not fail the
+zero-read gate. No whole-scenario exception hides complete losses or missing
+evidence. For non-live reports, `pass` retains cost semantics. Mock cache-loss
+controls are synthetic and do not replace live proof.
 
 ## Provider mock lanes
 

@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type * as ChannelInbound from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk/core";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -10,6 +11,7 @@ import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type * as MattermostRuntime from "../runtime.js";
 import type { ResolvedMattermostAccount } from "./accounts.js";
+import type { MattermostChannel } from "./client.js";
 import type {
   MattermostRegisteredCommand,
   MattermostSlashCommandPayload,
@@ -66,13 +68,20 @@ const mockState = vi.hoisted(() => ({
     roomLabel: "#town-square",
   })),
   createMattermostClient: vi.fn(() => ({})),
-  fetchMattermostChannel: vi.fn(async () => ({ ...fixtures.channel })),
+  fetchMattermostChannel: vi.fn(async (): Promise<MattermostChannel> => ({ ...fixtures.channel })),
   sendMessageMattermost: vi.fn<typeof import("./send.js").sendMessageMattermost>(
     async (_target, content) => sentMessage(content),
   ),
   normalizeMattermostAllowList: vi.fn((value: unknown) => value),
   getMattermostCommand: vi.fn(async () => ({ ...fixtures.command })),
   listMattermostCommands: vi.fn(async () => []),
+  resolveAgentRoute: vi.fn(
+    (_params: Parameters<PluginRuntime["channel"]["routing"]["resolveAgentRoute"]>[0]) => ({
+      agentId: "agent-1",
+      sessionKey: "agent:agent-1:mattermost:session:1",
+      accountId: "default",
+    }),
+  ),
   dispatchInbound: vi.fn(async (_params: SlashDispatchParams) => undefined),
   recordDeliveredCommandExchange: vi.fn(async () => ({ ok: true })),
 }));
@@ -111,11 +120,7 @@ vi.mock("../runtime.js", async (importOriginal) => {
         },
         pairing: { readAllowFromStore: vi.fn(async () => []) },
         routing: {
-          resolveAgentRoute: vi.fn(() => ({
-            agentId: "agent-1",
-            sessionKey: "agent:agent-1:mattermost:session:1",
-            accountId: "default",
-          })),
+          resolveAgentRoute: mockState.resolveAgentRoute,
         },
       },
     }),
@@ -358,13 +363,18 @@ describe("slash-http cfg threading", () => {
     });
   });
 
-  it("keeps the slash team scope on direct conversations", async () => {
+  it.each([
+    { type: "D", teamId: "", agentId: "chat", chatType: "direct", groupSpace: undefined },
+    { type: "D", teamId: undefined, agentId: "chat", chatType: "direct", groupSpace: undefined },
+    { type: "G", teamId: "", agentId: "chat", chatType: "group", groupSpace: undefined },
+    { type: "O", teamId: "team-1", agentId: "ops", chatType: "channel", groupSpace: "team-1" },
+    { type: "P", teamId: "team-1", agentId: "ops", chatType: "group", groupSpace: "team-1" },
+  ])("routes a $type command by its conversation team ($teamId)", async (scenario) => {
     mockState.resolveMattermostModelPickerEntry.mockReturnValueOnce(null);
     mockState.parseSlashCommandPayload.mockReturnValueOnce({
       ...fixtures.payload,
       command: "/oc_status",
       text: "status",
-      channel_id: "dm-1",
     });
     mockState.getMattermostCommand.mockResolvedValueOnce({
       ...fixtures.command,
@@ -372,32 +382,26 @@ describe("slash-http cfg threading", () => {
       trigger: "oc_status",
     });
     mockState.fetchMattermostChannel.mockResolvedValueOnce({
-      id: "dm-1",
-      type: "D",
-      name: "alice",
-      display_name: "Alice",
+      ...fixtures.channel,
+      type: scenario.type,
+      team_id: scenario.teamId,
     });
-    mockState.authorizeMattermostCommandInvocation.mockReturnValueOnce({
-      ok: true,
-      commandAuthorized: true,
-      channelInfo: { id: "dm-1", type: "D", name: "alice", display_name: "Alice" },
-      kind: "direct",
-      chatType: "direct",
-      channelName: "alice",
-      channelDisplay: "Alice",
-      roomLabel: "Alice",
-    });
-    const handler = createHandler({}, { id: "cmd-status", trigger: "oc_status" });
-
-    await handler(createRequest(), createMockServerResponse());
-
+    mockState.resolveAgentRoute.mockImplementationOnce(resolveAgentRoute);
+    const cfg: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { chat: {}, ops: {} } },
+      bindings: [
+        { agentId: "chat", match: { channel: "mattermost", accountId: "default" } },
+        { agentId: "ops", match: { channel: "mattermost", teamId: "team-1" } },
+      ],
+    };
+    await expectProcessing(createHandler(cfg, { id: "cmd-status", trigger: "oc_status" }));
     expect(mockState.dispatchInbound).toHaveBeenCalledWith(
       expect.objectContaining({
+        route: expect.objectContaining({ agentId: scenario.agentId }),
         ctxPayload: expect.objectContaining({
-          ChatType: "direct",
+          ChatType: scenario.chatType,
           ConversationRouteContextObserved: true,
-          ConversationRoutePeerId: "user-1",
-          GroupSpace: "team-1",
+          GroupSpace: scenario.groupSpace,
         }),
       }),
     );

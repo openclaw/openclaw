@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
@@ -12,6 +13,9 @@ const NO_PENDING_CHILD_COMPLETION_MESSAGE =
 
 const WAIT_FOR_NOT_APPLIED_NOTE =
   'waitFor: "message" was not applied: this turn yielded for its own pending child completions or background commands, which resume this session. Omit waitFor when yielding for them.';
+
+const EXEC_EXITED_MESSAGE =
+  "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
 
 /**
  * A harness runtime's yield claim: true when this turn owns a pending completion,
@@ -30,6 +34,9 @@ export type SessionsYieldClaimResult =
   // The claim re-paused an adopted task turn whose retained task children resume it.
   | { taskChildrenPending: true }
   | { messageWaitRegistered: boolean }
+  | {
+      exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
+    }
   | { error: string };
 export type SessionsYieldIntent = { waitFor?: "message"; acknowledgment?: string };
 export type SessionsYieldCallback = (
@@ -193,6 +200,20 @@ export function createSessionsYieldTool(opts?: {
           message: formatPendingChildrenMessage(claim.pendingChildren),
           pendingChildren: claim.pendingChildren,
         });
+      }
+      if (typeof claim === "object" && "exitedExecs" in claim) {
+        return attachInternalToolResultAcknowledgement(
+          jsonResult({
+            status: "exec_exited",
+            message: EXEC_EXITED_MESSAGE,
+            results: claim.exitedExecs.map((exec) => ({ ...exec.details, output: exec.text })),
+          }),
+          () => {
+            for (const exec of claim.exitedExecs) {
+              exec.acknowledge();
+            }
+          },
+        );
       }
       if (typeof claim === "object" && "error" in claim) {
         return jsonResult({ status: "error", error: claim.error });

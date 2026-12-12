@@ -284,19 +284,22 @@ export async function runCopilotExecution(context: {
             if (acceptedSessionSpawn) {
               acceptedSessionSpawns.push(acceptedSessionSpawn);
             }
-            await runAgentHarnessAfterToolCallHook({
-              toolName,
-              toolCallId,
-              runId: input.runId,
-              agentId: sessionAgentId,
-              sessionId: input.sessionId,
-              sessionKey: hookContext.sessionKey,
-              channelId: hookContext.channelId,
-              startArgs: args,
-              ...(result !== undefined ? { result } : {}),
-              ...(error ? { error } : {}),
-              startedAt,
-            });
+            // A call this turn refused never ran; tool-call hooks do not observe it.
+            if (!completion.pureGate) {
+              await runAgentHarnessAfterToolCallHook({
+                toolName,
+                toolCallId,
+                runId: input.runId,
+                agentId: sessionAgentId,
+                sessionId: input.sessionId,
+                sessionKey: hookContext.sessionKey,
+                channelId: hookContext.channelId,
+                startArgs: args,
+                ...(result !== undefined ? { result } : {}),
+                ...(error ? { error } : {}),
+                startedAt,
+              });
+            }
           },
         });
         cleanupToolBridge = toolBridge.cleanup;

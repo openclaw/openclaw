@@ -104,6 +104,80 @@ describe("ModelProvidersPage profile actions", () => {
     expectAbsent(page, ".model-providers__profile");
   });
 
+  it("shows the billing notice after successfully changing profile priority", async () => {
+    const { context, request } = createHarness("main");
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.append(shell);
+    const toast = shell.appendChild(document.createElement("openclaw-toast-host"));
+    const originalRequest = request.getMockImplementation()!;
+    const notice = "Billing route changed for the main model.";
+    let order = ["openai:one", "openai:two"];
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "models.authOrderSet") {
+        order = [...((params as ModelsAuthOrderSetParams).profileIds ?? [])];
+        return { provider: "openai", profileIds: order, billingRouteWarnings: [notice] };
+      }
+      if (method === "models.authStatus") {
+        return createAuthStatus([{ profileOrder: order, profileOrderStored: true }]);
+      }
+      return originalRequest(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    await expandProvider(page, "openai");
+    const grip = await waitForSolid(() => {
+      const button = page.querySelector<HTMLButtonElement>(
+        '[data-profile-id="openai:one"] .model-providers__profile-grip',
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+    grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+
+    await waitForSolid(() => expect(toast.toasts[0]?.options.message).toBe(notice));
+    await toast.updateComplete;
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(toast.textContent).toContain(notice));
+    expect(order).toEqual(["openai:two", "openai:one"]);
+  });
+
+  it("keeps an earlier save's billing notice when a newer order is already queued", async () => {
+    const { context, request } = createHarness("main");
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.append(shell);
+    const toast = shell.appendChild(document.createElement("openclaw-toast-host"));
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const originalRequest = request.getMockImplementation()!;
+    const firstSave = deferred<unknown>();
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method === "models.authOrderSet") {
+        const profileIds = (params as ModelsAuthOrderSetParams).profileIds ?? null;
+        return requestCount(request, method) === 1
+          ? firstSave.promise
+          : { provider: "openai", profileIds };
+      }
+      return originalRequest(method);
+    });
+    const notice = "Billing route changed: subscription -> metered API key.";
+
+    page.view.props.onProfileOrderChange("openai", "openai", ["openai:two", "openai:one"]);
+    await vi.waitFor(() => expect(requestCount(request, "models.authOrderSet")).toBe(1));
+    page.view.props.onProfileOrderChange("openai", "openai", ["openai:one", "openai:two"]);
+    firstSave.resolve({
+      provider: "openai",
+      profileIds: ["openai:two", "openai:one"],
+      billingRouteWarnings: [notice],
+    });
+
+    await waitForSolid(() => expect(toast.toasts[0]?.options.message).toBe(notice));
+    await vi.waitFor(() => expect(requestCount(request, "models.authOrderSet")).toBe(2));
+    await vi.waitFor(() => expect(page.view.props.profileOrders.openai).toBeUndefined());
+    expect(toast.toasts).toHaveLength(1);
+  });
+
   it("keeps the latest queued order through paused and resumed configuration work", async () => {
     const { context, notifyRuntimeConfig, request, runtimeConfig } = createHarness("main");
     const page = appendPage(context);
@@ -324,7 +398,8 @@ describe("ModelProvidersPage profile actions", () => {
       );
 
       ({ modal } = await openConfirmation());
-      expectAbsent(modal, '[role="alert"]');
+      // A live shared toast can follow the active dialog; it is not a new form error.
+      expectAbsent(modal, '[role="alert"]:not(openclaw-toast-host *)');
       click(modal, "button.danger");
       await waitForSolid(() => expect(requestCount(request, "models.authLogout")).toBe(2));
       await page.updateComplete;
@@ -466,21 +541,27 @@ function accountRecoveryHarness(
 
 async function openAccountRecovery(page: ModelProvidersPageTestElement) {
   await waitForProviders(page);
-  const recover = page.querySelector<HTMLButtonElement>("[data-models-recover-account]");
-  expect(recover?.disabled).toBe(false);
-  recover!.click();
+  const recover = await waitForSolid(() => {
+    const button = page.querySelector<HTMLButtonElement>("[data-models-recover-account]");
+    expect(button?.disabled).toBe(false);
+    return button!;
+  });
+  recover.click();
   await page.updateComplete;
 }
 
 async function useReplacementAccount(page: ModelProvidersPageTestElement) {
   await openAccountRecovery(page);
-  const account = page.querySelector(
-    'openclaw-modal-dialog [data-profile-id="example:replacement"]',
-  )!;
-  expectContent(account, ["replacement@example.invalid"]);
-  const use = account.querySelector<HTMLButtonElement>("[data-models-use-account]");
-  expect(use?.disabled).toBe(false);
-  use!.click();
+  const use = await waitForSolid(() => {
+    const account = page.querySelector(
+      'openclaw-modal-dialog [data-profile-id="example:replacement"]',
+    );
+    const button = account?.querySelector<HTMLButtonElement>("[data-models-use-account]");
+    expect(button?.disabled).toBe(false);
+    expectContent(account!, ["replacement@example.invalid"]);
+    return button!;
+  });
+  use.click();
   await waitForText(page, "openclaw-modal-dialog", "Checking your model setup");
 }
 

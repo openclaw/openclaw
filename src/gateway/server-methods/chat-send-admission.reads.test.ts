@@ -390,7 +390,7 @@ it.for([
   "lifecycle changed before admission",
   "caller revoked",
 ] as const)(
-  "prepares Goal ACP metadata before an unrelated writer settles but keeps admission ordered (%s)",
+  "prepares local-input ACP metadata before an unrelated writer settles but keeps admission ordered (%s)",
   async (change, { signal }) =>
     withAdmissionTest("chat-admission-preparation-order", async (f) => {
       const { scope, runId } = f;
@@ -416,9 +416,7 @@ it.for([
           },
         });
       };
-      const admission = await f.prepare({
-        params: { intent: { kind: "session-goal-start", version: 1, issuedAtMs: now } },
-      });
+      const admission = await f.prepare();
       if (change === "lifecycle changed before admission") {
         replaceLifecycle();
       }
@@ -518,13 +516,12 @@ it.for([
         } else if (change === "unchanged") {
           expect(admitted.ok, JSON.stringify(respond.mock.calls)).toBe(true);
           assert(admitted.ok, "Session admission failed");
-          expect(admitted.value.localGoalAdmission).toBe(true);
+          expect(admitted.value.localInputAdmission).toBe(true);
           expect(respond).not.toHaveBeenCalled();
         } else {
-          expect(admitted.ok).toBe(false);
-          expectAdmissionError(respond, {
-            message: expect.stringContaining("Goal start or resume requires"),
-          });
+          // A turn bound to ACP keeps pending custody instead of local commit.
+          assert(admitted.ok, JSON.stringify(respond.mock.calls));
+          expect(admitted.value.localInputAdmission).toBe(false);
           expect(metadataBindings).toEqual([
             { lifecycleRevision: "original-lifecycle", hasMetadata: false },
             { lifecycleRevision: "replacement-lifecycle", hasMetadata: true },

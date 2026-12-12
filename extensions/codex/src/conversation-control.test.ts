@@ -175,7 +175,9 @@ describe("codex conversation controls", () => {
     });
 
     await expect(setFast({ ...target, enabled: true })).resolves.toBe("Codex fast mode enabled.");
-    await expect(test.set("default")).resolves.toBe("Codex permissions set to guarded.");
+    await expect(test.set("default")).resolves.toBe(
+      "Codex permissions set to guarded. The change applies from the next turn.",
+    );
 
     expect(await readCodexAppServerBinding(target.sessionFile)).toMatchObject({
       threadId: "thread-1",
@@ -188,7 +190,9 @@ describe("codex conversation controls", () => {
     });
     expect(test.read()).toMatchObject({ permissionMode: "full", sessionRoot: tempDir });
 
-    await expect(test.set("yolo")).resolves.toBe("Codex permissions set to full access.");
+    await expect(test.set("yolo")).resolves.toBe(
+      "Codex permissions set to full access. The change applies from the next turn.",
+    );
     expect(test.patchSessionPermissions).toHaveBeenLastCalledWith(
       expect.objectContaining({ permissionMode: "full" }),
     );
@@ -223,7 +227,9 @@ describe("codex conversation controls", () => {
   it("delegates permission changes on a rootless session", async () => {
     const test = await permissionSession("session-without-root");
 
-    await expect(test.set("default")).resolves.toBe("Codex permissions set to guarded.");
+    await expect(test.set("default")).resolves.toBe(
+      "Codex permissions set to guarded. The change applies from the next turn.",
+    );
     expect(test.patchSessionPermissions).toHaveBeenCalledWith(
       expect.objectContaining({
         permissionMode: "guarded",

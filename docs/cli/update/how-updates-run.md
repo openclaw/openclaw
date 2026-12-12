@@ -533,7 +533,10 @@ temporary-copy removal (`candidate-state-cleanup`), including Git updates. Activ
 also records `post-stop-checks` (the schema, artifact, and configuration checks after the
 Gateway stops). Each Doctor the updater launches adds one
 `Doctor sections: …` diagnostic with its database preflight, configuration, and
-contribution times, plus the slowest contributions. Run history keeps these rows when
+contribution times, plus the slowest contributions. When the installed candidate launches
+its own Doctor, recording these timings does not run extra checks that predict whether
+each repair has work. An explicit startup trace still runs them. Drivers launching an
+unknown or older Doctor keep using its full trace. Run history keeps these rows when
 older diagnostics are trimmed. The updater that is already installed records these
 steps, so they first appear on the update after the one that installs this version.
 
@@ -1271,10 +1274,10 @@ operation. The original profile link, role, configured authority, installation
 ownership, and config-write checks still apply. A new update or triage request
 requires fresh authorization.
 
-Outside the resident launcher, a foreground Gateway with `OPENCLAW_NO_RESPAWN`
-enabled refuses `update.run` before starting the updater. Stop the Gateway, run
-`openclaw update`, and start it again, or relaunch it without
-`OPENCLAW_NO_RESPAWN` to allow control-plane updates.
+Outside the resident launcher, a Gateway with `OPENCLAW_NO_RESPAWN` enabled
+refuses `update.run` and scheduled automatic updates with `restart-unavailable`
+before starting the updater. Stop the Gateway, run `openclaw update`, and start
+it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow Gateway updates.
 
 Each requested update checks the current local installation and Git upstream
 before accepting its target. Git updates build a detached release worktree;
@@ -1572,7 +1575,7 @@ the sentinel.
 
     On Windows, the release link is an NTFS junction, which needs no administrator rights.
 
-    Dev can walk back up to 10 commits to find the newest buildable version. Confirmed ENOSPC storage failures stop immediately with `preflight-insufficient-space`; free space on the preflight staging and package-manager store filesystems before retrying. Shared package-manager stores are not deleted. Update builds skip TypeScript declaration generation by default. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to explicitly request declarations. Set `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to also run source lint during this preflight; lint runs in constrained serial mode because user update hosts are often smaller than CI runners.
+    Dev can walk back up to 10 commits to find the newest buildable version. Confirmed ENOSPC storage failures stop immediately with `preflight-insufficient-space`; free space on the preflight staging and package-manager store filesystems before retrying. Shared package-manager stores are not deleted. Update builds, including each prepared Git release, build runtime JavaScript, plugin assets, and the Control UI but skip TypeScript declaration generation by default. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to explicitly request declarations. Set `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to also run source lint during this preflight; lint runs in constrained serial mode because user update hosts are often smaller than CI runners.
 
     The installed updater owns this flow. Installing candidate code cannot change an older updater's staging or activation behavior on that first update.
 
@@ -1732,8 +1735,8 @@ installation attempt, avoiding a second lookup before download. Compatibility,
 integrity, install-policy, and capability-consent checks still apply to the
 selected package. A fallback to another target resolves that target separately.
 
-ClawHub plugins on the beta channel try their own `@beta` tag. If that release
-is unavailable, OpenClaw falls back to the default/latest spec and reports a
+ClawHub plugins on the beta channel take the newer of their `beta` and `latest`
+releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw falls back to the default/latest spec and reports a
 warning naming the requested and used targets.
 Integrity, compatibility, trust, install-policy, and capability-consent failures
 do not trigger fallback. Availability fallback warnings do not fail the core

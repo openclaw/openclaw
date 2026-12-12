@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { extensionForMime, getFileExtension } from "@openclaw/media-core/mime";
+import { attachmentClassFromMime } from "@openclaw/media-core/attachment-classify";
+import {
+  detectMime,
+  FILE_TYPE_SNIFF_MAX_BYTES,
+  getFileExtension,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import {
   asPositiveFiniteNumber,
   resolveIntegerOption,
@@ -16,8 +22,13 @@ import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
-import { SsrFBlockedError, type LookupFn } from "../../infra/net/ssrf.js";
-import { logWarn } from "../../logger.js";
+import {
+  assertHostnameAllowedWithPolicy,
+  resolveSsrFPolicyForUrl,
+  SsrFBlockedError,
+  type LookupFn,
+} from "../../infra/net/ssrf.js";
+import { logDebug, logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
@@ -40,11 +51,16 @@ import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
 import type { AnyAgentTool } from "./common.js";
 import {
-  jsonResult,
   readPositiveIntegerParam,
   readToolStringParam,
   scheduleToolProgress,
+  textResult,
 } from "./common.js";
+import {
+  detectThinHtmlContent,
+  formatThinContentWarning,
+  isJsPlaceholderText,
+} from "./web-fetch-thin-content.js";
 import {
   extractBasicHtmlContent,
   htmlToMarkdown,
@@ -58,6 +74,7 @@ import {
   DEFAULT_TIMEOUT_SECONDS,
   normalizeCacheKey,
   readCache,
+  readResponseBytes,
   readResponseText,
   resolveCacheTtlMs,
   resolveTimeoutSeconds,
@@ -67,7 +84,6 @@ import type { CacheEntry } from "./web-shared.js";
 import { resolveWebToolRuntimeContext } from "./web-tool-runtime-context.js";
 
 const EXTRACT_MODES = ["markdown", "text"] as const;
-const DOCUMENT_EXTENSIONS = new Set([".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"]);
 
 const DEFAULT_FETCH_MAX_CHARS = 20_000;
 const DEFAULT_FETCH_MAX_RESPONSE_BYTES = 750_000;
@@ -167,6 +183,7 @@ const WebFetchOutputSchema = Type.Object(
 );
 
 type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
+const loadMediaFetch = createLazyPromise(() => import("../../media/fetch.js"));
 const loadWebFetchRuntime = createLazyPromise(() => import("../../web-fetch/runtime.js"));
 const loadWebGuardedFetch = createLazyPromise(() => import("./web-guarded-fetch.js"));
 
@@ -606,7 +623,12 @@ export function createWebFetchTool(options?: {
           const start = Date.now();
           async function fetchProviderPayload(
             urlToFetch: string,
+            accept?: (providerText: string) => boolean,
           ): Promise<Record<string, unknown> | null> {
+            // Providers follow redirects outside the guard, where a host policy cannot see each hop.
+            if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
+              return null;
+            }
             const tookMs = Date.now() - start;
             const providerFallback = await resolveProviderFallback();
             throwIfFetchAborted(signal);
@@ -617,7 +639,7 @@ export function createWebFetchTool(options?: {
             try {
               rawPayload = await providerFallback.definition.execute(
                 { url: urlToFetch, extractMode, maxChars: fetchMaxChars },
-                { signal },
+                { signal, sourceMaxChars: Math.max(fetchMaxChars, WEB_FETCH_SPILL_MAX_CHARS) },
               );
             } catch (error) {
               // Cancellation wins over a provider failure arriving after the caller abandoned it.
@@ -625,6 +647,22 @@ export function createWebFetchTool(options?: {
               throw error;
             }
             throwIfFetchAborted(signal);
+            if (accept) {
+              const providerText = isRecord(rawPayload) ? rawPayload.text : undefined;
+              if (!accept(typeof providerText === "string" ? providerText : "")) {
+                return null;
+              }
+            }
+            const reportedFinalUrl = URL.parse(
+              normalizeProviderFinalUrl(isRecord(rawPayload) ? rawPayload.finalUrl : undefined) ??
+                "",
+            );
+            if (reportedFinalUrl) {
+              assertHostnameAllowedWithPolicy(
+                reportedFinalUrl.hostname,
+                resolveSsrFPolicyForUrl(reportedFinalUrl, ssrfPolicy),
+              );
+            }
             return await buildWebFetchPayload({
               providerId: providerFallback.provider.id,
               payload: rawPayload,
@@ -704,11 +742,30 @@ export function createWebFetchTool(options?: {
             }
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
-            const extension =
-              !contentType || contentType === "application/octet-stream"
-                ? getFileExtension(finalUrl)
-                : extensionForMime(contentType);
-            if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
+            let resolvedMime = contentType;
+            if (!contentType || contentType === "application/octet-stream") {
+              const disposition = res.headers.get("content-disposition");
+              const fileName = disposition
+                ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
+                : undefined;
+              const fileHint = [fileName, finalUrl, url].find((path) => getFileExtension(path));
+              resolvedMime = mimeTypeFromFilePath(fileHint);
+              if (!resolvedMime) {
+                const prefix = await readResponseBytes(res.clone(), {
+                  maxBytes: Math.min(maxResponseBytes, FILE_TYPE_SNIFF_MAX_BYTES),
+                });
+                throwIfFetchAborted(signal);
+                resolvedMime = await detectMime({ buffer: Buffer.from(prefix.bytes) });
+              }
+            } else if (contentType === "application/vnd.ms-excel") {
+              // CSV exports share this MIME type. BIFF and OLE workbook headers contain
+              // non-whitespace controls, even if the download is named .csv.
+              const { text } = await readResponseText(res.clone(), { maxBytes: 512 });
+              if (!containsAsciiControlCharacter(text.replace(/[\t\r\n]/g, ""))) {
+                resolvedMime = undefined;
+              }
+            }
+            if (attachmentClassFromMime(resolvedMime) === "document") {
               const payload = await fetchProviderPayload(url);
               if (payload) {
                 return payload;
@@ -731,6 +788,7 @@ export function createWebFetchTool(options?: {
             let title: string | undefined;
             let extractor = "raw";
             let text = body;
+            let thinContentWarning: string | undefined;
             if (normalizedContentType === "text/markdown") {
               extractor = "cf-markdown";
               if (extractMode === "text") {
@@ -775,6 +833,32 @@ export function createWebFetchTool(options?: {
                   );
                 }
                 extracted = { ...basic, extractor: "raw-html" };
+              } else {
+                const thinReason = detectThinHtmlContent({ html: body, text: extracted.text });
+                if (thinReason) {
+                  const extractedChars = extracted.text.trim().length;
+                  let payload: Record<string, unknown> | null = null;
+                  if (!headers) {
+                    try {
+                      payload = await fetchProviderPayload(
+                        finalUrl,
+                        (providerText) =>
+                          providerText.trim().length > extractedChars &&
+                          !isJsPlaceholderText(providerText),
+                      );
+                    } catch {
+                      throwIfFetchAborted(signal);
+                    }
+                  }
+                  logDebug(
+                    `[web-fetch] thin page content (${thinReason}, ${extractedChars} chars); ` +
+                      (payload ? "using provider result" : "keeping direct result"),
+                  );
+                  if (payload) {
+                    return payload;
+                  }
+                  thinContentWarning = formatThinContentWarning(thinReason);
+                }
               }
               ({ text, title, extractor } = extracted);
             } else if (
@@ -807,7 +891,9 @@ export function createWebFetchTool(options?: {
                 title,
                 extractor,
                 text,
-                warning: responseTruncatedWarning,
+                warning:
+                  [responseTruncatedWarning, thinContentWarning].filter(Boolean).join(" ") ||
+                  undefined,
                 truncated: bodyResult.truncated,
               },
               requestedUrl: url,
@@ -847,7 +933,7 @@ export function createWebFetchTool(options?: {
           ].filter(Boolean);
           const cacheKey = normalizeCacheKey(
             [
-              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}`,
+              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}:${maxResponseBytes}`,
               ...cacheDiscriminators,
             ].join(":"),
           );
@@ -886,7 +972,15 @@ export function createWebFetchTool(options?: {
           return payload;
         };
         const result = await runWebFetch();
-        return jsonResult(result);
+        const {
+          extractor: _extractor,
+          length: _length,
+          rawLength: _rawLength,
+          fetchedAt: _fetchedAt,
+          tookMs: _tookMs,
+          ...modelView
+        } = result;
+        return textResult(JSON.stringify(modelView), result);
       } finally {
         clearProgressTimer();
       }

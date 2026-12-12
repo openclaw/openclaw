@@ -9,10 +9,14 @@ enum ChatInternalContext {
     static let header = "OpenClaw runtime context:"
     static let footer = "End OpenClaw runtime context."
 
+    static func mayContainProtectedContext(_ text: String) -> Bool {
+        text.contains("OPENCLAW_INTERNAL_CONTEXT") || text.contains(self.header)
+    }
+
     /// Drops protected blocks (nested, each delimiter alone on its line), current header/footer blocks and a
     /// stray end delimiter. An unterminated block hides the rest of the text, as on the web.
     static func strip(_ text: String) -> String {
-        guard text.contains("OPENCLAW_INTERNAL_CONTEXT") || text.contains(self.header) else { return text }
+        guard self.mayContainProtectedContext(text) else { return text }
         var kept: [Substring] = []
         var depth = 0
         var inCurrent = false
