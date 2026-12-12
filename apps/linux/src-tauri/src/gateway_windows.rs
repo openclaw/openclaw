@@ -2442,6 +2442,8 @@ fn open_profile_recovery(app: &AppHandle, intent: &Intent, error: &str) -> Resul
     #[cfg(target_os = "macos")]
     crate::window_chrome_macos::install_webview(&view)
         .map_err(|_| "Could not prepare recovery window controls.")?;
+    #[cfg(target_os = "linux")]
+    crate::webkit_recovery_linux::install_webview(&view);
     crate::window_chrome::observe_history(&view);
     Ok(())
 }
@@ -2558,6 +2560,8 @@ fn replace_document(
     #[cfg(target_os = "macos")]
     crate::window_chrome_macos::install_webview(&view)
         .map_err(|_| "Could not prepare Gateway window controls.")?;
+    #[cfg(target_os = "linux")]
+    crate::webkit_recovery_linux::install_webview(&view);
     crate::window_chrome::observe_history(&view);
     registration.start(view.clone(), |_| {});
     Ok(view)

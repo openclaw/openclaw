@@ -43,6 +43,8 @@ mod runtime_action;
 mod test_profile;
 mod tray;
 mod updater;
+#[cfg(any(target_os = "linux", test))]
+mod webkit_recovery_linux;
 mod window_chrome;
 #[cfg(target_os = "linux")]
 mod window_chrome_linux;
@@ -3220,6 +3222,8 @@ fn replace_main_webview_for_target(
         .and_then(|view| {
             #[cfg(target_os = "macos")]
             window_chrome_macos::install_webview(&view)?;
+            #[cfg(target_os = "linux")]
+            webkit_recovery_linux::install_webview(&view);
             window_chrome::observe_history(&view);
             Ok(view)
         })
@@ -3558,6 +3562,10 @@ fn main() {
         #[cfg(target_os = "macos")]
         if let Some(view) = app.get_webview("main") {
             window_chrome_macos::install_webview(&view)?;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(view) = app.get_webview("main") {
+            webkit_recovery_linux::install_webview(&view);
         }
         app.manage(gateway_ws::GatewayClient::new());
         app.manage(desktop_node::DesktopNode::start(
