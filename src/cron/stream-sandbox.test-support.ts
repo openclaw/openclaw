@@ -1,3 +1,4 @@
+import type { OperatorRunRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import type { CronStreamSandboxTarget } from "./stream-sandbox-target.js";
 
 export function makeCronStreamSandboxTarget(
@@ -16,13 +17,33 @@ export function makeCronStreamSandboxTarget(
     workspaceAccess: "rw",
     containerWorkdir: "/workspace",
     configLabel: "sandbox-config-v1",
-    operator: {
-      profileId: "profile-ada",
-      scopes: ["operator.write"],
-      assignedRole: null,
-      githubLogin: null,
-      gatewayAccessGrant: null,
+    operatorSource: { kind: "gateway", snapshot: makeCronStreamOperatorSnapshot() },
+    ...overrides,
+  };
+}
+
+type HandshakeSnapshot = Extract<OperatorRunRecoverySnapshot, { authPolicy: unknown }>;
+
+export function makeCronStreamOperatorSnapshot(
+  overrides: Partial<HandshakeSnapshot> = {},
+): HandshakeSnapshot {
+  return {
+    profileId: "profile-ada",
+    scopes: ["operator.write"],
+    assignedRole: null,
+    githubLogin: null,
+    grant: null,
+    aliasBindingIds: [],
+    authPolicy: {
+      generation: "",
+      grantGeneration: "fixture",
+      role: "operator",
+      authMethod: "trusted-proxy",
+      verifiedIdentity: "sandbox-stream@example.test",
     },
+    controlUiAdmin: false,
+    localOperator: false,
+    sourceIngress: "control-ui",
     ...overrides,
   };
 }

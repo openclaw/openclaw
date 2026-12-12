@@ -11,6 +11,15 @@ import type { StoredClaw } from "./claw-store.js";
 export type OpenClawIdClawOriginResolver = () => string | undefined;
 
 let resolver: OpenClawIdClawOriginResolver | undefined;
+let linkResolver: OpenClawIdClawOriginResolver | undefined;
+
+/**
+ * Publishes or clears the origin links outside the browser may open: the claw's origin while
+ * remote access is serving it (tunnel running, keys accepted, binding not superseded).
+ */
+export function setOpenClawIdLinkOriginResolver(next: OpenClawIdClawOriginResolver | undefined) {
+  linkResolver = next;
+}
 
 /** Publishes or clears the resolver (the OpenClaw ID service does this while it is on). */
 export function setOpenClawIdClawOriginResolver(
@@ -47,8 +56,18 @@ function normalizedOrigin(value: string | undefined): string | undefined {
   }
 }
 
+/** The linked claw's own origin, or undefined while remote access is off or the claw is not linked. */
+export function resolveOpenClawIdClawOrigin(): string | undefined {
+  return normalizedOrigin(resolver?.());
+}
+
+/** The claw origin for notification links, or undefined while remote access is not serving it. */
+export function resolveOpenClawIdLinkOrigin(): string | undefined {
+  return normalizedOrigin(linkResolver?.());
+}
+
 /** True when `origin` is the linked claw's own origin. */
 export function isOpenClawIdClawOrigin(origin: string | undefined): boolean {
-  const claw = normalizedOrigin(resolver?.());
+  const claw = resolveOpenClawIdClawOrigin();
   return claw !== undefined && normalizedOrigin(origin) === claw;
 }

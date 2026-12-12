@@ -71,22 +71,25 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
     );
     onSettled(() => props.onStore?.(store()));
     const variant = () => projection().read().store.activeVariant;
+    // Home and a plugin can open the same conversation. Keep its composer mounted.
+    const showConversation = createMemo(() => props.destination !== "custodian");
     const workContext = createMemo(() => {
       const current = projection().read().context;
       return (
-        props.sessionContext ??
-        (current &&
-          buildHomeWorkContext(current, props.pageRouteId, props.pageSessionKey, props.pageAgentId))
+        current &&
+        buildHomeWorkContext(current, props.pageRouteId, props.pageSessionKey, props.pageAgentId)
       );
     });
     return (
       <>
         {props.active &&
-          (props.destination !== "custodian" ? (
+          (showConversation() ? (
             <HomeSession
               sessionKey={props.sessionKey}
               agentId={props.agentId}
+              homeDock={props.destination === "home"}
               workContext={workContext()}
+              workContextAttachment={props.sessionContext}
             />
           ) : (
             <ActiveCustodian store={store()} variant={variant()} />
@@ -97,7 +100,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
   {
     properties: {
       active: { default: false, type: Boolean },
-      destination: { default: "custodian" },
+      destination: { default: "custodian", reflect: true },
       sessionKey: { default: "" },
       agentId: { default: "" },
       sessionContext: { default: undefined, attribute: false },

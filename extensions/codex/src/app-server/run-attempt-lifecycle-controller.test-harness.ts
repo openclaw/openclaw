@@ -21,6 +21,7 @@ export const rawCall = (callId: string, name = callId, namespace?: string) => ({
 export function createTerminalReleaseHarness(options?: {
   projector?: Awaited<ReturnType<typeof createProjector>>;
   telemetry?: ReturnType<typeof buildEmptyToolTelemetry>;
+  yieldDetected?: boolean;
 }) {
   const order: string[] = [];
   const notificationHandlers = new Set<(notification: unknown) => void>();
@@ -80,6 +81,7 @@ export function createTerminalReleaseHarness(options?: {
       turnState: { codexTurnPromptText: "test" },
       context: {
         attemptTools: {
+          toolState: { yieldDetected: options?.yieldDetected ?? false },
           toolBridge: {
             telemetry: options?.telemetry ?? { messagingToolSourceReplyPayloads: sourceReplies },
           },

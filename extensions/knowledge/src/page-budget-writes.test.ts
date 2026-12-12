@@ -76,7 +76,7 @@ async function fixture() {
     mediaType: "text/plain",
     attribution: "Synthetic chat",
     offset: 0,
-    data: Buffer.from("Alex: We chose option B.").toString("base64"),
+    data: Buffer.from("Alex: We chose option B.\nUser: Atlas ships Friday.").toString("base64"),
     final: true,
   });
   const cite = { ...upload.evidence!, start_line: 1, end_line: 1, quote: "We chose option B." };
@@ -165,7 +165,7 @@ it("rejects page growth on every prose path, never gates claims, and lets oversi
   // Facts about an oversized page are always saved as claims.
   const remembered = await f.call("remember", {
     requestId: randomUUID(),
-    attribution: "user in test session",
+    attribution: { source: f.cite.source!, start_line: 2, end_line: 2 },
     excerpt: "User: Atlas ships Friday.",
     items: [{ text: "Atlas ships Friday.", kind: "commitment", subject: "Atlas" }],
   });

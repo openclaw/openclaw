@@ -1,5 +1,6 @@
 import {
   CONTROL_PLANE_WRITE,
+  MODEL_CATALOG_READ,
   OBSERVATION,
   OWN_SESSION_WRITE,
   PORTAL_SESSION_WRITE,
@@ -12,7 +13,8 @@ import {
   UNADVERTISED_OBSERVATION,
 } from "./core-descriptor-options.js";
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
-import { cronListShareKey, modelsListShareKey, operatorReadShareKey } from "./read-share-keys.js";
+import { CORE_GATEWAY_METHOD_SPECS_APPENDED } from "./core-descriptors.appended.js";
+import { cronListShareKey, operatorReadShareKey } from "./read-share-keys.js";
 
 // Canonical append-only method table; derived lookup and dispatch policy lives in core-method-policy.ts.
 // This is the canonical core method policy table: every core handler must appear here so
@@ -106,23 +108,12 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["talk.mode", "talk-mode", "operator.talk", "<=2026.7"],
   ["commands.list", "commands", "operator.read", "<=2026.7"],
   // Profile authorization and catalog publication own readiness for this read.
-  [
-    "models.list",
-    "models",
-    "operator.read",
-    "<=2026.7",
-    {
-      ...PROFILE_DEPENDENT,
-      shareKey: modelsListShareKey,
-      shareMaxAgeMs: 1_000,
-      shareInvalidationEvents: ["chat.metadata.changed", "sessions.changed"],
-    },
-  ],
-  ["models.authStatus", "models-auth-status", "operator.read", "<=2026.7"],
+  ["models.list", "models", "operator.read", "<=2026.7", MODEL_CATALOG_READ],
+  ["models.authStatus", "models-auth-status", "operator.read", "<=2026.7", { startup: true }],
   ["models.authLogout", "models-auth-status", "operator.admin", "<=2026.7", CONTROL_PLANE_WRITE],
   ["tools.catalog", "tools-catalog", "operator.read", "<=2026.7"],
   ["tools.effective", "tools-effective", "operator.read", "<=2026.7", { startup: true }],
-  ["tools.invoke", "tools-invoke", "operator.write", "<=2026.7"],
+  ["tools.invoke", "tools-invoke", "operator.write", "<=2026.7", { startup: true }],
   ["mcp.app.view", "mcp-app", "operator.read", "<=2026.7"],
   ["mcp.app.listTools", "mcp-app", "operator.read", "<=2026.7"],
   ["mcp.app.listResources", "mcp-app", "operator.read", "<=2026.7"],
@@ -173,7 +164,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["worktrees.remove", "worktrees", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
   ["worktrees.restore", "worktrees", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
   ["worktrees.gc", "worktrees", "operator.admin", "2026.7", CONTROL_PLANE_WRITE],
-  ["agents.list", "agents", "operator.read", "<=2026.7"],
+  ["agents.list", "agents-list", "operator.read", "<=2026.7"],
   ["agents.create", "agents", "operator.admin", "<=2026.7"],
   ["agents.update", "agents", "operator.admin", "<=2026.7"],
   ["agents.delete", "agents", "operator.admin", "<=2026.7"],
@@ -394,8 +385,9 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["connect", "connect", "operator.admin", "<=2026.7", UNADVERTISED],
   ["chat.inject", "chat", "operator.admin", "<=2026.7", UNADVERTISED],
   ["nativeHook.invoke", "native-hook-relay", "operator.admin", "<=2026.7", UNADVERTISED],
-  ["web.login.start", "web", "operator.admin", "<=2026.7", UNADVERTISED],
-  ["web.login.wait", "web", "operator.admin", "<=2026.7", UNADVERTISED],
+  // The connection accepts requests before the channel plugin registry is published.
+  ["web.login.start", "web", "operator.admin", "<=2026.7", { ...UNADVERTISED, startup: true }],
+  ["web.login.wait", "web", "operator.admin", "<=2026.7", { ...UNADVERTISED, startup: true }],
   // Terminal detach/reattach surface. Kept together near the end so previously
   // advertised method indices stay stable for older clients; new methods append.
   ["terminal.attach", "terminal", "operator.admin", "2026.7"],
@@ -687,6 +679,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["templates.drafts.read", "templates-drafts", "operator.admin", "2026.10"],
   ["templates.drafts.save", "templates-drafts", "operator.admin", "2026.10", CONTROL_PLANE_WRITE],
   ["templates.drafts.review", "templates-drafts", "operator.admin", "2026.10"],
+  ["templates.drafts.signIn", "templates-drafts", "operator.admin", "2026.11"],
   [
     "templates.drafts.publish",
     "templates-drafts",
@@ -748,8 +741,5 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["users.channelIdentity", "users", "operator.sessions.read", "2026.10", PROFILE_DEPENDENT],
   ["sessions.groups.create", "sessions-groups", "operator.write", "2026.10"],
   ["sessions.catalog.resolve", "session-catalog", "operator.read", "2026.10"],
-  ["openclawId.status", "openclaw-id", "operator.read", "2026.11"],
-  ["openclawId.people", "openclaw-id", "operator.admin", "2026.11"],
-  ["openclawId.authority", "openclaw-id", "operator.admin", "2026.11", CONTROL_PLANE_WRITE],
-  ["chat.steerNow", "chat", "operator.write", "2026.11", OWN_SESSION_WRITE],
+  ...CORE_GATEWAY_METHOD_SPECS_APPENDED,
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

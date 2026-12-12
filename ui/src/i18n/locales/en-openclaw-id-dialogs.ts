@@ -1,19 +1,39 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Strings of the OpenClaw ID dialogs (Make reachable, Your devices). They load
-// with the dialogs, not with the sidebar, and merge into the openclawId namespace.
+// Strings of the OpenClaw ID dialogs (Make reachable, Signed-in devices, device sign-in) and the
+// member welcome. They load with those views, not with the sidebar, and merge into the
+// openclawId namespace.
 const enOpenClawIdDialogs = {
   openclawId: {
-    approvalWaiting: "Waiting for the other browser’s verification number…",
+    approvalWaiting: "Waiting for the other device’s verification number…",
     approvalCompare:
-      "Compare the verification number on both screens. Approve only a browser you are setting up, and only if the numbers match. Never read the number to anyone.",
+      "Compare the verification number on both screens. Approve only a device you are setting up, and only if the numbers match. Never read the number to anyone.",
+    approvalRunsTools:
+      "{device} will also be able to run tools for {claw}: {surface}. Its own permissions still apply.",
+    approvalNoTools: "no commands yet",
+    approveNewDeviceFor: "Approve a new device for {claw}",
+    yourClaw: "your claw",
+    runsTools: "Runs tools",
+    revokeNode: "Its node goes too: {device} stops running tools for your claw.",
     approvalDeny: "They do not match",
+    approvalMemberRequest: "They are asking to add a browser to their access.",
+    approvalMemberApprove: "Approve browser",
+    approvalMemberDeny: "Deny request",
+    approvalMemberCompare:
+      "Approve only if {member} reads you the code over a channel you trust. If you were not expecting this, deny.",
+    approvalDenyUnconfirmed:
+      "Could not confirm that the request was denied. Check its status before trying again.",
+    approvalMemberUncertain:
+      "Couldn’t confirm access for the requested browser. Check {member}’s devices in Access. If that browser is listed, use Remove device before the member starts a new request.",
+    approvalMemberDevices: "Member devices in Access",
+    approvalMemberCode: "Enter the code the member reads to you",
+    approvalReportedLocation: "Location reported by OpenClaw ID: {location}",
     approvalApprove: "The numbers match",
     approvalEmpty:
-      "No new browsers are waiting for approval. Start “Approve from another device” on the new browser.",
-    approvalRequiresKey: "Use your recovery kit or another approved owner browser",
-    yourDevicesBody: "Browsers that can manage this claw as you.",
+      "No new devices are waiting for approval. Start “Approve from another device” on the new device.",
+    approvalRequiresKey: "Use your recovery kit or another approved owner device",
+    yourDevicesBody: "Browsers and Macs that can manage this claw as you.",
     deviceLocal: "On this computer",
     deviceRemote: "Remote access",
     approvedByKit: "Approved with the recovery kit",
@@ -25,14 +45,30 @@ const enOpenClawIdDialogs = {
       "{device} disconnects now. To use it again, approve it from another device or use your recovery kit.",
     revokeCascade:
       "{device} loses access now, and so do the devices it approved: {devices}. To restore access, approve them from another device or use your recovery kit.",
-    notOwnerDevice:
-      "This browser can view devices but cannot remove their access. Use one of your approved owner browsers to make changes.",
     recoveryKitLine:
       "Keep your recovery kit safe. You need it if you lose access to all your devices.",
     signedInLinkCode: "Signed in as {account}.",
+    welcomeTitle: "Welcome to {name}.",
+    welcomeTitlePlain: "Welcome.",
+    welcomeInvitedBy: "{inviter} invited you.",
+    welcomeAccount: "You are signed in as {account}.",
+    welcomeAskName: "What should people here call you?",
+    welcomeName: "Your name",
+    welcomeSkip: "Skip for now",
+    welcomeNameFailed:
+      "OpenClaw couldn’t confirm that it saved your name. Select Continue to try again, or choose Skip for now.",
+    welcomeAskPhoto: "Nice to meet you, {name}. Want to add a photo?",
+    welcomePhoto: "Upload photo",
+    welcomePhotoSkip: "Not now",
+    welcomePhotoFailed:
+      "OpenClaw couldn’t confirm that it saved your photo. Choose Upload photo to try again, or select Not now.",
+    welcomePhotoInvalid:
+      "OpenClaw couldn’t prepare that photo. Choose a different PNG, JPEG, or WebP image.",
+    welcomePhotoSourceTooLarge: "Choose an image that is 10 MB or smaller.",
+    welcomePhotoTooLarge: "That image is still too large after resizing. Choose a simpler image.",
+    welcomeDone: "People here see you as {name}. You can change this in Profile.",
     dialogTitle: "Turn on remote access",
     dialogDescription: "Open this claw from your other devices.",
-    nameBody: "Choose a name for this claw.",
     enrollmentCode: "Link code",
     enrollmentCodeHint: "Paste the code from the Add a claw page.",
     getLinkCode: "Get a link code",
@@ -43,15 +79,10 @@ const enOpenClawIdDialogs = {
     nameTaken: "https://{host} is taken. Choose another name.",
     continue: "Continue",
     ownerKeyTitle: "Protect your access",
-    ownerKeyBody:
-      "You control who can use this claw. Save a recovery kit so you can get back in if you lose your devices.",
-    createOwnerKey: "Create recovery kit",
     kitTitle: "Save your recovery kit",
-    kitHeading: "OpenClaw Recovery Kit",
     kitBody:
       "Save this kit somewhere safe. You need it to recover this claw if you lose your devices. It appears only once.",
     kitOwnerFingerprint: "Recovery kit ID",
-    kitOwner: "Owner",
     kitClaw: "First claw",
     kitCreated: "Created",
     kitWarning:
@@ -67,7 +98,8 @@ const enOpenClawIdDialogs = {
     kitOtherPasswordManagers: "Other ways to save your kit are below.",
     kitOnePasswordNotes:
       "Claw address: {url}\nRecovery kit ID: {id}\nTo restore access, choose Set up this browser on the Claws site, then use your recovery kit. Paste the saved password as the recovery code.",
-    kitActionUnavailable: "Your browser didn't open that. Use another option or copy the kit.",
+    kitActionUnavailable:
+      "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.",
     kitSaved: "I've saved my recovery kit somewhere safe",
     thisBrowser: "This browser",
     linkingTitle: "Turning on remote access for {name}",
@@ -75,7 +107,14 @@ const enOpenClawIdDialogs = {
     step_pin: "Setting up your access",
     step_reserve: "Setting up {host}",
     step_relay: "Connecting {name}",
-    stepRelayOffline: "Remote access is not connected yet. This claw will keep trying.",
+    stepRelayOffline:
+      "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.",
+    stepProfileNotLinked: "Your OpenClaw ID isn't linked to your profile yet.",
+    stepProfileLinkSteps:
+      "Your OpenClaw ID isn’t linked to your profile. Automatic linking requires a verified OpenClaw ID email that matches your current sign-in. Ask a Claw owner to open Remote access in an approved browser. Under Invite someone, have them enter your OpenClaw ID email and select your profile under Existing person on this claw. Have them set Role to your current role and choose Create invite link. If prompted, have them choose Confirm administrator invite. Ask the owner to send you the invite link privately. Open the link and sign in with this OpenClaw ID. Ask the Claw owner to choose Approve under People.",
+    profileLinkSignIn:
+      "OpenClaw can’t use your previous sign-in to link this profile. Choose Link your profile to sign in again.",
+    linkProfile: "Link your profile",
     doneBody: "Your claw address is https://{host}. Keep your recovery kit safe.",
     publicationPending: "Setup is still in progress.",
     doneNeedsLinkCode:
@@ -83,10 +122,10 @@ const enOpenClawIdDialogs = {
     done: "Done",
     setupRetrying: "This claw will keep trying to finish remote access setup.",
     publicationStopped:
-      "Remote access setup could not finish. Check this claw’s remote access settings on the computer that runs it.",
+      "OpenClaw couldn’t publish this Claw’s address. Check the remote access settings on the computer running OpenClaw.",
     securityDetails: "Security details",
     moveKeysBody:
-      "This computer gets new keys for {host}. Your devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",
+      "This computer gets new keys for {host}. Signed-in devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",
     moveKeysKit: "Recovery code",
     moveKeysKitHint: "The code from your recovery kit. It stays in this browser.",
     moveKeysCheck: "Check",
@@ -102,13 +141,40 @@ const enOpenClawIdDialogs = {
     moveKeysUnverifiable:
       "The keys OpenClaw ID lists for this claw don't match your recovery kit, so nothing was signed. Ask OpenClaw ID support for help.",
     moveKeysUnavailable:
-      "Could not check the keys OpenClaw ID lists for this claw. Try again shortly.",
-    moveKeysBadKit: "That isn't a recovery code. Check it and try again.",
+      "OpenClaw couldn’t verify the keys for this Claw. Select Check to try again.",
+    moveKeysBadKit:
+      "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
     moveKeysDone: "This claw now uses new keys.",
     moveKeysFollowUpFailed:
-      "Follow-up setup failed. Run {command} to check remote access. Do not move to new keys again.",
-    regenExpiry: "End this browser's owner access after (days)",
+      "OpenClaw couldn’t restart remote access with the new keys. Run {command} on the computer running OpenClaw. Don’t move to new keys again.",
+    unlinkTitle: "Unlink {host} from OpenClaw ID?",
+    unlinkLoading: "Checking who has access…",
+    unlinkLosesAccess:
+      "{people} and {devices} lose access now. Every member is removed; linking again starts with no one.",
+    unlinkPeopleOne: "1 person",
+    unlinkPeopleMany: "{count} people",
+    unlinkDevicesOne: "1 device",
+    unlinkDevicesMany: "{count} devices",
+    unlinkAddressStops: "https://{host} stops working at once.",
+    unlinkNameRetired:
+      "The name “{name}” can never be used again, by any account, including yours.",
+    unlinkLocalStays:
+      "Conversations and everything else on this computer stay. You can link it again later as a new claw.",
+    unlinkConfirm: "Unlink",
+    unlinkDone: "{host} is unlinked from OpenClaw ID.",
+    unlinkLocalOnly: "OpenClaw ID never registered this claw, so it had no address to retire.",
+    unlinkPending:
+      "OpenClaw ID hasn’t confirmed the unlink. This computer retries automatically while OpenClaw ID is enabled.",
+    unlinkRefused:
+      "OpenClaw ID refused to retire the address. It may still be listed, but this computer no longer accepts connections through it.",
+    unlinkFollowUpFailed:
+      "The claw is unlinked. Restart the Gateway to finish closing remote sessions.",
+    regenExpiry: "End this device's owner access after (days)",
     regenExpiryHint: "Leave empty for no expiry.",
+    deviceSignInTitle: "Sign in with OpenClaw ID",
+    deviceSignInBody: "Open OpenClaw ID, sign in, and confirm this code:",
+    deviceSignInOpen: "Open OpenClaw ID",
+    deviceSignInWaiting: "Waiting for you to confirm…",
   },
 } satisfies TranslationMap;
 

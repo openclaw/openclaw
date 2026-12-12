@@ -11,6 +11,7 @@ import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-con
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   acceptsWorkflowPaths,
+  evaluateWorkflow,
   readWorkflow,
   runGit,
   type WorkflowStep,
@@ -238,6 +239,14 @@ it("refuses producer fallbacks and a checkout outside the bound source", async (
       identity: { ...f.identity, sourceCommit: "b".repeat(40) },
     }),
   ).rejects.toThrow("checkout differs");
+});
+
+it("serializes push reconciliation with scheduled publication", () => {
+  const group = workflow.concurrency.group;
+  expect(evaluateWorkflow(group, { eventName: "push" })).toBe(
+    evaluateWorkflow(group, { eventName: "schedule" }),
+  );
+  expect(workflow.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
 });
 
 it("uses only same-run transport and the unchanged terminal publisher", () => {

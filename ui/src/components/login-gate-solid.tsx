@@ -36,7 +36,6 @@ import {
   type LoginFailureStep,
   resolveLoginFailureFeedback,
 } from "./login-gate-feedback.ts";
-import { ReportIssueLink } from "./report-issue-link.tsx";
 import { ConnectCommand } from "./solid/connect-command.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
@@ -161,7 +160,6 @@ function FailureFooter(props: { feedback: LoginFailureFeedback }) {
       >
         {t("common.learnMore")}
       </a>
-      <ReportIssueLink />
     </footer>
   );
 }
@@ -231,21 +229,15 @@ function LoginForm(
             onKeyDown={submitOnEnter}
             placeholder={t("login.secretPlaceholder")}
           />
-          <openclaw-tooltip
-            prop:content={t(
-              props.model.showGatewaySecret ? "login.hideSecret" : "login.showSecret",
-            )}
+          <button
+            type="button"
+            class="settings-secret__toggle"
+            aria-label={t("login.toggleSecretVisibility")}
+            aria-pressed={props.model.showGatewaySecret ? "true" : "false"}
+            onClick={() => props.model.onToggleGatewaySecret()}
           >
-            <button
-              type="button"
-              class="settings-secret__toggle"
-              aria-label={t("login.toggleSecretVisibility")}
-              aria-pressed={props.model.showGatewaySecret ? "true" : "false"}
-              onClick={() => props.model.onToggleGatewaySecret()}
-            >
-              <Icon name={props.model.showGatewaySecret ? "eye" : "eyeOff"} />
-            </button>
-          </openclaw-tooltip>
+            <Icon name={props.model.showGatewaySecret ? "eye" : "eyeOff"} />
+          </button>
         </span>
         {setupCode() && (
           <p id="login-gate-secret-hint" class="muted" role="status">
@@ -346,7 +338,7 @@ function StatusBody(
         </p>
       )}
       {waiting() && (
-        <p class="login-gate__failure-summary">
+        <p class="login-gate__failure-summary login-gate__progress">
           <span class="session-run-spinner" aria-hidden="true" />
           {t("login.failure.pairing.waiting")}
         </p>

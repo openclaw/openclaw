@@ -1,5 +1,5 @@
 import { readErrorName } from "openclaw/plugin-sdk/error-runtime";
-import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { fetchWithSsrFGuard, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { z } from "zod";
 import type { SourceStatus } from "../types.js";
 
@@ -13,6 +13,7 @@ export async function readApiResponse(
   url: string | URL,
   headers: HeadersInit,
   status: SourceStatus,
+  policy?: SsrFPolicy,
 ): Promise<{ status: number; headers: Headers; data: unknown }> {
   let release: (() => Promise<void>) | undefined;
   try {
@@ -25,6 +26,7 @@ export async function readApiResponse(
       requireHttps: true,
       maxRedirects: 0,
       capture: false,
+      policy,
     });
     const response = result.response;
     release = result.release;

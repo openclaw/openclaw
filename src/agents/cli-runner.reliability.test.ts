@@ -65,6 +65,7 @@ import {
   createSuccessfulProcessExit,
   wrapPreparedCliRunWithTestAdmission,
 } from "./cli-runner/execute.test-support.js";
+import { cliBackendLog } from "./cli-runner/log.js";
 import { prepareCliRunContext } from "./cli-runner/prepare.js";
 import {
   buildPreparedContext,
@@ -475,7 +476,6 @@ describe("runCliAgent reliability", () => {
       .mockResolvedValueOnce(makeManagedRun({ stdout: "fresh fallback" }));
     const prepareForkRetry = vi.fn(async () => true);
     const claimFork = vi.fn(async () => true);
-    const restoreFork = vi.fn(async () => {});
     const clearBeforeRetry = vi.fn(async () => true);
     const context = checkpointContext({
       sessionKey: "agent:main:old-claude",
@@ -488,7 +488,6 @@ describe("runCliAgent reliability", () => {
       withParams(context, {
         onBeforeForkedCliSessionRetry: prepareForkRetry,
         claimCliSessionFork: claimFork,
-        restoreCliSessionFork: restoreFork,
         persistCliSessionForkSuccessor: vi.fn(async () => {}),
         onBeforeFreshCliSessionRetry: clearBeforeRetry,
       }),
@@ -497,7 +496,6 @@ describe("runCliAgent reliability", () => {
     expect(result.payloads).toEqual([{ text: "fresh fallback" }]);
     expect(prepareForkRetry).toHaveBeenCalledOnce();
     expect(claimFork).toHaveBeenCalledOnce();
-    expect(restoreFork).toHaveBeenCalledOnce();
     expect(clearBeforeRetry).toHaveBeenCalledWith({
       provider: "claude-cli",
       reason: "timeout",
@@ -505,6 +503,48 @@ describe("runCliAgent reliability", () => {
     });
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(3);
   });
+
+  const rejectedCheckpoint = "No message found with message.uuid of: assistant-before-stall";
+  it.each([
+    [rejectedCheckpoint, false],
+    [rejectedCheckpoint, true],
+    ["No conversation found with session ID: parent", false],
+  ] as const)(
+    "recovers a rejected plugin fork from its captured branch only for the same account (%s, changed=%s)",
+    async (stderr, changed) => {
+      const context = checkpointContext({ sessionKey: "agent:main:fork", cliSessionId: "parent" });
+      if (changed) {
+        context.effectiveAuthProfileId = "another-account";
+      }
+      const sessionManager = SessionManager.inMemory();
+      await sessionManager.appendMessageAsync({
+        role: "user",
+        content: "Remember PELICAN",
+        timestamp: 1,
+      });
+      queueRuns({ exitCode: 1, stderr }, { stdout: "fresh answer" });
+      const result = runPreparedCliAgent(
+        withParams(context, {
+          controlOperation: "fork",
+          forkCliSessionOnResume: true,
+          cliSessionResumeAt: "assistant-before-stall",
+          sessionManager,
+        }),
+      );
+      if (changed) {
+        await expect(result).rejects.toThrow("cannot resume from the stored checkpoint");
+        expect(supervisorSpawnMock).toHaveBeenCalledOnce();
+        return;
+      }
+      expect((await result).payloads).toEqual([{ text: "fresh answer" }]);
+      expect(supervisorSpawnMock).toHaveBeenCalledTimes(2);
+      const retry = supervisorSpawnMock.mock.calls[1]?.[0];
+      expect(retry).toMatchObject({
+        argv: expect.arrayContaining([expect.stringContaining("Remember PELICAN")]),
+      });
+      expect(retry).not.toMatchObject({ argv: expect.arrayContaining(["--resume"]) });
+    },
+  );
 
   it("does not treat unsupported-flag wording fragments as a Claude downgrade", async ({
     onTestFinished,
@@ -530,7 +570,6 @@ describe("runCliAgent reliability", () => {
         withParams(context, {
           forkCliSessionOnResume: true,
           claimCliSessionFork: vi.fn(async () => true),
-          restoreCliSessionFork: vi.fn(async () => {}),
           persistCliSessionForkSuccessor: vi.fn(async () => {}),
           onBeforeFreshCliSessionRetry: clearBeforeRetry,
         }),
@@ -1070,6 +1109,8 @@ describe("runCliAgent reliability", () => {
         return true;
       });
 
+      // This scenario proves recovery ordering; the recovery owner tests budget expiry.
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
       try {
         const context = makeClaudePreparedContext({
           sessionKey: "agent:main:subagent:retry",
@@ -1078,13 +1119,11 @@ describe("runCliAgent reliability", () => {
           openClawHistoryPrompt: CLI_RESEED_PROMPT,
         });
         if (reason === "format") {
-          context.preparedBackend.backend = {
-            ...context.preparedBackend.backend,
+          Object.assign(context.preparedBackend.backend, {
             output: "jsonl",
             input: "stdin",
             jsonlDialect: "claude-stream-json",
-          };
-          context.backendResolved.config = context.preparedBackend.backend;
+          });
         }
         const result = await runPreparedCliAgent(
           withParams(context, {
@@ -1125,6 +1164,7 @@ describe("runCliAgent reliability", () => {
         expect(modelCallEvents[2]?.callId).toBe(modelCallEvents[3]?.callId);
         expect(modelCallEvents[0]?.callId).not.toBe(modelCallEvents[2]?.callId);
       } finally {
+        clock.mockRestore();
         stopDiagnostics();
       }
     },
@@ -1878,6 +1918,251 @@ describe("runCliAgent reliability", () => {
     },
   );
 
+  describe("warm process auth refusal", () => {
+    const authFailureText =
+      "Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.";
+    const authFailure = [
+      {
+        type: "assistant",
+        error: "authentication_failed",
+        session_id: "warm-session",
+        message: {
+          id: "msg-auth",
+          role: "assistant",
+          model: "<synthetic>",
+          content: [{ type: "text", text: authFailureText }],
+        },
+      },
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result: authFailureText,
+        session_id: "warm-session",
+      },
+    ];
+    const outputBeforeRefusal = [
+      {
+        name: "streamed text",
+        record: {
+          type: "stream_event",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "Checking that now." },
+          },
+        },
+      },
+      {
+        name: "a completed reply",
+        record: {
+          type: "assistant",
+          uuid: "assistant-partial",
+          session_id: "warm-session",
+          message: {
+            id: "msg-partial",
+            role: "assistant",
+            content: [{ type: "text", text: "Checking that now." }],
+          },
+        },
+      },
+      {
+        name: "a tool call",
+        record: {
+          type: "assistant",
+          uuid: "assistant-tool",
+          session_id: "warm-session",
+          message: {
+            id: "msg-tool",
+            role: "assistant",
+            content: [{ type: "tool_use", id: "toolu-1", name: "Read", input: { file_path: "a" } }],
+          },
+        },
+      },
+    ];
+
+    async function* warmRefusal(execution: Parameters<CliBackendExecute>[0], before?: unknown) {
+      const capability = execution.liveSession;
+      const warm = capability?.current();
+      if (!capability || !warm) {
+        throw new Error("Expected the warm live process.");
+      }
+      // As the Claude runtime does: adopt the warm process, then retire it after a failed result.
+      capability.activate(warm);
+      if (before) {
+        yield before;
+      }
+      yield* authFailure;
+      warm.close("idle");
+    }
+
+    async function* freshProcess(
+      execution: Parameters<CliBackendExecute>[0],
+      fail: boolean,
+      fork = true,
+    ) {
+      const capability = execution.liveSession;
+      if (!capability || capability.current()) {
+        throw new Error("Expected the failed warm process to be retired.");
+      }
+      await capability.restart();
+      const handle: CliBackendLiveSessionHandle = {
+        generation: "fresh-generation",
+        fingerprint: capability.fingerprint,
+        isIdle: () => true,
+        close: () => capability.remove(handle),
+        waitForExit: async () => {},
+      };
+      capability.register(handle);
+      capability.activate(handle);
+      expect(execution.useResume).toBe(true);
+      expect(execution.args).toEqual(expect.arrayContaining(["--resume", "warm-session"]));
+      if (fork) {
+        // Reruns from the last answer, so the refused prompt is not replayed after itself.
+        expect(execution.args).toEqual(
+          expect.arrayContaining([
+            "--fork-session",
+            "--resume-session-at",
+            "assistant-before-refusal",
+          ]),
+        );
+      } else {
+        expect(execution.args).not.toContain("--fork-session");
+      }
+      if (fail) {
+        yield* authFailure;
+        handle.close("idle");
+        return;
+      }
+      yield {
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "answer after fresh login",
+        session_id: fork ? "forked-session" : "warm-session",
+      };
+    }
+
+    async function warmAuthFixture(
+      name: string,
+      attempt: (
+        execution: Parameters<CliBackendExecute>[0],
+        attempt: number,
+      ) => AsyncIterable<unknown>,
+    ) {
+      const fixture = await warmedPluginContext(
+        {
+          sessionKey: `agent:main:${name}`,
+          runId: `run-${name}`,
+          cliSessionId: "warm-session",
+        },
+        async function* (execution, attemptNumber) {
+          yield* attempt(execution, attemptNumber) as AsyncIterable<Record<string, unknown>>;
+        },
+      );
+      // The native transcript exists, so the conversation is not pinned to the warm generation.
+      fixture.context.requiredClaudeLiveSessionGeneration = undefined;
+      Object.assign(fixture.context.preparedBackend.backend, {
+        forkArg: "--fork-session",
+        resumeAtArg: "--resume-session-at",
+      });
+      const prepareFork = vi.fn(async () => true);
+      fixture.context = withParams(fixture.context, {
+        cliSessionBinding: {
+          sessionId: "warm-session",
+          resumeCheckpointId: "assistant-before-refusal",
+        },
+        onBeforeForkedCliSessionRetry: prepareFork,
+        claimCliSessionFork: vi.fn(async () => true),
+        persistCliSessionForkSuccessor: vi.fn(async () => {}),
+      });
+      return { ...fixture, prepareFork };
+    }
+
+    it("resumes the conversation in a fresh process once and replies normally", async () => {
+      const warn = vi.spyOn(cliBackendLog, "warn");
+      const fixture = await warmAuthFixture("warm-auth-recovered", (execution, attempt) =>
+        attempt === 2 ? warmRefusal(execution) : freshProcess(execution, false),
+      );
+      try {
+        const result = await runPreparedCliAgent(fixture.context);
+
+        expect(result.payloads).toEqual([{ text: "answer after fresh login" }]);
+        expect(fixture.attempts()).toBe(3);
+        expect(fixture.prepareFork).toHaveBeenCalledWith({
+          provider: "claude-cli",
+          reason: "auth",
+          sessionId: "warm-session",
+        });
+        expect(warn.mock.calls.map(([line]) => line)).toEqual(
+          expect.arrayContaining([
+            expect.stringMatching(/^cli session recovery fork: provider=claude-cli reason=auth /),
+          ]),
+        );
+        expect(warn.mock.calls.some(([line]) => line.startsWith("cli terminal failure"))).toBe(
+          false,
+        );
+      } finally {
+        fixture.close();
+      }
+    });
+
+    it("surfaces the auth failure after one fresh retry is refused too", async () => {
+      const fixture = await warmAuthFixture("warm-auth-refused", (execution, attempt) =>
+        attempt === 2 ? warmRefusal(execution) : freshProcess(execution, true),
+      );
+      try {
+        await expect(runPreparedCliAgent(fixture.context)).rejects.toMatchObject({
+          name: "FailoverError",
+          reason: "auth",
+          message: authFailureText,
+        });
+        expect(fixture.attempts()).toBe(3);
+      } finally {
+        fixture.close();
+      }
+    });
+
+    it.each([
+      ["no answer checkpoint", "warm-auth-no-checkpoint"],
+      ["no forked retry", "warm-auth-no-fork-hook"],
+    ])("resumes the same conversation once when the run has %s", async (_name, name) => {
+      const fixture = await warmAuthFixture(name, (execution, attempt) =>
+        attempt === 2 ? warmRefusal(execution) : freshProcess(execution, false, false),
+      );
+      if (name === "warm-auth-no-checkpoint") {
+        fixture.context.params.cliSessionBinding = { sessionId: "warm-session" };
+      } else {
+        fixture.context.params.onBeforeForkedCliSessionRetry = undefined;
+      }
+      try {
+        const result = await runPreparedCliAgent(fixture.context);
+
+        expect(result.payloads).toEqual([{ text: "answer after fresh login" }]);
+        expect(fixture.attempts()).toBe(3);
+        expect(fixture.prepareFork).not.toHaveBeenCalled();
+      } finally {
+        fixture.close();
+      }
+    });
+
+    it.each(outputBeforeRefusal)("does not retry after $name", async ({ name, record }) => {
+      const fixture = await warmAuthFixture(
+        `warm-auth-after-${name.replaceAll(" ", "-")}`,
+        (execution, attempt) =>
+          attempt === 2 ? warmRefusal(execution, record) : freshProcess(execution, false),
+      );
+      try {
+        await expect(runPreparedCliAgent(fixture.context)).rejects.toMatchObject({
+          reason: "auth",
+        });
+        expect(fixture.attempts()).toBe(2);
+      } finally {
+        fixture.close();
+      }
+    });
+  });
+
   it.each(failClosedPluginResumeCases)(
     "keeps the original failure after $name",
     async ({ name, event, invalidate }) => {
@@ -1909,7 +2194,7 @@ describe("runCliAgent reliability", () => {
     },
   );
 
-  it("keeps native control operations out of restrictive prompt preparation", async () => {
+  it("keeps hooks and prompt bytes out of native control operations", async () => {
     const { dir, sessionFile, sessionTarget } = createSessionFixture({
       history: [{ role: "user", content: "earlier ask" }],
     });
@@ -1955,7 +2240,7 @@ describe("runCliAgent reliability", () => {
         workspaceDir: dir,
         config,
         prompt: "/compact",
-        extraSystemPrompt: "must not attach to a control operation",
+        extraSystemPrompt: "session system prompt",
         finalizePromptForResolvedTools: () => "mutated",
         provider: "control-cli",
         model: "model",
@@ -1974,7 +2259,7 @@ describe("runCliAgent reliability", () => {
       expect(context.params.prompt).toBe("/compact");
       expect(context.params.cliToolAvailability).toBeUndefined();
       expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "native-session" });
-      expect(context.systemPrompt).toBe("");
+      expect(context.systemPrompt).toContain("session system prompt");
       expect(context.contextEngine).toBeUndefined();
       expect(context.claudeSkillsPlugin.args).toEqual([]);
     } finally {
@@ -1982,5 +2267,3 @@ describe("runCliAgent reliability", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

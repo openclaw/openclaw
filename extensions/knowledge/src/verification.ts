@@ -1,7 +1,7 @@
 import { hashMatches } from "./hash-fence.js";
 import type { VerifyInput, VerifyOutput } from "./ingestion-contract.js";
-import { resolveLinks } from "./markdown-links.js";
 import { linkTargets } from "./merge.js";
+import { documentLinkReader } from "./page-citations.js";
 import { recordSummary } from "./record-summary.js";
 import { eligible } from "./retrieval.js";
 import type { SampleVault } from "./vault.js";
@@ -15,7 +15,7 @@ export function verifyRecords(
 ): VerifyOutput {
   const current = eligible(data, undefined, false),
     records = new Map(current.map((r) => [r.id, r]));
-  const targets = linkTargets(data.records, current);
+  const readLinks = documentLinkReader(linkTargets(data.records, current), data);
   const snapshot = digest(
     JSON.stringify([
       data.records.map((r) => [r.id, r.path, r.hash, r.revision, r.valid]),
@@ -107,7 +107,7 @@ export function verifyRecords(
         }
       }
       if (expectation.expectedLinks?.length) {
-        const links = resolveLinks(record, targets.candidates, targets.canonical);
+        const links = readLinks(record);
         for (const link of expectation.expectedLinks) {
           const candidates =
             link.href === undefined ? links : links.filter((actual) => actual.href === link.href);

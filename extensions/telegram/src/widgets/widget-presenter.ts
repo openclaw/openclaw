@@ -1,8 +1,10 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveTelegramAccount } from "../accounts.js";
 import { parseTelegramTarget } from "../targets.js";
+import { buildTelegramConversationId } from "../topic-conversation.js";
 import {
   measureTelegramWidgetHtml,
   TELEGRAM_WIDGET_DATA_MAX_BYTES,
@@ -43,6 +45,8 @@ type TelegramWidgetRoute = {
   chatId: string;
 };
 
+const WIDGET_NOT_ALLOWED_PATTERN = /\bINPUT_MEDIA_WIDGET_NOT_ALLOWED\b/u;
+
 const unavailable = (message: string) => ({
   ok: false as const,
   error: { code: "unavailable" as const, message },
@@ -68,16 +72,23 @@ function resolveTelegramWidgetRoute(
     return undefined;
   }
   const target = parseTelegramTarget(to);
-  // Taps are routed back without a thread, so topics (bot-created or DM topics) stay unrouted.
-  const threadId = context.deliveryContext?.threadId;
+  // Private-chat topics are supported: taps return to the topic recorded with the sent widget.
+  const deliveryThread = context.deliveryContext?.threadId;
+  const deliveryThreadId =
+    deliveryThread == null || String(deliveryThread) === ""
+      ? undefined
+      : parseStrictPositiveInteger(deliveryThread);
   if (
     target.chatType !== "direct" ||
     target.directMessagesTopicId !== undefined ||
-    target.messageThreadId !== undefined ||
-    (threadId !== undefined && threadId !== null && String(threadId) !== "")
+    (deliveryThread != null && String(deliveryThread) !== "" && deliveryThreadId === undefined) ||
+    (target.messageThreadId !== undefined &&
+      deliveryThreadId !== undefined &&
+      target.messageThreadId !== deliveryThreadId)
   ) {
     return undefined;
   }
+  const messageThreadId = target.messageThreadId ?? deliveryThreadId;
   const account = resolveTelegramAccount({
     cfg,
     accountId: context.accountId ?? context.deliveryContext?.accountId,
@@ -86,7 +97,18 @@ function resolveTelegramWidgetRoute(
   if (!account.enabled || account.tokenStatus !== "available" || account.config.widgets !== true) {
     return undefined;
   }
-  return { cfg, accountId: account.accountId, to, chatId: target.chatId };
+  return {
+    cfg,
+    accountId: account.accountId,
+    chatId: target.chatId,
+    to:
+      messageThreadId === undefined
+        ? to
+        : buildTelegramConversationId({
+            chatId: target.chatId,
+            thread: { scope: "forum", id: messageThreadId },
+          }),
+  };
 }
 
 function widgetReceipt(messageId: number | string) {
@@ -233,7 +255,13 @@ export function registerTelegramWidgetPresenter(api: OpenClawPluginApi): void {
       try {
         return await presentTelegramWidget(route, params);
       } catch (error) {
-        return presentationError(`Telegram widget delivery failed: ${formatErrorMessage(error)}`);
+        const detail = formatErrorMessage(error);
+        // Production Bot API refuses widgets for some bots even in private chats; the card cannot be fixed.
+        return presentationError(
+          WIDGET_NOT_ALLOWED_PATTERN.test(detail)
+            ? `Telegram widget delivery failed: ${detail}. Telegram refused widgets for this bot or chat, so editing the card or sending it again will not help. Answer the current request in plain text instead.`
+            : `Telegram widget delivery failed: ${detail}`,
+        );
       }
     },
   });

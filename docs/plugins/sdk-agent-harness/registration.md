@@ -14,6 +14,17 @@ The registration call itself, and the two optional capabilities a registered har
 
 **Import:** `openclaw/plugin-sdk/agent-harness`
 
+For an ephemeral `/btw` answer, a native `runSideQuestion` hook can call
+`params.prepareIsolatedSideQuestion()`. The host supplies the sanitized conversation,
+current images, system prompt, exact model credential, deadline, and a live authority
+check for a fresh tool-free completion. Serialize the context, then call the returned
+`prepareRequest` inside the completion deadline before sending it. This preserves
+the host's final request policy. Send only its returned text and images, keeping
+image order when converting them to native attachments. If the result has
+`kind: "handled"`, return its `result`: the
+host's session-fork owner has already answered the question. Do not persist either
+result in the parent conversation or reuse the preparer after the hook returns.
+
 ```typescript
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -48,6 +59,29 @@ export default definePluginEntry({
   },
 });
 ```
+
+### Native-aware attempt contract (V3)
+
+A native harness that owns model selection and authentication can opt into
+`AgentHarnessV3` with `attemptContractVersion: 3`. The host recognizes this
+only on the registered harness captured by native-session preparation. A caller's
+`expectedSessionRuntimeOwnership` field cannot opt a harness in.
+
+V3 keeps the V2 host-prepared branch unchanged: `thinkLevel` and
+`hostCapabilities` remain required. When the captured session owns both the model
+and native authentication, `thinkLevel` instead carries the explicit requested
+intent and may be absent. The host omits levels known to come from host inference;
+an unspecified explicitness flag retains a supplied level for existing callers.
+Absence means preserve the native runtime's configured
+or model default; it does not mean `"off"`. Do not derive a replacement from the
+outer provider/model placeholder.
+
+Type every supplied attempt callback against the same V3 input: `runAttempt`,
+`classify`, and `finalizeSettledTurn`. Their V3 function types reject a callback
+that accepts only V2 input. Finalization retains the native/host distinction and
+removes host capabilities as before. The existing registration method accepts
+V1, V2, and V3 harnesses; V1/V2 required thinking and implicit-default behavior
+remain unchanged. Bundled harnesses adopt V3 separately.
 
 `authBootstrap` is intentionally absent from this generic example. Add
 `authBootstrap: "harness"` only when the harness meets the
@@ -124,10 +158,11 @@ agent capabilities.
 Host-authorized calls must use the supplied model and credential without substitution.
 Harnesses using the shared host-prepared completion helper
 preserve the exact route, deadline, sampling options, and empty tool surface.
-`streamParamsMode: "preferred"` identifies internal sampling defaults that a
-harness may omit when the selected authentication route cannot support them.
-Without that mode, explicit sampling limits must be honored or rejected before
-inference. This never permits changing the selected route or credential.
+Callers can mark internal sampling defaults with `streamParamsMode: "preferred"`.
+On the Codex ChatGPT token-sharing route, this lets Codex omit unsupported token
+and temperature limits. Without that opt-in, Codex rejects explicit limits on
+that route before inference. Codex API-key calls keep their sampling limits.
+The mode does not change the selected route or credential.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves
 auth to the harness. The harness must not switch routes, reuse a native thread,

@@ -165,6 +165,7 @@ export class CodexAppServerClient {
   );
   private readonly notificationDispatch = new CodexAppServerNotifications();
   private readonly closeHandlers = new Set<(client: CodexAppServerClient) => void>();
+  private readonly transportExitHandlers = new Set<(client: CodexAppServerClient) => void>();
   private nextId = 1;
   private initialized = false;
   private modelCatalogRevision = 0;
@@ -205,6 +206,10 @@ export class CodexAppServerClient {
           child.exitError ??
           buildCodexAppServerExitError(code, signal, this.stderrTail),
       );
+      for (const handler of this.transportExitHandlers) {
+        handler(this);
+      }
+      this.transportExitHandlers.clear();
     });
     // Guard against unhandled EPIPE / write-after-close errors on the stdin
     // stream. When the child process terminates abruptly the pipe can break
@@ -510,9 +515,8 @@ export class CodexAppServerClient {
       handler(this);
       return () => undefined;
     }
-    const onExit = () => handler(this);
-    this.child.once("exit", onExit);
-    return () => this.child.off?.("exit", onExit);
+    this.transportExitHandlers.add(handler);
+    return () => this.transportExitHandlers.delete(handler);
   }
 
   close(options?: { forceKillDelayMs?: number }): void {

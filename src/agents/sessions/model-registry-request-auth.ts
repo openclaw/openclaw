@@ -1,6 +1,6 @@
 import type { Model } from "../../llm/types.js";
 import { applyLocalNoAuthHeaders, resolveExplicitProviderNoAuth } from "../model-auth-markers.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import type { AuthStorage } from "./auth-storage.js";
 import type { ProviderRequestConfig, ResolvedRequestAuth } from "./model-registry-sources.js";
 import {
@@ -17,7 +17,7 @@ export function scopeModelProviderRequestConfig(
   if (
     config?.baseUrls &&
     !config.baseUrls.some((baseUrl) =>
-      modelTransportRoutesMatch({ baseUrl }, { baseUrl: model.baseUrl }),
+      modelTransportRoutesPhysicallyMatch({ baseUrl }, { baseUrl: model.baseUrl }),
     )
   ) {
     return undefined;

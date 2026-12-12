@@ -133,6 +133,45 @@ describe("commentary preambles", () => {
     },
   );
 
+  it.each(["anthropic-messages", "openai-completions"] as const)(
+    "announces unphased %s pre-tool text once per message, run-locally",
+    async (api) => {
+      const onAgentEvent = vi.fn();
+      const onCommentaryText = vi.fn();
+      const { emit, subscription } = commentaryHarness({ onAgentEvent, onCommentaryText });
+      const toolTurn = (text: string, ids: string[]) => {
+        const message: TestAssistant = {
+          ...textMessage(text, api),
+          stopReason: "toolUse",
+          content: [
+            ...(text ? [{ type: "text" as const, text }] : []),
+            ...ids.map((id) => toolBlock(id, "exec")),
+          ],
+        };
+        emit({ type: "message_start", message: textMessage("", api) });
+        if (text) {
+          update(emit, textMessage(text, api), { type: "text_delta", delta: text });
+        }
+        emit({ type: "message_end", message });
+        for (const id of ids) {
+          emit({ type: "tool_execution_start", toolName: "exec", toolCallId: id, args: {} });
+        }
+      };
+      toolTurn("Checking the workspace.", ["exec_0", "exec_1"]);
+      toolTurn("", ["exec_2"]);
+      await subscription.waitForPendingEvents();
+
+      expect(onCommentaryText.mock.calls).toEqual([
+        [{ itemId: expect.any(String), text: "Checking the workspace." }],
+      ]);
+      expect(
+        onAgentEvent.mock.calls.some(
+          ([event]) => event.stream === "item" && event.data.kind === "preamble",
+        ),
+      ).toBe(false);
+    },
+  );
+
   it.each([
     { phaseKnownAt: "text_delta", deferred: false },
     { phaseKnownAt: "text_end", deferred: false },

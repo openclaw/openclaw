@@ -1,37 +1,40 @@
-import { elementScroll, observeElementOffset, type Virtualizer } from "@tanstack/virtual-core";
+import { observeElementOffset, type Virtualizer } from "@tanstack/virtual-core";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { isTranscriptScrollKey } from "../chat-scroll-input.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX, type ChatScrollToEndOptions } from "../scroll.ts";
+import { isTranscriptScrollKey, isTranscriptScrollWheel } from "../chat-scroll-input.ts";
+import type { ChatScrollToEndOptions } from "../scroll.ts";
 import type { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
-import {
-  reconcileChatTranscriptInteractionResize,
-  type ChatTranscriptInteractionAnchor,
-} from "./chat-transcript-interaction-anchor.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
-import type { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   publishTranscriptScroll,
   subscribeTranscriptScroll,
   type TranscriptScrollObservation,
+  writeTranscriptScroll,
 } from "./chat-transcript-scroll-events.ts";
-import type { ChatTranscriptPendingScrollOffset } from "./chat-transcript-session.ts";
+import type {
+  ChatTranscriptPendingScrollOffset,
+  TranscriptMessageTarget,
+} from "./chat-transcript-session.ts";
 
 /** State shared by native input observation and transcript commands. */
 export class TranscriptOffsetState {
   pendingScrollOffset: ChatTranscriptPendingScrollOffset | null = null;
   scrollCommand:
-    | { behavior: ScrollBehavior; target: "end"; offset?: number }
-    | { behavior: ScrollBehavior; target: "index" }
-    | { behavior: ScrollBehavior; target: "message"; messageId: string }
+    | { behavior: ScrollBehavior; target: "end" | "message-offset"; offset?: number }
+    | { behavior: ScrollBehavior; target: "message"; message: TranscriptMessageTarget }
     | null = null;
   touching = false;
   touchScrolling = false;
   nativeInputActive = false;
+  inputTargetsStart = false;
+  // WebKit starts a keyboard scroll a frame after keydown, so the previous movement's idle
+  // (timer or scrollend) can arrive in between. Only the input's own scrolling can end it.
+  inputAwaitingScroll = false;
   renderedTouchActive = false;
   maintenanceScrollOffset: number | null = null;
-  pendingInteractionAnchor: ChatTranscriptInteractionAnchor | null = null;
   syncNativeOffset: ((measurement?: boolean) => void) | null = null;
+  readNativeOffset: (() => number | null) | null = null;
   measuringOffset = false;
   recordProgrammaticScroll: ((before: number, after: number, maintenance: boolean) => void) | null =
     null;
@@ -42,27 +45,6 @@ export class TranscriptOffsetState {
 
   get touchActive(): boolean {
     return this.touching || this.touchScrolling;
-  }
-
-  get hasPendingAnchor(): boolean {
-    return Boolean(this.pendingScrollOffset || this.scrollCommand || this.pendingInteractionAnchor);
-  }
-
-  reconcileInteractionResize(
-    scrollElement: HTMLDivElement | null,
-    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-    target?: EventTarget | null,
-  ): void {
-    if (
-      reconcileChatTranscriptInteractionResize(
-        this.pendingInteractionAnchor,
-        target,
-        scrollElement,
-        virtualizer,
-      )
-    ) {
-      this.pendingInteractionAnchor = null;
-    }
   }
 }
 
@@ -177,7 +159,7 @@ export function scrollTranscriptOffset(
   host: { layout: TranscriptLayoutOwner; contentElement: HTMLElement | null },
   headerHeight: number,
   offset: number,
-  options: Parameters<typeof elementScroll>[1],
+  options: { adjustments?: number; behavior?: ScrollBehavior },
   instance: Virtualizer<HTMLDivElement, HTMLElement>,
 ): void {
   if (options.behavior === undefined && host.contentElement) {
@@ -196,14 +178,19 @@ export function scrollTranscriptOffset(
     command.offset !== undefined &&
     offset < command.offset &&
     offset > before;
-  if (command?.target === "end" && options.behavior !== undefined) {
+  if (
+    (command?.target === "end" || command?.target === "message-offset") &&
+    options.behavior !== undefined
+  ) {
     command.offset = offset;
   }
-  elementScroll(
-    offset,
-    shrinkingSmoothEnd ? { ...options, behavior: "smooth" } : options,
-    instance,
-  );
+  if (element) {
+    writeTranscriptScroll(
+      element,
+      offset + (options.adjustments ?? 0),
+      shrinkingSmoothEnd ? "smooth" : (options.behavior ?? "auto"),
+    );
+  }
   // TanStack omits behavior for measurement, anchor sync, and compensation retries.
   // Explicit commands carry their resolved behavior.
   state.recordProgrammaticScroll?.(before, element?.scrollTop ?? 0, options.behavior === undefined);
@@ -212,7 +199,10 @@ export function scrollTranscriptOffset(
 type OffsetOwner = {
   state: TranscriptOffsetState;
   getScrollElement(): HTMLDivElement | null;
-  readonly prependAnchor: TranscriptPrependAnchor;
+  hasPrepend(): boolean;
+  readerMoved(): void;
+  releaseAnchor(): void;
+  motionSettled(): void;
   readonly endAnchor: TranscriptEndAnchor;
   canFollowEnd(): boolean;
   isProgrammaticScroll(): boolean;
@@ -239,9 +229,9 @@ export function observeTranscriptOffset(
   let maintenanceFrame: number | null = null;
   let nativeScrollEvent: Event | undefined;
   let touchY: number | undefined;
-  const contactIds = new Set<number>();
+  const contacts = new Map<number, AbortController>();
   const localTouchY = (event: TouchEvent) =>
-    Array.from(event.touches).find((touch) => contactIds.has(touch.identifier))?.clientY;
+    Array.from(event.touches).find((touch) => contacts.has(touch.identifier))?.clientY;
   const publish = (event: TranscriptScrollObservation) => {
     if (element) {
       publishTranscriptScroll(element, event);
@@ -250,6 +240,36 @@ export function observeTranscriptOffset(
   const publishInput = (event: Event) => {
     publish({ type: "input", event, touching: owner.state.touching });
   };
+  const publishReaderIntent = (towardEnd?: boolean) => {
+    owner.endAnchor.clear();
+    owner.onReaderScroll(towardEnd);
+    // Native movement may precede wheel delivery; capture the return even without another offset.
+    if (towardEnd && owner.canFollowEnd()) {
+      owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
+    }
+  };
+  const settleMessageReveal = () => {
+    const command = owner.state.scrollCommand;
+    if (
+      command?.target !== "message-offset" ||
+      command.offset === undefined ||
+      !element ||
+      element !== owner.getScrollElement()
+    ) {
+      return;
+    }
+    const max = maxTranscriptScrollOffset(element);
+    if (max === null || Math.abs(element.scrollTop - Math.min(command.offset, max)) > 1) {
+      return;
+    }
+    // A revealed message belongs to the reader. Only arrival at the tail resumes following.
+    owner.state.scrollCommand = null;
+    publishReaderIntent(max - element.scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX);
+  };
+  // Reader input starts a gesture; a transcript write ends it. Native motion inside it belongs to
+  // the reader even after an early idle (virtual-core's debounce, or WebKit's scrollend firing
+  // before a smooth scroll finishes).
+  let inputGesture = false;
   const recordProgrammaticScroll = (before: number, after: number) => {
     const delta = before - nativeOffset;
     nativeOffset = after;
@@ -264,17 +284,24 @@ export function observeTranscriptOffset(
     // provenance until its native event arrives, even after command retirement.
     if (before !== after) {
       owner.state.nativeInputActive = false;
+      inputGesture = false;
       owner.state.maintenanceScrollOffset = after;
       maintenanceRevision += 1;
     }
   };
   const recordVirtualizerScroll = (before: number, after: number, maintenance: boolean) => {
+    if (!maintenance) {
+      owner.state.inputTargetsStart = false;
+    }
     // Measurement retries can move the old end after the grown range commits.
     // Layout/composer receipts already carry their anchor correction separately.
     if (maintenance && before !== after) {
       owner.onLayoutCorrection(before, after);
     }
     recordProgrammaticScroll(before, after);
+    if (!maintenance) {
+      settleMessageReveal();
+    }
     // A native no-op has no scroll event to acknowledge an explicit command.
     if (!maintenance && before === after && after !== instance.scrollOffset) {
       publishOffset(after, instance.isScrolling);
@@ -323,22 +350,25 @@ export function observeTranscriptOffset(
     const programmatic = owner.isProgrammaticScroll();
     // The follow threshold releases pane policy before a command's last pixels settle.
     const readerDelta = programmatic || owner.state.scrollCommand !== null ? 0 : delta;
-    const reachedRecordedEnd = owner.endAnchor.isRecordedEnd(offset);
+    const tolerance = inputGesture && delta > 0 ? CHAT_TRANSCRIPT_END_THRESHOLD_PX : 1;
+    const reachedRecordedEnd = owner.endAnchor.isRecordedEnd(offset, tolerance);
     // Capture arrival before the new window can grow the native extent.
-    const atEnd = owner.endAnchor.recordViewport(element);
+    const atEnd = owner.endAnchor.recordViewport(element, tolerance);
     if (delta !== 0 && !programmatic) {
+      if (inputGesture) {
+        owner.state.nativeInputActive = true;
+      }
       // Measurement can observe arrival before the native event unlocks pane following.
       if (delta > 0 && !owner.canFollowEnd() && (reachedRecordedEnd || atEnd)) {
         owner.onReaderScroll(true);
       }
       if (delta > 0 && owner.canFollowEnd()) {
-        owner.endAnchor.capture(element);
+        owner.endAnchor.captureRecordedOffset(atEnd);
       } else {
         owner.endAnchor.clear();
       }
-      // Input can precede projection capture; carry its later native movement.
-      if (scrolling) {
-        owner.prependAnchor.moveWithReader(delta);
+      if (readerDelta !== 0 && owner.state.nativeInputActive) {
+        owner.readerMoved();
       }
     }
     publish({
@@ -389,12 +419,15 @@ export function observeTranscriptOffset(
     }
   };
   owner.state.syncNativeOffset = syncOffset;
+  owner.state.readNativeOffset = () =>
+    element && element === owner.getScrollElement() ? nativeOffset : null;
   const finishTouch = (event: TouchEvent) => {
     const wasTouchActive = owner.state.touchActive;
     for (const touch of event.changedTouches) {
-      contactIds.delete(touch.identifier);
+      contacts.get(touch.identifier)?.abort();
+      contacts.delete(touch.identifier);
     }
-    owner.state.touching = contactIds.size > 0;
+    owner.state.touching = contacts.size > 0;
     if (owner.state.touching) {
       touchY = localTouchY(event);
       publishInput(event);
@@ -410,21 +443,16 @@ export function observeTranscriptOffset(
     if (wasTouchActive !== owner.state.touchActive) {
       owner.invalidate();
     }
+    owner.motionSettled();
   };
   const finishScroll = () => {
-    owner.state.nativeInputActive = false;
+    if (!owner.state.inputAwaitingScroll) {
+      owner.state.nativeInputActive = false;
+    }
     // Only touch scrolling holds history; wheel and trackpad settles need no render.
     if (!owner.state.touching && owner.state.touchScrolling) {
       owner.state.touchScrolling = false;
       owner.invalidate();
-    }
-  };
-  const publishReaderIntent = (towardEnd?: boolean) => {
-    owner.endAnchor.clear();
-    owner.onReaderScroll(towardEnd);
-    // Downward input at the physical end need not emit another offset event.
-    if (towardEnd && owner.canFollowEnd()) {
-      owner.endAnchor.capture(element);
     }
   };
   const wheelForecastDelta = (event: WheelEvent): number => {
@@ -470,7 +498,7 @@ export function observeTranscriptOffset(
     ) {
       return;
     }
-    if (event instanceof KeyboardEvent && !isTranscriptScrollKey(event)) {
+    if (event instanceof KeyboardEvent && !isTranscriptScrollKey(event, element)) {
       return;
     }
     if (event instanceof PointerEvent && event.target !== element) {
@@ -479,19 +507,34 @@ export function observeTranscriptOffset(
     if (event.type === "touchstart" && event instanceof TouchEvent) {
       // Global touches include fingers on other panes. Only contacts that
       // began within this transcript can hold its pending history projection.
-      for (const touch of event.changedTouches) {
-        if (touch.target instanceof Node && element.contains(touch.target)) {
-          contactIds.add(touch.identifier);
+      for (const { identifier, target } of event.changedTouches) {
+        if (target instanceof Node && element.contains(target)) {
+          const lifetime = new AbortController();
+          contacts.set(identifier, lifetime);
+          const finishContact = (release: Event) => {
+            if (
+              release instanceof TouchEvent &&
+              Array.from(release.changedTouches).some((touch) => touch.identifier === identifier)
+            ) {
+              finishTouch(release);
+            }
+          };
+          for (const type of ["touchend", "touchcancel"]) {
+            listen(target, type, finishContact, { passive: true, signal: lifetime.signal });
+          }
         }
       }
-      owner.state.touching = contactIds.size > 0;
+      owner.state.touching = contacts.size > 0;
       touchY = localTouchY(event);
     }
     const wheelDelta = event instanceof WheelEvent ? wheelForecastDelta(event) : 0;
     owner.endAnchor.cancelComposerResize();
-    owner.state.pendingInteractionAnchor = null;
+    owner.releaseAnchor();
     owner.state.maintenanceScrollOffset = null;
     owner.state.nativeInputActive = true;
+    owner.state.inputTargetsStart = event instanceof KeyboardEvent && event.key === "Home";
+    inputGesture = true;
+    owner.state.inputAwaitingScroll = true;
     // Native scrolling may precede input delivery. Attribute the gesture before
     // cancellation or offset synchronization publishes that consumed movement.
     publishInput(event);
@@ -521,12 +564,18 @@ export function observeTranscriptOffset(
       owner.onRequestEnd();
       return;
     }
+    // Directional input owns policy before native movement, including a wheel
+    // departure while the composer remains focused. Contact alone has no direction.
     const towardEnd =
-      (event instanceof WheelEvent && event.deltaY > 0) ||
-      (event instanceof KeyboardEvent &&
-        (["ArrowDown", "PageDown", "End"].includes(event.key) ||
-          (event.key === " " && !event.shiftKey)));
-    publishReaderIntent(towardEnd ? true : event instanceof KeyboardEvent ? false : undefined);
+      event instanceof WheelEvent
+        ? isTranscriptScrollWheel(event, element)
+          ? event.deltaY > 0
+          : undefined
+        : event instanceof KeyboardEvent
+          ? ["ArrowDown", "PageDown", "End"].includes(event.key) ||
+            (event.key === " " && !event.shiftKey)
+          : undefined;
+    publishReaderIntent(towardEnd);
     if (wheelDelta) {
       // Native travel can precede this listener. It is not a wheel receipt;
       // reduce speculation by same-direction travel without claiming a causal match.
@@ -555,6 +604,7 @@ export function observeTranscriptOffset(
     owner.onComposerLayout(true);
     if (event.target === element) {
       nativeScrollEvent = event;
+      owner.state.inputAwaitingScroll = false;
     }
   };
   const listeners = new AbortController();
@@ -567,8 +617,6 @@ export function observeTranscriptOffset(
     }
     listen(element, "keydown", interrupt, { signal: listeners.signal });
     listen(element, "scrollend", finishScroll, passive);
-    listen(element, "touchend", finishTouch, passive);
-    listen(element, "touchcancel", finishTouch, passive);
   }
   const cleanup = observeElementOffset(instance, (offset, scrolling) => {
     const event = nativeScrollEvent;
@@ -577,6 +625,7 @@ export function observeTranscriptOffset(
       return;
     }
     publishOffset(offset, scrolling);
+    settleMessageReveal();
     // Pane policy consumes the reconciled maintenance and end-position state.
     if (event?.currentTarget === element) {
       owner.onNativeScroll?.(event);
@@ -600,7 +649,7 @@ export function observeTranscriptOffset(
     if (!scrolling) {
       finishScroll();
     }
-    if (!scrolling && owner.prependAnchor.hasPrepend) {
+    if (!scrolling && owner.hasPrepend()) {
       owner.invalidate();
     }
     // Retire a completed journey before delayed native idle can recapture a
@@ -620,6 +669,7 @@ export function observeTranscriptOffset(
     }
     if (owner.state.syncNativeOffset === syncOffset) {
       owner.state.syncNativeOffset = null;
+      owner.state.readNativeOffset = null;
     }
     if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {
       owner.state.recordProgrammaticScroll = null;
@@ -627,10 +677,14 @@ export function observeTranscriptOffset(
     }
     cleanup?.();
     stopCorrections?.();
-    contactIds.clear();
+    for (const lifetime of contacts.values()) {
+      lifetime.abort();
+    }
+    contacts.clear();
     owner.state.touching = false;
     owner.state.touchScrolling = false;
     owner.state.nativeInputActive = false;
+    owner.state.inputTargetsStart = false;
     listeners.abort();
   };
 }

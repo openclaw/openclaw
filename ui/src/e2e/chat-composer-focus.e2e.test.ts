@@ -66,6 +66,22 @@ async function openAgentPicker(page: Page) {
 }
 
 suite.define(() => {
+  it("reveals the main-content skip link on the first Tab, not when chat opens", async () => {
+    await suite.withPage({ reducedMotion: "reduce" }, async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "chat");
+      await page.locator(".agent-chat__composer-combobox textarea").waitFor();
+      const skip = page.getByRole("link", { name: "Skip to main content", exact: true });
+      const bottom = () => skip.evaluate((link) => link.getBoundingClientRect().bottom);
+      expect(await bottom()).toBeLessThanOrEqual(0);
+      await page.keyboard.press("Tab");
+      await expectFocus(skip);
+      await expect.poll(bottom).toBeGreaterThan(0);
+      await page.keyboard.press("Enter");
+      await expectFocus(page.getByRole("main"));
+    });
+  });
+
   it("keeps blocked composer clicks and typing from focusing the footer", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, { operatorScopes: ["operator.read"] });

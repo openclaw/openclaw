@@ -1,3 +1,4 @@
+import { resolveCommandOwnerEntries } from "openclaw/plugin-sdk/channel-config-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expandAllowFromWithAccessGroups } from "openclaw/plugin-sdk/security-runtime";
 import { mergeTelegramAccountConfig } from "../accounts.js";
@@ -13,7 +14,10 @@ export async function isTelegramMiniAppOwner(params: {
     return false;
   }
   const account = mergeTelegramAccountConfig(params.cfg, params.accountId);
-  const allowFrom = [...(account.allowFrom ?? []), ...(params.cfg.commands?.ownerAllowFrom ?? [])];
+  const allowFrom = [
+    ...(account.allowFrom ?? []),
+    ...resolveCommandOwnerEntries({ ...params, channelId: "telegram" }),
+  ];
   // Dashboard access is stricter than core senderIsOwner: wildcard and username
   // allowFrom entries never grant the numeric-id match that mints an operator credential.
   const expanded = await expandAllowFromWithAccessGroups({

@@ -94,8 +94,9 @@ if (interruptMode !== null) {
         row.postAtMs = at;
         const beat = Atomics.load(heartbeat, 0);
         row.captureRequest = Number(
-          parameters?.expression ===
-            'globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.()',
+          parameters?.expression?.startsWith(
+            'globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.(',
+          ) ?? false,
         );
         try {
           const result =
@@ -110,7 +111,9 @@ if (interruptMode !== null) {
           const snapshot = result.result?.value;
           row.captureMs = snapshot?.captureMs ?? null;
           row.dispatchMs = snapshot?.endedAt === undefined ? null : snapshot.endedAt - at;
-          row.sampleCount = snapshot?.stacks?.length ?? 0;
+          row.sampleCount =
+            snapshot?.stacks?.length ??
+            Number(row.captureRequest && snapshot?.windows?.length === 0);
           row.frameCount = snapshot?.stacks?.[0]?.frames?.length ?? 0;
           row.late = Number((row.dispatchMs ?? 0) > 100);
           row.exception = Number(Boolean(result.exceptionDetails));

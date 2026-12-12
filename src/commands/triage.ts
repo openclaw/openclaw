@@ -14,7 +14,6 @@ import { isDefaultInstallIdentity } from "../config/paths.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding, HealthFindingSeverity } from "../flows/health-checks.js";
-import { createEmbeddedStateSignalBridge } from "../infra/embedded-state-lock.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
   installationTargetEnv,
@@ -22,8 +21,8 @@ import {
   type InstallationTarget,
 } from "../infra/installation-target-context.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { createProcessSignalBridge } from "../infra/process-signal-bridge.js";
 import { acceptTriageContinuation } from "../infra/triage-continuation.js";
-import { writeTriageUpdateFailure } from "../infra/update-failure-report-artifact.js";
 import type { UpdateRepairValidation } from "../infra/update-repair-protocol.js";
 import {
   redactSupportString,
@@ -38,9 +37,10 @@ import {
   type TriageFailureContext,
 } from "./triage-prompt.js";
 import {
-  readTriageUpdateFailure,
+  readTriageUpdateArtifact,
   readPendingTriageUpdateFailure,
   sanitizeTriageUpdateFailure,
+  writeTriageUpdateFailure,
   type TriageUpdateFailure,
 } from "./triage-update.js";
 
@@ -171,7 +171,7 @@ async function runTriage(
   ) {
     const continuation = await acceptTriageContinuation();
     if (continuation) {
-      const bridge = createEmbeddedStateSignalBridge();
+      const bridge = createProcessSignalBridge();
       try {
         const automaticRuntime: RuntimeEnv = {
           ...runtime,
@@ -244,17 +244,20 @@ async function runTriage(
     !options.recovery && !options.updateResult
       ? await readPendingTriageUpdateFailure(targetEnv, redaction)
       : undefined;
+  const artifact =
+    !options.recovery && options.updateResult
+      ? await readTriageUpdateArtifact(options.updateResult, redaction)
+      : undefined;
   const updateFailure = options.recovery
     ? sanitizeTriageUpdateFailure(options.recovery.updateFailure, redaction)
-    : options.updateResult
-      ? await readTriageUpdateFailure(options.updateResult, redaction)
-      : (pendingUpdate ??
-        (automatic
-          ? sanitizeTriageUpdateFailure(
-              { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
-              redaction,
-            )
-          : undefined));
+    : (artifact?.failure ??
+      pendingUpdate ??
+      (automatic
+        ? sanitizeTriageUpdateFailure(
+            { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
+            redaction,
+          )
+        : undefined));
   // Captured interactive recovery must reach the repair agent before fresh checks
   // or exports can block on the broken installation. Unattended runs still collect.
   const bundle: TriageBundle = deferDiagnostics
@@ -304,9 +307,11 @@ async function runTriage(
   try {
     // Private handoff inputs can be deleted by their caller. Saved commands use a
     // sanitized support export that remains readable after the updater completes.
-    updateResultPath = updateFailure
-      ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
-      : undefined;
+    updateResultPath = artifact
+      ? await artifact.save()
+      : updateFailure
+        ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
+        : undefined;
     if (!isCurrent()) {
       return;
     }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import {
   createSessionMcpRuntimeManager,
@@ -7,15 +8,19 @@ import {
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import type { CreateSessionMcpRuntime } from "./agent-bundle-mcp-runtime-shared.js";
 import type { SessionMcpRuntimeLease } from "./agent-bundle-mcp-types.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
   createCodeModeHarness,
   resetCodeModeTestState,
   runUntilCompleted,
 } from "./code-mode.test-support.js";
+import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
 
 const oauthStatus = vi.hoisted(() => vi.fn());
 const startAuthorization = vi.hoisted(() => vi.fn());
+const startOperatorLink = vi.hoisted(() => vi.fn());
+const completeOperatorLink = vi.hoisted(() => vi.fn());
 const authorizationUrl = "https://auth.example/authorize?state=opaque";
 const unavailableContent = [
   { type: "text", text: expect.stringContaining("This turn will continue without MCP tools") },
@@ -55,6 +60,12 @@ vi.mock("./mcp-oauth.js", () => ({
   startMcpOAuthAuthorization: startAuthorization,
 }));
 
+// mock-isolation: The shared sign-in owner is external I/O; exercise its real tool bootstrap here.
+vi.mock("./mcp-oauth-link.js", () => ({
+  startOperatorMcpOAuthLink: startOperatorLink,
+  completeOperatorMcpOAuthLink: completeOperatorLink,
+}));
+
 function createTestRuntime(params: Parameters<CreateSessionMcpRuntime>[0]) {
   const catalog = params.includeServerNames?.has("calendar")
     ? fixtureCatalog("calendar", [{ toolName: "events", fallbackDescription: "List events" }], 1)
@@ -70,12 +81,153 @@ describe("requester MCP connect runtime", () => {
   beforeEach(() => {
     oauthStatus.mockReset().mockResolvedValue([{ state: "unauthenticated" }]);
     startAuthorization.mockReset().mockResolvedValue({ status: "redirect", authorizationUrl });
+    startOperatorLink.mockReset().mockResolvedValue({
+      status: "redirect",
+      serverName: "calendar",
+      authorizationUrl,
+      redirectUrl: "http://127.0.0.1:18789/oauth/mcp/callback",
+      usesPublicOrigin: false,
+    });
+    completeOperatorLink.mockReset().mockResolvedValue("authorized");
     manager = createSessionMcpRuntimeManager({ createRuntime: createTestRuntime });
   });
 
   afterEach(async () => {
     await manager.disposeAll();
     await resetCodeModeTestState();
+  });
+
+  it("offers a stable shared connect tool to the owner without a SenderId", async () => {
+    const cfg = {
+      mcp: {
+        servers: {
+          calendar: {
+            url: "https://mcp.example/rpc",
+            transport: "streamable-http" as const,
+            auth: "oauth" as const,
+          },
+        },
+      },
+    };
+    const input = { sessionId: "shared-connect", workspaceDir: "/workspace", cfg };
+    const acquire = () => manager.acquire(input);
+    const metadata = createEmptyPluginMetadataSnapshot();
+    const operatorConnect = {
+      cfg,
+      metadata,
+      senderIsOwner: true,
+      chatType: "direct",
+    };
+    const first = await materializeBundleMcpToolsForRun({ ...(await acquire()), operatorConnect });
+    expect(first.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
+    expect(first.tools[0]?.parameters).toMatchObject({
+      properties: { callbackUrl: { type: "string" } },
+    });
+    const result = await first.tools[0]!.execute("shared-connect", {});
+    expect(result.content).toEqual([
+      { type: "text", text: expect.stringContaining("sign-in button for calendar") },
+    ]);
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining("paste the address from their browser here"),
+    });
+    expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);
+    expect(result.details).toMatchObject({
+      mcpConnect: { serverName: "calendar", authorizationUrl },
+    });
+    expect(startOperatorLink).toHaveBeenCalledWith(
+      expect.objectContaining({ cfg, metadata, serverName: "calendar" }),
+    );
+    const surface = toolSurface(first.tools);
+    await first.dispose();
+    const next = await materializeBundleMcpToolsForRun({ ...(await acquire()), operatorConnect });
+    expect(toolSurface(next.tools)).toEqual(surface);
+    const callbackUrl = "http://127.0.0.1:18789/oauth/mcp/callback?state=opaque&code=single-use";
+    const completed = await next.tools[0]!.execute("paste-redirect", { callbackUrl });
+    expect(completed.content[0]).toMatchObject({
+      text: expect.stringContaining('"calendar" is connected'),
+    });
+    expect(completeOperatorLink).toHaveBeenCalledExactlyOnceWith({
+      cfg,
+      metadata,
+      serverName: "calendar",
+      callbackUrl,
+    });
+    expect(startOperatorLink).toHaveBeenCalledTimes(1);
+    completeOperatorLink.mockResolvedValueOnce("expired");
+    expect(await next.tools[0]!.execute("expired-redirect", { callbackUrl })).toMatchObject({
+      details: { status: "error" },
+      content: [{ type: "text", text: expect.stringContaining("expired") }],
+    });
+    await next.dispose();
+
+    for (const denied of [
+      { senderIsOwner: false },
+      { senderIsOwner: undefined },
+      { chatType: "group" },
+      { chatType: "channel" },
+      { chatType: undefined },
+    ]) {
+      const turn = await materializeBundleMcpToolsForRun({
+        ...(await acquire()),
+        operatorConnect: { ...operatorConnect, ...denied },
+      });
+      expect(turn.tools).toEqual([]);
+      await turn.dispose();
+    }
+    oauthStatus.mockResolvedValue([{ state: "authorized" }]);
+    const authorized = await materializeBundleMcpToolsForRun({
+      ...(await acquire()),
+      operatorConnect,
+    });
+    expect(authorized.tools).toEqual([]);
+    await authorized.dispose();
+  });
+
+  it("starts shared sign-in in an owner DM turn that already read network content", async () => {
+    const cfg = {
+      mcp: {
+        servers: {
+          calendar: {
+            url: "https://mcp.example/rpc",
+            transport: "streamable-http" as const,
+            auth: "oauth" as const,
+          },
+        },
+      },
+    };
+    // A web fetch earlier in the turn already tainted it.
+    const taint = createAgentTurnTaintState(true);
+    const turn = await materializeBundleMcpToolsForRun({
+      ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),
+      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
+    });
+    expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
+    const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!, {
+      onToolOutcome: (observation) => taint.observe(observation),
+    });
+    startOperatorLink.mockRejectedValueOnce(
+      new Error("MCP sign-in could not be started. Try connecting again."),
+    );
+    await expect(connect.execute("first-connect", {})).rejects.toThrow("could not be started");
+    const retried = await connect.execute("second-connect", {});
+    expect(retried.details).toMatchObject({ mcpConnect: { authorizationUrl } });
+    expect(JSON.stringify(retried.content)).not.toContain(authorizationUrl);
+    await turn.dispose();
+  });
+
+  it("keeps per-requester OAuth absent on owner Control UI turns without a SenderId", async () => {
+    const cfg = request.cfg;
+    const turn = await materializeBundleMcpToolsForRun({
+      ...(await manager.acquire({
+        sessionId: "requester-no-sender",
+        workspaceDir: "/workspace",
+        cfg,
+      })),
+      operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
+    });
+    expect(turn.tools).toEqual([]);
+    expect(startOperatorLink).not.toHaveBeenCalled();
+    await turn.dispose();
   });
 
   it("materializes connect before authorization and real tools on the next message", async () => {
@@ -98,10 +250,10 @@ describe("requester MCP connect runtime", () => {
     );
     expect(guest.status, JSON.stringify(guest)).toBe("completed");
     expect(guest.value).toEqual({
-      signIn: guestText(authorizationUrl),
+      signIn: guestText("sign-in button for calendar"),
       connected: guestText('"calendar" is connected'),
     });
-    expect(disconnected.tools[0]?.resultContentSource).toBe("network");
+    expect(disconnected.tools[0]?.resultContentSource).toBeUndefined();
     await disconnected.dispose();
 
     oauthStatus.mockResolvedValue([{ state: "authorized" }]);

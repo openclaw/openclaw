@@ -33,6 +33,7 @@ import { getHeapStatistics } from "node:v8";
 import type { Worker } from "node:worker_threads";
 import type { DB as StateDatabase } from "../../src/state/openclaw-state-db.generated.js";
 import type { OpenClawStateDatabase } from "../../src/state/openclaw-state-db.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -220,7 +221,6 @@ try {
       requestForClaimV2: unexpected,
       getCommittedRuntimeConfig: () => ({}),
       signal: new AbortController().signal,
-      sameWorktree: unexpected,
       processRow: async (row) => {
         processed++;
         maxActive = Math.max(maxActive, ++active);
@@ -241,7 +241,7 @@ try {
       },
       recordRequestingRun: unexpected,
     });
-    return () => coordinator.resumeSessionRequests(undefined, () => publications === 0);
+    return () => coordinator.resumeSessionRequests(() => publications === 0);
   };
   const recover = await createRecovery();
   const before = values.runtime ? [] : await readPending();
@@ -261,12 +261,7 @@ try {
   const loadBefore = loadavg();
   const memoryBefore = process.memoryUsage();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const allocatedBefore = values.runtime ? mainAllocatedBytes() : undefined;
   const mainBefore = process.threadCpuUsage();

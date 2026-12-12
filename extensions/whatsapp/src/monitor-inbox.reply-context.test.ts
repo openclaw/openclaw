@@ -12,6 +12,7 @@ import {
   buildNotifyMessageUpsert,
   getAuthDir,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
@@ -39,7 +40,8 @@ describe("web monitor inbox reply context", () => {
     const onMessage = vi.fn(async () => {});
     const monitor = await startInboxMonitor(onMessage as InboxOnMessage);
     monitor.sock.ev.emit("messages.upsert", upsert);
-    await waitForMessageCalls(onMessage, 1);
+    await waitForInboundWorkDrained();
+    expect(onMessage).toHaveBeenCalledTimes(1);
     return { ...monitor, inbound: inboundMessage(onMessage) };
   }
 

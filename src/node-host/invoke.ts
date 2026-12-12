@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   createExecApprovalPolicySnapshot,
   ensureExecApprovalsSnapshot,
+  getLegacyExecApprovalsAgentError,
   minSecurity,
   maxAsk,
   normalizeExecApprovals,
@@ -148,13 +149,13 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       .map((candidate) => candidate.sourceSegment);
     complete = segments.length === candidates.length;
   } else {
-    const analysis = analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
+    const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
       return { complete: false, patterns: [] };
     }
     segments = analysis.segments;
   }
-  const coverage = resolveAllowAlwaysPatternCoverage({
+  const coverage = await resolveAllowAlwaysPatternCoverage({
     segments,
     cwd,
     env: params.env,
@@ -377,6 +378,11 @@ export async function handleInvoke(
         if (!params.file || typeof params.file !== "object") {
           throw new Error("INVALID_REQUEST: exec approvals file required");
         }
+        const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+        if (legacyAgentError) {
+          await response.invalid(legacyAgentError);
+          return;
+        }
         normalized = normalizeExecApprovals(params.file);
       } catch (err) {
         await response.invalid(err);
@@ -566,7 +572,7 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
-        const prepared = buildSystemRunApprovalPlan(params, bindApproval);
+        const prepared = await buildSystemRunApprovalPlan(params, bindApproval);
         if (!prepared.ok) {
           await response.error(
             "INVALID_REQUEST",

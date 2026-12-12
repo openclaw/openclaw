@@ -316,7 +316,11 @@ function lazyFoldedSignalIndex(scope: {
 }): DeliveryStoreRead["foldedSignalIndex"] {
   let result: Promise<Map<string, SessionEntry>> | undefined;
   return () =>
-    (result ??= readSessionEntrySummariesInWorker(scope).then(buildFoldedSignalSessionEntryIndex));
+    (result ??= readSessionEntrySummariesInWorker({
+      ...scope,
+      keySelection: { kind: "segment", segment: "signal:group" },
+      fields: ["delivery"],
+    }).then(buildFoldedSignalSessionEntryIndex));
 }
 
 async function findSessionEntryInStore(store: DeliveryStoreRead, keys: readonly string[]) {

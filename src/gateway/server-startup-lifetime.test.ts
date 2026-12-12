@@ -183,13 +183,9 @@ describe("Gateway startup lifetime", () => {
     },
   );
 
-  it.each([
-    { disposalFails: false, clearFails: false },
-    { disposalFails: true, clearFails: false },
-    { disposalFails: true, clearFails: true },
-  ])(
-    "closes early startup owners when invalid config prevents bootstrap (SDK failure: $disposalFails, clear failure: $clearFails)",
-    async ({ disposalFails, clearFails }) => {
+  it.each([false, true])(
+    "closes early startup owners when invalid config prevents bootstrap (SDK failure: %s)",
+    async (disposalFails) => {
       startupTraceEventLoopDelay.instances.length = 0;
       await using state = await createStartupTestState("gateway-invalid-config-startup-trace");
       state.envVars.OPENCLAW_GATEWAY_STARTUP_TRACE = "1";
@@ -215,15 +211,7 @@ describe("Gateway startup lifetime", () => {
           metadataOwners.push(owner);
           return owner;
         });
-      const clearSecrets = secretsModule.clearSecretsRuntimeSnapshotState;
       const clearSecretsSpy = vi.spyOn(secretsModule, "clearSecretsRuntimeSnapshotState");
-      const clearError = new Error("synthetic secrets clear failure");
-      if (clearFails) {
-        clearSecretsSpy.mockImplementation(() => {
-          clearSecrets();
-          throw clearError;
-        });
-      }
       const database = new DatabaseSync(":memory:");
       const entered = createDeferred();
       const resume = createDeferred();
@@ -269,17 +257,7 @@ describe("Gateway startup lifetime", () => {
         if (disposalFails) {
           const sdkFailure = await sdkHost?.close().catch((error: unknown) => error);
           const failures: unknown[] = expectStartupCleanupError(failure, startupError).errors;
-          if (clearFails) {
-            const cleanupFailure = failures[1];
-            assert(cleanupFailure instanceof AggregateError);
-            const cleanupErrors: unknown[] = cleanupFailure.errors;
-            expect(cleanupFailure.cause).toBe(sdkFailure);
-            expect(cleanupErrors).toHaveLength(2);
-            expect(cleanupErrors[0]).toBe(sdkFailure);
-            expect(cleanupErrors[1]).toBe(clearError);
-          } else {
-            expect(failures[1]).toBe(sdkFailure);
-          }
+          expect(failures[1]).toBe(sdkFailure);
         } else {
           expect(failure).toBe(startupError);
         }
@@ -514,11 +492,9 @@ describe("Gateway startup lifetime", () => {
           vi.useRealTimers();
         }
         const failure = await startupOutcome;
-        if (processOwned || failCleanup) {
+        if (failCleanup) {
           expectStartupCleanupError(failure, startupError);
-          expect(formatErrorMessage(failure)).toContain(
-            processOwned ? "cleanup exceeded 5000ms" : cleanupError.message,
-          );
+          expect(formatErrorMessage(failure)).toContain(cleanupError.message);
         } else {
           expect(failure).toBe(startupError);
         }

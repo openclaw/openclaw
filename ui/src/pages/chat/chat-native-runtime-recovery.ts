@@ -4,15 +4,15 @@ import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
-import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
-import type { SessionPatchResult } from "../../lib/sessions/index.ts";
+import { registerNativeRuntimeRecoveryEnglish } from "../../i18n/locales/en-native-runtime-recovery.ts";
+import type { SessionPatch, SessionPatchResult } from "../../lib/sessions/index.ts";
 import {
   parseAgentSessionKey,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { patchChatSessionSettings } from "./chat-settings-patches.ts";
 
-registerModelControlsEnglish();
+registerNativeRuntimeRecoveryEnglish();
 
 /** Model selection and first-turn admission share one explicit permission transition. */
 export async function confirmNativeRuntimePermissionRecovery(
@@ -23,6 +23,7 @@ export async function confirmNativeRuntimePermissionRecovery(
     agentId?: string;
     expectedSessionId?: string;
     model?: string | null;
+    cyberAccessProgram?: SessionPatch["cyberAccessProgram"];
     signal?: AbortSignal;
     retriesMessage?: boolean;
     canDispatch: () => boolean;
@@ -80,6 +81,9 @@ export async function confirmNativeRuntimePermissionRecovery(
     {
       ...(options.model !== undefined
         ? { model: options.model, agentRuntime: restriction.runtimeId }
+        : {}),
+      ...(options.cyberAccessProgram !== undefined
+        ? { cyberAccessProgram: options.cyberAccessProgram }
         : {}),
       ...(!remembered ? { nativeRuntimeConsent: restriction.runtimeId } : {}),
       sandboxMode: "off",

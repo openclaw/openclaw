@@ -22,6 +22,7 @@ import {
 } from "./ingress-attribution.js";
 import { isLocalDirectRequest, isLoopbackHost, resolveHostName } from "./net.js";
 import { isOperatorScope, type OperatorScope } from "./operator-scopes.js";
+import type { PairedDeviceAccessReference } from "./person-device-token.js";
 import type { RemoteControlUiIngressContext } from "./server/client-identity-types.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
 
@@ -80,11 +81,13 @@ type PluginAuthCookiePayload = {
   generation: string;
   exp: number;
   profileId?: string;
+  pairedDeviceAccess?: PairedDeviceAccessReference;
 };
 
 type PluginAuthCookieOptions = {
   generation: string | undefined;
   profileId?: string;
+  pairedDeviceAccess?: ControlUiPluginTabAuthGrant["pairedDeviceAccess"];
   nowMs?: number;
   basePath?: string;
   request?: IncomingMessage;
@@ -158,6 +161,14 @@ function createControlUiPluginAuthCookie(
     generation: requestCookieGeneration(params.generation, params.request),
     exp,
     ...(params.profileId ? { profileId: params.profileId } : {}),
+    ...(params.pairedDeviceAccess
+      ? {
+          pairedDeviceAccess: {
+            identity: params.pairedDeviceAccess.identity,
+            scopes: params.pairedDeviceAccess.scopes,
+          },
+        }
+      : {}),
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = signPayload(encodedPayload);
@@ -333,6 +344,7 @@ export function resolveControlUiPluginAuthCookieGrants(
           ? intersectOperatorScopes(scopes, principal.scopes).filter(isOperatorScope)
           : scopes,
         ...(payload.profileId ? { profileId: payload.profileId } : {}),
+        ...(payload.pairedDeviceAccess ? { pairedDeviceAccess: payload.pairedDeviceAccess } : {}),
       };
       grants.push(grant);
     } catch {

@@ -15,6 +15,8 @@ import {
 import type { MeetingRealtimeAudioFormat } from "../meeting-bot/realtime-audio-format.js";
 import { resolveRealtimeVoiceAgentConsultToolPolicy } from "../talk/agent-consult-tool.js";
 
+export { registerMeetingPluginRuntime } from "../meeting-bot/plugin-registration.js";
+
 /** Build config defaults for a local or remote audio host without starting its transport. */
 export function buildMeetingConfigAudioCommands(
   backend: MeetingAudioBackendSelection,

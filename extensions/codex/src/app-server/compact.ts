@@ -29,7 +29,6 @@ import {
 import {
   clearContextEngineProjectionBeforeNativeCompaction,
   settleCodexCompactionSubscription,
-  warnIfIgnoringOpenClawCompactionOverrides,
   isCodexThreadNotFoundError,
   isSameNativeCompactionBinding,
 } from "./compact-helpers.js";
@@ -86,7 +85,6 @@ export async function maybeCompactCodexAppServerSession(
   options: CodexAppServerCompactOptions,
 ): Promise<EmbeddedAgentCompactResult | undefined> {
   params.hostCapabilities.assertActive();
-  warnIfIgnoringOpenClawCompactionOverrides(params);
   // Codex owns automatic context-pressure compaction for Codex runtime sessions.
   // Retain the lease until Codex reports the context-compaction item complete.
   if (params.trigger !== "manual" && !options.allowNonManualNativeRequest) {
@@ -530,9 +528,8 @@ export async function maybeCompactCodexAppServerSession(
                     requesterTurnRunId: attempt.runId,
                     agentId: bindingIdentity.agentId,
                     assertCurrent: assertAdmissionCurrent,
-                    retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-                    retainParentThread: (threadId) =>
-                      protectCodexAppServerLiveThread(client, threadId),
+                    retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
+                    retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
                   });
                   modelSourceTransferred = true;
                   assertAdmissionCurrent();

@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   attachInternalToolResultProvenance,
+  copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
 
@@ -9,7 +11,11 @@ export type ToolEffectReceipt = Readonly<{
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
-type ToolExecutionRefusal = Readonly<{ kind: "gated" | "blocked"; reason: string }>;
+type ToolExecutionRefusal = Readonly<{
+  kind: "gated" | "blocked";
+  reason: string;
+  pureGate?: true;
+}>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 
 /** Host refusals are not successful tool outputs, even when presented as guidance. */
@@ -24,7 +30,7 @@ export function markToolExecutionRefused<T extends object>(
 
 /** Private provenance survives host result transforms, but cannot be forged in tool details. */
 export function readToolExecutionRefusal(value: unknown): ToolExecutionRefusal | undefined {
-  if (typeof value !== "object" || value === null) {
+  if ((typeof value !== "object" || value === null) && typeof value !== "function") {
     return undefined;
   }
   const provenance = getInternalToolResultProvenance(value);
@@ -37,6 +43,57 @@ export function markToolExecutionNotStarted<T>(value: T): T {
     attachInternalToolResultProvenance(value, NO_START_RECEIPT);
   }
   return value;
+}
+
+type ToolReadCall = { runId: string; toolName: string; toolCallId: string; arguments: unknown };
+const issuedReads = new WeakMap<object, ToolReadCall>();
+
+/** Only the host's operation executor issues this proof. Public result data is never proof. */
+export function captureToolReadReceipt(call: ToolReadCall) {
+  if (!call.toolCallId || !call.runId.trim()) {
+    return undefined;
+  }
+  let captured: ToolReadCall;
+  try {
+    captured = structuredClone(call);
+  } catch {
+    return undefined;
+  }
+  return <T extends object>(result: T): T => {
+    if (getInternalToolResultProvenance(result)) {
+      return result;
+    }
+    const receipt = {};
+    issuedReads.set(receipt, captured);
+    return attachInternalToolResultProvenance(
+      copyInternalToolResultState(result, { ...result }),
+      receipt,
+    );
+  };
+}
+
+/** Returning a nested tool's result does not certify the enclosing callback. */
+export function withoutToolReadReceipt<T extends object>(result: T): T {
+  const receipt = getInternalToolResultProvenance(result);
+  return receipt && issuedReads.has(receipt)
+    ? attachInternalToolResultProvenance(
+        copyInternalToolResultState(result, { ...result }),
+        undefined,
+      )
+    : result;
+}
+
+/** Spend the read receipt issued for exactly this call; it proves nothing for any other call. */
+export function consumeToolReadReceipt(value: unknown, call: ToolReadCall): boolean {
+  const receipt =
+    typeof value === "object" && value !== null
+      ? getInternalToolResultProvenance(value)
+      : undefined;
+  return (
+    receipt !== undefined &&
+    isDeepStrictEqual(issuedReads.get(receipt), call) &&
+    issuedReads.delete(receipt)
+  );
 }
 
 export function readToolEffectReceipt(value: unknown): ToolEffectReceipt | undefined {

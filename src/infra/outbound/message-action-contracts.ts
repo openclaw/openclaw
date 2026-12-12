@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
@@ -18,6 +19,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { ChannelProgressDraftCompositorSnapshot } from "../../channels/progress-draft-compositor.types.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -50,6 +52,7 @@ export type MessageActionInput = Pick<
   | "cfg"
   | "runId"
   | "executionIdentityToken"
+  | "gatewayClientScopes"
   | "mediaAccess"
   | "deps"
   | "preparedMessageId"
@@ -72,11 +75,13 @@ export type MessageActionInput = Pick<
   /** @internal Selected model of the calling run, for model tokens in responsePrefix. */
   responsePrefixContext?: ResponsePrefixContext;
   defaultAccountId?: string;
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;
   requesterSenderUsername?: string | null;
   requesterSenderE164?: string | null;
+  requesterOrigin?: RequesterOrigin;
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
@@ -95,13 +100,15 @@ export type MessageActionInput = Pick<
   workspaceMediaAccess?: OutboundMediaAccess;
   gateway?: MessageActionGateway;
   sessionKey?: string;
-  /** @internal Durable session key for source-reply transcript mirrors. */
+  /**
+   * @internal Session the producing run writes to. runMessageAction settles it (falling back to
+   * `sessionKey`) before any reader runs, so identity readers (producer, transcript, route) read
+   * this field and policy readers (media, sandbox, authorization) read `sessionKey`.
+   */
   sourceReplySessionKey?: string;
   agentId?: string;
   /** @internal The Gateway owns this call and may use its active gateway-mode adapter directly. */
   gatewayOwnedDelivery?: boolean;
-  /** @internal The delegating client records destination history for this send. */
-  callerRecordsDestinationHistory?: boolean;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
   /** @internal Fail before platform I/O unless the core delivery queue persisted the intent. */
@@ -136,6 +143,7 @@ export function messageActionRequesterMediaContext(input: MessageActionInput) {
     requesterSenderName: input.requesterSenderName,
     requesterSenderUsername: input.requesterSenderUsername,
     requesterSenderE164: input.requesterSenderE164,
+    requesterOrigin: input.requesterOrigin,
   };
 }
 
@@ -196,6 +204,7 @@ export type MessageActionResult =
       channel: ChannelId;
       action: Exclude<ChannelMessageActionName, "send" | "poll">;
       to?: string;
+      accountId?: string;
       handledBy: "plugin" | "dry-run";
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;
@@ -309,8 +318,10 @@ export function createChannelActionContext(params: {
     inboundEventKind: params.ctx.input.inboundEventKind,
     agentId: params.ctx.agentId,
     gateway: params.ctx.gateway,
+    gatewayClientScopes: params.ctx.input.gatewayClientScopes,
     toolContext: params.ctx.input.toolContext,
     dryRun: params.ctx.dryRun,
+    deliveryRetryOwner: params.ctx.input.actionOrigin === "message-tool" ? "caller" : undefined,
     onPlatformSendDispatch: params.ctx.input.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
     ...(params.action === "send" ? { skipQueue: params.ctx.input.skipQueue } : {}),

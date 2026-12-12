@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type {
   SessionMembershipFact,
+  SessionMember,
   SessionParticipantRecord,
 } from "../config/sessions/session-membership-facts.types.js";
 import type { SessionAcpMeta, SessionEntry } from "../config/sessions/types.js";
@@ -41,7 +42,13 @@ export type SessionRowFacts =
       communicationBinding?: string;
       lifecycleChanged?: boolean;
     }
-  | { kind: "member"; sessionId: string; identityId: string; present: boolean }
+  | {
+      kind: "member";
+      sessionId: string;
+      identityId: string;
+      present: boolean;
+      access?: SessionMember["access"];
+    }
   | {
       kind: "owner";
       sessionId: string;
@@ -66,6 +73,10 @@ export type SessionRowChange =
       agentId?: string;
       storePath?: string;
       scope?: "automation" | "runtime" | "session-entry" | "acp" | "transcript";
+      /** Runtime aliases can select stored rows by session ID independently of their key. */
+      runtimeSession?: { sessionId: string; agentId?: string };
+      /** A run ID can also drive controller or subagent activity under a different key. */
+      runtimeRunId?: string;
       /** Category uncertainty cannot change identity or lineage; other storage outcomes can. */
       factsInvalidated?: true | "category";
       /** Omission is a metadata notification; storage owners publish their changed facts. */
@@ -76,6 +87,7 @@ export type SessionRowChange =
       scope: string | { agentId?: string; storePath?: string; topology?: true };
       /** Run owners without a logical key retain the identity for indexed row invalidation. */
       runtimeSession?: { sessionId: string; agentId?: string };
+      runtimeRunId?: string;
       factsInvalidated?: true;
     };
 
@@ -141,8 +153,11 @@ export async function readWithSessionStoreTopology<T>(read: () => Promise<T>): P
 }
 
 type SessionRowNotification =
-  | Omit<Extract<SessionRowChange, { sessionKey: string }>, "facts" | "factsInvalidated">
-  | Omit<Extract<SessionRowChange, { all: true }>, "factsInvalidated">;
+  | Omit<
+      Extract<SessionRowChange, { sessionKey: string }>,
+      "facts" | "factsInvalidated" | "runtimeRunId"
+    >
+  | Omit<Extract<SessionRowChange, { all: true }>, "factsInvalidated" | "runtimeRunId">;
 
 const listeners = resolveGlobalSet<(change: SessionRowNotification) => void>(
   Symbol.for("openclaw.sessionRowChanges"),
@@ -281,10 +296,19 @@ export const sessionChanges = {
       } finally {
         for (const change of visible) {
           if ("sessionKey" in change) {
-            const { facts: _facts, factsInvalidated: _invalidated, ...notification } = change;
+            const {
+              facts: _facts,
+              factsInvalidated: _invalidated,
+              runtimeRunId: _runId,
+              ...notification
+            } = change;
             notifyListeners(listeners, notification);
           } else {
-            const { factsInvalidated: _invalidated, ...notification } = change;
+            const {
+              factsInvalidated: _invalidated,
+              runtimeRunId: _runId,
+              ...notification
+            } = change;
             notifyListeners(listeners, notification);
           }
         }

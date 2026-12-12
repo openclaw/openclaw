@@ -21,7 +21,8 @@ vi.mock("../cli-runner/log.js", () => ({
   cliBackendLog: { warn: vi.fn() },
 }));
 
-vi.mock("../../gateway/cli-session-history.claude.js", () => ({
+vi.mock(import("../../gateway/cli-session-history.claude.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   readClaudeCliFallbackSeed: mocks.readClaudeCliFallbackSeed,
 }));
 
@@ -37,7 +38,9 @@ import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir
 
 function formatClaudeCliFallbackPrelude(seed: ClaudeCliFallbackSeed) {
   mocks.readClaudeCliFallbackSeed.mockReturnValue(seed);
-  return buildClaudeCliFallbackContextPrelude({ cliSessionId: "fixture-session" });
+  return buildClaudeCliFallbackContextPrelude({
+    cliSessionIds: { "claude-cli": "fixture-session" },
+  });
 }
 const turn = (role: "user" | "assistant", content: unknown) => ({ role, content });
 const summaryPrelude = (summaryText: string) =>
@@ -113,11 +116,12 @@ describe("formatClaudeCliFallbackPrelude", () => {
 
 it("returns empty string when the Claude session loader finds no seed", async () => {
   mocks.readClaudeCliFallbackSeed.mockReset();
-  const params = {
-    cliSessionId: "missing-session",
-    homeDir: "/tmp/test-home",
-  };
-  expect(await buildClaudeCliFallbackContextPrelude(params)).toBe("");
+  const params = { cliSessionId: "missing-session" };
+  expect(
+    await buildClaudeCliFallbackContextPrelude({
+      cliSessionIds: { "claude-cli": params.cliSessionId },
+    }),
+  ).toBe("");
   expect(mocks.readClaudeCliFallbackSeed).toHaveBeenCalledWith(params);
 });
 
@@ -223,6 +227,13 @@ describe("Claude CLI transcript probes", () => {
       workspaceDir,
       homeDir: tmpDir,
     });
+
+  it("resumes a fork whose only native history is a compact summary", async () => {
+    await writeJsonlSession("summary-fork", [
+      { ...message("user", "The previous conversation summary"), isCompactSummary: true },
+    ]);
+    expect(await probe("summary-fork")).toBe(true);
+  });
 
   const GRACE_MS = 250;
 

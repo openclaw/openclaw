@@ -32,6 +32,10 @@ import {
 } from "../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import {
+  assertServiceInspectionFallbackAllowed,
+  sanitizeServiceInspectionError,
+} from "../daemon/service-inspection-error.js";
+import {
   inspectGatewayServiceInstallationDrift,
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
@@ -75,6 +79,7 @@ import * as auditUi from "./doctor-service-audit.js";
 import {
   confirmDoctorServiceRepair,
   formatServiceRepairDeferredNote,
+  hasOperatorDisabledGateway,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   shouldManageGatewayService,
@@ -243,16 +248,42 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
 
-  const serviceRepairPolicy = resolveServiceRepairPolicy();
-  const serviceRepairDeferred = isServiceRepairDeferred(serviceRepairPolicy);
+  if (!options.serviceMaintenance && (await hasOperatorDisabledGateway(process.env))) {
+    return cfg;
+  }
+  const serviceRepairDeferred = isServiceRepairDeferred();
 
   const platform = process.platform;
   const service = resolveGatewayService();
-  const command = await service.readCommand(process.env).catch(() => null);
-  if (!command) {
+  const inspectionFailed = (error: unknown) => {
+    if (platform === "win32") {
+      assertServiceInspectionFallbackAllowed(error);
+      note(sanitizeServiceInspectionError(error).message, "Gateway service config");
+    }
+    return null;
+  };
+  const ownershipCommand = await service
+    .readCommand(
+      process.env,
+      platform === "win32" ? { requireEffective: true, requireLoaded: true } : undefined,
+    )
+    .catch(inspectionFailed);
+  const command =
+    platform === "win32"
+      ? await service.readCommand(process.env).catch(inspectionFailed)
+      : ownershipCommand;
+  if (command) {
+    note(
+      formatGatewayHeapLimitReport(
+        inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
+      ),
+      "Gateway heap",
+    );
+  }
+  if (!command || !ownershipCommand) {
     const audit = await auditGatewayServiceConfig({
       env: process.env,
-      command: null,
+      command,
       platform,
     });
     auditUi.reportServiceDefinitionDrift(audit);
@@ -262,12 +293,6 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
   const managedDefinition = resolveManagedGatewayServiceCommand(command) ?? command;
-  note(
-    formatGatewayHeapLimitReport(
-      inspectGatewayHeapLimit(command.environment?.NODE_OPTIONS, command.programArguments),
-    ),
-    "Gateway heap",
-  );
   const managedWrapperPath = managedDefinition.environment?.[OPENCLAW_WRAPPER_ENV_KEY]?.trim();
   const pinSnapshot = await withDaemonRuntimePinMigration(process.env, () =>
     readDaemonRuntimePin({ kind: "gateway", env: process.env }, command),
@@ -342,6 +367,7 @@ export async function maybeRepairGatewayServiceConfig(
     platform,
     env: process.env,
     command,
+    windowsTaskAutoStartSuspended: options.serviceMaintenance?.windowsTaskAutoStartSuspended,
     expectedGatewayToken,
     expectedManagedServiceEnvKeys: readManagedServiceEnvKeysFromEnvironment(
       expectedPlan.environment,
@@ -403,7 +429,7 @@ export async function maybeRepairGatewayServiceConfig(
       message:
         "Gateway service entrypoint does not match the current install." +
         (installationDrift
-          ? ` ${formatGatewayServiceInstallationDrift(installationDrift, serviceInstallEnv)}`
+          ? ` ${formatGatewayServiceInstallationDrift(installationDrift, serviceInstallEnv, { command })}`
           : ""),
       detail: `${serviceLayout?.entrypoint} -> ${runtimeLayout?.entrypoint}`,
       level: "recommended",
@@ -440,19 +466,6 @@ export async function maybeRepairGatewayServiceConfig(
     serviceLayout,
     definitionRepair,
   );
-  if (installationDrift && expectedRoot && !serviceRepairDeferred) {
-    try {
-      await assertGatewayServiceInstallationRepairAllowed({
-        service,
-        command,
-        activeRoot: expectedRoot,
-        maintenance: options.serviceMaintenance,
-      });
-    } catch (error) {
-      note(String(error), "Gateway service installation");
-      return cfg;
-    }
-  }
   audit.issues = audit.issues.filter((issue) => issue.repair !== "host");
   if (audit.issues.length === 0 && !definitionRepair) {
     return cfg;
@@ -518,6 +531,20 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
 
+  if (installationDrift && expectedRoot) {
+    try {
+      await assertGatewayServiceInstallationRepairAllowed({
+        service,
+        command: ownershipCommand,
+        activeRoot: expectedRoot,
+        maintenance: options.serviceMaintenance,
+      });
+    } catch (error) {
+      note(String(error), "Gateway service installation");
+      return cfg;
+    }
+  }
+
   const gatewayTokenForRepair = expectedGatewayToken ?? readEmbeddedGatewayToken(managedDefinition);
   const configuredGatewayToken =
     typeof cfg.gateway?.auth?.token === "string"
@@ -580,6 +607,8 @@ export async function maybeRepairGatewayServiceConfig(
   let cfgForServiceInstall = cfg;
   if (needsConfigWrite && gatewayTokenForRepair) {
     try {
+      // Revalidate update admission before the secret-store write; native reads skip it.
+      await options.serviceMaintenance?.beforeMutation?.();
       const { ref, reused, backupPath } = await preserveGatewayAuthTokenForService({
         cfg,
         env: serviceInstallEnv,
@@ -629,7 +658,7 @@ export async function maybeRepairGatewayServiceConfig(
   await installDoctorGatewayService({
     onFinding: options.onFinding,
     service,
-    command,
+    command: installationDrift ? ownershipCommand : command,
     maintenance: options.serviceMaintenance,
     runtime,
     repair:

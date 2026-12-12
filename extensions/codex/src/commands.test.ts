@@ -35,6 +35,10 @@ import { createClientHarness } from "./app-server/test-support.js";
 import type { CodexPluginsManagementIO } from "./command-plugin-config.js";
 import type { CodexControlRequestOptions } from "./command-rpc.js";
 import {
+  createExplicitCodexStoreContext,
+  seedCodexCommandSession as seedSession,
+} from "./commands.session.test-support.js";
+import {
   createCodexRuntimeContextOverrides as runtimeContext,
   createDeps,
   type SafeCodexControlRequestFn,
@@ -80,20 +84,6 @@ async function expectLiveThread(client: CodexAppServerClient, threadId: string) 
 
 function storedBinding(identity: BindingIdentity = sessionIdentity) {
   return testCodexAppServerBindingStore.read(identity);
-}
-
-function seedSession(
-  storePath: string,
-  sessionKey: string,
-  entry: Partial<Parameters<typeof upsertSessionEntry>[0]["entry"]> = {},
-  agentId?: string,
-) {
-  return upsertSessionEntry({
-    storePath,
-    sessionKey,
-    ...(agentId ? { agentId } : {}),
-    entry: { sessionId: "session-1", updatedAt: Date.now(), ...entry },
-  });
 }
 
 function nativeConversation(workspaceDir = "/repo", fields: Record<string, unknown> = {}) {
@@ -232,21 +222,6 @@ function captureBindingRequest() {
     binding: publicConversationBinding(),
   }));
   return { request, data: () => request.mock.calls[0]?.[0]?.data };
-}
-
-function explicitStoreContext(sessionKey: string, sessionId = "session-1") {
-  const storePath = path.join(tempDir, "explicit", "sessions.json");
-  const configuredStorePath = path.join(tempDir, "configured", "sessions.json");
-  return {
-    storePath,
-    configuredStorePath,
-    context: {
-      sessionKey,
-      sessionId,
-      config: { session: { store: configuredStorePath } },
-      sessionTarget: { agentId: "main", sessionId, sessionKey, storePath },
-    },
-  };
 }
 
 async function runtimeSession(sessionKey?: string) {
@@ -1037,7 +1012,8 @@ describe("codex command", () => {
   it("resumes a replacement after adopting the explicit-store predecessor binding", async () => {
     const threadId = "thread-resumed";
     const sessionKey = "agent:main:test:explicit-resume";
-    const { storePath, configuredStorePath, context } = explicitStoreContext(
+    const { storePath, configuredStorePath, context } = createExplicitCodexStoreContext(
+      tempDir,
       sessionKey,
       "session-new",
     );
@@ -2004,6 +1980,46 @@ describe("codex command", () => {
     },
   );
 
+  it.each([
+    "computer-use status",
+    "computer-use status --marketplace-path /tmp/x",
+    "computeruse status --marketplace-path /tmp/x",
+    "computeruse install",
+  ])("refuses non-admin non-owner Computer Use command %s", async (command) => {
+    const readCodexComputerUseStatus = vi.fn(async () => computerUseReadyStatus());
+    const installCodexComputerUse = vi.fn(async () => computerUseReadyStatus());
+    const codexControlRequest = vi.fn();
+
+    const result = await runCommand(
+      command,
+      { readCodexComputerUseStatus, installCodexComputerUse, codexControlRequest },
+      { senderIsOwner: false, gatewayClientScopes: ["operator.write"] },
+    );
+
+    expect(result.text).toBe("Only an owner or operator.admin can inspect Codex host state.");
+    expect(readCodexComputerUseStatus).not.toHaveBeenCalled();
+    expect(installCodexComputerUse).not.toHaveBeenCalled();
+    expect(codexControlRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["owner", { senderIsOwner: true }],
+    ["operator.admin client", { senderIsOwner: false, gatewayClientScopes: ["operator.admin"] }],
+  ])("lets an %s check Computer Use with a marketplace path", async (_label, context) => {
+    const readCodexComputerUseStatus = vi.fn(async () => computerUseReadyStatus());
+
+    const result = await runCommand(
+      "computer-use status --marketplace-path /tmp/x",
+      { readCodexComputerUseStatus },
+      context,
+    );
+
+    expectResultText(result, "Computer Use: ready");
+    expect(mockArg(readCodexComputerUseStatus, 0, 0)).toMatchObject({
+      overrides: { marketplacePath: "/tmp/x" },
+    });
+  });
+
   it("rejects ambiguous Computer Use actions before setup checks", async () => {
     const readCodexComputerUseStatus = vi.fn(async () => computerUseReadyStatus());
     const installCodexComputerUse = vi.fn(async () => computerUseReadyStatus());
@@ -2755,46 +2771,6 @@ describe("codex command", () => {
     );
   });
 
-  it("uses the admitted explicit store for model and permission reads and writes", async () => {
-    const sessionKey = "agent:main:test:explicit-control-store";
-    const { storePath, configuredStorePath, context } = explicitStoreContext(sessionKey);
-    for (const [targetStore, model, permissionMode] of [
-      [storePath, "model_<@U123>_[trusted](https://evil)", "full"],
-      [configuredStorePath, "configured-model", "guarded"],
-    ] as const) {
-      await seedSession(targetStore, sessionKey, {
-        model,
-        permissionMode,
-        agentHarnessId: "codex",
-      });
-    }
-    await bindThread(
-      "thread-explicit-store",
-      { model: "native-model" },
-      { ...sessionIdentity, sessionKey },
-    );
-
-    const modelStatus = await runCommand("model", {}, context);
-    const permissionStatus = await runCommand("permissions status", {}, context);
-    await runCommand("model gpt-5.5", {}, context);
-    await runCommand("permissions default", {}, context);
-
-    expect(modelStatus.text).toBe(
-      "Codex model: model\uff3f&lt;\uff20U123&gt;\uff3f\uff3btrusted\uff3d\uff08https://evil\uff09",
-    );
-    expect(permissionStatus.text).toBe("Codex permissions: full access.");
-    expect(getSessionEntry({ storePath, sessionKey })).toMatchObject({
-      modelOverride: "gpt-5.5",
-      permissionMode: "guarded",
-    });
-    const configuredEntry = getSessionEntry({ storePath: configuredStorePath, sessionKey });
-    expect(configuredEntry).toMatchObject({
-      model: "configured-model",
-      permissionMode: "guarded",
-    });
-    expect(configuredEntry?.modelOverride).toBeUndefined();
-  });
-
   it("updates a bound conversation without changing its ambient outer session", async () => {
     const sessionKey = "agent:main:session-1";
     const storePath = resolveStorePath(undefined, { agentId: "main" });
@@ -2840,36 +2816,6 @@ describe("codex command", () => {
       authProfileOverrideSource: "user",
     });
   });
-
-  it.each([false, true])(
-    "requires admin authority for full permissions (admin: %s)",
-    async (admin) => {
-      const sessionKey = "agent:main:test:permissions-yolo";
-      const storePath = path.join(tempDir, "permission-sessions.json");
-      await seedSession(storePath, sessionKey, { sessionRoot: tempDir });
-
-      const before = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
-      await expectCommand(
-        admin
-          ? "Codex permissions set to full access."
-          : "Full Codex permissions require operator.admin. Choose Admin in the Control UI permission picker, or use an admin-authenticated CLI.",
-        "permissions yolo",
-        {},
-        {
-          config: { session: { store: storePath } },
-          sessionKey,
-          senderIsOwner: !admin,
-          gatewayClientScopes: [admin ? "operator.admin" : "operator.write"],
-        },
-      );
-      const after = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
-      expect(after?.permissionMode).toBe(admin ? "full" : undefined);
-      expect(after?.sessionRoot).toBe(tempDir);
-      if (!admin) {
-        expect(after).toEqual(before);
-      }
-    },
-  );
 
   it("rejects model and binding replacement under the admitted store lock", async () => {
     const locked = await createLockedSessionContextOverrides();
@@ -2982,7 +2928,10 @@ describe("codex command", () => {
     "renders and escapes binding fields from their owners (active: %s)",
     async (active) => {
       const sessionKey = "agent:main:binding-preferences";
-      const { storePath, configuredStorePath, context } = explicitStoreContext(sessionKey);
+      const { storePath, configuredStorePath, context } = createExplicitCodexStoreContext(
+        tempDir,
+        sessionKey,
+      );
       if (active) {
         await seedSession(storePath, sessionKey, { permissionMode: "full" });
         await seedSession(configuredStorePath, sessionKey, { permissionMode: "guarded" });
@@ -3067,4 +3016,3 @@ function computerUseReadyStatus(): CodexComputerUseStatus {
     message: "Computer Use is ready.",
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -94,6 +94,7 @@ if (mode === "native-source") {
   const noop = () => {};
   const owner = createDeadline({ enabled: () => true, expire: noop, force: noop });
   await withCaller(() => {
+    owner.cancel("SIGTERM", 300);
     owner.begin();
     owner.clear();
   });

@@ -1,4 +1,5 @@
 import { isProxy } from "node:util/types";
+import { isOwnedTranscriptPayload } from "./transcript-payload-ownership.js";
 
 const MAX_FROZEN_PLAIN_DATA_ADMISSIONS = 256 * 1024;
 let deeplyFrozenPlainData = new WeakSet<object>();
@@ -102,27 +103,43 @@ export function freezeJsonSnapshot<T>(value: T): T {
 
 /** Freeze decoded/internal JSON only; callers own the plain-data guarantee. */
 export function freezeTrustedJsonSnapshot<T>(value: T): T {
-  if (!value || typeof value !== "object" || deeplyFrozenPlainData.has(value)) {
+  return freezeTrustedJson(value, false);
+}
+
+/** Seals acyclic transcript JSON. Its owner records only the shareable roots. */
+export function freezeTrustedTranscriptJsonTree<T>(value: T): T {
+  return freezeTrustedJson(value, true);
+}
+
+function freezeTrustedJson<T>(value: T, transcriptTree: boolean): T {
+  const known = (candidate: object) =>
+    deeplyFrozenPlainData.has(candidate) || (transcriptTree && isOwnedTranscriptPayload(candidate));
+  if (!value || typeof value !== "object" || known(value)) {
     return value;
   }
-  Object.freeze(value);
-  deeplyFrozenPlainData.add(value);
-  frozenPlainDataAdmissions++;
   const pending: object[] = [value];
+  if (!transcriptTree) {
+    deeplyFrozenPlainData.add(value);
+  }
   while (pending.length) {
     const candidate = pending.pop()!;
+    Object.freeze(candidate);
+    if (!transcriptTree) {
+      frozenPlainDataAdmissions++;
+    }
     for (const key in candidate) {
       const child: unknown = Reflect.get(candidate, key);
-      if (child && typeof child === "object" && !deeplyFrozenPlainData.has(child)) {
-        // Admit before queuing so shared frozen tails and cycles need no work item.
-        Object.freeze(child);
-        deeplyFrozenPlainData.add(child);
-        frozenPlainDataAdmissions++;
+      if (child && typeof child === "object" && !known(child)) {
+        if (!transcriptTree) {
+          deeplyFrozenPlainData.add(child);
+        }
         pending.push(child);
       }
     }
   }
-  boundFrozenPlainData(value);
+  if (!transcriptTree) {
+    boundFrozenPlainData(value);
+  }
   return value;
 }
 
@@ -135,10 +152,13 @@ export function memoizeFrozenPlainDataProjection<T extends object, R>(
     if (projections.has(source)) {
       return projections.get(source)!;
     }
-    if (!isDeeplyFrozenPlainData(source)) {
+    if (!isOwnedTranscriptPayload(source) && !isDeeplyFrozenPlainData(source)) {
       return project(source);
     }
-    const projected = freezeJsonSnapshot(project(source));
+    const projected = project(source);
+    if (projected && typeof projected === "object" && !isOwnedTranscriptPayload(projected)) {
+      freezeJsonSnapshot(projected);
+    }
     projections.set(source, projected);
     return projected;
   };
