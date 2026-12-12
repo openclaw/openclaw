@@ -350,6 +350,7 @@ export async function runManagerTurn(params: {
             let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
             let onTurnAborted: (() => void) | undefined;
+            const attemptHost = new AbortController();
             try {
               // Failed setup still belongs to the runtime selected before ensure yielded.
               runtimeLocator = {
@@ -473,6 +474,28 @@ export async function runManagerTurn(params: {
               const eventGate = { open: true };
               const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
               const cursorBeforeTurn = handle.lastRequestId;
+              const { ownerPluginId, agent: acpAgent } = ensured;
+              const approvals =
+                input.approvals && ownerPluginId && acpAgent
+                  ? input.approvals.bind({
+                      ownerPluginId,
+                      acpAgent,
+                      chatId:
+                        (resolution.kind === "ready" ? resolution.entry?.sessionId : undefined) ??
+                        sessionKey,
+                      signal: AbortSignal.any([signal, attemptHost.signal]),
+                      assertCurrent: () => {
+                        assertActorCurrent();
+                        modelExecution?.assertCurrent();
+                      },
+                      beginWait: (deadlineAtMs) =>
+                        operation?.watchdog.beginWait({
+                          kind: "approval",
+                          deadlineAtMs,
+                          isCurrent: () => !attemptHost.signal.aborted && !signal.aborted,
+                        }),
+                    })
+                  : undefined;
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -489,6 +512,7 @@ export async function runManagerTurn(params: {
                   requestId: input.requestId,
                   signal,
                   onElicitation: input.onElicitation,
+                  ...(approvals ? { host: { approvals } } : {}),
                 },
                 eventGate,
                 onBeforePrompt: async () => {
@@ -681,6 +705,7 @@ export async function runManagerTurn(params: {
               if (cached && (promptAuthoritative || sawTurnOutput)) {
                 cached.eviction = undefined;
               }
+              attemptHost.abort();
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }

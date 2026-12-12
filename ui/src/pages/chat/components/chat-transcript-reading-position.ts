@@ -140,16 +140,27 @@ export class TranscriptReadingPosition {
   extractRange(range: Range, indexes: ReadonlyMap<string, number>): number[] {
     const { anchor } = this;
     const element = this.host.scrollElement;
-    const current =
-      anchor?.pinned ||
-      (anchor &&
-        element &&
-        this.ownsReader &&
-        Math.abs(this.logicalOffset(element) - anchor.logical) < 2 * element.clientHeight);
-    return extractTranscriptRange(range, indexes, [
-      this.focusedRowKey,
-      current ? anchor.rowKey : null,
-    ]);
+    const index = anchor?.rowKey ? indexes.get(anchor.rowKey) : undefined;
+    let readerRange = range;
+    let retainAnchor = anchor?.pinned ? anchor.rowKey : null;
+    if (
+      anchor &&
+      !anchor.pinned &&
+      index !== undefined &&
+      element &&
+      this.ownsReader &&
+      Math.abs(this.logicalOffset(element) - anchor.logical) < 2 * element.clientHeight
+    ) {
+      const startIndex = Math.min(range.startIndex, index + range.overscan);
+      const endIndex = Math.max(range.endIndex, index - range.overscan);
+      const rangeSize = range.endIndex - range.startIndex + 1;
+      if (endIndex - startIndex + 1 <= 2 * rangeSize) {
+        readerRange = { ...range, startIndex, endIndex };
+      } else {
+        retainAnchor = anchor.rowKey;
+      }
+    }
+    return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
   }
 
   get ownsReader(): boolean {
@@ -218,7 +229,14 @@ export class TranscriptReadingPosition {
       return;
     }
     const top = element.getBoundingClientRect().top;
+    const bottom = top + element.clientHeight;
     const { virtualizer } = this.host;
+    const current = this.anchor?.rowKey
+      ? virtualizer.elementsCache.get(this.anchor.rowKey)
+      : undefined;
+    const currentRect = painted(current) ? current.getBoundingClientRect() : undefined;
+    const needsVisibleAnchor =
+      !currentRect || currentRect.top >= bottom || currentRect.bottom <= top;
     const unanchored =
       !this.anchor ||
       !this.ownsReader ||
@@ -229,6 +247,8 @@ export class TranscriptReadingPosition {
           painted(row) &&
           element.contains(row) &&
           (unanchored ||
+            row === current ||
+            (needsVisibleAnchor && inFlow(row)) ||
             virtualizer.itemSizeCache.has(row.dataset.virtualRowKey ?? "") ||
             this.rowsMeasured([Number(row.dataset.index)])),
       )
@@ -245,7 +265,6 @@ export class TranscriptReadingPosition {
         return;
       }
     }
-    const bottom = top + element.clientHeight;
     let fallback: HTMLElement | undefined;
     for (const row of rows) {
       const rect = row.getBoundingClientRect();
@@ -261,7 +280,7 @@ export class TranscriptReadingPosition {
       this.anchor = { ...this.locate(fallback, fallback, top, element), awaitingReadingLine: true };
       return;
     }
-    if (rows.length) {
+    if (unanchored && rows.length) {
       this.anchor = null;
     }
   }
@@ -421,16 +440,19 @@ export class TranscriptReadingPosition {
       }
     }
     anchor.pinned = false;
-    const measure = () =>
-      actual -
-      (element.getBoundingClientRect().top +
-        anchor.top -
-        (this.logicalOffset(element) - anchor.logical));
+    const top = element.getBoundingClientRect().top;
+    const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
+    const measure = () => actual - expected();
+    if (!pinned && Math.min(actual, expected()) - anchor.rowOffset >= top + element.clientHeight) {
+      this.capture();
+      return;
+    }
     if (Math.abs(measure()) < 0.5) {
-      const top = element.getBoundingClientRect().top;
       if (
         !pinned &&
-        (anchor.awaitingReadingLine || actual < top - 0.5 || actual >= top + element.clientHeight)
+        ((anchor.awaitingReadingLine && this.host.layout.rowShift === 0) ||
+          actual < top - 0.5 ||
+          actual >= top + element.clientHeight)
       ) {
         this.capture();
       }

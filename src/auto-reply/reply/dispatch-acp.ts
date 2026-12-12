@@ -14,6 +14,7 @@ import {
   formatAcpRuntimeErrorText,
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
+import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -580,6 +581,10 @@ export async function tryDispatchAcpReplyCore(
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
+    const isTurnActive = () =>
+      params.abortSignal?.aborted !== true &&
+      admittedRunContext === turnAdmission &&
+      getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined;
     const onElicitation = createLazyAcpElicitationHandler({
       sourceSessionKey: sessionKey,
       targetSessionKey: canonicalSessionKey,
@@ -592,10 +597,19 @@ export async function tryDispatchAcpReplyCore(
           await delivery.deliver("block", payload);
         },
       },
-      isActive: () =>
-        params.abortSignal?.aborted !== true &&
-        admittedRunContext === turnAdmission &&
-        getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined,
+      isActive: isTurnActive,
+    });
+    const approvals = createAcpTurnApprovals({
+      admittedRunContext: turnAdmission,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      turnSource: {
+        channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
+        to: params.ctx.OriginatingTo ?? params.ctx.To,
+        accountId: effectiveDispatchAccountId,
+        threadId: params.ctx.MessageThreadId,
+      },
+      isActive: isTurnActive,
     });
     // ACP can act before its terminal transcript arrives. Consume accepted input
     // before submission while leaving final assistant/outcome persistence below.
@@ -636,6 +650,7 @@ export async function tryDispatchAcpReplyCore(
         });
       },
       onElicitation,
+      approvals,
       onLifecycle: recordUnsupportedNativeActionEvidence,
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({

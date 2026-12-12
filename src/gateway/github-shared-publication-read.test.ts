@@ -28,7 +28,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import * as publicationSource from "./github-publication-source.js";
 import { readGitHubPublicationRequestAsync } from "./github-publication-store-async.js";
 import {
@@ -242,11 +242,13 @@ describe("shared worktree receipt observation", () => {
       });
       const original = await createSystemGitHubPublicationRequesterFixture(parent);
       onTestFinished(original.release);
-      const transferred = await prepareGitHubPublicationTaskRequester(
-        original.requester,
+      const transferred = await admitGitHubPublicationRequester(
         { agentId: session.agentId, sessionKey: session.sessionKey },
-        origin,
-        getRuntimeConfig,
+        {
+          transfer: original.requester,
+          origin,
+          getCommittedRuntimeConfig: getRuntimeConfig,
+        },
       );
       onTestFinished(transferred.release);
       const requestId = `parent-${kind}-receipt`;

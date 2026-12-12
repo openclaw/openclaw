@@ -1,4 +1,3 @@
-import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -117,8 +116,6 @@ export async function runWithCliTurn(
       }
       const caller = getGatewayToolCallerIdentity();
       try {
-        admittedParams.currentInboundContext =
-          readGoalContinuationContext(params) ?? params.currentInboundContext;
         const result = await withGatewayToolCallerIdentity(
           caller && { ...caller, watchdogAttempt: diagnosticOwner.watchdogAttempt },
           () =>

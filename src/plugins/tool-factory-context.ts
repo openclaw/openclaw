@@ -14,7 +14,8 @@ export function createPluginToolFactoryContext(params: {
   assertInvocationCurrent?: () => void;
   bindExecutionCapabilities?: (
     assertCurrent: () => void,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    entry: PluginToolRegistration,
   ) => PluginToolExecutionCapabilities;
 }): OpenClawPluginToolContext {
   const { entry, registry, context } = params;
@@ -47,6 +48,7 @@ export function createPluginToolFactoryContext(params: {
       ? params.bindExecutionCapabilities?.(
           assertInvocationCurrent,
           record && getPluginInstance(record)?.lifecycle.signal,
+          entry,
         )
       : {}),
     // V1 callers may inspect metadata or run one-shot tools without an admitted
