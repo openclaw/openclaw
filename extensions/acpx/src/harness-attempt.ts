@@ -9,7 +9,13 @@ import {
   consumeAcpTurnStream,
   createLazyAcpElicitationHandler,
 } from "openclaw/plugin-sdk/acp-runtime";
-import { estimateTokens, IMAGE_BLOCK_TOKENS, shouldCompact } from "openclaw/plugin-sdk/agent-core";
+import {
+  convertToLlm,
+  estimateTokens,
+  IMAGE_BLOCK_TOKENS,
+  serializeConversation,
+  shouldCompact,
+} from "openclaw/plugin-sdk/agent-core";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -45,6 +51,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
 import {
@@ -82,6 +89,8 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
+const MAX_REPLAY_PROMPT_BYTES = 56 * 1024;
+const REPLAY_OMITTED = "[Earlier context omitted to fit the replay budget]";
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
   const replay = entries.slice(previousIndex + 1).filter((entry) => entry.id !== currentId);
@@ -540,18 +549,38 @@ export async function runAcpHarnessAttempt(params: {
       built.developerInstructions
         ? `Conversation instructions:\n${built.developerInstructions}`
         : undefined,
-      previous.length
-        ? `Conversation context before this turn:\n${JSON.stringify(previous)}`
-        : undefined,
       `Current turn:\n${built.prompt}`,
     ].filter((part) => part !== undefined);
     const images = [...(input.images ?? [])];
+    const contextBudget =
+      (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) * 4;
+    const baseBytes = Buffer.byteLength(promptParts.join("\n\n"));
+    let textRoom = Math.max(
+      0,
+      Math.min(MAX_REPLAY_PROMPT_BYTES, contextBudget - images.length * IMAGE_BLOCK_TOKENS * 4) -
+        baseBytes -
+        41,
+    );
+    const replayRaw = previous.length ? serializeConversation(convertToLlm(previous)).trim() : "";
+    const replayMarker = `${REPLAY_OMITTED}\n\n`;
+    const replayContext =
+      replayRaw && textRoom > 0
+        ? Buffer.byteLength(replayRaw) <= textRoom
+          ? replayRaw
+          : textRoom > Buffer.byteLength(replayMarker)
+            ? `${replayMarker}${truncateUtf8Suffix(replayRaw, textRoom - Buffer.byteLength(replayMarker))}`
+            : undefined
+        : undefined;
+    if (replayContext) {
+      promptParts.splice(-1, 0, `Conversation context before this turn:\n${replayContext}`);
+      textRoom = Math.max(0, textRoom - Buffer.byteLength(replayContext));
+    }
     if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
       const omitted = "[Earlier attachment contents omitted to fit the model context]";
       const historyIndex = promptParts.length - 1;
       let remaining = Math.max(
         0,
-        (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) * 4 -
+        contextBudget -
           Buffer.byteLength(promptParts.join("\n\n")) -
           images.length * IMAGE_BLOCK_TOKENS * 4 -
           omitted.length -
@@ -561,21 +590,29 @@ export async function runAcpHarnessAttempt(params: {
       for (const message of previous.toReversed()) {
         const media = await input.hostCapabilities.prepareContextMedia({
           message,
-          maxChars: Math.max(1, remaining - "Earlier attachment context:\n".length - 2),
+          maxChars: Math.max(
+            1,
+            Math.min(remaining, textRoom) - "Earlier attachment context:\n".length - 2,
+          ),
         });
-        const mediaText = media.text ? `Earlier attachment context:\n${media.text}` : undefined;
-        const size =
-          (mediaText ? Buffer.byteLength(mediaText) + 2 : 0) +
-          media.images.reduce(
-            (sum, image) =>
-              sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
-            0,
-          );
-        if (size > remaining) {
+        let mediaText = media.text ? `Earlier attachment context:\n${media.text}` : undefined;
+        let textSize = mediaText ? Buffer.byteLength(mediaText) + 2 : 0;
+        if (textSize > textRoom) {
+          mediaText = undefined;
+          textSize = 0;
+          mediaOmitted = true;
+        }
+        const imageSize = media.images.reduce(
+          (sum, image) =>
+            sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+          0,
+        );
+        if (textSize + imageSize > remaining) {
           mediaOmitted = true;
           continue;
         }
-        remaining -= size;
+        remaining -= textSize + imageSize;
+        textRoom -= textSize;
         promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
         images.unshift(...media.images);
       }

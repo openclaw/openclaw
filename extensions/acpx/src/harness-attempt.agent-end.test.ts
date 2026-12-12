@@ -2004,3 +2004,140 @@ it("shows native tool calls live and records each call and result before the rep
     expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "TOOLMARK" }] }),
   ]);
 });
+
+it("bounds replay context, strips thinking blocks, and protects Current turn", async () => {
+  const hugeToolOutput = "T".repeat(250_000);
+  const hugeThinking = "H".repeat(80_000);
+  const olderTurnText = "O".repeat(25_000);
+  const entries = [
+    {
+      type: "message",
+      id: "synced-user",
+      message: { role: "user", content: "first turn", timestamp: 1 },
+    },
+    {
+      type: "message",
+      id: "synced-assistant",
+      parentId: "synced-user",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "first reply" }],
+        timestamp: 2,
+      },
+    },
+    ...Array.from({ length: 5 }, (_, index) => ({
+      type: "message",
+      id: `older-user-${index}`,
+      parentId: index === 0 ? "synced-assistant" : `older-user-${index - 1}`,
+      message: { role: "user", content: `old-${index}-${olderTurnText}`, timestamp: 10 + index },
+    })),
+    {
+      type: "message",
+      id: "missed-tool-result",
+      parentId: "older-user-4",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-huge",
+        content: [{ type: "text", text: hugeToolOutput }],
+        timestamp: 20,
+      },
+    },
+    {
+      type: "message",
+      id: "missed-assistant",
+      parentId: "missed-tool-result",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: hugeThinking, thinkingSignature: "sig-secret-123" },
+          { type: "text", text: "Recent assistant reply" },
+        ],
+        timestamp: 21,
+      },
+    },
+    {
+      type: "message",
+      id: "user-entry-1",
+      parentId: "missed-assistant",
+      message: { role: "user", content: "Live user prompt", timestamp: 30 },
+    },
+  ];
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () => entries,
+    buildSessionContext: () => ({ messages: snapshotMessages }),
+  });
+
+  const runtime = makeRuntime();
+  runtime.getStatus = vi.fn().mockResolvedValue({
+    lastRequestId: "synced-user:acp:prev",
+    availableCommands: [],
+  });
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+
+  const result = await runAttempt(makeInput({ prompt: "Live user prompt" }), runtime);
+  expect(result.terminal.kind).toBe("ok");
+  const sentText = streamMock.consume.mock.calls[0]?.[0]?.turn.text;
+  assert(typeof sentText === "string");
+  expect(sentText).toContain("Recent assistant reply");
+  expect(sentText).toContain("old-4-");
+  expect(sentText).not.toContain("old-0-");
+  expect(sentText).toContain("Current turn:\nLive user prompt");
+  expect(sentText).not.toContain("T".repeat(10_000));
+  expect(sentText).not.toContain("HHHHHH");
+  expect(sentText).not.toContain("sig-secret-123");
+  expect(sentText).toContain("[Earlier context omitted to fit the replay budget]");
+  const replaySection = sentText
+    .split("Conversation context before this turn:\n")[1]
+    ?.split("\n\nCurrent turn:\n")[0];
+  assert(replaySection);
+  expect(Buffer.byteLength(sentText)).toBeLessThanOrEqual(56 * 1024);
+});
+
+it("bounds oversized single replay turn and restored attachment text within 56 KB total prompt", async () => {
+  const escapeHeavy = `${'{"k":"v\\n"}\n'.repeat(6_000)}TAIL-KEEP-MARKER`;
+  const entries = [
+    {
+      type: "message",
+      id: "synced-user",
+      message: { role: "user", content: "first turn", timestamp: 1 },
+    },
+    {
+      type: "message",
+      id: "missed-only",
+      parentId: "synced-user",
+      message: { role: "user", content: escapeHeavy, timestamp: 2 },
+    },
+    {
+      type: "message",
+      id: "user-entry-1",
+      parentId: "missed-only",
+      message: { role: "user", content: "Live user prompt", timestamp: 3 },
+    },
+  ];
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () => entries,
+    buildSessionContext: () => ({ messages: snapshotMessages }),
+  });
+
+  const runtime = makeRuntime();
+  runtime.getStatus = vi.fn().mockResolvedValue({
+    lastRequestId: "synced-user:acp:prev",
+    availableCommands: [],
+  });
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const input = makeInput({ contextTokenBudget: 128_000, prompt: "Live user prompt" });
+  input.hostCapabilities = {
+    ...input.hostCapabilities,
+    prepareContextMedia: async () => ({ text: "D".repeat(200_000), images: [] }),
+  };
+
+  const result = await runAttempt(input, runtime);
+  expect(result.terminal.kind).toBe("ok");
+  const sentText = streamMock.consume.mock.calls[0]?.[0]?.turn.text;
+  assert(typeof sentText === "string");
+  expect(sentText).toContain("[Earlier context omitted to fit the replay budget]");
+  expect(sentText).toContain("TAIL-KEEP-MARKER");
+  expect(sentText).toContain("Earlier attachment contents omitted");
+  expect(sentText).toContain("Current turn:\nLive user prompt");
+  expect(Buffer.byteLength(sentText)).toBeLessThanOrEqual(56 * 1024 + 128);
+});
