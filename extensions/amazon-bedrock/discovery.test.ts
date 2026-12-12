@@ -417,23 +417,45 @@ it("uses the plugin default when both region env overrides are blank", async () 
   expectModel(provider?.models ?? [], "xai.grok-4.6", { contextWindow: 500_000, maxTokens: 4096 });
 });
 
-// The original regional-prefix test by @alickgithub2 now covers `apac.` too.
-it("resolves au. and apac. prefixes for regional inference profiles", async () => {
+it.each([
+  ["zai.glm-5.3", 1_000_000],
+  ["moonshotai.kimi-k3", 1_000_000],
+  ["moonshotai.kimi-k2.5", 256_000],
+  ["qwen.qwen3-coder-480b-a35b-v1:0", 256_000],
+  ["qwen.qwen3-next-80b-a3b", 256_000],
+  ["qwen.qwen3-235b-a22b-2507-v1:0", 256_000],
+  ["xai.grok-4.7", 524_288],
+] as const)(
+  "uses the documented context window for %s and its inference profile",
+  async (id, contextWindow) => {
+    const models = await discoverFixture([foundation(id)], [profile(`us.${id}`, [id])], {
+      region: "us-east-1",
+    });
+    for (const modelId of [id, `us.${id}`]) {
+      expectModel(models, modelId, { contextWindow, maxTokens: 4096 });
+    }
+  },
+);
+
+// The original regional-prefix test by @alickgithub2 now covers `apac.` and `in.` too.
+it("resolves au., apac., and in. prefixes for regional inference profiles", async () => {
   const models = await discoverFixture(
     [sonnetSummary()],
     [
       // Empty model ARNs intentionally force the regional prefix fallback.
       sonnetProfile("au", []),
       sonnetProfile("apac", []),
+      sonnetProfile("in", []),
     ],
     { region: "ap-southeast-2" },
   );
-  expect(models).toHaveLength(3);
-  for (const prefix of ["au", "apac"]) {
+  expect(models).toHaveLength(4);
+  for (const prefix of ["au", "apac", "in"]) {
     const id = `${prefix}.${sonnetId}`;
     expectModel(models, id, {
       name: `${prefix.toUpperCase()} Anthropic Claude Sonnet 4.6`,
       input: ["text", "image"],
+      contextWindow: 1_000_000,
     });
   }
 });
