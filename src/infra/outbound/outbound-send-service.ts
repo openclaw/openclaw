@@ -10,7 +10,10 @@ import type { ChatType } from "../../channels/chat-type.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
-import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
+import type {
+  ChannelMessageActionAdapter,
+  ChannelOutboundAdapter,
+} from "../../channels/plugins/types.public.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { stampAgentControls } from "../../interactive/agent-control.js";
 import {
@@ -42,6 +45,8 @@ import type { OutboundSessionRoute } from "./outbound-session.js";
 import { buildOutboundSessionContext } from "./session-context.js";
 import {
   SILENT_REPLY_SEND_REFUSAL,
+  isSilentReplyOnlyDirectSend,
+  runOutsideSilentReplyRefusal,
   runSilentReplyRefusingSend,
 } from "./silent-reply-send-refusal.js";
 
@@ -168,22 +173,30 @@ type SendActionResult = {
   sendResult?: MessageSendResult;
 };
 
+const silentReplySendRefusal = (): SendActionResult => ({
+  handledBy: "core",
+  payload: SILENT_REPLY_SEND_REFUSAL,
+  toolResult: jsonResult(SILENT_REPLY_SEND_REFUSAL),
+});
+
+/** Mirrors dispatchChannelMessageAction: the plugin's handler, not core, takes this send. */
+function pluginHandlesSend(actions: ChannelMessageActionAdapter | undefined): boolean {
+  return Boolean(actions?.handleAction) && actions?.supportsAction?.({ action: "send" }) !== false;
+}
+
 export async function executeSendAction(params: SendActionParams): Promise<SendActionResult> {
   if (params.ctx.input.actionOrigin !== "message-tool") {
-    return await deliverSendAction(params);
+    // Another caller's send keeps its content, even when it starts inside a message-tool send.
+    return await runOutsideSilentReplyRefusal(() => deliverSendAction(params));
   }
-  // The selected channel's prepared payload decides; core delivery refuses a bare token.
+  // Core delivery refuses a payload the selected channel prepared down to the bare token.
   const { value: send, refused } = await runSilentReplyRefusingSend(() =>
     deliverSendAction(params),
   );
   if (!refused || projectPluginMessageDeliveryFact(send.payload)?.status !== "suppressed") {
     return send;
   }
-  return {
-    handledBy: "core",
-    payload: SILENT_REPLY_SEND_REFUSAL,
-    toolResult: jsonResult(SILENT_REPLY_SEND_REFUSAL),
-  };
+  return silentReplySendRefusal();
 }
 
 async function deliverSendAction(params: SendActionParams): Promise<SendActionResult> {
@@ -252,9 +265,34 @@ async function deliverSendAction(params: SendActionParams): Promise<SendActionRe
             ...params.ctx,
             params: { ...params.ctx.params, message: pluginMessage },
           };
+    // Without prepareSendPayload, the plugin's own handler posts a send it takes, and core
+    // delivery never prepares it, so the parts core built for that handler decide here.
+    // (Telegram declares prepareSendPayload and declines plain text, but its handler still
+    // sends through core delivery, where the prepared-payload refusal applies.)
+    const handlerPostsSend =
+      params.ctx.input.actionOrigin === "message-tool" &&
+      !params.ctx.dryRun &&
+      !prepareSendPayload &&
+      pluginHandlesSend(channelPlugin.actions);
+    if (
+      handlerPostsSend &&
+      (await isSilentReplyOnlyDirectSend({
+        args: pluginCtx.params,
+        payload: { ...defaultPayload, text: pluginMessage },
+        buffer: params.buffer,
+      }))
+    ) {
+      return silentReplySendRefusal();
+    }
+    // One decision per send: a handler that posts itself, and anything it starts, runs outside
+    // the core refusal.
+    const runPluginSend = <T>(run: () => Promise<T>) =>
+      handlerPostsSend
+        ? runOutsideSilentReplyRefusal(() => runPluginActionHistoryScope(producerSession, run))
+        : runPluginActionHistoryScope(producerSession, run);
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await runPluginActionHistoryScope(producerSession, () =>
+      pluginHandled = await runPluginSend(() =>
         tryHandleWithPluginAction({
           ctx: pluginCtx,
           action: "send",

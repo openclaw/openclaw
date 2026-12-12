@@ -4,6 +4,7 @@ import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { createLazyRuntimeSurface } from "../../shared/lazy-runtime.js";
 
 /**
  * A model-authored send whose prepared payload is only the private silent-reply token.
@@ -17,7 +18,8 @@ export const SILENT_REPLY_SEND_REFUSAL = {
     "Refused to send NO_REPLY: it is a private silent-reply control token, not channel content. End the turn with NO_REPLY as the entire final answer instead of sending it.",
 } as const;
 
-type RefusalScope = { refused: boolean };
+/** Open until the send's own core preparation claims it, or the send settles. */
+type RefusalScope = { open: boolean; refused: boolean };
 
 // Plugin transports reach core delivery through the SDK's lazy runtime chunk; share one store.
 const refusalScope = resolveGlobalSingleton(
@@ -32,23 +34,71 @@ export function isSilentReplyOnlyPayload(payload: ReplyPayload): boolean {
   );
 }
 
-/** Runs one message-tool send; outbound preparation inside it refuses token-only payloads. */
+/** Runs one message-tool send; its own outbound preparation refuses token-only payloads. */
 export async function runSilentReplyRefusingSend<T>(
   run: () => Promise<T>,
 ): Promise<{ value: T; refused: boolean }> {
-  const scope: RefusalScope = { refused: false };
-  const value = await refusalScope.run(scope, run);
-  return { value, refused: scope.refused };
+  const scope: RefusalScope = { open: true, refused: false };
+  try {
+    const value = await refusalScope.run(scope, run);
+    return { value, refused: scope.refused };
+  } finally {
+    // Background work the send started may outlive it; it prepares without this policy.
+    scope.open = false;
+  }
 }
 
-/** Outbound preparation asks this for each channel-prepared payload of the current send. */
-export function refuseSilentReplyOnlyPayload(payload: ReplyPayload): boolean {
+/** Runs a send that is not a message-tool send's own core delivery outside its refusal. */
+export function runOutsideSilentReplyRefusal<T>(run: () => T): T {
+  return refusalScope.exit(run);
+}
+
+/**
+ * The first outbound preparation under a message-tool send is that send's own batch and claims
+ * the refusal. Hooks, transports and other sends started while it delivers find it claimed.
+ */
+export function claimSilentReplyRefusal(): ((payload: ReplyPayload) => boolean) | undefined {
   const scope = refusalScope.getStore();
-  if (!scope || !isSilentReplyOnlyPayload(payload)) {
+  if (!scope?.open) {
+    return undefined;
+  }
+  scope.open = false;
+  return (payload) => {
+    if (!isSilentReplyOnlyPayload(payload)) {
+      return false;
+    }
+    scope.refused = true;
+    return true;
+  };
+}
+
+const loadCoreMessageToolParams = createLazyRuntimeSurface(
+  () => import("../../agents/tools/message-tool-schema.js"),
+  ({ MessageToolSchema }): ReadonlySet<string> =>
+    new Set(Object.keys(MessageToolSchema.properties)),
+);
+
+/**
+ * For a channel whose own action handler posts the send, outside core delivery preparation.
+ * The handler reads the action arguments, so an object argument outside the core message-tool
+ * schema, such as Discord components, may be content it renders; the send then goes through.
+ */
+export async function isSilentReplyOnlyDirectSend(params: {
+  args: Record<string, unknown>;
+  payload: ReplyPayload;
+  buffer?: string;
+}): Promise<boolean> {
+  if (params.buffer || !isSilentReplyOnlyPayload(params.payload)) {
     return false;
   }
-  scope.refused = true;
-  return true;
+  const coreParams = await loadCoreMessageToolParams();
+  return !Object.entries(params.args).some(
+    ([key, value]) =>
+      !coreParams.has(key) &&
+      typeof value === "object" &&
+      value !== null &&
+      Object.keys(value).length > 0,
+  );
 }
 
 /** Recognizes the refusal after it crosses a Gateway `message.action` result. */

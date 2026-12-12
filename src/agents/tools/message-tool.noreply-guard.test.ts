@@ -14,6 +14,7 @@ import {
   workspaceConfig,
   workspaceTestPlugin,
 } from "../../infra/outbound/message-action-runner.test-support.js";
+import { sendMessage } from "../../infra/outbound/message.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import {
@@ -31,9 +32,12 @@ vi.mock("../../tts/tts.runtime.js", () => ({
 }));
 
 const posted: Array<{ text: string; mediaUrl?: string }> = [];
-const post = (ctx: ChannelOutboundContext) => {
+let duringPost: ((text: string) => Promise<unknown>) | undefined;
+const post = async (ctx: ChannelOutboundContext) => {
   posted.push({ text: ctx.text, ...(ctx.mediaUrl ? { mediaUrl: ctx.mediaUrl } : {}) });
-  return Promise.resolve({ channel: "workspace", messageId: `posted-${posted.length}` });
+  const messageId = `posted-${posted.length}`;
+  await duringPost?.(ctx.text);
+  return { channel: "workspace", messageId };
 };
 
 // Core delivery: the channel's prepared payload reaches outbound preparation, then the transport.
@@ -59,6 +63,7 @@ const REFUSAL = { status: "suppressed", reason: "no_reply_control_token" };
 describe("message tool NO_REPLY refusal at the prepared payload", () => {
   afterEach(() => {
     posted.length = 0;
+    duringPost = undefined;
     ttsMocks.maybeApplyTtsToPayload
       .mockReset()
       .mockImplementation(async (params: { payload: unknown }) => params.payload);
@@ -161,6 +166,40 @@ describe("message tool NO_REPLY refusal at the prepared payload", () => {
     });
 
     expect(posted).toEqual([{ text: "NO_REPLY" }]);
+  });
+
+  it.each([
+    [
+      "another caller's send action",
+      () =>
+        runMessageAction({
+          cfg: workspaceConfig,
+          action: "send",
+          params: { channel: "workspace", target: "C99999999", message: "NO_REPLY" },
+        }),
+    ],
+    [
+      "a direct core send",
+      () =>
+        sendMessage({
+          cfg: workspaceConfig,
+          channel: "workspace",
+          to: "C99999999",
+          content: "NO_REPLY",
+          queuePolicy: "best_effort",
+        }),
+    ],
+  ])("leaves %s started inside a message-tool send to its caller", async (_name, nestedSend) => {
+    const tool = createWorkspaceMessageTool();
+    duringPost = async (text) => (text === "Deploy finished." ? await nestedSend() : undefined);
+
+    const result = await tool.execute("outer-send", {
+      action: "send",
+      message: "Deploy finished.",
+    });
+
+    expect(result.details).not.toMatchObject({ status: "suppressed" });
+    expect(posted).toEqual([{ text: "Deploy finished." }, { text: "NO_REPLY" }]);
   });
 
   it("posts synthesized speech sent beside the token", async () => {

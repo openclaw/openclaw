@@ -33,7 +33,7 @@ import {
 } from "./prepared-batch.js";
 import type { OutboundPayloadPlan } from "./reply-payload-parts.js";
 import { createReplyToDeliveryPolicy, normalizeOutboundReplyFacts } from "./reply-policy.js";
-import { refuseSilentReplyOnlyPayload } from "./silent-reply-send-refusal.js";
+import { claimSilentReplyRefusal } from "./silent-reply-send-refusal.js";
 
 class OutboundPayloadPreparationError extends Error {
   constructor(error: unknown) {
@@ -143,6 +143,8 @@ export async function prepareStructuredOutboundPayloadBatch(
   structuredPlan: readonly OutboundPayloadPlan[] | undefined,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
+  // Claimed before any await, so only this batch can be the message-tool send's own.
+  const refuseSilentReplyOnly = claimSilentReplyRefusal();
   const reply = normalizeOutboundReplyFacts(params);
   const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
   const createPlan = options?.admittedReasoning
@@ -170,7 +172,7 @@ export async function prepareStructuredOutboundPayloadBatch(
     plan,
     handler,
     preservePayloadMetadata,
-  ).filter((entry) => !refuseSilentReplyOnlyPayload(entry.payload));
+  ).filter((entry) => !refuseSilentReplyOnly?.(entry.payload));
   const normalizedIndexes = new Set(normalized.map((entry) => entry.index));
   const entries: PreparedOutboundBatchEntry[] = [];
   for (const [sourceIndex] of params.payloads.entries()) {

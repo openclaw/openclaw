@@ -1,6 +1,7 @@
-// Root-owned integration: the message tool in front of the public Telegram and Discord plugins.
-// Each send reaches the channel's own payload preparation and a loopback transport, so the
-// NO_REPLY refusal is decided on what that channel would actually post.
+// Root-owned integration: the message tool in front of the public Telegram, Discord and Google
+// Chat plugins. Telegram and Discord sends reach the channel's own payload preparation, then core
+// delivery; Google Chat's action handler posts itself. Each channel has a loopback transport, so
+// the NO_REPLY refusal is checked against what that channel would actually post.
 import { createServer } from "node:http";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -10,6 +11,7 @@ import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { discordPlugin } from "../extensions/discord/api.js";
 import { createDiscordLoopbackRest } from "../extensions/discord/test-api.js";
+import { googlechatPlugin } from "../extensions/googlechat/api.js";
 import { telegramPlugin } from "../extensions/telegram/api.js";
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
 import { stubMessageSecrets } from "../src/agents/tools/message-tool-execution.test-support.js";
@@ -22,13 +24,42 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../src/
 import { createTestRegistry } from "../src/test-utils/channel-plugins.js";
 import { listenLoopback, readBody, replyJson } from "./telegram-http.test-support.js";
 
+const googleChatApi = vi.hoisted(() => ({ origin: "https://chat.googleapis.com", loopback: "" }));
+
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
+  return {
+    ...actual,
+    // Keep the real guarded fetch; only Google Chat API calls go to the loopback origin.
+    fetchWithSsrFGuard: async (...args: Parameters<typeof actual.fetchWithSsrFGuard>) => {
+      const [params] = args;
+      return params.url.startsWith(`${googleChatApi.origin}/`)
+        ? await actual.fetchWithSsrFGuard({
+            ...params,
+            url: params.url.replace(googleChatApi.origin, googleChatApi.loopback),
+            policy: { allowPrivateNetwork: true },
+          })
+        : await actual.fetchWithSsrFGuard(...args);
+    },
+  };
+});
+
+// The service-account token exchange is Google's auth boundary, not part of the send.
+vi.mock("../extensions/googlechat/src/auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../extensions/googlechat/src/auth.js")>()),
+  getGoogleChatAccessToken: vi.fn(async () => "loopback-token"),
+}));
+
 const DISCORD_CHANNEL = "323456789012345678";
+const GOOGLE_CHAT_SPACE = "spaces/AAQA1bC2dEf";
 const components = { blocks: [{ type: "text", text: "visible" }] };
 const REFUSAL = { status: "suppressed", reason: "no_reply_control_token" };
 
 const telegramPosts: Array<{ method: string; text?: unknown }> = [];
+const googleChatPosts: unknown[] = [];
 let telegram: Awaited<ReturnType<typeof listenLoopback>>;
 let discord: Awaited<ReturnType<typeof createDiscordLoopbackRest>>;
+let googleChat: Awaited<ReturnType<typeof listenLoopback>>;
 
 beforeAll(async () => {
   telegram = await listenLoopback(
@@ -50,13 +81,28 @@ beforeAll(async () => {
         ? { id: DISCORD_CHANNEL, type: 0 }
         : { id: "423456789012345678", channel_id: DISCORD_CHANNEL },
   });
+  googleChat = await listenLoopback(
+    createServer((request, response) => {
+      readBody(request, (body) => {
+        if (request.method === "POST" && request.url?.includes("/messages")) {
+          googleChatPosts.push(JSON.parse(body));
+          replyJson(response, { name: `${GOOGLE_CHAT_SPACE}/messages/${googleChatPosts.length}` });
+          return;
+        }
+        replyJson(response, { name: GOOGLE_CHAT_SPACE, spaceType: "SPACE" });
+      });
+    }),
+  );
+  googleChatApi.loopback = googleChat.url;
 });
 afterAll(async () => {
   await telegram.close();
   await discord.close();
+  await googleChat.close();
 });
 afterEach(() => {
   telegramPosts.length = 0;
+  googleChatPosts.length = 0;
   discord.requests.length = 0;
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
@@ -73,12 +119,21 @@ async function send(args: Record<string, unknown>) {
     createTestRegistry([
       { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
       { pluginId: "discord", plugin: discordPlugin, source: "test" },
+      { pluginId: "googlechat", plugin: googlechatPlugin, source: "test" },
     ]),
   );
   const config = {
     channels: {
       telegram: { botToken: "123456:no-reply-proof", apiRoot: telegram.url },
       discord: { token: "test-token" },
+      googlechat: {
+        accounts: {
+          default: {
+            serviceAccount:
+              '{"client_email":"proof@example.iam.gserviceaccount.com","private_key":"proof-key"}',
+          },
+        },
+      },
     },
   } satisfies OpenClawConfig;
   setRuntimeConfigSnapshot(config);
@@ -145,5 +200,27 @@ describe("message tool NO_REPLY sends through Discord's prepared payload", () =>
 
     expect(result.details).not.toMatchObject({ status: "suppressed" });
     expect(discordPosts()).toEqual([expect.objectContaining({ components: expect.any(Array) })]);
+  });
+});
+
+describe("message tool NO_REPLY sends through Google Chat's own action handler", () => {
+  const googleChatSend = (args: Record<string, unknown>) =>
+    send({ channel: "googlechat", target: GOOGLE_CHAT_SPACE, ...args });
+
+  it.each([
+    ["the bare token", { message: "NO_REPLY" }],
+    ["the token through the text alias", { text: " no_reply " }],
+  ])("refuses %s before the handler posts", async (_name, args) => {
+    const result = await googleChatSend(args);
+
+    expect(result.details).toEqual({ ...REFUSAL, message: expect.any(String) });
+    expect(googleChatPosts).toEqual([]);
+  });
+
+  it("posts ordinary text", async () => {
+    const result = await googleChatSend({ message: "Deploy done." });
+
+    expect(result.details).toMatchObject({ ok: true, to: GOOGLE_CHAT_SPACE });
+    expect(googleChatPosts).toEqual([{ text: "Deploy done." }]);
   });
 });
