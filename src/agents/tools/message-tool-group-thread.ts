@@ -105,15 +105,18 @@ export function prepareMessageToolGroupThread(
     // A label would turn a send of only the silent-reply token into visible text that delivery
     // cannot refuse. A send that delivers other content keeps its label; a location beside
     // text is omitted by the send, so it does not count.
-    const deliversOtherContent = hasSanitizedSendPayloadContent({
-      ...args,
-      message: undefined,
-      text: undefined,
-      content: undefined,
-      caption: undefined,
-      SendMessage: undefined,
-      location: undefined,
-    });
+    const deliversOtherContent =
+      hasSanitizedSendPayloadContent({
+        ...args,
+        message: undefined,
+        text: undefined,
+        content: undefined,
+        caption: undefined,
+        SendMessage: undefined,
+        location: undefined,
+      }) ||
+      // The send also takes the image alias and synthesizes explicit speech.
+      [args.image, args.voiceText].some((value) => typeof value === "string" && value.trim());
     for (const field of ["message", "text", "content", "caption"]) {
       if (
         text &&

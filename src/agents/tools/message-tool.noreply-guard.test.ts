@@ -174,9 +174,13 @@ describe("message tool NO_REPLY refusal at the prepared payload", () => {
     await inGroupThread(() =>
       tool.execute("labeled-media", { action: "send", message: "NO_REPLY", media }),
     );
+    await inGroupThread(() =>
+      tool.execute("labeled-image", { action: "send", message: "NO_REPLY", image: media }),
+    );
 
     expect(posted).toEqual([
       { text: "[ops] NO_REPLY", mediaUrl: media },
+      { text: "[ops] **Reviewer**\nNO_REPLY", mediaUrl: media },
       { text: "[ops] **Reviewer**\nNO_REPLY", mediaUrl: media },
     ]);
   });
