@@ -150,6 +150,24 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       "mediaUrls",
     );
   });
+  it("keeps an accepted or vetoed stream prefix out of an eligible final retry", async () => {
+    const text = "alpha beta";
+    for (const delivery of [sent, { status: "rejected" as const }]) {
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply(text),
+          streamedParts: [{ sourceText: "alpha", mediaUrls: [], delivery }],
+          finalParts: [{ text }],
+        },
+      });
+    }
+    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
+      { message: "beta" },
+      { message: "beta" },
+    ]);
+  });
+
   it.each([
     { start: 0, covered: [0, 1, 2], caption: false, expected: "" },
     { start: 4, covered: [0, 1, 2], caption: false, expected: "alpha beta gamma" },

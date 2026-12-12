@@ -69,38 +69,27 @@ function remainingStreamText(
   if (!last || !text) {
     return text;
   }
-  const key = text.replace(/\s+/gu, "");
-  if (
-    blocks.some(
-      (block) =>
-        shouldSkipReplyPart(block.delivery, target) &&
-        block.sourceText.replace(/\s+/gu, "") === key,
-    )
-  ) {
-    return "";
-  }
   const start = last.assistantMessageStartIndex ?? last.assistantMessageIndex;
   const chars: string[] = text.match(/\s*\S/gu) ?? [];
-  let end = chars.length;
-  for (let i = blocks.length - 1; i >= 0 && end > 0; i--) {
-    const block = blocks[i];
-    if (!block || (start !== undefined && (block.assistantMessageIndex ?? -1) < start)) {
-      break;
+  let offset = 0;
+  for (const block of blocks) {
+    if (start !== undefined && (block.assistantMessageIndex ?? -1) < start) {
+      continue;
     }
     const source = block.sourceText.replace(/\s+/gu, "");
-    const from = end - Array.from(source).length;
-    if (from < 0 || chars.slice(from, end).join("").replace(/\s+/gu, "") !== source) {
-      break;
+    const end = offset + Array.from(source).length;
+    if (chars.slice(offset, end).join("").replace(/\s+/gu, "") !== source) {
+      if (block.delivery?.status === "rejected") {
+        return "";
+      }
+      continue;
     }
     if (shouldSkipReplyPart(block.delivery, target)) {
-      chars.fill("", from, end);
+      chars.fill("", offset, end);
     }
-    end = from;
+    offset = end;
   }
-  if (end === 0) {
-    return chars.join("").trim();
-  }
-  return blocks.some((b) => b.delivery?.status === "rejected") ? "" : text;
+  return chars.join("").trim();
 }
 
 function resolveSelfReplyParts(
