@@ -120,7 +120,7 @@ async function controlUsage(page: Page) {
     mode: "pass" as "pass" | "hold" | "fail",
     // Scales lifetime cost in delivered responses so a refreshed total is visibly new.
     costScale: 1,
-    held: [] as Array<{ key?: string; deliver: () => void }>,
+    held: [] as Array<{ id: string; key?: string; deliver: () => void }>,
     requests: [] as UsageFrame[],
     responses: [] as Array<
       UsageFrame & { ok: boolean; ms: number; contextWeight?: string; computing?: boolean }
@@ -191,7 +191,7 @@ async function controlUsage(page: Page) {
           });
         };
         if (state.mode === "hold") {
-          state.held.push({ key: request.key, deliver });
+          state.held.push({ id: request.id, key: request.key, deliver });
         } else {
           deliver();
         }
@@ -208,9 +208,9 @@ async function controlUsage(page: Page) {
     },
     releaseOne(key: string) {
       const index = state.held.findIndex((entry) => entry.key === key);
-      if (index >= 0) {
-        state.held.splice(index, 1)[0]!.deliver();
-      }
+      const entry = index >= 0 ? state.held.splice(index, 1)[0] : undefined;
+      entry?.deliver();
+      return entry?.id;
     },
     release() {
       state.mode = "pass";
@@ -675,24 +675,25 @@ suite.define(() => {
           record({
             sample,
             scenario: "run-drift-held",
-            heldKeys: usage.state.held.map((entry) => entry.key ?? null),
+            held: usage.state.held.map((entry) => [entry.id, entry.key ?? null]),
           });
           const released = Date.now();
-          usage.releaseOne(alpha.key);
+          const releasedId = usage.releaseOne(alpha.key);
           await expect.poll(alphaRequests).toBeGreaterThan(requestsAtRelease);
           const delivered = usage.state.responses.findLast(
             (response) => response.key === alpha.key,
           );
           const breakdownAfterRelease = await popover(page)
             .locator(".chat-context__legend")
-            .waitFor({ timeout: delivered?.contextWeight === "present" ? 10_000 : 1_000 })
+            .waitFor({ timeout: 10_000 })
             .then(
               () => Date.now() - released,
               () => null,
             );
-          if (delivered?.contextWeight === "present") {
-            expect(breakdownAfterRelease).not.toBeNull();
-          }
+          expect(
+            breakdownAfterRelease,
+            JSON.stringify({ releasedId, delivered, held: usage.state.held.map(({ id }) => id) }),
+          ).not.toBeNull();
           if (sample === 0) {
             await shot(page, "run-drift-released");
           }
@@ -702,6 +703,8 @@ suite.define(() => {
             opened,
             moved,
             breakdownAfterReleaseMs: breakdownAfterRelease,
+            releasedId,
+            deliveredId: delivered?.id,
             deliveredContextWeight: delivered?.contextWeight,
             deliveredComputing: delivered?.computing,
             usageRequestsBeforeBreakdown: usage.state.requests.length - before,
