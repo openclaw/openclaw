@@ -26,10 +26,17 @@ private struct OpenClawSendableCameraImage: @unchecked Sendable {
 struct OpenClawChatAttachmentCaptureOwner {
     let viewModel: OpenClawChatViewModel
     let session: OpenClawChatViewModel.SessionSnapshot
+}
 
+extension OpenClawChatAttachmentCaptureOwner {
     init(viewModel: OpenClawChatViewModel) {
-        self.viewModel = viewModel
-        self.session = viewModel.currentSessionSnapshot()
+        self.init(viewModel: viewModel, session: viewModel.currentSessionSnapshot())
+    }
+
+    func setReload(_ id: UUID?, _ load: @escaping @MainActor (Self) async -> Void) {
+        self.viewModel.setAttachmentPreparationReload(id) { [session] model in
+            await load(Self(viewModel: model, session: session))
+        }
     }
 
     func addAttachments(urls: [URL]) {
@@ -1678,9 +1685,7 @@ extension OpenClawChatComposer {
                 fileName: "\(baseName).\(metadata.fileExtension)",
                 mimeType: metadata.mimeType)
             let pick = OpenClawPhotosPick(item: item, type: type, baseName: baseName, preparation: preparation)
-            viewModel.setAttachmentPreparationReload(preparation) {
-                await pick.load(owner: owner)
-            }
+            owner.setReload(preparation, pick.load)
             return pick
         }
         viewModel.runAttachmentPreparation(picks.map(\.preparation)) { @MainActor in

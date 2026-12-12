@@ -24,8 +24,8 @@ extension OpenClawChatViewModel {
             let id = self.beginAttachmentPreparation(
                 fileName: url.lastPathComponent,
                 mimeType: Self.mimeType(for: url) ?? "application/octet-stream")
-            self.setAttachmentPreparationReload(id) {
-                await self.loadAttachments(urls: [url], expectedSession: session, preparations: [id])
+            self.setAttachmentPreparationReload(id) { model in
+                await model.loadAttachments(urls: [url], expectedSession: session, preparations: [id])
             }
             return id
         }
@@ -92,13 +92,16 @@ extension OpenClawChatViewModel {
     }
 
     /// What the tile's retry runs: the same read again, under the same id and staging pin.
-    func setAttachmentPreparationReload(_ id: UUID?, _ work: @escaping @MainActor () async -> Void) {
+    func setAttachmentPreparationReload(
+        _ id: UUID?,
+        _ work: @escaping @MainActor (OpenClawChatViewModel) async -> Void)
+    {
         guard let id, let index = self.preparingAttachments.firstIndex(where: { $0.id == id }) else { return }
         self.preparingAttachments[index].reload = { [weak self] in
             guard let self, let index = self.preparingAttachments.firstIndex(where: { $0.id == id }) else { return }
             self.preparingAttachments[index].failure = nil
             self.preparingAttachments[index].failureIsTransient = false
-            self.runAttachmentPreparation([id], work)
+            self.runAttachmentPreparation([id]) { await work(self) }
         }
     }
 
