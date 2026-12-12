@@ -64,11 +64,8 @@ let credentialProviderPromise: Promise<AwsCredentialProvider | null> | null = nu
 function loadDefaultCredentialProvider(): Promise<AwsCredentialProvider | null> {
   // The probe shares the request path's bounded retry: a dropped IMDSv2 token exchange
   // would otherwise report "no credentials" before memory setup reaches the wrapper.
-  return (credentialProviderPromise ??= Promise.all([
-    import("@aws-sdk/credential-provider-node"),
-    import("./aws-credential-refresh.js"),
-  ])
-    .then(([{ defaultProvider }, { bedrockCredentialDefaultProvider }]) => {
+  return (credentialProviderPromise ??= import("@aws-sdk/credential-provider-node")
+    .then(({ defaultProvider }) => {
       const wrapped = bedrockCredentialDefaultProvider({});
       // hasAwsCredentials calls the SDK factory shape: factory(options) returns the provider.
       return ((options) => () => wrapped(options)) as typeof defaultProvider;

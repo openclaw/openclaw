@@ -394,9 +394,10 @@ it("sets up embeddings and sends signed chat/embedding requests after a dropped 
       requestBody += chunk;
     });
     stream.on("end", () => {
-      const path = String(headers[":path"] ?? "");
-      signed.push({ url: path, authorization: headers.authorization as string | undefined });
-      const payload = path.includes("/converse")
+      const requestPath = String(headers[":path"] ?? "");
+      signed.push({ url: requestPath, authorization: headers.authorization as string | undefined });
+      const isConverse = requestPath.includes("/converse");
+      const payload = isConverse
         ? {
             output: { message: { role: "assistant", content: [{ text: "ok" }] } },
             stopReason: "end_turn",
