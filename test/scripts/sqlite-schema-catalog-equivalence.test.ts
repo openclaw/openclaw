@@ -70,21 +70,17 @@ describe("generated SQLite schema catalogs", () => {
   it("keeps the FTS5 fingerprint stable across SQLite versions without hiding visible column drift", () => {
     const database = createDatabase();
     database.exec("CREATE VIRTUAL TABLE search USING fts5(body)");
-    const catalog = readNativeCatalog(database);
-    const fingerprint = (name: string, type: string) =>
-      fingerprintSqliteSchemaCatalog({
-        ...catalog,
-        tables: catalog.tables.map((table) =>
-          table.name === "search"
-            ? {
-                ...table,
-                columns: table.columns.map((column) =>
-                  column.name === name ? { ...column, type } : column,
-                ),
-              }
-            : table,
-        ),
-      });
+    const fingerprint = (name: string, type: string) => {
+      const catalog = readNativeCatalog(database);
+      const column = catalog.tables
+        .find((table) => table.name === "search")
+        ?.columns.find((entry) => entry.name === name);
+      if (!column) {
+        throw new Error(`Missing FTS5 column ${name}`);
+      }
+      Object.assign(column, { type });
+      return fingerprintSqliteSchemaCatalog(catalog);
+    };
     expect(fingerprint("search", "BLOB")).toBe(fingerprint("search", ""));
     expect(fingerprint("body", "BLOB")).not.toBe(fingerprint("body", ""));
   });
