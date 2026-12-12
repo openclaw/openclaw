@@ -132,8 +132,6 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
     if (target.engine === "sqlite") {
       const db = target.db;
       const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
-      // The portable backup owns this offline target. Commit identities and FTS content
-      // together without holding the transaction open while reading the next batch.
       const batch: TranscriptIndexEntry[] = [];
       let bytes = 0;
       const flush = () => {
