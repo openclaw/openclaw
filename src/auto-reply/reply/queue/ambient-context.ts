@@ -2,7 +2,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { CurrentInboundPromptContext } from "../../../agents/internal-runtime-context.js";
 import { captureGatewayScopeMatcher } from "../../../gateway/session-runtime-scope.js";
-import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -87,86 +86,32 @@ function carriedHistoryBlock(history: QueuedGroupHistory) {
 export function retainQueuedHistory(source: InternalFollowupRun): void {
   const history = source.pendingGroupHistory;
   const input = source.controllerInput;
-  const lifecycle = source.turnAdoptionLifecycle;
-  const retainMessage = lifecycle?.admission === "exclusive" && lifecycle.retainQueuedMessage;
-  if (
-    !input ||
-    source.queuedMessage ||
-    history?.active ||
-    (!retainMessage && !history?.retainQueuedRows)
-  ) {
+  if (!input || !history?.retainQueuedRows || history.active) {
     return;
   }
   const controller = new AbortController();
   const close = () => {
-    source.queuedMessage = undefined;
-    if (history) {
-      history.active = undefined;
-    }
+    history.active = undefined;
     controller.abort();
   };
   try {
-    if (retainMessage) {
-      source.queuedMessage = { ...retainMessage(controller.signal), close };
-    }
-    if (history?.retainQueuedRows) {
-      const readBody = history.retainQueuedRows(
-        () =>
-          controller.signal.aborted ||
-          input.retirementRequested ||
-          input.custody.completed ||
-          isFollowupRunAborted(source)
-            ? []
-            : [...history.own, ...history.carried].flatMap(({ editable }) =>
-                editable ? [editable.entry] : [],
-              ),
-        controller.signal,
-      );
-      history.active = { readBody, close };
-    }
+    const readBody = history.retainQueuedRows(
+      () =>
+        controller.signal.aborted ||
+        input.retirementRequested ||
+        input.custody.completed ||
+        isFollowupRunAborted(source)
+          ? []
+          : [...history.own, ...history.carried].flatMap(({ editable }) =>
+              editable ? [editable.entry] : [],
+            ),
+      controller.signal,
+    );
+    history.active = { readBody, close };
     void input.settlement.promise.then(close, close);
   } catch {
     close();
-    diagnosticLogger.warn("followup queue could not retain editable input");
-  }
-}
-
-export async function consumeQueuedMessage(
-  source: InternalFollowupRun,
-  queued: InternalFollowupRun,
-  signal: AbortSignal,
-) {
-  const active = source.queuedMessage;
-  if (!active) {
-    return;
-  }
-  const { original, read, close } = active;
-  const recorder = queued.userTurnTranscriptRecorder;
-  try {
-    if (
-      !original ||
-      !queued.prompt.endsWith(original) ||
-      (queued.transcriptPrompt !== undefined && !queued.transcriptPrompt.endsWith(original)) ||
-      recorder?.hasPersisted() ||
-      recorder?.getPendingInputMessage?.()
-    ) {
-      return;
-    }
-    const latest = await racePromiseWithAbortSignal(read, signal).catch(() => undefined);
-    if (!latest || latest === original || signal.aborted || isFollowupRunAborted(source)) {
-      return;
-    }
-    const update = (body: string) => body.slice(0, -original.length) + latest;
-    queued.prompt = update(queued.prompt);
-    if (queued.transcriptPrompt !== undefined) {
-      queued.transcriptPrompt = update(queued.transcriptPrompt);
-    }
-    recorder?.replaceTextBeforePersistence?.(queued.transcriptPrompt ?? queued.prompt);
-  } finally {
-    source.queuedMessage = undefined;
-    if (!source.pendingGroupHistory?.active) {
-      close();
-    }
+    diagnosticLogger.warn("followup queue could not retain editable group history");
   }
 }
 

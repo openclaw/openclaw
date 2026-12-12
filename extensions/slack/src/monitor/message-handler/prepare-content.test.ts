@@ -29,6 +29,7 @@ describe("Slack rich-text date content", () => {
 
     expect(result).toEqual({
       rawBody: expected,
+      renderedPrimaryText: expected,
       effectiveDirectMedia: null,
       commandSourceText: "",
       commandSource: { text: "", ranges: [] },

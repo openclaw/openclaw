@@ -8,6 +8,7 @@ import {
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { noteSlackDraftConversationMessage } from "../../draft-message-boundaries.js";
 import type { SlackAppMentionEvent, SlackMessageEvent } from "../../types.js";
+import { resolveSlackMessageText } from "../block-text.js";
 import { normalizeSlackChannelType } from "../channel-type.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-scope.js";
@@ -220,9 +221,16 @@ export function registerSlackMessageEvents(params: {
                   ts: event.message?.ts,
                 });
                 const pending = key && ctx.queuedMessages.get(key);
-                const text = asString(asRecord(event.message)?.text);
-                if (pending && pending.user && pending.user === subtypeHandler.senderId && text) {
-                  pending.text = text;
+                if (
+                  pending &&
+                  pending.user &&
+                  "user" in event.message &&
+                  pending.user === event.message.user
+                ) {
+                  pending.text =
+                    resolveSlackMessageText(event.message, {
+                      preserveMessageTextWhitespace: true,
+                    }) ?? pending.text;
                 }
               }
               enqueueRoutedSystemEvent(

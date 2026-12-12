@@ -158,9 +158,9 @@ export type TurnAdoptionLifecycle = {
    * Durable ingress sets exclusive; gateway cancel identity sets cancel-only.
    */
   admission?: TurnAdoptionAdmission;
-  retainQueuedMessage?: (until: AbortSignal) => {
+  queuedMessage?: {
     original: string;
-    read: () => Promise<string | undefined>;
+    read: (signal: AbortSignal) => Promise<string | undefined>;
   };
   /** Transcript branch leaf from which this turn was admitted. */
   originatingLeafEntryId?: string | null;

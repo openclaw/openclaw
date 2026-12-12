@@ -1441,6 +1441,7 @@ export async function prepareSlackMessage(params: {
     channelConfig,
     replyTarget,
     ctxPayload,
+    renderedPrimaryText: resolvedMessageContent.renderedPrimaryText,
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
       record: {

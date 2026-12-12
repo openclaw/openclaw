@@ -4,11 +4,7 @@ import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
-import type {
-  GetReplyOptions,
-  SourceReplyDeliveryMode,
-  TurnAdoptionLifecycle,
-} from "../../get-reply-options.types.js";
+import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
@@ -78,9 +74,6 @@ export function bindQueuedGroupHistory(
 /** Admission-owned image facts stay out of the public FollowupRun contract. */
 export type InternalFollowupRun = FollowupRun & {
   pendingGroupHistory?: QueuedGroupHistory;
-  queuedMessage?: ReturnType<NonNullable<TurnAdoptionLifecycle["retainQueuedMessage"]>> & {
-    close: () => void;
-  };
   /** Prepared policy callbacks are process-local and never part of the queued wire payload. */
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   /** Concrete transport destination captured alongside the logical reply target. */
