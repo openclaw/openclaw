@@ -400,12 +400,11 @@ async function observeRun(
           sessionKey: expectDefined(params.sessionKey, "run session key"),
         })?.createdActor?.type,
       ),
-      "run sandbox": String(
+      "run sandbox":
         loadSessionEntry({
           agentId: "main",
           sessionKey: expectDefined(params.sessionKey, "run session key"),
         })?.sandbox ?? "none",
-      ),
       "run client": JSON.stringify({
         actor: client?.internal?.operatorRoleActor?.kind ?? null,
         profile: client?.authenticatedUserProfile?.profileId ?? null,
