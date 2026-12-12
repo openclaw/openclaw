@@ -102,6 +102,7 @@ function createSocketWithTransportEmitter(onEnd = () => {}) {
     closed = true;
   });
   return {
+    ev: new EventEmitter(),
     end: vi.fn(async (_error?: Error) => {
       closed = true;
       onEnd();
@@ -565,6 +566,8 @@ describe("WhatsAppConnectionController", () => {
     await expect(controller.shutdown()).resolves.toBeUndefined();
     await expect(openPromise).rejects.toThrow("controller is shutting down");
     expect(sock.end).toHaveBeenCalledOnce();
+    expect(sock.ev.listenerCount("messages.upsert")).toBe(0);
+    expect(sock.ev.listenerCount("connection.update")).toBe(0);
     expect(registerChannelRuntimeContextMock).toHaveBeenCalledTimes(1);
     expect(registerChannelRuntimeContextMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ capability: "connection-owner-pending" }),
@@ -586,6 +589,8 @@ describe("WhatsAppConnectionController", () => {
 
     await expect(controller.shutdown()).resolves.toBeUndefined();
     await expect(openPromise).rejects.toThrow("controller is shutting down");
+    expect(sock.ev.listenerCount("messages.upsert")).toBe(0);
+    expect(sock.ev.listenerCount("connection.update")).toBe(0);
     resolveListener(lateListener);
     await listenerPromise;
     await vi.waitFor(() => expect(lateListener.close).toHaveBeenCalledOnce());

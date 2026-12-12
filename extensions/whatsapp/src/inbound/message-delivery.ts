@@ -44,6 +44,7 @@ import {
 import { addWhatsAppOutboundMentionsToContent } from "./outbound-mentions.js";
 import { normalizeWhatsAppSendResult } from "./send-result.js";
 import type { WhatsAppAttachedSocketSession } from "./socket-session.js";
+import { listenForStartupUpserts } from "./startup-upserts.js";
 import type { WebInboundCallbackMessage } from "./types.js";
 
 const INBOUND_CLOSE_DRAIN_TIMEOUT_MS = 5_000;
@@ -194,7 +195,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   const appendReplyMaxAgeMs = socketSession.hasSyncedHistory
     ? (options.appendReplyMaxAgeMs ?? WHATSAPP_APPEND_REPLY_MAX_AGE_MS)
     : undefined;
-  const shouldSkipStaleAppend = (msg: WAMessage, upsertType: string | undefined): boolean => {
+  const shouldSkipStaleAppend = (
+    msg: WAMessage,
+    upsertType: string | undefined,
+    receivedAt: number,
+  ): boolean => {
     if (upsertType !== "append") {
       return false;
     }
@@ -203,7 +208,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const msgTsMs = msgTsSeconds !== undefined ? msgTsSeconds * 1000 : 0;
     const appendAfterMs =
       appendReplyMaxAgeMs !== undefined
-        ? Date.now() - appendReplyMaxAgeMs
+        ? receivedAt - appendReplyMaxAgeMs
         : connectedAtMs - APPEND_RECENT_GRACE_MS;
     return msgTsMs < appendAfterMs;
   };
@@ -480,87 +485,93 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     },
   });
 
-  const handleMessagesUpsert = async (upsert: { type?: string; messages?: Array<WAMessage> }) => {
-    if (upsert.type !== "notify" && upsert.type !== "append") {
-      return;
+  const trackPendingTask = (promise: Promise<void>) => {
+    const task = promise.catch((err: unknown) => {
+      inboundLogger.error({ error: String(err) }, "messages.upsert handler error");
+      inboundConsoleLog.error(`Messages upsert handler error: ${String(err)}`);
+    });
+    pendingMessageHandlers.add(task);
+    publishPendingWorkState();
+    void task.finally(() => {
+      pendingMessageHandlers.delete(task);
+      publishPendingWorkState();
+    });
+    return task;
+  };
+
+  type PreparedUpsertMessage = {
+    msg: WAMessage;
+    upsertType: "notify" | "append";
+    receiveOrder: number;
+    queueReceivedAt: number;
+    skipRecentOutboundEcho: boolean;
+    skipStaleAppend: boolean;
+  };
+
+  type PostAdmissionPrep = () => Promise<void>;
+
+  const admitSingleMessage = async (
+    entry: PreparedUpsertMessage,
+  ): Promise<PostAdmissionPrep | undefined> => {
+    const {
+      msg,
+      upsertType,
+      receiveOrder,
+      queueReceivedAt,
+      skipRecentOutboundEcho,
+      skipStaleAppend,
+    } = entry;
+    const remoteJid = msg.key?.remoteJid;
+    const id = msg.key?.id;
+    const durableId =
+      remoteJid && id ? createWhatsAppDurableInboundMessageId({ remoteJid, id }) : undefined;
+    let resolvePrepared: ((inbound: PreparedInbound | null | undefined) => void) | undefined;
+    // A redelivery must not replace the first accepted delivery's preparation.
+    if (durableId && !preparedInboundByDurableId.has(durableId)) {
+      pruneMapToMaxSize(preparedInboundByDurableId, 999);
+      const prepared = createDeferred<PreparedInbound | null | undefined>();
+      resolvePrepared = prepared.resolve;
+      preparedInboundByDurableId.set(durableId, prepared.promise);
     }
-    for (const msg of upsert.messages ?? []) {
-      if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
-        // Baileys re-emits the decrypted copy under the same key after a
-        // placeholder resend; admitting the stub would complete that key first.
-        continue;
+    const finishPreparation = (
+      inbound: PreparedInbound | null | undefined,
+      keepForDrain = false,
+    ) => {
+      resolvePrepared?.(inbound);
+      if (!keepForDrain && durableId && resolvePrepared) {
+        preparedInboundByDurableId.delete(durableId);
       }
-      rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
-
-      const receiveOrder = nextReceiveOrder++;
-      // A reaction sent by this Gateway is not the account holder's approval.
-      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
-      let approvalReactionResolved = false;
-      try {
-        approvalReactionResolved = !skipRecentOutboundEcho && (await resolveApprovalReaction(msg));
-      } catch (error) {
-        // Admit this reaction for durable replay without aborting its batch siblings.
-        inboundLogger.warn(
-          { error: formatError(error) },
-          "whatsapp approval reaction resolution failed; admitting reaction for durable replay",
-        );
-      }
-      if (approvalReactionResolved) {
-        continue;
-      }
-
-      const receivedAt = Date.now();
-      const skipStaleAppend = shouldSkipStaleAppend(msg, upsert.type);
-      const remoteJid = msg.key?.remoteJid;
-      const id = msg.key?.id;
-      const durableId =
-        remoteJid && id ? createWhatsAppDurableInboundMessageId({ remoteJid, id }) : undefined;
-      let resolvePrepared: ((inbound: PreparedInbound | null | undefined) => void) | undefined;
-      // A redelivery must not replace the first accepted delivery's preparation.
-      if (durableId && !preparedInboundByDurableId.has(durableId)) {
-        pruneMapToMaxSize(preparedInboundByDurableId, 999);
-        const prepared = createDeferred<PreparedInbound | null | undefined>();
-        resolvePrepared = prepared.resolve;
-        preparedInboundByDurableId.set(durableId, prepared.promise);
-      }
-      const finishPreparation = (
-        inbound: PreparedInbound | null | undefined,
-        keepForDrain = false,
-      ) => {
-        resolvePrepared?.(inbound);
-        if (!keepForDrain && durableId && resolvePrepared) {
-          preparedInboundByDurableId.delete(durableId);
-        }
-      };
-      let result: Awaited<ReturnType<typeof durableInboundMonitor.admit>>;
-      try {
-        // Shared admission owns the serialized [0, 100, 300] append retries and
-        // returns the atomic accepted/pending/completed queue verdict.
-        result = await durableInboundMonitor.admit(
-          {
-            message: msg,
-            upsertType: upsert.type,
-            skipStaleAppend,
-            skipRecentOutboundEcho,
-            receivedAt,
-            receiveOrder,
-          },
-          { receivedAt },
-        );
-      } catch (error) {
-        finishPreparation(undefined);
-        const formattedError = formatError(error);
-        inboundLogger.error(
-          { error: formattedError },
-          "failed persisting durable WhatsApp inbound after retries; message dropped",
-        );
-        inboundConsoleLog.error(
-          `Failed persisting durable WhatsApp inbound after retries; message dropped: ${formattedError}`,
-        );
-        continue;
-      }
-      if (result.kind === "durable" && result.queueResult.kind === "completed") {
-        finishPreparation(undefined);
+    };
+    let result: Awaited<ReturnType<typeof durableInboundMonitor.admit>>;
+    try {
+      // Shared admission owns the serialized [0, 100, 300] append retries and
+      // returns the atomic accepted/pending/completed queue verdict.
+      result = await durableInboundMonitor.admit(
+        {
+          message: msg,
+          upsertType,
+          skipStaleAppend,
+          skipRecentOutboundEcho,
+          receivedAt: queueReceivedAt,
+          receiveOrder,
+        },
+        { receivedAt: queueReceivedAt },
+      );
+    } catch (error) {
+      finishPreparation(undefined);
+      const formattedError = formatError(error);
+      inboundLogger.error(
+        { error: formattedError },
+        "failed persisting durable WhatsApp inbound after retries; message dropped",
+      );
+      inboundConsoleLog.error(
+        `Failed persisting durable WhatsApp inbound after retries; message dropped: ${formattedError}`,
+      );
+      return undefined;
+    }
+    if (result.kind === "durable" && result.queueResult.kind === "completed") {
+      finishPreparation(undefined);
+      return async () => {
         const inbound = await normalizeInboundMessage(msg).catch((error: unknown) => {
           inboundLogger.warn(
             { error: formatError(error) },
@@ -571,37 +582,106 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         if (inbound) {
           await maybeMarkNonSelfChatReadReceipt(inbound, buildReadReceiptTarget(inbound));
         }
-      } else if (result.kind === "durable" && result.queueResult.kind === "accepted") {
-        if (skipRecentOutboundEcho) {
-          finishPreparation(null);
-        } else {
-          try {
-            finishPreparation(await normalizeInboundMessage(msg), true);
-          } catch (error) {
-            finishPreparation(undefined);
-            inboundLogger.warn(
-              { error: formatError(error) },
-              "failed preparing WhatsApp inbound identity; durable drain will normalize again",
-            );
-          }
-        }
-      } else {
-        // Pending redelivery leaves the first accepted delivery's preparation in place.
-        finishPreparation(undefined);
+      };
+    }
+    if (result.kind === "durable" && result.queueResult.kind === "accepted") {
+      if (skipRecentOutboundEcho) {
+        finishPreparation(null);
+        return undefined;
       }
+      return async () => {
+        try {
+          finishPreparation(await normalizeInboundMessage(msg), true);
+        } catch (error) {
+          finishPreparation(undefined);
+          inboundLogger.warn(
+            { error: formatError(error) },
+            "failed preparing WhatsApp inbound identity; durable drain will normalize again",
+          );
+        }
+      };
+    }
+    // Pending redelivery leaves the first accepted delivery's preparation in place.
+    finishPreparation(undefined);
+    return undefined;
+  };
+
+  const handleReactionUpsertMessage = async (entry: PreparedUpsertMessage) => {
+    let approvalReactionResolved = false;
+    try {
+      approvalReactionResolved =
+        !entry.skipRecentOutboundEcho && (await resolveApprovalReaction(entry.msg));
+    } catch (error) {
+      // Admit this reaction for durable replay without aborting its batch siblings.
+      inboundLogger.warn(
+        { error: formatError(error) },
+        "whatsapp approval reaction resolution failed; admitting reaction for durable replay",
+      );
+    }
+    if (approvalReactionResolved) {
+      return;
+    }
+    const postPrep = await admitSingleMessage(entry);
+    if (postPrep) {
+      await postPrep();
     }
   };
-  const handleMessagesUpsertEvent = (upsert: { type?: string; messages?: Array<WAMessage> }) => {
-    const task = handleMessagesUpsert(upsert).catch((err: unknown) => {
-      inboundLogger.error({ error: String(err) }, "messages.upsert handler error");
-      inboundConsoleLog.error(`Messages upsert handler error: ${String(err)}`);
-    });
-    pendingMessageHandlers.add(task);
-    publishPendingWorkState();
-    void task.finally(() => {
-      pendingMessageHandlers.delete(task);
-      publishPendingWorkState();
-    });
+
+  const admitNonReactionBatch = (entries: PreparedUpsertMessage[]) => {
+    const admissions = entries.map((entry) => admitSingleMessage(entry));
+    let batchPrepChain = Promise.resolve();
+    for (const admission of admissions) {
+      batchPrepChain = trackPendingTask(
+        batchPrepChain.then(async () => {
+          const postPrep = await admission;
+          if (postPrep) {
+            await postPrep();
+          }
+        }),
+      );
+    }
+  };
+
+  let lastQueueReceivedAt = 0;
+  const handleMessagesUpsertEvent = (
+    upsert: { type?: string; messages?: Array<WAMessage> },
+    receivedAt = Date.now(),
+  ) => {
+    if (upsert.type !== "notify" && upsert.type !== "append") {
+      return;
+    }
+    const upsertType = upsert.type;
+    const regularEntries: PreparedUpsertMessage[] = [];
+    const reactionEntries: PreparedUpsertMessage[] = [];
+    for (const msg of upsert.messages ?? []) {
+      if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
+        // Baileys re-emits the decrypted copy under the same key after a
+        // placeholder resend; admitting the stub would complete that key first.
+        continue;
+      }
+      rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
+      const queueReceivedAt = Math.max(receivedAt, lastQueueReceivedAt + 1);
+      lastQueueReceivedAt = queueReceivedAt;
+      const entry: PreparedUpsertMessage = {
+        msg,
+        upsertType,
+        receiveOrder: nextReceiveOrder++,
+        queueReceivedAt,
+        skipRecentOutboundEcho: shouldSkipRecentOutboundEcho(msg),
+        skipStaleAppend: shouldSkipStaleAppend(msg, upsertType, receivedAt),
+      };
+      if (msg.message?.reactionMessage) {
+        reactionEntries.push(entry);
+      } else {
+        regularEntries.push(entry);
+      }
+    }
+    if (regularEntries.length > 0) {
+      admitNonReactionBatch(regularEntries);
+    }
+    for (const reactionEntry of reactionEntries) {
+      void trackPendingTask(handleReactionUpsertMessage(reactionEntry));
+    }
   };
   const drainInboundBeforeSocketClose = async () => {
     // Interleave force-flush with event-driven wait for drain dispatch so close
@@ -655,8 +735,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (detachMessagesUpsert) {
       return;
     }
-    detachMessagesUpsert = socketSession.listen("messages.upsert", handleMessagesUpsertEvent);
     durableInboundMonitor.start();
+    detachMessagesUpsert = listenForStartupUpserts(sock, handleMessagesUpsertEvent);
   };
   const stopIntake = () => {
     detachMessagesUpsert?.();

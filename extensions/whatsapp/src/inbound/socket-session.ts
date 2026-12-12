@@ -48,6 +48,7 @@ import {
   type WhatsAppSocketListen,
 } from "./lifecycle.js";
 import { DisconnectReason } from "./runtime-api.js";
+import { readStartupHasSyncedHistory } from "./startup-upserts.js";
 import type { WebListenerCloseReason } from "./types.js";
 
 const LOGGED_OUT_STATUS = DisconnectReason.loggedOut;
@@ -111,7 +112,8 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   const { sock } = options;
   const connectedAtMs = Date.now();
   // Preserve the first-link history floor if sync finishes during attachment.
-  const hasSyncedHistory = sock.authState.creds.accountSyncCounter > 0;
+  const hasSyncedHistory =
+    readStartupHasSyncedHistory(sock) ?? sock.authState.creds.accountSyncCounter > 0;
   if (options.socketRef) {
     options.socketRef.current = sock;
   }
@@ -137,11 +139,19 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     options.logVerbose(`Failed to send '${presence}' presence on connect: ${String(error)}`);
   }
 
-  const selfIdentity = await readWebSelfIdentityForDecision(options.authDir, sock.user);
-  if (selfIdentity.outcome === "unstable") {
-    throw new WhatsAppAuthUnstableError(
-      "WhatsApp auth state is still stabilizing; retrying inbox attach.",
-    );
+  let selfIdentity: Awaited<ReturnType<typeof readWebSelfIdentityForDecision>>;
+  try {
+    selfIdentity = await readWebSelfIdentityForDecision(options.authDir, sock.user);
+    if (selfIdentity.outcome === "unstable") {
+      throw new WhatsAppAuthUnstableError(
+        "WhatsApp auth state is still stabilizing; retrying inbox attach.",
+      );
+    }
+  } catch (error) {
+    if (options.socketRef?.current === sock) {
+      options.socketRef.current = null;
+    }
+    throw error;
   }
   const self: WhatsAppSelfIdentity = selfIdentity.identity;
 

@@ -13,6 +13,7 @@ import {
   type WhatsAppConnectionOwnerLease,
 } from "./connection-owner.js";
 import { resolveComparableIdentity, type WhatsAppSelfIdentity } from "./identity.js";
+import { captureStartupUpserts } from "./inbound/startup-upserts.js";
 import type { ActiveWebListener, WebListenerCloseReason } from "./inbound/types.js";
 import { computeBackoff, sleepWithAbort, type ReconnectPolicy } from "./reconnect.js";
 import { getWhatsAppChannelRuntime } from "./runtime.js";
@@ -551,6 +552,7 @@ export class WhatsAppConnectionController {
 
     let sock: WaSocket | null = null;
     let connection: WhatsAppLiveConnection | null = null;
+    let disposeStartupUpserts: (() => void) | undefined;
     try {
       sock = await createWaSocket(false, this.params.verbose, {
         authDir: this.authDir,
@@ -558,6 +560,7 @@ export class WhatsAppConnectionController {
         ...(params.getMessage ? { getMessage: params.getMessage } : {}),
         ...(params.cachedGroupMetadata ? { cachedGroupMetadata: params.cachedGroupMetadata } : {}),
       });
+      disposeStartupUpserts = captureStartupUpserts(sock);
       this.throwIfSetupStopped();
       await this.waitForSetupStep(
         waitForWaConnection(sock, { timeoutMs: this.socketTiming.connectTimeoutMs }),
@@ -598,6 +601,7 @@ export class WhatsAppConnectionController {
         }
         throw error;
       }
+      disposeStartupUpserts();
       connection.listener = listener;
       this.throwIfSetupStopped();
       this.current = connection;
@@ -622,6 +626,7 @@ export class WhatsAppConnectionController {
       });
       return connection;
     } catch (err) {
+      disposeStartupUpserts?.();
       try {
         if (connection && this.current === connection) {
           await this.closeCurrentConnection();
