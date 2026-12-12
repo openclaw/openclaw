@@ -215,10 +215,6 @@ it("carries a loopback tool's sign-in button to the CLI reply", () => {
   }
 });
 
-// Regression for #193958: a successful automations add over MCP must count toward
-// successfulCronAdds so the reminder guard does not append a false "I did not schedule"
-// note. The embedded runtime already counted these via isAutomationsToolName; the CLI
-// runtime must mirror the same contract.
 describe("CLI scheduler add evidence", () => {
   it.each([
     ["mcp__openclaw__automations", "automations"],
