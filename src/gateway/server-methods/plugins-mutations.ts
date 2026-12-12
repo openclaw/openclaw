@@ -183,6 +183,23 @@ export const pluginMutationHandlers: GatewayRequestHandlers = {
         // The artifact owner rechecks it before commit; no second request is needed.
         onCapabilityConsent: async (review) => {
           lifecycle.beforePersistentApply();
+          // Automatic artifact acceptance is not consent to change the mic or download a model.
+          const contracts = review.declared.contracts;
+          const selection = contracts.filter((item) =>
+            item.startsWith("selectDictationOnInstall: "),
+          );
+          if (params.enable !== false && params.mode !== "update" && selection.length) {
+            const approval = params.acknowledgeDictation;
+            if (
+              !approval ||
+              selection.length !== 1 ||
+              selection[0] !== `selectDictationOnInstall: ${approval.provider}` ||
+              approval.download !==
+                contracts.includes(`downloadDictationModelOnInstall: ${approval.provider}`)
+            ) {
+              return undefined;
+            }
+          }
           return { reviewToken: review.reviewToken };
         },
       });

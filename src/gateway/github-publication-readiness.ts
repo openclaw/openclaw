@@ -78,7 +78,7 @@ export async function readGitHubPublicationReadiness(
       }
       const receipt = params.requestId
         ? await service.sharedStatus(session, params.requestId)
-        : await service.latestShared(session, undefined, undefined, read.currentSessionRead);
+        : await service.latestShared(session, undefined, read.currentSessionRead);
       assertAuthority();
       return receipt
         ? {
