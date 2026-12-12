@@ -25,6 +25,7 @@ import {
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { restoreGatewayOperatorSource } from "../operator-run-recovery.js";
@@ -44,6 +45,7 @@ import {
 } from "./tunnel-principal.js";
 
 afterEach(() => {
+  pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
   setOpenClawIdTunnelPrincipalLookup(undefined);
   setOpenClawIdMemberAccountLookup(undefined);
 });
@@ -187,6 +189,9 @@ it.each([
   { kind: "member", target: "main", reset: false, direct: false },
   { kind: "owner", target: "main", reset: false, direct: false },
   { kind: "member", target: "isolated", reset: true, direct: false },
+  { kind: "member", target: "isolated", reset: true, direct: true },
+  { kind: "member", target: "isolated", reset: true, direct: true, directAdmin: true },
+  { kind: "member", target: "isolated", reset: true, direct: true, editor: "sibling" },
   { kind: "member", target: "isolated", reset: false, direct: true },
   { kind: "member", target: "isolated", reset: false, direct: true, directAdmin: true },
   {
@@ -343,6 +348,7 @@ it.each([
             enabled: true,
             schedule: { kind: "every", everyMs: 3_600_000 },
             sessionTarget: target,
+            ...(target === "isolated" ? { sessionKey: fixture.target.sessionKey } : {}),
             wakeMode: "now",
             payload: { kind: "agentTurn", message: "Must not run", toolsAllow: ["probe"] },
             trigger: { script: "return {fire:false}" },
@@ -428,6 +434,15 @@ it.each([
               context: fixture.context,
               hasCurrentClientAuthority: () => (editingPeer ?? principal) !== undefined,
             },
+          );
+          expect(cron.getJob(job.id)?.sourceConversation).toEqual(
+            reset && !directAdmin && !editor
+              ? {
+                  sessionKey: fixture.target.sessionKey,
+                  sessionId: "reset-conversation",
+                  lifecycleRevision: "new-incarnation",
+                }
+              : job.sourceConversation,
           );
           expect(cron.getJob(job.id)?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
             fixture.snapshot.openclawIdPrincipal,

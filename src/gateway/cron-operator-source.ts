@@ -179,6 +179,7 @@ export async function restoreCronScriptOperatorSource(
 
 type CronSourceCapture = {
   operatorSource?: RestartRecoveryOperatorSource;
+  sourceConversation?: CronStoredJob["sourceConversation"];
   assertOperatorSourceCurrent?: () => void;
   disposeOperatorSource?: () => void;
 };
@@ -271,6 +272,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   return {
     ...params.capture,
     operatorSource: previous.source,
+    sourceConversation: params.job.sourceConversation,
     assertOperatorSourceCurrent: () => {
       if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {
         throw new Error("The automation's original source changed during the control edit.");
