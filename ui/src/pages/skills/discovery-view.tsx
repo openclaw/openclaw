@@ -375,7 +375,17 @@ export function SkillDiscovery(props: SkillsProps) {
           aria-label={t("skillDiscovery.search")}
           placeholder={t("skillDiscovery.search")}
           value={props.state.clawhubSearchQuery}
-          onInput={(event) => props.onClawHubQueryChange(event.currentTarget.value)}
+          onInput={(event) => {
+            props.onClawHubQueryChange(event.currentTarget.value);
+            if (event.inputType === "insertFromPaste") {
+              props.onClawHubQuerySubmit?.();
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.isComposing) {
+              props.onClawHubQuerySubmit?.();
+            }
+          }}
         />
       </CatalogDiscoverySearch>
       {props.error && (
@@ -402,6 +412,7 @@ export function SkillDiscovery(props: SkillsProps) {
                       props.onLoadMore();
                     } else {
                       props.onClawHubQueryChange(query());
+                      props.onClawHubQuerySubmit?.();
                     }
                     reset();
                   }}
