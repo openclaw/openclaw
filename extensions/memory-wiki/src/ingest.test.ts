@@ -38,6 +38,10 @@ describe("ingestMemoryWikiSource", () => {
     );
     await expect(read("index.md")).resolves.toContain("[meeting notes](sources/meeting-notes.md)");
 
+    await fs.writeFile(inputPath, Buffer.concat([Buffer.alloc(4096, 0x61), Buffer.from([0])]));
+    await expect(ingest()).rejects.toThrow(/binary file/);
+    expect(await fs.readFile(pagePath)).toEqual(original);
+
     for (const bytes of [
       Buffer.from([0xff, 0x41]),
       Buffer.from([0xe2, 0x82]),

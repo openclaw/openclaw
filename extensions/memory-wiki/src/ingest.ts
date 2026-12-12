@@ -52,7 +52,7 @@ export async function ingestMemoryWikiSource(params: {
     const sourcePath = path.resolve(params.inputPath);
     const buffer = await readIngestFile(sourcePath);
     params.signal?.throwIfAborted();
-    if (buffer.subarray(0, 4096).includes(0)) {
+    if (buffer.includes(0)) {
       throw new Error(`Cannot ingest binary file as markdown source: ${sourcePath}`);
     }
     if (!isUtf8(buffer)) {
