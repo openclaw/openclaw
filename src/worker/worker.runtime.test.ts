@@ -187,6 +187,7 @@ type InferencePlan =
   | "oversized-text"
   | "oversized-error"
   | "empty-terminal"
+  | "empty-length"
   | "media-text"
   | "voice-media-text"
   | "voice-tag-text"
@@ -657,8 +658,8 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
       );
       return;
     }
-    if (plan === "empty-terminal") {
-      this.sendEmptyTerminalTurn(output);
+    if (plan === "empty-terminal" || plan === "empty-length") {
+      this.sendEmptyTerminalTurn(output, plan === "empty-length" ? "length" : "stop");
       return;
     }
     this.sendTextTurn(
@@ -718,14 +719,17 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     );
   }
 
-  private sendEmptyTerminalTurn(output: InferenceOutput): void {
+  private sendEmptyTerminalTurn(
+    output: InferenceOutput,
+    stopReason: "stop" | "length" = "stop",
+  ): void {
     this.sendTurn(
       output,
       [
         { type: "text_start", contentIndex: 0 },
         { type: "text_delta", contentIndex: 0, delta: "discarded draft" },
       ],
-      () => ({ type: "done", message: assistantMessage([], "stop") }),
+      () => ({ type: "done", message: assistantMessage([], stopReason) }),
     );
   }
 
