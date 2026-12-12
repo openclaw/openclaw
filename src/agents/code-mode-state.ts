@@ -42,6 +42,7 @@ import type {
 import { createCodeModeSessionStoreAccess } from "./code-mode-session-store.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { ToolSearchRuntime } from "./tool-search-runtime.js";
+import { trackInFlightExecWork } from "./tool-search-scheduling.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
@@ -597,16 +598,21 @@ export function createPendingBridgeStates(
     const liveness = createDiagnosticToolExecutionLiveness(signal, undefined, (view) => {
       state.liveness = view;
     });
-    const bridgeCall = liveness.run(() =>
-      loadCodeModeBridge().then(({ runBridgeRequest }) => {
-        // Cold loading consumes the existing call budget rather than extending it.
-        const remainingMs = deadline - performance.now();
-        if (remainingMs <= 0) {
-          throw new Error("interrupted");
-        }
-        return runBridgeRequest({ ...bridgeParams, remainingMs });
-      }),
-    );
+    const invokeBridge = () =>
+      liveness.run(() =>
+        loadCodeModeBridge().then(({ runBridgeRequest }) => {
+          const remainingMs = deadline - performance.now();
+          if (remainingMs <= 0) {
+            throw new Error("interrupted");
+          }
+          return runBridgeRequest({ ...bridgeParams, remainingMs });
+        }),
+      );
+    const isExec =
+      request.method === "callValue" &&
+      typeof request.args[0] === "string" &&
+      params.catalogProjection.byCallableName.get(request.args[0])?.id === "openclaw:core:exec";
+    const bridgeCall = isExec ? trackInFlightExecWork(invokeBridge) : invokeBridge();
     const completion = raceWithAbortSignal(bridgeCall, signal).catch(() => {
       // Canceled leases are fenced; this cannot retain an arbitrary abort reason.
       reply.settle(false, BRIDGE_CLOSED_MESSAGE);
