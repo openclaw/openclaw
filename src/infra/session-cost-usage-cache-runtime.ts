@@ -967,6 +967,10 @@ async function runQueuedUsageCostRefresh(
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
+      if (signal?.aborted) {
+        completion.resolve();
+        continue;
+      }
       completion.reject(
         new Error("Usage refresh ended before the requested session was refreshed"),
       );
