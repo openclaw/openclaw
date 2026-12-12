@@ -194,7 +194,7 @@ function operationHandlerKey(
 
 /** Load plugin code before entering any native read or write transaction. */
 export async function preparePluginStateOperation(input: PluginStateOperationInput): Promise<void> {
-  if ("deleteKeys" in input) {
+  if (!("module" in input)) {
     return;
   }
   const key = operationHandlerKey(input);
@@ -276,7 +276,15 @@ export function executePluginStateCommand(
                 }
               }
             }
-          : operationHandlers.get(operationHandlerKey(operationInput));
+          : "transferEntries" in operationInput
+            ? (_command, tx) => {
+                for (const { key, value } of operationInput.transferEntries) {
+                  if (tx.delete(0, key)) {
+                    tx.set(1, key, value);
+                  }
+                }
+              }
+            : operationHandlers.get(operationHandlerKey(operationInput));
       if (!handler) {
         throw new Error("Plugin state operation was not prepared");
       }

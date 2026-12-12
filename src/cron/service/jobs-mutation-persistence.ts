@@ -23,7 +23,11 @@ import {
   type CronAddOptions,
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
-import { resolveDeferredReceiverRunAt } from "./wake.js";
+import {
+  findDeferredReceiver,
+  resolveDeferredJobTarget,
+  resolveDeferredReceiverRunAt,
+} from "./wake.js";
 
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
@@ -165,22 +169,33 @@ export async function persistUpdatedJob(params: {
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
+  const { nowMs, scheduler } = params.jobMutationSnapshot;
+  const userTimezone = scheduler?.config.userTimezone;
   if (ownerChanged || !isJobEnabled(committedJob)) {
     await discardCommittedJobNotices(state, committedJob.id);
-  } else if (
-    isTimeScheduledJob(previousJob) &&
-    isTimeScheduledJob(committedJob) &&
-    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
-    toMs !== undefined
-  ) {
-    const fromMs =
-      resolveDeferredReceiverRunAt(
+  } else {
+    if (!previousJob.trigger && committedJob.trigger && state.deps.reassignDeferredWebhookNotices) {
+      const target = resolveDeferredJobTarget(state, previousJob);
+      await state.deps.reassignDeferredWebhookNotices(
         previousJob,
-        params.jobMutationSnapshot.nowMs,
-        params.jobMutationSnapshot.scheduler?.config.userTimezone,
-      ) ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined) {
-      await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
+        findDeferredReceiver(state, target, nowMs, userTimezone, "wake"),
+      );
+    }
+    if (
+      scheduleChanged &&
+      isTimeScheduledJob(previousJob) &&
+      isTimeScheduledJob(committedJob) &&
+      toMs !== undefined
+    ) {
+      const fromMs =
+        resolveDeferredReceiverRunAt(previousJob, nowMs, userTimezone) ??
+        previousJob.state.nextRunAtMs;
+      if (
+        fromMs !== undefined &&
+        (fromMs !== toMs || !isDeepStrictEqual(previousJob.schedule, committedJob.schedule))
+      ) {
+        await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
+      }
     }
   }
   return committedJob;

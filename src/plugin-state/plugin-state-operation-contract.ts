@@ -4,7 +4,8 @@ import type { PreparedKeyedStoreOptions } from "./plugin-state-store.validation.
 
 export type PluginStateOperationHandlerSource =
   | { module: PluginStateOperationModule; exportName: string }
-  | { deleteKeys: readonly string[] };
+  | { deleteKeys: readonly string[] }
+  | { transferEntries: ReadonlyArray<{ key: string; value: unknown }> };
 
 export type PluginStateOperationInput = PluginStateOperationHandlerSource & {
   stores: readonly Omit<PreparedKeyedStoreOptions, "env">[];

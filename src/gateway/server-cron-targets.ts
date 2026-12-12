@@ -30,7 +30,7 @@ import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import { isJobEnabled } from "../cron/service/jobs-scheduling.js";
-import type { CronServiceDeps } from "../cron/service/state.js";
+import type { CronServiceDeps, DeferredCronReceiver } from "../cron/service/state.js";
 import { preparesCronSessionEvents } from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
@@ -43,7 +43,8 @@ import {
   enqueueAutomationSystemEvent,
   withdrawAutomationSystemEvents,
 } from "../infra/system-events.js";
-import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
+import { transferCorePluginStateEntries } from "../plugin-state/plugin-state-operation.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateEntry } from "../plugin-state/plugin-state-store.types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -221,7 +222,9 @@ export function createGatewayCronTargetResolver(
       retention: "retained",
       env,
     });
-  const turns = new KeyedAsyncQueue();
+  const noticeTasks = new Map<string, Promise<void>>();
+  const enqueueNoticeTask = <T>(keys: readonly string[], task: () => Promise<T>) =>
+    enqueueKeyedTask({ tails: noticeTasks, keys, task });
   const adopted = new Map<string, Set<string>>();
   const dispatched = new Map<
     string,
@@ -260,7 +263,7 @@ export function createGatewayCronTargetResolver(
     }
   };
   const retire = (key: string) =>
-    turns.enqueue(key, async () => {
+    enqueueNoticeTask([key], async () => {
       const spent = adopted.get(key);
       if (!spent) {
         return;
@@ -758,7 +761,7 @@ export function createGatewayCronTargetResolver(
         await retire(key);
       };
     };
-    return turns.enqueue(key, restore);
+    return enqueueNoticeTask([key], restore);
   };
   const deferSessionEvent: Defer = async (
     text,
@@ -991,16 +994,80 @@ export function createGatewayCronTargetResolver(
         [
           ...new Set([...liveRequesters.keys(), ...[...dispatched.values()].map(({ key }) => key)]),
         ].map((key) =>
-          turns.enqueue(key, async () => {
+          enqueueNoticeTask([key], async () => {
             cancelDispatches(key);
             releaseRequesters(key, liveRequesters.get(key)?.keys() ?? []);
           }),
         ),
       );
     },
+    reassignDeferredWebhookNotices(
+      previousJob: CronStoredJob,
+      receiver: DeferredCronReceiver | undefined,
+    ) {
+      const key = jobKey(previousJob.id);
+      const destinationKey = receiver && jobKey(receiver.job.id);
+      return enqueueNoticeTask(destinationKey ? [key, destinationKey] : [key], async () => {
+        const source = inbox(key);
+        const pending = (await source.entries()).filter(
+          ({ key: id, value }) =>
+            value.revision !== undefined &&
+            value.custody &&
+            !adopted.get(key)?.has(id) &&
+            !interruptedNotice(previousJob, value),
+        );
+        if (!pending.length) {
+          return;
+        }
+        if (!receiver || !destinationKey) {
+          log.warn(
+            { jobId: previousJob.id },
+            "cron: deferred webhooks are waiting for an unconditional automation; remove the condition to restore their receiver",
+          );
+          return;
+        }
+        const { agentId, sessionKey } = resolveReceiver(receiver.job);
+        if (!agentId || !sessionKey) {
+          return;
+        }
+        const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
+        const originalConversation = conversationFor(previousJob, target);
+        const conversation = conversationFor(receiver.job, target);
+        const transfers = pending
+          .filter(
+            ({ key: id, value }) =>
+              value.conversation === originalConversation && !adopted.get(key)?.has(id),
+          )
+          .map(({ key: id, value }) => ({
+            key: id,
+            value: { ...value, conversation, notBeforeRunAtMs: receiver.runAtMs },
+          }));
+        for (const { key: id } of transfers) {
+          withdrawAutomationSystemEvents("durableKey", id);
+          dispatched.get(id)?.cancel();
+          dispatched.delete(id);
+        }
+        await transferCorePluginStateEntries(source, inbox(destinationKey), transfers);
+        const requesters = liveRequesters.get(key);
+        if (requesters) {
+          for (const { key: id } of transfers) {
+            const requester = requesters.get(id);
+            if (requester) {
+              const destinationRequesters = liveRequesters.get(destinationKey) ?? new Map();
+              destinationRequesters.set(id, requester);
+              liveRequesters.set(destinationKey, destinationRequesters);
+              requesters.delete(id);
+            }
+          }
+          if (!requesters.size) {
+            liveRequesters.delete(key);
+          }
+        }
+      });
+    },
     rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
       const key = jobKey(jobId);
-      return turns.enqueue(key, async () => {
+      return enqueueNoticeTask([key], async () => {
         const store = inbox(key);
         const cancelled = cancelDispatches(key);
         for (const { key: id, value } of await store.entries()) {
@@ -1014,7 +1081,7 @@ export function createGatewayCronTargetResolver(
     },
     discardDeferredSessionEvents(jobId: string) {
       const key = jobKey(jobId);
-      return turns.enqueue(key, async () => {
+      return enqueueNoticeTask([key], async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
         await inbox(key).clear();
