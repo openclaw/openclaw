@@ -93,6 +93,7 @@ export const finalizeSubagentCleanup = async (
   options?: {
     skipAnnounce?: boolean;
     skipRequesterDelivery?: boolean;
+    continuationElectionResolved?: boolean;
   },
 ) => {
   const params = context.options;
@@ -155,16 +156,23 @@ export const finalizeSubagentCleanup = async (
       completionReason,
       finalizeDelivery,
     });
+  const electionCleared = options?.continuationElectionResolved === true;
+  const effectiveOutcome: SubagentAnnounceFlowOutcome =
+    hasUnresolvedContinuationElection(entry) && !electionCleared
+      ? "election_unresolved"
+      : announceOutcome;
   const action = planAnnounceCleanup({
     expectsCompletionMessage: entry.expectsCompletionMessage,
     skipRequesterDelivery,
-    outcome: announceOutcome,
+    outcome: effectiveOutcome,
     delivered: entry.delivery?.status === "delivered",
   });
   if (action === "not_required") {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       clearSubagentPendingDelivery(draft);
-      clearUnresolvedContinuationElection(draft);
+      if (electionCleared) {
+        clearUnresolvedContinuationElection(draft);
+      }
       if (skipRequesterDelivery) {
         const delivery = ensureDeliveryState(draft);
         if (delivery.status !== "delivered") {
@@ -181,7 +189,9 @@ export const finalizeSubagentCleanup = async (
   if (action === "delivered" || action === "requester_waiting") {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
-      clearUnresolvedContinuationElection(draft);
+      if (electionCleared) {
+        clearUnresolvedContinuationElection(draft);
+      }
       const shouldCreditDelivery =
         resolveAnnounceCleanupOutcome(action, {
           delivered: delivery.status === "delivered",
@@ -236,7 +246,9 @@ export const finalizeSubagentCleanup = async (
     // decides delivered versus blocked and re-enters cleanup afterward.
     await commit(
       (draft) => {
-        clearUnresolvedContinuationElection(draft);
+        if (electionCleared) {
+          clearUnresolvedContinuationElection(draft);
+        }
         draft.cleanupHandled = false;
       },
       () => params.resumedRuns.delete(runtimeKey),
@@ -296,7 +308,9 @@ export const finalizeSubagentCleanup = async (
   }
   await commit(
     (draft) => {
-      clearUnresolvedContinuationElection(draft);
+      if (electionCleared) {
+        clearUnresolvedContinuationElection(draft);
+      }
       ensureDeliveryState(draft).lastAttemptAt = Date.now();
       draft.wakeOnDescendantSettle = true;
       draft.cleanupHandled = false;

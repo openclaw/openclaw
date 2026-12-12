@@ -108,6 +108,7 @@ async function runSubagentAnnounceFlowBound(
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
   let shouldDeleteChildSession = params.cleanup === "delete";
   let continuationCoordinated = false;
+  let suppressPostCompletionAnnounce = false;
   const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -223,12 +224,19 @@ async function runSubagentAnnounceFlowBound(
               targetRequesterAgentId,
             ))
           ) {
-            return "delivered";
+            if (params.hasPendingContinuationElection) {
+              suppressPostCompletionAnnounce = true;
+            } else {
+              return "delivered";
+            }
           }
-          if (!hasUsableSessionEntry(await readSessionEntryByKey(targetRequesterSessionKey))) {
+          if (
+            !suppressPostCompletionAnnounce &&
+            !hasUsableSessionEntry(await readSessionEntryByKey(targetRequesterSessionKey))
+          ) {
             if (params.completionTarget === "parent") {
               shouldDeleteChildSession = false;
-              return "undelivered";
+              return params.hasPendingContinuationElection ? "election_unresolved" : "undelivered";
             }
             const fallback = await resolveRequesterForChildSession(
               targetRequesterSessionKey,
@@ -236,7 +244,7 @@ async function runSubagentAnnounceFlowBound(
             );
             if (!fallback?.requesterSessionKey) {
               shouldDeleteChildSession = false;
-              return "undelivered";
+              return params.hasPendingContinuationElection ? "election_unresolved" : "undelivered";
             }
             targetRequesterSessionKey = fallback.requesterSessionKey;
             targetRequesterAgentId = fallback.requesterAgentId;
@@ -278,7 +286,7 @@ async function runSubagentAnnounceFlowBound(
               : undefined,
           })) > 0
         ) {
-          return "undelivered";
+          return params.hasPendingContinuationElection ? "election_unresolved" : "undelivered";
         }
       }
 
@@ -416,6 +424,7 @@ async function runSubagentAnnounceFlowBound(
       return "election_unresolved";
     }
     continuationCoordinated = true;
+    params.onContinuationElectionResolved?.();
     if (
       continuation.originDelegateFlowStatus === "queued" ||
       continuation.originDelegateFlowStatus === "running" ||
@@ -448,7 +457,7 @@ async function runSubagentAnnounceFlowBound(
       shouldDeleteChildSession = false;
       return "undelivered";
     }
-    if (continuation.skipAnnounceDelivery) {
+    if (suppressPostCompletionAnnounce || continuation.skipAnnounceDelivery) {
       return "delivered";
     }
     const requesterIsSubagent = requesterIsInternalSession();
