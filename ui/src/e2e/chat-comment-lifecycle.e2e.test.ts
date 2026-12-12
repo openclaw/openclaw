@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { scrollChatThreadToTop, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { auditMarkdownTable } from "./chat-markdown-table-layout.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -326,6 +326,39 @@ suite.define(() => {
       );
     },
   );
+
+  it("keeps a pin edit when scrolling removes its passage from view", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const history = Array.from({ length: 81 }, (_, i) => ({
+        role: i % 2 ? "assistant" : "user",
+        content: `Deployment step ${i + 1}.`,
+      }));
+      const { source, input, composer } = await openChat(page, passage, [
+        ...history,
+        { role: "assistant", content: passage },
+      ]);
+      await source.waitFor();
+      await waitForChatScrollIdle(page);
+      await addComment(page, source, "Check the plan.");
+      const pin = button(page, "Edit comment 1");
+      await pin.click();
+      await input.fill("Check the rollback plan.");
+      const thread = page.locator(".chat-thread");
+      await scrollChatThreadToTop(page);
+      await source.waitFor({ state: "detached" });
+      await pin.waitFor({ state: "hidden" });
+      expect(await input.isVisible()).toBe(true);
+      expect(await focused(input)).toBe(true);
+      await input.press("Enter");
+      await expectFocus(composer);
+      await thread.evaluate((element) => (element.scrollTop = element.scrollHeight));
+      await pin.click();
+      expect(await input.inputValue()).toBe("Check the rollback plan.");
+      await input.fill("Confirm the rollback plan.");
+      await input.press("Enter");
+      await expectFocus(pin);
+    });
+  });
 
   it("opens an offscreen comment from the composer without dismissing its own editor", async () => {
     await suite.withPage(
