@@ -4257,6 +4257,18 @@ jobs:
               run_check webhook-body-read pnpm lint:webhook:no-low-level-body-read
               run_check pairing-store-group pnpm lint:auth:no-pairing-store-group
               run_check pairing-account-scope pnpm lint:auth:pairing-account-scope
+              # The compiled gateway predicates are committed artifacts of the schema; a schema
+              # change without regeneration is drift the API validator cannot report (a rejected
+              # frame whose schema walker lists no field). Fail the routine guards shard on it, so
+              # the check does not depend on the build-artifacts path or a release candidate.
+              if has_package_script "gateway:validators:check"; then
+                run_check gateway-validators pnpm gateway:validators:check
+              elif [[ "$FROZEN_TARGET" == "true" ]]; then
+                echo "[skip] frozen target predates the generated gateway validators guard"
+              else
+                echo "Current CI targets must provide the gateway:validators:check package script." >&2
+                exit 1
+              fi
               if [[ "${SPLIT_PR_GUARDS:-false}" != "true" ]]; then
                 run_architecture_guards
               fi
