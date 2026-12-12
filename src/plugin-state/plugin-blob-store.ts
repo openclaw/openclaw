@@ -108,7 +108,9 @@ function createPluginBlobStoreInternal<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   env?: NodeJS.ProcessEnv,
+  assertActive?: () => void,
 ): PluginBlobStoreWithReceipts<TMetadata> {
+  assertActive?.();
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
@@ -141,7 +143,7 @@ function createPluginBlobStoreInternal<TMetadata>(
     defaultTtlMs,
   });
 
-  const scope = { pluginId, namespace, ...(env ? { env } : {}) };
+  const scope = { pluginId, namespace, assertActive, ...(env ? { env } : {}) };
   const prepareWrite = (
     key: string,
     bytes: Uint8Array,
@@ -217,12 +219,12 @@ function createPluginBlobStoreInternal<TMetadata>(
   };
 }
 
-/** Opens an async blob namespace for a non-core plugin id. */
-export function createPluginBlobStore<TMetadata>(
+export function createPluginBlobRuntimeStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
+  assertActive: () => void,
 ): PluginBlobStoreWithReceipts<TMetadata> {
-  return createPluginBlobStoreInternal<TMetadata>(pluginId, options);
+  return createPluginBlobStoreInternal<TMetadata>(pluginId, options, undefined, assertActive);
 }
 
 /** Test-only factory with an isolated state environment. */

@@ -1,9 +1,13 @@
-import { discordComponentRegistryState } from "./components-registry-state.js";
+import {
+  discordComponentRegistryState,
+  getDiscordComponentRegistryPersistenceState,
+} from "./components-registry-state.js";
 
 export function clearDiscordComponentEntriesForTest(): void {
   discordComponentRegistryState.componentEntries.clear();
   discordComponentRegistryState.modalEntries.clear();
-  discordComponentRegistryState.persistentComponentStore = undefined;
-  discordComponentRegistryState.persistentModalStore = undefined;
-  discordComponentRegistryState.persistentRegistryDisabled = false;
+  const persistence = getDiscordComponentRegistryPersistenceState();
+  persistence.persistentComponentStore = undefined;
+  persistence.persistentModalStore = undefined;
+  persistence.persistentRegistryDisabled = false;
 }

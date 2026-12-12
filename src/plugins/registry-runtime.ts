@@ -5,14 +5,10 @@ import { readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { DecisionEvaluateOptions } from "../decisions/execution-types.js";
 import {
-  createPluginBlobStore,
+  createPluginBlobRuntimeStore,
   type OpenBlobStoreOptions,
 } from "../plugin-state/plugin-blob-store.js";
-import {
-  createPluginStateKeyedStore,
-  createPluginStateRuntimeStores,
-  type OpenAsyncKeyedStoreOptions,
-} from "../plugin-state/plugin-state-store.js";
+import { createPluginStateRuntimeStores } from "../plugin-state/plugin-state-store.js";
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { capturePluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
@@ -233,30 +229,14 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           const baseState = getRuntimeProperty();
           return {
             ...baseState,
-            openBlobStore: <TMetadata>(options: OpenBlobStoreOptions) => {
-              return createPluginBlobStore<TMetadata>(pluginId, options);
-            },
+            openBlobStore: <TMetadata>(options: OpenBlobStoreOptions) =>
+              createPluginBlobRuntimeStore<TMetadata>(pluginId, options, assertRuntimeCurrent),
             ...createPluginStateRuntimeStores(pluginId, assertRuntimeCurrent, () =>
               capturePluginStateOperationModuleSource(
                 getPluginInstance(record),
                 assertRuntimeCurrent,
               ),
             ),
-            openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
-              // Bind storage and operation code to the same admitted instance before yielding.
-              if (options.retention === "retained") {
-                assertRuntimeCurrent();
-              }
-              return createPluginStateKeyedStore<T>(
-                record.id,
-                options,
-                assertRuntimeCurrent,
-                capturePluginStateOperationModuleSource(
-                  getPluginInstance(record),
-                  assertRuntimeCurrent,
-                ),
-              );
-            },
             openChannelIngressQueue: <TPayload, TMetadata = unknown, TCompletedMetadata = unknown>(
               options?: Omit<Parameters<typeof createChannelIngressQueue>[0], "channelId">,
             ) => {

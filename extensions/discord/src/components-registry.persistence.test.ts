@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { trackPromiseFulfillment as track } from "../../test-support/async-gate.test-support.js";
 import {
   discordComponentRegistryState as registry,
+  getDiscordComponentRegistryPersistenceState as persistence,
   type DiscordRegistryStore,
 } from "./components-registry-state.js";
 import {
@@ -75,8 +76,8 @@ function store<T extends { id: string }>() {
 }
 
 function persistentStores() {
-  const components = (registry.persistentComponentStore = store<DiscordComponentEntry>());
-  const modals = (registry.persistentModalStore = store<DiscordModalEntry>());
+  const components = (persistence().persistentComponentStore = store<DiscordComponentEntry>());
+  const modals = (persistence().persistentModalStore = store<DiscordModalEntry>());
   return { components, modals };
 }
 
@@ -107,7 +108,7 @@ it.each([false, true])(
   "consumes a group once while its persistent cleanup waits (memory=%s)",
   async (inMemory) => {
     const components = store<DiscordComponentEntry>();
-    registry.persistentComponentStore = components;
+    persistence().persistentComponentStore = components;
     const entries = ["confirm", "cancel"].map((id) =>
       button(id, {
         consumptionGroupId: "choice",
@@ -144,7 +145,7 @@ it.each([false, true])(
 
 it("awaits modal deletion and keeps in-memory fallback when persistence rejects", async () => {
   const modals = store<DiscordModalEntry>();
-  registry.persistentModalStore = modals;
+  persistence().persistentModalStore = modals;
   await register([], [modal("modal")]);
   const deletion = gate<boolean>();
   vi.spyOn(modals, "delete").mockImplementation(deletion.wait);
@@ -155,7 +156,7 @@ it("awaits modal deletion and keeps in-memory fallback when persistence rejects"
     expect(consumed.settled).toBe(false);
     deletion.reject(new Error("synthetic persistence failure"));
     expect((await consumed.promise)?.id).toBe("modal");
-    expect(registry.persistentRegistryDisabled).toBe(true);
+    expect(persistence().persistentRegistryDisabled).toBe(true);
     expect(await resolveModal({ id: "modal" })).toBeNull();
   } finally {
     deletion.resolve(false);

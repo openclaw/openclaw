@@ -142,24 +142,18 @@ function createKeyedStoreForPluginId<T>(
   moduleSource?: PluginStateOperationModuleSource,
   warningPluginId?: string,
 ): Required<PluginStateKeyedStore<T>> {
+  assertActive?.();
   const prepared = prepareKeyedStoreOptions(pluginId, options);
-  const assertRetainedActive = options.retention === "retained" ? assertActive : undefined;
   let legacyStore: Required<PluginStateSyncKeyedStore<T>> | undefined;
   const getLegacyStore = () =>
     (legacyStore ??= createSyncKeyedStore<T>(
       prepared,
-      assertRetainedActive,
+      assertActive,
       "PluginStateKeyedStore",
       warningPluginId,
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
-    ...createAsyncKeyedStore<T>(
-      prepared,
-      assertRetainedActive,
-      assertActive,
-      undefined,
-      moduleSource,
-    ),
+    ...createAsyncKeyedStore<T>(prepared, assertActive, undefined, moduleSource),
     withCurrent: ({ assertCurrent, sessionEntryCurrent }) => {
       if (typeof assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
@@ -171,7 +165,6 @@ function createKeyedStoreForPluginId<T>(
       assertBoundCurrent();
       return createAsyncKeyedStore<T>(
         prepared,
-        assertBoundCurrent,
         assertBoundCurrent,
         sessionEntryCurrent,
         moduleSource,
@@ -195,7 +188,6 @@ function createKeyedStoreForPluginId<T>(
 function createAsyncKeyedStore<T>(
   prepared: PreparedKeyedStoreOptions,
   assertActive?: () => void,
-  assertRangeActive = assertActive,
   sessionEntryCurrent?: SessionEntryCurrentCheck | SessionEntriesCurrentCheck,
   moduleSource?: PluginStateOperationModuleSource,
 ): Required<PluginStateKeyedStore<T, 2>> {
@@ -373,7 +365,6 @@ function createAsyncKeyedStore<T>(
         keyEndExclusive: range.keyEndExclusive,
         limit: range.limit,
         order: range.order,
-        assertActive: assertRangeActive,
       };
       validatePluginStateKeyRange(params);
       // SAFETY: The range remains bound to this store's namespace and JSON value type.
@@ -417,8 +408,8 @@ function createAsyncKeyedStore<T>(
   return bindPluginStateNativeBindingStore(
     store,
     prepared,
-    createReadAvailabilityAssertion(prepared, assertRangeActive),
-    assertRangeActive,
+    createReadAvailabilityAssertion(prepared, assertActive),
+    assertActive,
     sessionEntryCurrent,
     moduleSource,
   );
@@ -454,7 +445,6 @@ export function createPluginStateKeyedStoreV2<T>(
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
     authority.assertCurrent,
-    authority.assertCurrent,
     authority.sessionEntryCurrent,
     moduleSource,
   );
@@ -471,9 +461,6 @@ export function createPluginStateRuntimeStores(
   }
   return {
     openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
-      if (options.retention === "retained") {
-        assertRuntimeCurrent();
-      }
       return createKeyedStoreForPluginId<T>(
         pluginId,
         options,
@@ -505,7 +492,13 @@ export function createPluginStateRuntimeStores(
         method: "api.runtime.state.openSyncKeyedStore",
         replacement: "api.runtime.state.openKeyedStoreV2 and await its operations",
       });
-      return createSyncKeyedStoreForPluginId<T>(pluginId, options, true, pluginId);
+      return createSyncKeyedStoreForPluginId<T>(
+        pluginId,
+        options,
+        true,
+        pluginId,
+        assertRuntimeCurrent,
+      );
     },
   };
 }
@@ -632,7 +625,6 @@ export function createCorePluginStateKeyedStoreV2<T>(
   authority.assertCurrent();
   return createAsyncKeyedStore<T>(
     prepareKeyedStoreOptions(options.ownerId, options),
-    authority.assertCurrent,
     authority.assertCurrent,
     authority.sessionEntryCurrent,
   );
