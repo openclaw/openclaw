@@ -182,6 +182,19 @@ function makeRefreshFixture(agentId: string, files: [string, string]) {
   };
 }
 
+it("preserves a persistent archive error after publication recovery fails", async () => {
+  await withRefreshFixture(
+    async ({ agentId, refresh }) => {
+      const error = Object.assign(new Error("archive read failed"), { code: "EIO" });
+      refresh.mockRejectedValue(error);
+      const report = loadSummary({ config, agentId, startMs: 0, endMs: Date.now() });
+      await expect(report).rejects.toBe(error);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    },
+    { fakeTimers: false },
+  );
+});
+
 it("backs off a refresh that exhausted its worker without delaying a different session", async () => {
   await withRefreshFixture(async ({ files: [first, second], refresh, request }) => {
     refresh.mockRejectedValueOnce(

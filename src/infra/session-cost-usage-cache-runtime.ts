@@ -781,6 +781,7 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   let recoveredPartialFailure = false;
+  let failure: unknown;
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -941,6 +942,7 @@ async function runQueuedUsageCostRefresh(
           continue;
         }
         if (signal?.aborted || !partialBatch) {
+          failure = error;
           return;
         }
         const waiting = state.readingSessionFiles.size;
@@ -954,6 +956,7 @@ async function runQueuedUsageCostRefresh(
         }
         if (state.readingSessionFiles.size === waiting) {
           if (recoveredPartialFailure) {
+            failure = error;
             return;
           }
           recoveredPartialFailure = true;
@@ -968,7 +971,7 @@ async function runQueuedUsageCostRefresh(
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
       completion.reject(
-        new Error("Usage refresh ended before the requested session was refreshed"),
+        failure ?? new Error("Usage refresh ended before the requested session was refreshed"),
       );
     }
     // Remove synchronously with completion; a late request must enqueue a new owner.
