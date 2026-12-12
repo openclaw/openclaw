@@ -27,6 +27,7 @@ import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
@@ -429,6 +430,7 @@ export async function executeFollowupTurn(params: {
       if (gatewayOwnsCompletion) {
         turn.queued.run.mediaNormalizationOwner = "gateway";
       }
+      consumePendingGroupHistory(turn.queued);
       const execute = () =>
         executeAgentTurn({
           implicitChildSettlement: "turn-end",
