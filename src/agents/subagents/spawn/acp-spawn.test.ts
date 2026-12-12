@@ -9,7 +9,10 @@ import type { AcpInitializeSessionInput } from "../../../acp/control-plane/manag
 import { testing as acpRuntimeRegistryTesting } from "../../../acp/runtime/registry.js";
 import { createExecutionIdentityAdmissionToken } from "../../../audit/execution-identity-admission.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.shared.js";
-import { getLoadedChannelPluginForRead } from "../../../channels/plugins/registry-loaded.js";
+import {
+  getLoadedChannelPluginForRead,
+  listLoadedChannelPlugins,
+} from "../../../channels/plugins/registry-loaded.js";
 import type { ChannelPlugin } from "../../../channels/plugins/types.public.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../../../config/types.agent-defaults.js";
@@ -98,6 +101,7 @@ vi.mock("../../../acp/runtime/session-meta-resume.js", async (importOriginal) =>
 vi.mock("../../../channels/plugins/index.js", () => ({
   getChannelPlugin: (channelId: string) => getLoadedChannelPluginForRead(channelId),
   getLoadedChannelPlugin: (channelId: string) => getLoadedChannelPluginForRead(channelId),
+  listChannelPlugins: () => listLoadedChannelPlugins(),
   normalizeChannelId: hoisted.normalizeChannelIdMock,
 }));
 
@@ -945,6 +949,24 @@ describe("spawnAcpDirect", () => {
       });
     },
   );
+
+  it.each([
+    ["telegram:5550001", "direct", "telegram:5550001", "default"],
+    ["telegram:5550001", "group", "telegram:-1001234567890", "default"],
+    ["telegram:tg:-1001234567890", "direct", "telegram:5550001", "jira"],
+    ["telegram:@otherchat", "direct", "telegram:5550001", "jira"],
+  ] as const)("telegram topic %s (%s/%s -> %s)", async (to, ct, sTo, accountId) => {
+    hoisted.state.cfg.acp = { ...hoisted.state.cfg.acp, allowedAgents: ["codex", "jira"] };
+    configureAgents({ main: {}, jira: acpAgent() });
+    const match = { channel: "telegram", accountId: "jira" };
+    hoisted.state.cfg.bindings = [{ type: "route", agentId: "jira", match }];
+    const delivery = normalizeSessionDeliveryState({ context: { channel: "telegram", to: sTo } });
+    hoisted.loadSessionStoreMock.mockReturnValue({ "agent:main:main": { chatType: ct, delivery } });
+    const opts = { agentAccountId: "default", agentThreadId: "42" };
+    expectAcceptedSpawn(await spawn({ agentId: "jira" }, channelContext("telegram", to, opts)));
+    const requesterOrigin = { channel: "telegram", accountId, to, threadId: "42" };
+    expectRegisteredRun({ requesterOrigin });
+  });
 
   it("rejects disallowed ACP agents", async () => {
     hoisted.state.cfg.acp = { enabled: true, backend: "acpx", allowedAgents: ["claudecode"] };

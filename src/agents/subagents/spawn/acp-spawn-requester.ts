@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { listSessionBindingsBySessionAsync } from "../../../infra/outbound/session-binding-service.js";
 import {
@@ -67,6 +68,7 @@ export async function resolveAcpSpawnRequesterState(params: {
   requestThreadBinding: boolean;
   streamToParentRequested: boolean;
   ctx: AcpSpawnRequesterContext;
+  requesterEntry?: Pick<SessionEntry, "chatType" | "delivery">;
   assertActive?: () => void;
 }) {
   const requesterParsedSession = parseAgentSessionKey(params.parentSessionKey);
@@ -109,6 +111,8 @@ export async function resolveAcpSpawnRequesterState(params: {
       requesterAccountId: params.ctx.agentAccountId,
       requesterTo: requesterConversation.to,
       requesterThreadId: requesterConversation.threadId,
+      requesterChatType: params.ctx.currentChatType,
+      requesterSessionEntry: params.requesterEntry,
       requesterGroupSpace: params.ctx.agentGroupSpace,
       requesterMemberRoleIds: params.ctx.agentMemberRoleIds,
     }),

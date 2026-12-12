@@ -2,10 +2,15 @@ import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
-import type { ChatType } from "../channels/chat-type.js";
+import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { ReplyToMode } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { McpCurrentConversationOrigin } from "../gateway/mcp-grant-store.js";
+import {
+  loadFacadeModuleAtLocationSync,
+  resolveBundledPublicSurfaceLocation,
+} from "../plugin-sdk/facade-loader.js";
 import { resolveFirstBoundAccountId } from "../routing/bound-account-read.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 
@@ -81,6 +86,60 @@ function extractRequesterPeer(
   return { peerId: value || undefined, peerKind: inferredKind };
 }
 
+type TelegramTarget = {
+  chatId: string;
+  messageThreadId?: number;
+  directMessagesTopicId?: number;
+  chatType: "direct" | "group" | "unknown";
+};
+
+function isTelegramPrivateTopic(params: {
+  requesterTo?: string;
+  requesterThreadId?: string | number;
+  requesterChatType?: ChatType;
+  requesterSessionEntry?: Pick<SessionEntry, "chatType" | "delivery">;
+}): boolean {
+  const loc = resolveBundledPublicSurfaceLocation({
+    dirName: "telegram",
+    artifactBasename: "session-key-api.js",
+  });
+  const api = loc
+    ? loadFacadeModuleAtLocationSync<{
+        normalizeTelegramOutboundTarget?: (v: string) => string;
+        parseTelegramTarget?: (v: string) => TelegramTarget;
+        parseTelegramThreadId?: (v?: string | number | null) => number | undefined;
+      }>({ location: loc })
+    : undefined;
+  const parse = (raw?: string) =>
+    raw?.trim() && api?.parseTelegramTarget
+      ? api.parseTelegramTarget(api.normalizeTelegramOutboundTarget?.(raw) ?? raw)
+      : undefined;
+  const parsed = parse(params.requesterTo);
+  const tid = api?.parseTelegramThreadId?.(params.requesterThreadId) ?? parsed?.messageThreadId;
+  if (parsed?.directMessagesTopicId !== undefined || tid === undefined || tid <= 0) {
+    return false;
+  }
+  const resolved =
+    parsed && parsed.chatType !== "unknown"
+      ? parsed.chatType
+      : normalizeChatType(params.requesterChatType);
+  if (resolved) {
+    return resolved === "direct";
+  }
+  const entry = params.requesterSessionEntry;
+  const ext = entry?.delivery?.kind === "external" ? entry.delivery : undefined;
+  if ((ext?.context.channel ?? ext?.origin.provider)?.trim().toLowerCase() !== "telegram") {
+    return false;
+  }
+  const session = parse(ext?.context.to ?? ext?.origin.to);
+  return (
+    (!parsed || session?.chatId.toLowerCase() === parsed.chatId.toLowerCase()) &&
+    (!parsed && session && session.chatType !== "unknown"
+      ? session.chatType
+      : normalizeChatType(entry?.chatType ?? ext?.origin.chatType)) === "direct"
+  );
+}
+
 export function resolveRequesterOriginForChild(params: {
   cfg: OpenClawConfig;
   targetAgentId: string;
@@ -89,6 +148,8 @@ export function resolveRequesterOriginForChild(params: {
   requesterAccountId?: string;
   requesterTo?: string;
   requesterThreadId?: string | number;
+  requesterChatType?: ChatType;
+  requesterSessionEntry?: Pick<SessionEntry, "chatType" | "delivery">;
   requesterGroupSpace?: string | null;
   requesterMemberRoleIds?: string[];
 }) {
@@ -96,12 +157,18 @@ export function resolveRequesterOriginForChild(params: {
     params.requesterChannel,
     params.requesterTo,
   );
+  const preserveRequesterAccount =
+    params.requesterChannel?.trim().toLowerCase() === "telegram" &&
+    Boolean(normalizeOptionalString(params.requesterAccountId)) &&
+    isTelegramPrivateTopic(params);
   const rawPeerIdAlias = params.requesterTo?.trim();
   // Same-agent spawns must keep the caller's active inbound account, not
   // re-resolve via bindings that may select a different account for the same
   // agent/channel.
   const boundAccountId =
-    params.requesterChannel && params.targetAgentId !== params.requesterAgentId
+    params.requesterChannel &&
+    params.targetAgentId !== params.requesterAgentId &&
+    !preserveRequesterAccount
       ? resolveFirstBoundAccountId({
           cfg: params.cfg,
           channelId: params.requesterChannel,
@@ -128,6 +195,7 @@ export type SpawnRequesterConversationSource = {
   currentMessagingTarget?: string;
   currentChannelId?: string;
   currentThreadTs?: string | number;
+  currentChatType?: ChatType;
   currentConversationOrigin?: McpCurrentConversationOrigin;
 };
 
