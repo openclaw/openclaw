@@ -90,6 +90,14 @@ describe("generated SQLite schema catalogs", () => {
     }
   });
 
+  // Continuation (karmaterminal): the full v42 layout of the fork builds before the fold-cohort
+  // tables (059b2f7b and earlier), which an installed updater from those builds still hashes.
+  it("serves the pre-fold-cohort full catalog after a build swap", () => {
+    const hash = "266234081c8fa458c13e15287df86c2b09aa1c2bf14a9ca4dc8f33c68eedfc92";
+    expect(readSqliteStateFingerprint(hash)).toBeDefined();
+    expect(readSqliteStateCatalog(hash)).toBeDefined();
+  });
+
   // Continuation (karmaterminal): these layouts also carry the continuation custody block; without
   // it each is upstream's pinned layout byte for byte (full df594c58…).
   it.each([

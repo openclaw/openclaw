@@ -1797,11 +1797,6 @@ CREATE INDEX IF NOT EXISTS idx_continuation_records_owner
 CREATE INDEX IF NOT EXISTS idx_continuation_records_due
   ON continuation_records(status, kind, due_at);
 
--- Continuation (karmaterminal): one row per chain-cost deficit a completion
--- could not write to its child session's chain state. state is 'unpaid' until a
--- payer records its intent ('paying'); a payment that cannot be proven either way
--- is 'held'. Once the session entry carries its receipt the row is deleted, or
--- kept 'paid' while a claimed delegate still carries it.
 CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (
   cohort_id TEXT NOT NULL PRIMARY KEY CHECK (length(cohort_id) > 0),
   owner_session_key TEXT NOT NULL CHECK (length(owner_session_key) > 0),
@@ -1815,8 +1810,6 @@ CREATE TABLE IF NOT EXISTS continuation_fold_cohorts (
   CHECK ((state = 'unpaid') = (payer IS NULL))
 ) STRICT;
 
--- A membership binds a cohort to the delegate row revision it was written at.
--- A row rewritten at another revision no longer carries that cohort.
 CREATE TABLE IF NOT EXISTS continuation_fold_cohort_members (
   record_id TEXT NOT NULL REFERENCES continuation_records(record_id) ON DELETE CASCADE,
   cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
