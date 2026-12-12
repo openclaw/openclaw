@@ -58,7 +58,15 @@ async function selectedRelease(layout = "openclaw", releaseAware = true) {
     path.join(fixture.checkout, ".gitignore"),
     "dist/\nsteps.txt\nui-builds.txt\n",
   );
-  await git("add", ".gitignore");
+  const build = path.join(fixture.checkout, "build.cjs");
+  await fs.writeFile(
+    build,
+    (await fs.readFile(build, "utf8")).replace(
+      "buildId:'fixture-build'",
+      "buildId:'fixture-build',commit:require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()",
+    ),
+  );
+  await git("add", ".gitignore", "build.cjs");
   await git("commit", "-m", "ignore generated build files");
   const servingSha = (await git("rev-parse", "HEAD")).stdout.trim();
   const prefix = resolvePrefix();
