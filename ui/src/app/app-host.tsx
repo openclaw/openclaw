@@ -83,7 +83,7 @@ export class ShellOwner
   }
   readonly elements: ShellOwnedElements = {};
   browserRestore: ReturnType<typeof browserPanelLayout.load> | undefined =
-    browserPanelLayout.load();
+    browserPanelLayout.load(Infinity);
   readonly finishBrowserRestore = () => {
     if (this.browserRestore) {
       this.browserRestore = undefined;

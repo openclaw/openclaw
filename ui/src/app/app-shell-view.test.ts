@@ -973,3 +973,17 @@ it("fits a restored Browser before its lazy mount without overriding manual navi
   owner.finishBrowserRestore();
   expect(readShellView(owner).browserRestoreWidth).toBe(0);
 });
+
+it("refits a pending Browser from the saved preference after widening before mount", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 400);
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  const { owner } = await mountShell();
+  owner.routeState = { routeId: "new-session" };
+  vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+  expect(readShellView(owner).browserRestoreWidth).toBe(380);
+  vi.stubGlobal("innerWidth", 1540);
+  expect(readShellView(owner).browserRestoreWidth).toBe(1230);
+});

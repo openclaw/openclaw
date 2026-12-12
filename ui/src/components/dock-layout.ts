@@ -24,6 +24,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   let preferredWidth = deps.layout.defaults.width;
   let ownsReservation = false;
   const reservation = {
+    prefix: deps.reservationPrefix,
     minimum: deps.layout.minWidth,
     preferred: preferredWidth,
     limit: Infinity,

@@ -362,3 +362,36 @@ it("exposes keyboard-operable separator semantics for right and bottom docks", a
   controller.dispose();
   unmount();
 });
+
+it("shares the page budget with a pending Browser until its live reservation takes over", () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const terminal = createDock("terminal");
+  const browser = createDock("browser", {
+    layout: createLayout("right", { minWidth: 380, defaultWidth: 1230 }),
+  });
+  const pending = () => document.documentElement.style.getPropertyValue("--shell-browser-restore");
+  try {
+    setShellSidebarWidth(52, 1230);
+    expect(pending()).toBe("1008px");
+    vi.stubGlobal("innerWidth", 1530);
+    setShellSidebarWidth(52, 1230);
+    expect(pending()).toBe("998px");
+    vi.stubGlobal("innerWidth", 1540);
+    setShellSidebarWidth(52, 1230);
+    terminal.connect();
+    terminal.setOpen(true, false);
+    expect(reserve("terminal")).toBe("520px");
+    expect(pending()).toBe("488px");
+    browser.connect();
+    browser.setOpen(true, false);
+    expect(pending()).toBe("");
+    expect(reserve("browser")).toBe("488px");
+    expect(reserve("terminal")).toBe("520px");
+    terminal.dispose();
+    expect(reserve("browser")).toBe("1008px");
+  } finally {
+    terminal.dispose();
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
+});

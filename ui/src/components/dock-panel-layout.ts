@@ -44,7 +44,7 @@ export function createDockPanelLayout<TDock extends DockPanelPlacement>(options:
     minWidth: options.minWidth,
     maxHeight,
     maxWidth,
-    load(this: void): DockPanelLayout<TDock> {
+    load(this: void, widthLimit = maxWidth()): DockPanelLayout<TDock> {
       try {
         const raw = globalThis.localStorage?.getItem(options.storageKey);
         if (!raw) {
@@ -57,7 +57,7 @@ export function createDockPanelLayout<TDock extends DockPanelPlacement>(options:
             ? (parsed.dock as TDock)
             : defaults.dock,
           height: clampSize(parsed.height, options.minHeight, maxHeight(), defaults.height),
-          width: clampSize(parsed.width, options.minWidth, maxWidth(), defaults.width),
+          width: clampSize(parsed.width, options.minWidth, widthLimit, defaults.width),
         };
       } catch {
         return { ...defaults };

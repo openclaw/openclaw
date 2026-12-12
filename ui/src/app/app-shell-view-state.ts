@@ -6,6 +6,7 @@ import {
   pluginTabRefFromSearch,
 } from "../app-route-paths.ts";
 import { APP_ROUTE_IDS } from "../app-routes.ts";
+import { browserPanelLayout } from "../components/dock-panel-layout.ts";
 import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { SettingsSidebarFallbackProps } from "../components/settings-sidebar-lazy.tsx";
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
@@ -230,7 +231,7 @@ export function readShellView(host: ShellViewHost) {
     host.workspaceChromeVisible &&
     ((!gatewayConnected && !gatewaySnapshot.offlineStable && !presentationScope.readyOnce) ||
       isBrowserPanelSurfaceAvailable(gatewaySnapshot))
-      ? restored.width
+      ? Math.min(restored.width, browserPanelLayout.maxWidth())
       : 0;
   const autoCollapsed =
     browserRestoreWidth && !mobileNavLayout

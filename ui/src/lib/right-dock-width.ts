@@ -1,7 +1,10 @@
-export const MIN_PAGE_WIDTH = 480;
+import { browserPanelLayout } from "../components/dock-panel-layout.ts";
+
+const MIN_PAGE_WIDTH = 480;
 let sidebarWidth = 0;
 
 type RightDock = {
+  prefix: string;
   minimum: number;
   preferred: number;
   limit: number;
@@ -9,11 +12,15 @@ type RightDock = {
 };
 
 const openDocks = new Set<RightDock>();
+let pendingBrowserWidth = 0;
 
 // Reserve every dock's minimum first. An existing dock keeps its preferred
 // width if possible and gets it back when a neighboring dock closes.
 function fitDocks(changed?: RightDock) {
   let available = window.innerWidth - sidebarWidth - MIN_PAGE_WIDTH;
+  if (pendingBrowserWidth) {
+    available -= browserPanelLayout.minWidth;
+  }
   for (const dock of openDocks) {
     available -= dock.minimum;
   }
@@ -28,10 +35,27 @@ function fitDocks(changed?: RightDock) {
       }
     }
   }
+  if (pendingBrowserWidth) {
+    const limit = browserPanelLayout.minWidth + Math.max(0, available);
+    document.documentElement.style.setProperty(
+      "--shell-browser-restore",
+      Math.min(pendingBrowserWidth, limit) + "px",
+    );
+  }
 }
 
-export function setShellSidebarWidth(width: number) {
-  if (width !== sidebarWidth) {
+function setPendingBrowser(width: number) {
+  if (pendingBrowserWidth && !width) {
+    document.documentElement.style.removeProperty("--shell-browser-restore");
+  }
+  pendingBrowserWidth = width;
+}
+
+export function setShellSidebarWidth(width: number, browserWidth = 0) {
+  const pending =
+    browserWidth && ![...openDocks].some((dock) => dock.prefix === "browser") ? browserWidth : 0;
+  if (width !== sidebarWidth || pending !== pendingBrowserWidth || pending > 0) {
+    setPendingBrowser(pending);
     sidebarWidth = width;
     fitDocks();
   }
@@ -39,6 +63,9 @@ export function setShellSidebarWidth(width: number) {
 
 export function reserveRightDock(dock: RightDock, visible: boolean) {
   if (visible) {
+    if (dock.prefix === "browser") {
+      setPendingBrowser(0);
+    }
     openDocks.add(dock);
   } else if (openDocks.delete(dock)) {
     dock.limit = Infinity;
