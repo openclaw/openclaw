@@ -17,6 +17,8 @@ Use published npm `acpx` in `extensions/acpx/package.json`.
 
 ## Local Runtime Validation
 
+Follow the [source-comment rule](../../AGENTS.md#design) in the wrapper. Capture wrapper-specific runtime guarantees in the [runtime tests](src/runtime.test.ts).
+
 1. `pnpm install --filter ./extensions/acpx` (owned checkout only)
 2. `pnpm test:extension acpx`
 3. `pnpm build`

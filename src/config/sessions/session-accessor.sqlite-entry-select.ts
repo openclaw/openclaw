@@ -145,27 +145,42 @@ export function readSelectedSessionEntryRows(
         ])
         .select((eb) =>
           eb
-            .or([
-              // A transcript holding only its session header has no row facts to derive;
-              // an unclassified (null) type still counts as history.
-              eb.exists(
-                eb
-                  .selectFrom("transcript_events")
-                  .select("seq")
-                  .whereRef("session_id", "=", "session_nodes.current_session_id")
-                  .where(
-                    "navigation_type",
-                    isPostgresSqlConnection(database.db) ? "is distinct from" : "is not",
-                    "session",
-                  ),
-              ),
-              eb.exists(
-                eb
-                  .selectFrom("session_transcript_cold_archives")
-                  .select("session_id")
-                  .whereRef("session_id", "=", "session_nodes.current_session_id"),
-              ),
-            ])
+            .case()
+            .when(
+              eb.and([
+                eb("row_transcript_window.row_transcript_json", "is not", null),
+                eb(
+                  "row_transcript_window.row_transcript_updated_at",
+                  "=",
+                  eb.ref("row_transcript_window.transcript_updated_at"),
+                ),
+              ]),
+            )
+            .then(eb.lit(true))
+            .else(
+              eb.or([
+                // A transcript holding only its session header has no row facts to derive;
+                // an unclassified (null) type still counts as history.
+                eb.exists(
+                  eb
+                    .selectFrom("transcript_events")
+                    .select("seq")
+                    .whereRef("session_id", "=", "session_nodes.current_session_id")
+                    .where(
+                      "navigation_type",
+                      isPostgresSqlConnection(database.db) ? "is distinct from" : "is not",
+                      "session",
+                    ),
+                ),
+                eb.exists(
+                  eb
+                    .selectFrom("session_transcript_cold_archives")
+                    .select("session_id")
+                    .whereRef("session_id", "=", "session_nodes.current_session_id"),
+                ),
+              ]),
+            )
+            .end()
             .as("row_transcript_present"),
         ),
   );

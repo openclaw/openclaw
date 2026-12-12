@@ -86,7 +86,6 @@ const SPAWN_OPERATIONS = {
   "worktree.provisioning-inspection": "worktree.provision",
   "worktree.git-size": "worktree.inspect",
   "worktree.checkout-transition-size": "worktree.inspect",
-  "worktree.directory-size": "worktree.inspect",
   "workspace.artifacts": "workspace.inventory",
   "workspace.inventory.select": "workspace.inventory",
   "workspace.inventory.existing": "workspace.inventory",
