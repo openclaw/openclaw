@@ -780,7 +780,7 @@ suite.define(() => {
                 const expected = settled();
                 const shown = displayedUsd(await sessionCell(page, "Cost"));
                 return (
-                  expected !== undefined &&
+                  expected != null &&
                   shown !== null &&
                   Math.abs(shown - expected) < 0.01 &&
                   settledRate.test(await sessionCell(page, "Cache"))
