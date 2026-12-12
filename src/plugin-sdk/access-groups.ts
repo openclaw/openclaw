@@ -2,28 +2,12 @@ import { uniqueStrings } from "../../packages/normalization-core/src/string-norm
 import {
   ACCESS_GROUP_ALLOW_FROM_PREFIX,
   parseAccessGroupAllowFromEntry,
-  readRawStaticAccessGroupMembers,
 } from "../channels/allow-from.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import type { AccessGroupConfig } from "../config/types.access-groups.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-export {
-  ACCESS_GROUP_ALLOW_FROM_PREFIX,
-  parseAccessGroupAllowFromEntry,
-  readRawStaticAccessGroupMembers,
-};
-export {
-  isAccessGroupAllowFromPrefix,
-  isDynamicAccessGroupSupportedForChannel,
-  isStaticAccessGroupMemberEligibleForChannel,
-  isTelegramStaticAccessGroupMemberValid,
-  projectStaticAccessGroupAllowFrom,
-  type DynamicAccessGroupProjectionEntry,
-  type StaticAccessGroupMembers,
-  type StaticAccessGroupProjection,
-  type StaticAccessGroupProjectionEntry,
-} from "../channels/allow-from.js";
+export { ACCESS_GROUP_ALLOW_FROM_PREFIX, parseAccessGroupAllowFromEntry };
 
 /** Resolves membership for an access group using the full OpenClaw config. */
 export type AccessGroupMembershipResolver = (params: {
@@ -105,23 +89,16 @@ export async function resolveAccessGroupAllowFromState(
   };
   const groups = params.accessGroups;
   for (const name of names) {
-    const candidate =
-      groups && typeof groups === "object" && !Array.isArray(groups) && Object.hasOwn(groups, name)
-        ? groups[name]
-        : undefined;
-    const group =
-      candidate && typeof candidate === "object" && !Array.isArray(candidate)
-        ? candidate
-        : undefined;
+    const group = groups?.[name];
     if (!group) {
       state.missing.push(name);
       continue;
     }
 
-    const staticMembers = readRawStaticAccessGroupMembers(group, params.channel);
-    const senderEntries = staticMembers
-      ? [...staticMembers.sharedMembers, ...staticMembers.channelMembers]
-      : [];
+    const senderEntries =
+      group.type === "message.senders"
+        ? [...(group.members["*"] ?? []), ...(group.members[params.channel] ?? [])]
+        : [];
     if (
       senderEntries.length > 0 &&
       params.isSenderAllowed?.(params.senderId, senderEntries) === true
