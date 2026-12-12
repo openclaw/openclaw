@@ -294,6 +294,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-metadata", ...input }),
     (value) => value,
   ),
+  readMaintenanceUsage: reader(
+    (input) => ({ kind: "session-maintenance-usage", ...input }),
+    (value) => value,
+  ),
   readColdStorageInventory: reader(
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,

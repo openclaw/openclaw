@@ -10,6 +10,7 @@ import {
   applyCliSessionBindingResult,
   assertCliSessionBindingResultCommitAllowed,
 } from "../../agents/cli-session.js";
+import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
@@ -22,7 +23,6 @@ import {
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
-import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
@@ -42,7 +42,6 @@ import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provena
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import {
   assertCronCandidateSandboxPlacement,
-  assertCronCliAccessProgram,
   assertCronRuntimeAuthorityCandidate,
   resolveCliChildAbortSignal,
   resolveCronSandboxPlacement,
@@ -50,7 +49,6 @@ import {
 } from "./run-admission.js";
 import { finalizeCronPromptForResolvedTools } from "./run-delivery-trace.js";
 import {
-  getCliSessionBinding,
   resolveBootstrapWarningSignaturesSeen,
   resolveCronAgentLane,
   resolveFastModeState,
@@ -436,7 +434,6 @@ export function createCronPromptExecutor(
           params.job.cyberAccessProgram ??
           params.cronSession.sessionEntry.cyberAccessProgram;
         if (cliExecution) {
-          assertCronCliAccessProgram(cyberAccessProgram, providerOverride);
           const allowCliAuthProfileForwarding = cliBackendAcceptsAuthProfileForwarding({
             provider: executionProvider,
             config: params.cfgWithAgentDefaults,
@@ -456,18 +453,29 @@ export function createCronPromptExecutor(
           });
           try {
             const cliAbortSignal = deferredLifecycle.signal;
-            const result = await withLocalSessionPlacementTurnSettlement(
+            const result = await withAdmittedCliCandidate(
               {
-                sessionId: params.cronSession.sessionEntry.sessionId,
-                sessionKey: params.runSessionKey,
-                agentId: params.agentId,
-                runId,
+                claim: {
+                  sessionId: params.cronSession.sessionEntry.sessionId,
+                  sessionKey: params.runSessionKey,
+                  agentId: params.agentId,
+                  runId,
+                },
+                admission: {
+                  preparedRunAdmission: cronAdmission.preparedRunAdmission,
+                  abortSignal: cliAbortSignal,
+                  trigger,
+                  isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
+                },
+                provider: executionProvider,
+                readMode: "writable",
+                getSessionEntry: () => params.cronSession.sessionEntry,
               },
-              async (assertSettlementCurrent) => {
+              async ({ assertSettlementCurrent, cliSessionBinding: storedBinding }) => {
                 const diagnosticOwner = deferredLifecycle.handoffToCli();
                 const cliSessionBinding = params.cronSession.isNewSession
                   ? undefined
-                  : await getCliSessionBinding(params.cronSession.sessionEntry, executionProvider);
+                  : storedBinding;
                 const authProfileId = allowCliAuthProfileForwarding
                   ? await resolveCliExecutionAuthProfileId({
                       cliExecutionProvider: executionProvider,
@@ -498,6 +506,7 @@ export function createCronPromptExecutor(
                   storePath: params.cronSession.storePath,
                   persistAssistantTranscript: true,
                   modelProvider: providerOverride,
+                  cyberAccessProgram,
                   requesterModel: { provider: providerOverride, model: modelOverride },
                   modelHasVision: plan.modelHasVision,
                   provider: executionProvider,
@@ -533,12 +542,6 @@ export function createCronPromptExecutor(
                   });
                 }
                 return candidateResult;
-              },
-              {
-                preparedRunAdmission: cronAdmission.preparedRunAdmission,
-                abortSignal: cliAbortSignal,
-                trigger,
-                isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
               },
             );
             bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(

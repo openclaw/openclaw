@@ -95,8 +95,6 @@ type TreeEntry = { path: string; mode: string; sha: string };
 function unavailableWorkflowTree() {
   return new GitHubPublicationKnownFailure("GitHub workflow definitions could not be verified.", {
     code: "unavailable",
-    nextAction:
-      "Restore repository read access and retry publication after the workflow definitions can be verified. Your saved changes are intact.",
   });
 }
 
@@ -300,7 +298,6 @@ export async function hasUniqueGitHubPublicationWorkflowAncestor(params: {
     "GitHub returned incomplete workflow ancestry.",
     {
       code: "unavailable",
-      nextAction: "Retry after GitHub can return the complete source commit history.",
     },
   );
   const parents = new Map<string, string[]>();
@@ -321,11 +318,8 @@ export async function hasUniqueGitHubPublicationWorkflowAncestor(params: {
     total = value.total_commits;
     if (total > MAX_WORKFLOW_ANCESTRY_COMMITS) {
       throw new GitHubPublicationKnownFailure(
-        "Workflow inheritance exceeds the source-history limit.",
-        {
-          code: "github_rejected",
-          nextAction: `Ask a maintainer to publish this workspace; guest workflow inheritance checks at most ${MAX_WORKFLOW_ANCESTRY_COMMITS} source commits.`,
-        },
+        `Workflow inheritance exceeds ${MAX_WORKFLOW_ANCESTRY_COMMITS} source commits. Ask a maintainer to publish`,
+        { code: "github_rejected" },
       );
     }
     for (const commit of value.commits) {
@@ -361,11 +355,8 @@ export async function hasUniqueGitHubPublicationWorkflowAncestor(params: {
   boundary.delete(ancestor);
   if (boundary.size > MAX_WORKFLOW_ANCESTRY_BOUNDARIES) {
     throw new GitHubPublicationKnownFailure(
-      "Workflow inheritance exceeds the ancestry-boundary limit.",
-      {
-        code: "github_rejected",
-        nextAction: `Ask a maintainer to publish this workspace; guest workflow inheritance checks at most ${MAX_WORKFLOW_ANCESTRY_BOUNDARIES} additional ancestry boundaries.`,
-      },
+      `Workflow inheritance exceeds ${MAX_WORKFLOW_ANCESTRY_BOUNDARIES} ancestry boundaries. Ask a maintainer to publish`,
+      { code: "github_rejected" },
     );
   }
   for (const parent of boundary) {
