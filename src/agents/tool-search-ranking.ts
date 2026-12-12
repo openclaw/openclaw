@@ -311,7 +311,7 @@ const EXPANSION_WEIGHT = 0.35;
 type WeightedTerm = { term: string; weight: number };
 
 /** Query terms: literal words at full weight, expansions discounted. */
-export function tokenizeQuery(input: string): WeightedTerm[] {
+export function tokenizeQuery(input: string) {
   const words = splitWords(input).filter((word) => !STOPWORDS.has(word));
   const weights = new Map<string, number>();
   for (const term of words.flatMap(stemVariants)) {
@@ -327,7 +327,14 @@ export function tokenizeQuery(input: string): WeightedTerm[] {
       weights.set(addition, Math.max(weights.get(addition) ?? 0, EXPANSION_WEIGHT));
     }
   }
-  return [...weights].map(([term, weight]) => ({ term, weight }));
+  const text = [...weights].map(([term, weight]) => ({ term, weight }));
+  const noun = words.at(-1);
+  const collection =
+    (words[0] === "show" || words[0] === "display") &&
+    noun?.endsWith("s") &&
+    stripOneSuffix(noun) !== noun &&
+    !weights.has("list");
+  return { text, names: collection ? [...text, { term: "list", weight: 1 }] : text };
 }
 
 type RankedDocument<T> = { value: T; terms: ReadonlyMap<string, number> };

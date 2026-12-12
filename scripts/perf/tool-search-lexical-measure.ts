@@ -53,9 +53,16 @@ const { values } = parseArgs({
 });
 assert(global.gc, "Run with --expose-gc");
 assert(!values["catalog-churn"] || values.catalogs, "--catalog-churn requires --catalogs");
-const { buildLexicalIndex, scoreLexical, tokenizeDocument, tokenizeQuery } = (await import(
-  pathToFileURL(path.resolve(values.owner)).href
-)) as typeof Ranking;
+const {
+  buildLexicalIndex,
+  scoreLexical,
+  tokenizeDocument,
+  tokenizeQuery: tokenize,
+} = (await import(pathToFileURL(path.resolve(values.owner)).href)) as typeof Ranking;
+function tokenizeQuery(input: string): ReturnType<typeof tokenize>["text"] {
+  const query = tokenize(input);
+  return Array.isArray(query) ? query : query.text;
+}
 const skills = readdirSync("skills", { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))

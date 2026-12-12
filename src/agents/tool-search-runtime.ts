@@ -268,9 +268,9 @@ export class ToolSearchRuntime {
     const index = getToolSearchLexicalIndex(catalog.entries, entries);
     // Resolve shared positions only against this search's effective catalog.
     const terms = tokenizeQuery(query);
-    const hits = scoreLexical(index.text, terms);
+    const hits = scoreLexical(index.text, terms.text);
     const nameScores = new Map(
-      scoreLexical(index.names, terms)
+      scoreLexical(index.names, terms.names)
         .filter((hit) => hit.literalMatches > 1)
         .map((hit) => [hit.value, hit.score * hit.literalMatches]),
     );

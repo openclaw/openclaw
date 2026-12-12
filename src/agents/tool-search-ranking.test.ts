@@ -29,7 +29,7 @@ it("keys prepared text by exact content and order without aliasing raw text", ()
   expect(getTextLexicalIndex([prepareTextLexicalDocument("\ud800")])).not.toBe(
     getTextLexicalIndex([prepareTextLexicalDocument("\ud801")]),
   );
-  expect(scoreLexical(index, tokenizeQuery("beta")).map(({ value }) => value)).toEqual([1]);
+  expect(scoreLexical(index, tokenizeQuery("beta").text).map(({ value }) => value)).toEqual([1]);
 });
 
 function entry(partial: Partial<ToolSearchCatalogEntry>): ToolSearchCatalogEntry {
@@ -75,7 +75,7 @@ function runtime(catalog = CATALOG): ToolSearchRuntime {
 }
 const catalogRuntime = (catalog: Parameters<typeof entry>[0][]) => runtime(catalog.map(entry));
 const objectSchema = <T>(properties: T) => ({ type: "object", properties });
-const queryTerms = (query: string) => tokenizeQuery(query).map(({ term }) => term);
+const queryTerms = (query: string) => tokenizeQuery(query).text.map(({ term }) => term);
 const document = (value: string, text: string) => {
   const terms = new Map<string, number>();
   for (const term of tokenizeDocument(text)) {
@@ -113,7 +113,7 @@ it("keeps capability verbs that name real operations", () => {
 });
 
 it("expands intent words toward the vocabulary descriptions use", () => {
-  const terms = tokenizeQuery("look up the price");
+  const terms = tokenizeQuery("look up the price").text;
   const search = terms.find((term) => term.term === tokenizeDocument("search")[0]);
 
   expect(search).toBeDefined();
@@ -150,13 +150,13 @@ it("preserves exact scores for nonadjacent repeated terms and sparse document po
 it("indexes non-Latin text rather than discarding it", () => {
   const index = buildLexicalIndex([document("jp", "価格 lookup")]);
 
-  expect(scoreLexical(index, tokenizeQuery("価格")).map((hit) => hit.value)).toEqual(["jp"]);
+  expect(scoreLexical(index, tokenizeQuery("価格").text).map((hit) => hit.value)).toEqual(["jp"]);
 });
 
 it("marks literal overlap so callers can rank it ahead of expansion-only hits", () => {
   const index = buildLexicalIndex([document("weather", "weather"), document("web", "search")]);
 
-  const hits = scoreLexical(index, tokenizeQuery("weather"));
+  const hits = scoreLexical(index, tokenizeQuery("weather").text);
   const web = hits.find((hit) => hit.value === "web");
 
   expect(hits.filter((hit) => hit.literalMatches > 0).map((hit) => hit.value)).toEqual(["weather"]);
@@ -373,6 +373,16 @@ it.each(["openclaw", "mcp"] as const)(
     ]);
   },
 );
+
+it("distinguishes a collection request from a single item", async () => {
+  const search = catalogRuntime([
+    { name: "services_list", description: "Enumerate services by owner, activity and labels." },
+    { name: "inspect", description: "Show current service details." },
+    { name: "dashboard", description: "Show current account details." },
+  ]);
+  expect((await names(search, "show my current services"))[0]).toBe("services_list");
+  expect((await names(search, "show my current service"))[0]).toBe("inspect");
+});
 
 it("keeps task descriptions ahead of incidental single-term name matches", async () => {
   const search = catalogRuntime([
