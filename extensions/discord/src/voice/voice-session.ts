@@ -1,4 +1,5 @@
 import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -23,6 +24,7 @@ import {
   type VoiceJoinOptions,
   type VoiceAgentSessionContext,
   type VoiceOperationResult,
+  type VoiceRealtimeSession,
   type VoiceSessionGeneration,
   type VoiceSessionEntry,
 } from "./session.js";
@@ -340,6 +342,7 @@ export class DiscordVoiceSessions {
     );
 
     let stopCompletion: Promise<void> | undefined;
+    let resolveRealtimeStartup: ((session: VoiceRealtimeSession | null) => void) | undefined;
     const stopEntry = (
       reason: string,
       disposition: "abort" | "text-fallback" = "abort",
@@ -353,6 +356,9 @@ export class DiscordVoiceSessions {
         this.params.sessions.delete(guildId);
       }
       this.params.membership.deactivate(entry);
+      entry.pendingRealtime = undefined;
+      resolveRealtimeStartup?.(null);
+      resolveRealtimeStartup = undefined;
       audio.off("speaking", speakingHandler);
       stopVoiceCaptureState(entry.capture);
       audio.off("stopped", destroyedHandler);
@@ -432,10 +438,24 @@ export class DiscordVoiceSessions {
       void stopEntry("audio worker stopped", "text-fallback");
     };
     audio.on("stopped", destroyedHandler);
+    entry.audio.enablePassthrough(
+      "post-join warmup",
+      DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS,
+    );
+    audio.on("speaking", speakingHandler);
     if (!entry.captureOnly && isDiscordRealtimeVoiceMode(voiceMode)) {
-      const realtimeError = await this.attachRealtimeSession(entry, voiceMode, {
-        isCurrent: authority?.isCurrent,
-      });
+      const realtimeStartup = createDeferred<VoiceRealtimeSession | null>();
+      resolveRealtimeStartup = realtimeStartup.resolve;
+      entry.pendingRealtime = realtimeStartup.promise;
+      let realtimeError: string | undefined;
+      try {
+        realtimeError = await this.attachRealtimeSession(entry, voiceMode, {
+          isCurrent: authority?.isCurrent,
+        });
+      } catch (error) {
+        await entry.stop(`realtime setup failed guild ${guildId} channel ${channelId}`);
+        throw error;
+      }
       if (realtimeError) {
         await entry.stop(`realtime setup failed guild ${guildId} channel ${channelId}`);
         return failedJoinResult(realtimeError);
@@ -456,14 +476,13 @@ export class DiscordVoiceSessions {
       );
     }
 
-    entry.audio.enablePassthrough(
-      "post-join warmup",
-      DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS,
-    );
-    audio.on("speaking", speakingHandler);
-
     this.params.sessions.set(guildId, entry);
     this.params.membership.activate(entry, this.params.botUserId);
+    entry.pendingRealtime = undefined;
+    resolveRealtimeStartup?.(
+      entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : null,
+    );
+    resolveRealtimeStartup = undefined;
     logger.info(
       `discord voice: joined guild=${guildId} channel=${channelId} mode=${voiceMode} agent=${route.agentId} voiceSession=${voiceRoute.sessionKey} supervisorSession=${route.sessionKey} voiceModel=${voiceConfig?.model ?? "route-default"}`,
     );
