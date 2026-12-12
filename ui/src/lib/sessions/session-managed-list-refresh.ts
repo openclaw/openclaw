@@ -12,11 +12,6 @@ import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
-  isSubagentSessionKey,
-  MAX_SESSION_LINEAGE_DEPTH,
-  resolveUiSessionNavigationParentKey,
-} from "./session-key.ts";
-import {
   coalesceSessionRefresh,
   completeSessionRefreshWaiters,
   isForegroundReplacement,
@@ -117,7 +112,7 @@ export function createSessionManagedListRefresh(
     open: (scope: SessionListScope) => ManagedSessionList;
     observations: Pick<
       ReturnType<typeof createSessionRosterObservations>,
-      "accept" | "stageObservedRows" | "mergeRows" | "rowRevision" | "descriptions"
+      "accept" | "stageObservedRows" | "mergeRows" | "rowRevision"
     >;
     nextRevision: () => number;
     isPageActive: () => boolean;
@@ -154,7 +149,6 @@ export function createSessionManagedListRefresh(
     read: SessionListRead,
     response: SessionsListResult,
     result: SessionsListResult | null,
-    workerAncestors: SessionListSnapshot["workerAncestors"],
   ) => {
     const entry = read.entry;
     const next = read.managed!.refresh;
@@ -231,7 +225,6 @@ export function createSessionManagedListRefresh(
     entry.coordinator.acceptWindowExpiry(read.expiry, next.append);
     const snapshot: SessionListSnapshot = {
       readSucceeded: true,
-      workerAncestors,
       pagination,
       result: decorated,
       agentId: agentId ?? null,
@@ -255,42 +248,6 @@ export function createSessionManagedListRefresh(
     notifyObserved();
   };
 
-  const readWorkerAncestors = async (read: SessionListRead, response: SessionsListResult) => {
-    const previous = read.params.offset ? read.entry.snapshot.workerAncestors : undefined;
-    const seen = new Set(previous?.map((row) => row.key));
-    const workers = [];
-    for (const row of response.sessions) {
-      let key = resolveUiSessionNavigationParentKey(row);
-      for (let depth = 0; depth < MAX_SESSION_LINEAGE_DEPTH; depth++) {
-        if (!key || !isSubagentSessionKey(key) || seen.has(key)) {
-          break;
-        }
-        if (!managedIsCurrent(read)) {
-          return undefined;
-        }
-        seen.add(key);
-        const described = await observations.descriptions
-          .describe({ key }, { client: read.scope.client })
-          .catch((error: unknown) => {
-            if (
-              isAwaitingGatewayFailure(error, host.snapshot()) ||
-              isRetryableGatewayReadError(error, "sessions.describe")
-            ) {
-              throw error;
-            }
-            return null;
-          });
-        const worker = described?.session;
-        if (!worker || worker.archived || worker.key !== key) {
-          break;
-        }
-        workers.push(worker);
-        key = resolveUiSessionNavigationParentKey(worker);
-      }
-    }
-    return workers.length ? [...(previous ?? []), ...workers] : previous;
-  };
-
   const execute = async (read: SessionListRead) => {
     const entry = read.entry;
     let result: SessionsListResult | null = null;
@@ -307,10 +264,6 @@ export function createSessionManagedListRefresh(
       );
       const response = window?.result ?? null;
       read.expiry = window?.expiry;
-      const workerAncestors =
-        response && read.params.excludeSubagentKeys
-          ? await readWorkerAncestors(read, response)
-          : undefined;
       if (readIsCurrent(read) && (read.managed || hasDemand())) {
         // Settled reads are no longer joinable from synchronous publication listeners.
         entry.reads.delete(read);
@@ -324,7 +277,7 @@ export function createSessionManagedListRefresh(
           }
           result = host.reconcileList(response, read.revision, read.params.agentId);
           if (read.managed && response) {
-            acceptManaged(read, response, result, workerAncestors);
+            acceptManaged(read, response, result);
           }
         }
       }

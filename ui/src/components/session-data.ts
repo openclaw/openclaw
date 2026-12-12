@@ -26,6 +26,7 @@ import {
   discardEmptyChildSessionSnapshot,
   applySidebarChildSessionSnapshot,
   finishSidebarChildSessionLoad,
+  projectSidebarContinuation,
   type SidebarChildSessionQuery,
   type SidebarChildSessionScope,
   retireStaleChildSessionRows,
@@ -131,15 +132,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       snapshot: sessions.listSnapshot(scope),
     };
     this.continuation = entry;
-    this.continuationSessionListError = entry.snapshot.error;
-    entry.observation = sessions.observeList(scope, (snapshot) => {
-      if (this.continuation !== entry) {
-        return;
-      }
-      if (entry.snapshot.error !== snapshot.error) {
-        this.continuationSessionListError = snapshot.error;
-      }
-      entry.snapshot = snapshot;
+    const publish = () => {
       if (hasSidebarListFilter(this.inputs)) {
         publishFilteredSidebarSessionList(
           this,
@@ -148,6 +141,34 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       } else if (sessions.presentation.agentId === scope.agentId) {
         this.updateSessions(sessions);
       }
+    };
+    let source: SessionsListResult | null = null;
+    entry.observation = sessions.observeList(scope, (snapshot) => {
+      if (this.continuation !== entry) {
+        return;
+      }
+      this.continuationSessionListError = snapshot.error;
+      const { result } = snapshot;
+      if (result && result !== source) {
+        const base = sessions.listSnapshot(this.sessionListQuery(this.inputs.expandedAgentId()));
+        entry.snapshot = {
+          ...snapshot,
+          result: projectSidebarContinuation(
+            sessions,
+            result,
+            base.result,
+            () => this.continuation === entry && source === result,
+            (next) => {
+              entry.snapshot = { ...entry.snapshot, result: next };
+              publish();
+            },
+          ),
+        };
+      } else {
+        entry.snapshot = result ? { ...snapshot, result: entry.snapshot.result } : snapshot;
+      }
+      source = result;
+      publish();
     });
     return entry;
   }

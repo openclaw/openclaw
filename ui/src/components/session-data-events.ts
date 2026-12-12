@@ -130,15 +130,13 @@ export function publishSidebarSessionList(
       : undefined;
   const page = continuation?.pagination ?? continuation?.result;
   const result = owner.sessionListProjection.read(
-    () => [base, continuation?.result, continuation?.workerAncestors, page],
+    () => [base, continuation?.result, page],
     () =>
       base && page
         ? {
             ...appendSessionResults(base, {
               ...base,
-              sessions: continuation?.workerAncestors
-                ? [...continuation.workerAncestors, ...(continuation.result?.sessions ?? [])]
-                : (continuation?.result?.sessions ?? []),
+              sessions: continuation?.result?.sessions ?? [],
             }),
             hasMore: page.hasMore,
             nextOffset: page.nextOffset,

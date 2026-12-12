@@ -731,6 +731,43 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledTimes(3);
   });
 
+  it("publishes the page and cursor while a hidden worker lookup stalls and fails", async () => {
+    const lookup = createDeferred();
+    const worker = "agent:main:subagent:pending";
+    const child = "agent:main:dashboard:waiting";
+    const older = "agent:main:older";
+    const client = createTestGatewayClient((method, params) =>
+      method === "sessions.describe" && asOptionalRecord(params)?.key === worker
+        ? lookup.promise
+        : {},
+    );
+    const { sidebar, first, list } = await mountPagedSidebar("agent:main:current", client);
+    list.mockResolvedValue({
+      ...sessionsResult([
+        ...first.sessions,
+        { key: child, kind: "direct", spawnedBy: worker },
+        { key: older, kind: "direct" },
+      ]),
+      hasMore: true,
+      nextOffset: 3,
+    });
+    const paging = sidebar.sessionData.loadMoreSidebarSessions();
+    const checkPage = () => {
+      expect(sidebar.sessionData.sessionsResult?.nextOffset).toBe(3);
+      const keys = sidebar.visibleSessionRowsInOrder().map((row) => row.key);
+      expect(keys).toContain(older);
+      expect(keys).not.toContain(child);
+    };
+    await vi.waitFor(checkPage);
+    lookup.reject(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Busy", retryable: true }),
+    );
+    await settleLitElement(sidebar);
+    expect(await paging).toBe(true);
+    checkPage();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
   it("nests an older conversation through a worker omitted from the sidebar page", async () => {
     const parent = "agent:main:project";
     const worker = "agent:main:subagent:review";
