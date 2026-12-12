@@ -235,7 +235,10 @@ export function removePairedDeviceInWorker(
     return null;
   }
   removePairedDeviceRecord(state, normalized);
-  persistState(state, undefined, "both", { clearApnsNodeIds: [normalized] });
+  persistState(state, undefined, "both", {
+    clearApnsNodeIds: [normalized],
+    removedDeviceIds: [normalized],
+  });
   if (paired.publicKey) {
     revokeDeviceBootstrapTokensForDeviceInDatabase(database, {
       deviceId: normalized,
@@ -335,8 +338,10 @@ export function pruneSupersededSilentPairedDevicesInWorker(params: {
     kind: "pairing-prune",
     deviceIds: removed.map((entry) => entry.deviceId),
   });
+  const removedIds = removed.map((entry) => entry.deviceId);
   persistState(state, undefined, "both", {
-    clearApnsNodeIds: removed.map((entry) => entry.deviceId),
+    clearApnsNodeIds: removedIds,
+    removedDeviceIds: removedIds,
   });
   return removed;
 }
@@ -362,6 +367,7 @@ export function removePairedDeviceRoleInWorker(params: {
     removePairedDeviceRecord(state, normalizedDeviceId);
     persistState(state, undefined, "both", {
       clearApnsNodeIds: [normalizedDeviceId],
+      removedDeviceIds: [normalizedDeviceId],
     });
     return { deviceId: normalizedDeviceId, role, removedDevice: true };
   }
@@ -414,7 +420,12 @@ export function removePairedDeviceRoleInWorker(params: {
     delete next.pendingNodeSurface;
   }
   state.pairedByDeviceId[normalizedDeviceId] = next;
-  persistState(state, undefined, "both");
+  persistState(
+    state,
+    undefined,
+    "both",
+    role === "node" ? { removedDeviceIds: [normalizedDeviceId] } : undefined,
+  );
   return { deviceId: normalizedDeviceId, role, removedDevice: false };
 }
 

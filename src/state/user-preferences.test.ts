@@ -9,7 +9,11 @@ import {
   getUserPreferenceValues,
   setCanonicalUserPreferences,
 } from "./user-preferences.js";
-import { ensureUserPreferencesSchema, mergeUserPreferences } from "./user-preferences.store.js";
+import {
+  clearDeletedDeviceFromNewSessionPreferences,
+  ensureUserPreferencesSchema,
+  mergeUserPreferences,
+} from "./user-preferences.store.js";
 import { getUserPreferences, setUserPreferences } from "./user-preferences.test-support.js";
 import { ensureProfileForEmail } from "./user-profiles.js";
 import { fillUserPreferences, useUserStateFixture } from "./user-state.test-support.js";
@@ -292,4 +296,94 @@ describe("user preferences", () => {
       expect(source.get()).toEqual({});
     },
   );
+
+  it("resets new-session.v1 and palette device preferences for removed devices while keeping siblings intact", () => {
+    const options = stateOptions();
+    const deletedDeviceId = "device-deleted-1";
+    const siblingDeviceId = "device-sibling-2";
+    const owner = preferences(options, "gateway-owner");
+    const otherUser = preferences(options, "other-profile");
+    expect(
+      owner.set({
+        "new-session.v1:main": {
+          thinkingLevel: "medium",
+          workspace: "/workspace",
+          where: { kind: "device", id: deletedDeviceId },
+          folder: "/workspace",
+          worktree: true,
+          freshWorkspace: true,
+        },
+        "new-session.v1:work": {
+          where: { kind: "device", id: siblingDeviceId },
+          folder: "/work",
+        },
+        "new-session.palette.v1": {
+          agentId: "main",
+          selection: {
+            where: { kind: "device", id: deletedDeviceId },
+            folder: "/workspace",
+          },
+        },
+        "ui.theme": "dark",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      otherUser.set({
+        "new-session.v1:main": {
+          where: { kind: "cloud", id: "cloud-profile-1" },
+        },
+      }),
+    ).toMatchObject({ ok: true });
+
+    const { db } = openOpenClawStateDatabase(options);
+    expect(clearDeletedDeviceFromNewSessionPreferences(db, [deletedDeviceId])).toEqual([
+      {
+        profileId: "gateway-owner",
+        keys: ["new-session.palette.v1", "new-session.v1:main"],
+      },
+    ]);
+
+    expect(
+      owner.get([
+        "new-session.v1:main",
+        "new-session.v1:work",
+        "new-session.palette.v1",
+        "ui.theme",
+      ]),
+    ).toEqual({
+      "new-session.v1:main": {
+        thinkingLevel: "medium",
+        workspace: "/workspace",
+        where: { kind: "local" },
+        folder: "/workspace",
+        worktree: true,
+        freshWorkspace: true,
+      },
+      "new-session.v1:work": {
+        where: { kind: "device", id: siblingDeviceId },
+        folder: "/work",
+      },
+      "new-session.palette.v1": {
+        agentId: "main",
+        selection: {
+          where: { kind: "local" },
+          folder: "/workspace",
+        },
+      },
+      "ui.theme": "dark",
+    });
+    expect(otherUser.get(["new-session.v1:main"])).toEqual({
+      "new-session.v1:main": {
+        where: { kind: "cloud", id: "cloud-profile-1" },
+      },
+    });
+  });
+
+  it("ignores empty ids and absent user_preferences tables when clearing deleted devices", () => {
+    const options = stateOptions();
+    const { db } = openOpenClawStateDatabase(options);
+    expect(clearDeletedDeviceFromNewSessionPreferences(db, [])).toEqual([]);
+    expect(clearDeletedDeviceFromNewSessionPreferences(db, ["   "])).toEqual([]);
+    expect(clearDeletedDeviceFromNewSessionPreferences(db, ["missing-device"])).toEqual([]);
+  });
 });

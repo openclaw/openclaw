@@ -52,6 +52,9 @@ export class DraftGatewayState {
         client: client && policy ? client : null,
         runtimeId,
         skip: Boolean(policy?.requiredProfile) || !canWrite,
+        canVerifyPairing:
+          isGatewayMethodAdvertised(this.read().context?.gateway.snapshot ?? {}, "node.list") !==
+          false,
       };
     },
     () => this.callbacks.changed(),

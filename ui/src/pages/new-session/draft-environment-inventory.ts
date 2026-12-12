@@ -3,11 +3,26 @@ import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftEnvironment } from "./discovery.ts";
 
+export type PairedDeviceVerificationStatus = "known" | "deleted" | "pending" | "unknown";
+
+type NodeListEntry = {
+  nodeId?: unknown;
+  paired?: unknown;
+  connected?: unknown;
+};
+
+type NodeListResponse = {
+  nodes?: readonly NodeListEntry[];
+};
+
 /** Live device capacity has its own refresh and retry lifetime, independent of cloud metadata. */
 export class DraftEnvironmentInventory {
   environments: DraftEnvironment[] | null = null;
   ready = false;
   #status: "initial" | "pending" | "complete" | "error" = "initial";
+  #skipped = false;
+  #pairedNodeStatus: "idle" | "pending" | "complete" | "unavailable" = "idle";
+  #pairedNodeIds: ReadonlySet<string> | null = null;
   #request: object | undefined;
   #complete: Promise<void> = Promise.resolve();
   #refresh: Promise<void> | undefined;
@@ -19,6 +34,7 @@ export class DraftEnvironmentInventory {
       client: Pick<GatewayBrowserClient, "request"> | null;
       runtimeId: string | undefined;
       skip: boolean;
+      canVerifyPairing?: boolean;
     },
     private readonly changed: () => void,
   ) {}
@@ -28,6 +44,77 @@ export class DraftEnvironmentInventory {
   }
   get read() {
     return this.#status === "initial" ? undefined : this.#complete;
+  }
+
+  /**
+   * Distinguishes a confirmed deleted device from one omitted by an incomplete or skipped
+   * environment projection before clearing a saved device preference.
+   */
+  resolvePairedDeviceStatus(deviceId: string): PairedDeviceVerificationStatus {
+    const normalizedId = deviceId.trim();
+    if (!normalizedId) {
+      return "unknown";
+    }
+    const inCatalog = (this.environments ?? []).some(
+      (environment) =>
+        environment.type === "node" &&
+        environment.id.startsWith("node:") &&
+        environment.id.slice("node:".length).trim() === normalizedId,
+    );
+    if (inCatalog) {
+      return "known";
+    }
+    if (!this.ready || this.#skipped) {
+      return "unknown";
+    }
+    if (this.#pairedNodeStatus === "complete") {
+      return this.#pairedNodeIds?.has(normalizedId) ? "known" : "deleted";
+    }
+    if (this.#pairedNodeStatus === "pending") {
+      return "pending";
+    }
+    if (this.#pairedNodeStatus === "unavailable") {
+      return "unknown";
+    }
+    const { client, skip, canVerifyPairing } = this.input();
+    if (!client || skip || canVerifyPairing === false) {
+      this.#pairedNodeStatus = "unavailable";
+      return "unknown";
+    }
+    const request = this.#request;
+    this.#pairedNodeStatus = "pending";
+    void client
+      .request<NodeListResponse>("node.list", {})
+      .then((result) => {
+        if (this.#request !== request) {
+          return;
+        }
+        if (!Array.isArray(result?.nodes)) {
+          this.#pairedNodeStatus = "unavailable";
+          return;
+        }
+        const pairedIds = new Set<string>();
+        for (const entry of result.nodes) {
+          const nodeId = typeof entry?.nodeId === "string" ? entry.nodeId.trim() : "";
+          if (nodeId && (entry.paired === true || entry.connected === true)) {
+            pairedIds.add(nodeId);
+          }
+        }
+        this.#pairedNodeIds = pairedIds;
+        this.#pairedNodeStatus = "complete";
+      })
+      .catch(() => {
+        if (this.#request !== request) {
+          return;
+        }
+        this.#pairedNodeStatus = "unavailable";
+      })
+      .finally(() => {
+        if (this.#request === request) {
+          this.changed();
+        }
+      });
+    return "pending";
   }
 
   start(): Promise<void> {
@@ -40,6 +127,9 @@ export class DraftEnvironmentInventory {
     const request = {};
     this.#request = request;
     this.#refresh = undefined;
+    this.#skipped = skip;
+    this.#pairedNodeStatus = "idle";
+    this.#pairedNodeIds = null;
     globalThis.clearTimeout(this.#retryTimer);
     this.#retryTimer = undefined;
     this.#status = "pending";
@@ -103,6 +193,9 @@ export class DraftEnvironmentInventory {
     this.#request = undefined;
     this.#refresh = undefined;
     this.#status = "initial";
+    this.#skipped = false;
+    this.#pairedNodeStatus = "idle";
+    this.#pairedNodeIds = null;
     this.ready = false;
     if (clear) {
       this.environments = null;

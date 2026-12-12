@@ -18,6 +18,7 @@ import {
   type OpenClawStateDatabase,
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
+import { clearDeletedDeviceFromNewSessionPreferences } from "../state/user-preferences.store.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import { resolveDeviceBootstrapTokenExpiresAtMs } from "./device-bootstrap.worker-types.js";
 import { bindCloudWorkerSetupCompletion } from "./device-pairing-cloud-worker.js";
@@ -349,6 +350,7 @@ export function persistDevicePairingStoreState(
   target: "pending" | "paired" | "both",
   options?: {
     clearApnsNodeIds?: readonly string[];
+    removedDeviceIds?: readonly string[];
   },
 ): void {
   runDevicePairingStoreMutation(baseDir, ({ db }) => {
@@ -370,6 +372,9 @@ export function persistDevicePairingStoreState(
     }
     for (const nodeId of new Set(options?.clearApnsNodeIds ?? [])) {
       clearApnsRegistrationFromDatabase(db, nodeId);
+    }
+    if (options?.removedDeviceIds?.length) {
+      clearDeletedDeviceFromNewSessionPreferences(db, options.removedDeviceIds);
     }
     const paired = transactionPairedRecords(db);
     if (paired && pairedRows) {

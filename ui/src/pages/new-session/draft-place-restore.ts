@@ -286,6 +286,7 @@ export function restoreDraftPlacePreferences(params: {
     preferredWhere.kind !== "local" &&
     (preferredWhere.kind === "cloud" ? gateway.cloudProfilesReady : gateway.inventory.ready)
   ) {
+    let whereSettled = true;
     if (preferredWhere.kind === "cloud") {
       const preferredProfile = gateway.cloudProfiles.find(
         (profile) => profile.id === preferredWhere.id,
@@ -302,13 +303,32 @@ export function restoreDraftPlacePreferences(params: {
         state.cloudProfileId = "";
         persistPreference({ where: { kind: "local" } });
       }
+    } else if (preferredWhere.kind === "device") {
+      const pairingStatus =
+        typeof gateway.inventory.resolvePairedDeviceStatus === "function"
+          ? gateway.inventory.resolvePairedDeviceStatus(preferredWhere.id)
+          : "unknown";
+      if (pairingStatus === "pending") {
+        whereSettled = false;
+      } else {
+        state.autoDevice = false;
+        state.cloudProfileId = "";
+        if (pairingStatus === "deleted") {
+          state.deviceId = "";
+          persistPreference({ where: { kind: "local" } });
+        } else {
+          state.deviceId = preferredWhere.id;
+        }
+      }
     } else {
-      state.autoDevice = preferredWhere.kind === "auto-device";
-      state.deviceId = preferredWhere.kind === "device" ? preferredWhere.id : "";
+      state.autoDevice = true;
+      state.deviceId = "";
       state.cloudProfileId = "";
     }
-    state.preferredWhereRestore = null;
-    changed = true;
+    if (whereSettled) {
+      state.preferredWhereRestore = null;
+      changed = true;
+    }
   }
 
   if (changed) {

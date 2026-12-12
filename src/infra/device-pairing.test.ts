@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  ensureUserPreferencesSchema,
+  readUserPreferences,
+  writeUserPreferences,
+} from "../state/user-preferences.store.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { overbroadBootstrapProfile } from "./device-bootstrap-profile.test-support.js";
@@ -30,6 +36,7 @@ import {
   listEffectivePairedDeviceRoles,
   listDevicePairing,
   removePairedDevice,
+  removePairedDeviceRole,
   requestDevicePairing,
   resolveNodePairingGeneration,
   updatePairedDeviceMetadata,
@@ -851,5 +858,123 @@ describe("device pairing tokens", () => {
     await expect(getPairedDevice("device-1", baseDir)).resolves.toBeNull();
     await expect(loadApnsRegistration("device-1", baseDir)).resolves.toBeNull();
     await expect(removePairedDevice("device-1", baseDir)).resolves.toBeNull();
+  });
+
+  test("clears deleted device references from new-session user_preferences on device removal and node role revocation", async () => {
+    const deletedDeviceId = "device-deleted-pref";
+    const siblingDeviceId = "device-sibling-pref";
+    const mixedDeviceId = "device-mixed-pref";
+
+    for (const [deviceId, roles] of [
+      [deletedDeviceId, ["node"]],
+      [siblingDeviceId, ["node"]],
+      [mixedDeviceId, ["node", "operator"]],
+    ] as const) {
+      const req = await requestDevicePairing(
+        {
+          deviceId,
+          publicKey: `pub-${deviceId}`,
+          role: roles[0],
+          roles: [...roles],
+          displayName: deviceId,
+        },
+        baseDir,
+      );
+      await approveDevicePairing(req.request.requestId, baseDir);
+    }
+
+    const dbOptions = { env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } };
+    const { db } = openOpenClawStateDatabase(dbOptions);
+    ensureUserPreferencesSchema(dbOptions);
+    expect(
+      writeUserPreferences(db, "gateway-owner", {
+        serialized: [
+          {
+            prefKey: "new-session.v1:main",
+            valueJson: JSON.stringify({
+              thinkingLevel: "medium",
+              workspace: "/workspace",
+              where: { kind: "device", id: deletedDeviceId },
+              folder: "/workspace",
+              worktree: true,
+              freshWorkspace: true,
+            }),
+          },
+          {
+            prefKey: "new-session.v1:sibling",
+            valueJson: JSON.stringify({
+              where: { kind: "device", id: siblingDeviceId },
+              folder: "/sibling",
+            }),
+          },
+          {
+            prefKey: "new-session.v1:mixed",
+            valueJson: JSON.stringify({
+              where: { kind: "device", id: mixedDeviceId },
+              folder: "/mixed",
+            }),
+          },
+          {
+            prefKey: "new-session.palette.v1",
+            valueJson: JSON.stringify({
+              agentId: "main",
+              selection: { where: { kind: "device", id: deletedDeviceId }, folder: "/workspace" },
+            }),
+          },
+        ],
+        deletionKeys: [],
+        expected: [],
+      }),
+    ).toMatchObject({ ok: true });
+
+    await expect(removePairedDevice(deletedDeviceId, baseDir)).resolves.toEqual({
+      deviceId: deletedDeviceId,
+    });
+    expect(
+      readUserPreferences(db, "gateway-owner", [
+        "new-session.v1:main",
+        "new-session.v1:sibling",
+        "new-session.palette.v1",
+      ]),
+    ).toEqual({
+      "new-session.v1:main": {
+        thinkingLevel: "medium",
+        workspace: "/workspace",
+        where: { kind: "local" },
+        folder: "/workspace",
+        worktree: true,
+        freshWorkspace: true,
+      },
+      "new-session.v1:sibling": {
+        where: { kind: "device", id: siblingDeviceId },
+        folder: "/sibling",
+      },
+      "new-session.palette.v1": {
+        agentId: "main",
+        selection: { where: { kind: "local" }, folder: "/workspace" },
+      },
+    });
+
+    const prevStateDir = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = baseDir;
+    try {
+      await expect(removePairedDeviceRole({ deviceId: mixedDeviceId })).resolves.toMatchObject({
+        deviceId: mixedDeviceId,
+        role: "node",
+        removedDevice: false,
+      });
+      expect(readUserPreferences(db, "gateway-owner", ["new-session.v1:mixed"])).toEqual({
+        "new-session.v1:mixed": {
+          where: { kind: "local" },
+          folder: "/mixed",
+        },
+      });
+    } finally {
+      if (prevStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = prevStateDir;
+      }
+    }
   });
 });
