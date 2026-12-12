@@ -4707,7 +4707,6 @@
 ["src/gateway/server-methods/update-run-campaign.test.ts","../../config/sessions.js","303a0635320bd8ae361faea67218979de6488a1a17bc79ea3c635a1f9d4de8cd",1]
 ["src/gateway/server-methods/update-run-campaign.test.ts","../../infra/gateway-supervision.js","fb9795b042d7cee6633e2a77f3e63fe4142fa45c24990abf3c358553a51f4a5c",1]
 ["src/gateway/server-methods/update-run-campaign.test.ts","../../infra/package-json.js","61732a6a80bf075ae11c696d41ff25178ac90262aee668ed8c473036c53aeff4",1]
-["src/gateway/server-methods/update-run-campaign.test.ts","../../infra/supervisor-markers.js","92e796158f04887c3fbfdfd94224564741239b3022d9a8c6dd4228ab719ffffb",1]
 ["src/gateway/server-methods/update-run-campaign.test.ts","../../infra/update-campaign.js","87e3e74ac045797fe3e2596160bf06a0bfa5e301b37606c04e4d077a397ffb75",1]
 ["src/gateway/server-methods/update-run-campaign.test.ts","../../infra/update-install-status.js","646c1124e5a92e98f755482780aad3bbf775a9fc5f09e819bf55da0650c88200",1]
 ["src/gateway/server-methods/update-run-campaign.test.ts","../../infra/update-managed-service-handoff.js","8466d3d82d2953d4fe2d61d27c13b11a89bd10b2aab733c2c9d0e603aba1d819",1]
