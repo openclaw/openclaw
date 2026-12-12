@@ -83,6 +83,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
 function resolveSettledTurnFinalizationContext(params: {
   assistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   assistantTexts: readonly string[];
+  answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
   terminal: EmbeddedRunAttemptResult["terminal"];
 }): EmbeddedRunAttemptResult["settledTurnFinalizationContext"] {
@@ -274,6 +275,7 @@ export function completeEmbeddedAttemptResult(
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
+    answerSegments: subscription.answerSegments,
     messagesSnapshot: state.messagesSnapshot,
     terminal: state.terminal,
   });

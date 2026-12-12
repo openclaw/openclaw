@@ -4,10 +4,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
+import { chunkText } from "../../auto-reply/chunk.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
@@ -15,6 +15,7 @@ import {
   drainMatrixReconnect,
   matrixOutboundForQueueTest,
 } from "./deliver.queue-integration.test-support.js";
+import { registerMatrix } from "./delivery-completion.shard-test-support.js";
 import { collectEntrySpoolPaths, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
@@ -51,15 +52,7 @@ describe("durable outbound queue delivery", () => {
   beforeEach(() => {
     tmpDir = fixtures.tmpDir();
     process.env.OPENCLAW_STATE_DIR = tmpDir;
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "matrix",
-          source: "test",
-          plugin: createOutboundTestPlugin({ id: "matrix", outbound: matrixOutboundForQueueTest }),
-        },
-      ]),
-    );
+    registerMatrix();
   });
 
   afterEach(() => {
@@ -143,13 +136,22 @@ describe("durable outbound queue delivery", () => {
     expect(sendMatrix).not.toHaveBeenCalled();
   });
 
-  it("never completes recovered Matrix batches when any platform send lacks an identity", async () => {
+  it.each([
+    { scope: "two replies", payloads: [{ text: "ab" }, { text: "cd" }] },
+    { scope: "one split reply", payloads: [{ text: "abcd" }] },
+  ])("keeps $scope pending when recovery lacks a message ID", async ({ payloads }) => {
+    registerMatrix({
+      ...matrixOutboundForQueueTest,
+      chunker: chunkText,
+      chunkerMode: "text",
+      textChunkLimit: 2,
+    });
     const deliveryIntentId = "cron-direct-delivery:v1:recovered-matrix-partial-no-identity";
     await enqueueDeliveryOnce(
       {
         channel: "matrix",
         to: "!room:example",
-        payloads: [{ text: "confirmed recipient message" }, { text: "ambiguous message" }],
+        payloads,
         queuePolicy: "required",
         completionRetention: boundedCronCompletionRetention,
       },
@@ -166,7 +168,7 @@ describe("durable outbound queue delivery", () => {
 
     await drainMatrixReconnect({ deliver, stateDir: tmpDir });
 
-    expect(sendMatrix).toHaveBeenCalledTimes(2);
+    expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(["ab", "cd"]);
     expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
       id: deliveryIntentId,
       recoveryState: "unknown_after_send",

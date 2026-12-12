@@ -835,7 +835,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       }
     }
   })();
-  // Ordinary chat.send detaches completion; Goal acknowledgments still consume its rejection.
   void completion.catch((error: unknown) => {
     context.logGateway.warn(`webchat dispatch settlement failed: ${formatForLog(error)}`);
   });
