@@ -3580,6 +3580,10 @@ CLI
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked"
+      node -e 'const s=require("./status.json");s.service.command.workingDirectory=process.argv[1];s.service.command.programArguments[1]="./openclaw-launcher.mjs";require("fs").writeFileSync("status.json",JSON.stringify(s))' "$prefix"
+      printf '{"pending":true,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
+      prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1
+      grep -Fq 'next time it starts' queued.log
       node -e 'const s=require("./status.json");s.service.command.programArguments=["node",s.service.layout.packageRootReal+"/dist/entry.js","gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))'
       echo '{"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}' > "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked" > pinned.log 2>&1
