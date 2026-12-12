@@ -27,6 +27,7 @@ import {
 
 /** Rewrites invalidate only the navigation page containing the changed row. */
 export const MODEL_CONTEXT_PAGE_SIZE = 512;
+const MODEL_CONTEXT_SESSION_CACHE_SIZE = 2;
 
 export function modelContextPageWriteScope(
   sessionId: string,
@@ -74,9 +75,9 @@ type NavigationSnapshot = {
 };
 
 const navigationCache = createSqliteQueryCache((database) => {
-  const cache: { snapshot?: NavigationSnapshot } = {};
+  const cache = new Map<string, NavigationSnapshot>();
   registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => {
-    cache.snapshot = undefined;
+    cache.clear();
   });
   return cache;
 });
@@ -220,15 +221,14 @@ export function readModelContextNavigationPages(params: {
 }) {
   const { database, sessionId, version, through, anchorId, maxEvents, readRows } = params;
   const cache = navigationCache(database);
+  const cached = cache.get(sessionId);
   const cacheable =
     version.generation !== null &&
     maxEvents !== undefined &&
     !hasUncommittedSqliteWrites(database) &&
     // A historical read must not evict the current branch's warmed prefix facts.
-    (anchorId === undefined ||
-      cache.snapshot?.sessionId !== sessionId ||
-      cache.snapshot.anchorId !== undefined);
-  let snapshot = cacheable ? cache.snapshot : undefined;
+    (anchorId === undefined || cached === undefined || cached.anchorId !== undefined);
+  let snapshot = cacheable ? cached : undefined;
   if (
     snapshot?.sessionId !== sessionId ||
     snapshot.version.generation !== version.generation ||
@@ -308,6 +308,8 @@ export function readModelContextNavigationPages(params: {
     if (appendRows(snapshot, appended)) {
       snapshot.version = { ...version };
       snapshot.through = through;
+      cache.delete(sessionId);
+      cache.set(sessionId, snapshot);
       return {
         rows: snapshot.rows,
         entries: snapshot.entries,
@@ -392,7 +394,12 @@ export function readModelContextNavigationPages(params: {
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
     trimRequests(snapshot);
-    cache.snapshot = snapshot;
+    cache.delete(sessionId);
+    cache.set(sessionId, snapshot);
+    // Alternating sessions share a reader without retaining every session's navigation.
+    if (cache.size > MODEL_CONTEXT_SESSION_CACHE_SIZE) {
+      cache.delete(cache.keys().next().value!);
+    }
   }
   return { rows, entries, anchorFound, prepared: undefined };
 }
