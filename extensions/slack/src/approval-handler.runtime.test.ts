@@ -17,6 +17,7 @@ const { presentation, transport } = slackApprovalNativeRuntime;
 
 type SlackPayload = {
   text: string;
+  details?: SlackPayload[];
   blocks?: Array<{
     type?: string;
     text?: { type?: string; text?: string };
@@ -236,6 +237,80 @@ function findApprovalText(payload: SlackPayload, prefix: string): string {
 }
 
 describe("slackApprovalNativeRuntime", () => {
+  it("delivers every identified overflow detail before its decision", async () => {
+    const approvalId = "approval:overflow&exact";
+    const commandText = `printf '%s' '${"&".repeat(10_000)}'`;
+    const payload = await buildPendingPayload({
+      approvalKind: "exec",
+      approvalId,
+      commandText,
+      decisions: ["allow-once", "deny"],
+    });
+    expect(payload.details?.length).toBeGreaterThan(1);
+    const details = payload.details!;
+    expect(
+      details
+        .map(({ text }, index) => {
+          const prefix = `Exec approval detail ${index + 1}/${details.length}\nApproval ID: ${approvalId}\n`;
+          expect(text.startsWith(prefix)).toBe(true);
+          return text.slice(prefix.length);
+        })
+        .join(""),
+    ).toBe(
+      `Exec approval required\nA command needs your approval.\n\nCommand\n${commandText}\nApproval ID: ${approvalId}\n\nAllow Once, Deny`,
+    );
+    expect(payload.text).toContain(`Review all ${details.length} preceding detail messages`);
+    expect(payload.text).toContain(`approval ${approvalId}`);
+    expect(payload.text).toContain(`approve/${encodeURIComponent(approvalId)}`);
+    expectPendingActions(payload, "exec", ["Allow Once", "Deny"], ["allow-once", "deny"]);
+    expect(decodeSlackApprovalElements(findSlackActionsBlock(payload.blocks ?? []))).toEqual([
+      { type: "approval", approvalKind: "exec", approvalId, decision: "allow-once" },
+      { type: "approval", approvalKind: "exec", approvalId, decision: "deny" },
+    ]);
+    sendMessageSlackMock.mockReset().mockResolvedValue({
+      channelId: "C123",
+      messageId: "1712345678.999999",
+    });
+    const delivery = {
+      ...APPROVAL_CONTEXT,
+      context: { app: { client: {} }, config: {} },
+      preparedTarget: { to: "channel:C123" },
+      pendingPayload: payload,
+    } as Parameters<typeof transport.deliverPending>[0];
+    await transport.deliverPending(delivery);
+    expect(sendMessageSlackMock.mock.calls.map((call) => call[1])).toEqual([
+      ...details.map(({ text }) => text),
+      payload.text,
+    ]);
+    sendMessageSlackMock.mockClear().mockRejectedValueOnce(new Error("detail rejected"));
+    await expect(transport.deliverPending(delivery)).rejects.toThrow("detail rejected");
+    expect(sendMessageSlackMock).toHaveBeenCalledTimes(1);
+
+    const onDeliveryUncertain = vi.fn();
+    sendMessageSlackMock.mockReset().mockImplementationOnce(async (_to, _text, options) => {
+      await options.onPlatformSendDispatch?.();
+      throw Object.assign(new Error("detail timeout"), { code: "ETIMEDOUT" });
+    });
+    await expect(transport.deliverPending({ ...delivery, onDeliveryUncertain })).rejects.toThrow(
+      "detail timeout",
+    );
+    expect(sendMessageSlackMock).toHaveBeenCalledTimes(1);
+    expect(onDeliveryUncertain).not.toHaveBeenCalled();
+
+    sendMessageSlackMock.mockReset().mockImplementation(async (_to, text, options) => {
+      await options.onPlatformSendDispatch?.();
+      if (text === payload.text) {
+        throw Object.assign(new Error("decision timeout"), { code: "ETIMEDOUT" });
+      }
+      return { channelId: "C123", messageId: "1712345678.999999" };
+    });
+    await expect(transport.deliverPending({ ...delivery, onDeliveryUncertain })).rejects.toThrow(
+      "decision timeout",
+    );
+    expect(sendMessageSlackMock).toHaveBeenCalledTimes(details.length + 1);
+    expect(onDeliveryUncertain).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { phase: "resolved", status: "processing", threadTs: "1712345678.000001" },
     { phase: "expired", status: "active", threadTs: "1712345678.000001" },

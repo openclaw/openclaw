@@ -35,7 +35,11 @@ import {
 } from "./approval-native-gates.js";
 import { getSlackListenerWriteClient } from "./client.js";
 import { normalizeSlackApproverId } from "./exec-approvals.js";
-import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
+import {
+  SLACK_EDIT_TEXT_MAX_BYTES,
+  SLACK_MESSAGE_TEXT_HARD_LIMIT,
+  SLACK_TEXT_LIMIT,
+} from "./limits.js";
 import { buildSlackLiteralText } from "./literal-text.js";
 import { resolveSlackReplyBlocks } from "./reply-blocks.js";
 import { sendMessageSlack } from "./send.js";
@@ -73,9 +77,12 @@ type SlackPendingApproval = {
   threadTs?: string;
   teamId?: string;
 };
-type SlackPendingDelivery = {
+type SlackApprovalMessage = {
   text: string;
   blocks: SlackBlock[];
+};
+type SlackPendingDelivery = SlackApprovalMessage & {
+  details?: SlackApprovalMessage[];
 };
 const SLACK_CONTEXT_ELEMENTS_MAX = 10;
 const SLACK_TEXT_OBJECT_MAX = 3000;
@@ -219,6 +226,61 @@ function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendin
       }) ?? []),
     );
   }
+  if (
+    phase === "pending" &&
+    view.approvalKind === "exec" &&
+    buildSlackLiteralText(text, []).text.length > SLACK_MESSAGE_TEXT_HARD_LIMIT
+  ) {
+    const detailHeader = (part: number, total: number) =>
+      `Exec approval detail ${part}/${total}\nApproval ID: ${view.approvalId}\n`;
+    // Reserve the exact ID and the widest possible part labels before chunking.
+    // Slack's literal escape expands one source character to at most five.
+    const widestHeader = detailHeader(text.length, text.length);
+    const chunkLimit = Math.min(
+      SLACK_TEXT_LIMIT,
+      Math.floor(
+        (SLACK_MESSAGE_TEXT_HARD_LIMIT - buildSlackLiteralText(widestHeader, []).text.length) / 5,
+      ),
+    );
+    if (chunkLimit < 2) {
+      throw new Error("Slack cannot display this approval ID within its message limits");
+    }
+    const parts = chunkTextForOutbound(text, chunkLimit, { preserveWhitespace: true });
+    const details = parts.map((part, index): SlackApprovalMessage => {
+      const detailText = detailHeader(index + 1, parts.length) + part;
+      return {
+        text: detailText,
+        blocks: chunkTextForOutbound(detailText, SLACK_TEXT_OBJECT_MAX, {
+          preserveWhitespace: true,
+        }).map((section) => buildSlackApprovalSection(section)),
+      };
+    });
+    const decisionText = [
+      heading,
+      `Review all ${parts.length} preceding detail messages for approval ${view.approvalId} before deciding.`,
+      `Full review: open approve/${encodeURIComponent(view.approvalId)} in the authenticated Control UI.`,
+      "",
+      view.actions.map((action) => action.label).join(", "),
+    ].join("\n");
+    if (buildSlackLiteralText(decisionText, []).text.length > SLACK_MESSAGE_TEXT_HARD_LIMIT) {
+      throw new Error("Slack cannot display this approval decision within its message limits");
+    }
+    return {
+      text: decisionText,
+      blocks: [
+        ...chunkTextForOutbound(decisionText, SLACK_TEXT_OBJECT_MAX, {
+          preserveWhitespace: true,
+        }).map((section, index) =>
+          buildSlackApprovalSection(
+            section,
+            index === 0 ? SLACK_APPROVAL_HEADER_BLOCK_ID : undefined,
+          ),
+        ),
+        ...blocks.filter((block) => block.type === "actions"),
+      ],
+      details,
+    };
+  }
   return { text, blocks };
 }
 
@@ -309,24 +371,30 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
             }),
           }
         : undefined;
-      let dispatched = false;
-      const message = await sendMessageSlack(to, pendingPayload.text, {
-        cfg,
-        accountId: resolved.accountId,
-        threadTs: preparedTarget.threadTs,
-        blocks: pendingPayload.blocks,
-        literalText: true,
-        authoredTextPlacement: "blocks",
-        eventScope,
-        onPlatformSendDispatch: async () => {
-          dispatched = true;
-        },
-      }).catch((error: unknown) => {
-        if (dispatched && !isDefinitelyRejectedApprovalSend(error)) {
-          onDeliveryUncertain?.();
-        }
-        throw error;
-      });
+      const send = (payload: SlackApprovalMessage, onUncertain?: () => void) => {
+        let dispatched = false;
+        return sendMessageSlack(to, payload.text, {
+          cfg,
+          accountId: resolved.accountId,
+          threadTs: preparedTarget.threadTs,
+          blocks: payload.blocks,
+          literalText: true,
+          authoredTextPlacement: "blocks",
+          eventScope,
+          onPlatformSendDispatch: async () => {
+            dispatched = true;
+          },
+        }).catch((error: unknown) => {
+          if (dispatched && !isDefinitelyRejectedApprovalSend(error)) {
+            onUncertain?.();
+          }
+          throw error;
+        });
+      };
+      for (const detail of pendingPayload.details ?? []) {
+        await send(detail);
+      }
+      const message = await send(pendingPayload, onDeliveryUncertain);
       await setSlackSessionStatus({
         client,
         channelId: message.channelId,
