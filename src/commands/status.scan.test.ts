@@ -150,7 +150,7 @@ describe("status scans", () => {
     const owners = await import("../infra/gateway-state-owner.js");
     const service = createMockGatewayService({
       readRuntime: async () => {
-        vi.mocked(performance.now).mockReturnValue(1);
+        vi.spyOn(performance, "now").mockReturnValue(1);
         return { status: "running", pid: 42 };
       },
     });
