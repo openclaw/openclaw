@@ -329,7 +329,6 @@ vi.mock("../cli/deps.js", () => ({
 
 vi.mock("../config/io.js", () => ({
   getRuntimeConfig: () => state.runtimeConfigMock ?? state.defaultRuntimeConfig,
-  getRuntimeConfigSnapshot: () => state.runtimeConfigMock ?? state.defaultRuntimeConfig,
   readConfigFileSnapshotForWrite: async () => ({
     snapshot: { valid: false },
   }),
@@ -3338,7 +3337,10 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       setupAcpSession();
       const target = blocked
         ? undefined
-        : createSqliteTranscriptTarget({ dir: commandDirectories.make() });
+        : {
+            ...createSqliteTranscriptTarget({ dir: commandDirectories.make() }),
+            config: state.defaultRuntimeConfig,
+          };
       const recorder = createUserTurnTranscriptRecorder({
         input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
         target: () => target,
