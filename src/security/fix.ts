@@ -12,6 +12,7 @@ import { resolveConfigPath, resolveOAuthDir, resolveStateDir } from "../config/p
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runExec } from "../process/exec.js";
 import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
+import { visitConfiguredOpenInboundPolicies } from "./audit-open-inbound.js";
 
 type SecurityFixAction = {
   path: string;
@@ -78,48 +79,6 @@ async function applyPermissionFix(
   }
 }
 
-function setGroupPolicyAllowlist(params: {
-  cfg: OpenClawConfig;
-  channel: string;
-  changes: string[];
-}): void {
-  if (!params.cfg.channels) {
-    return;
-  }
-  const section = params.cfg.channels[params.channel as keyof OpenClawConfig["channels"]] as
-    | Record<string, unknown>
-    | undefined;
-  if (!section || typeof section !== "object") {
-    return;
-  }
-
-  const topPolicy = section.groupPolicy;
-  if (topPolicy === "open") {
-    section.groupPolicy = "allowlist";
-    params.changes.push(`channels.${params.channel}.groupPolicy=open -> allowlist`);
-  }
-
-  const accounts = section.accounts;
-  if (!accounts || typeof accounts !== "object") {
-    return;
-  }
-  for (const [accountId, accountValue] of Object.entries(accounts)) {
-    if (!accountId) {
-      continue;
-    }
-    if (!accountValue || typeof accountValue !== "object") {
-      continue;
-    }
-    const account = accountValue as Record<string, unknown>;
-    if (account.groupPolicy === "open") {
-      account.groupPolicy = "allowlist";
-      params.changes.push(
-        `channels.${params.channel}.accounts.${accountId}.groupPolicy=open -> allowlist`,
-      );
-    }
-  }
-}
-
 async function applySecurityFixConfigMutations(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -156,11 +115,14 @@ async function applySecurityFixConfigMutations(params: {
     channelChanges.push(...mutation.changes);
   }
   const cfg = structuredClone(nextCfg ?? {});
-  const changes: string[] = [];
-  for (const channel of Object.keys(cfg.channels ?? {})) {
-    setGroupPolicyAllowlist({ cfg, channel, changes });
-  }
-  return { cfg, changes: [...changes, ...channelChanges] };
+  const groupPaths: string[] = [];
+  visitConfiguredOpenInboundPolicies(cfg, {
+    onOpenGroupPolicy: (policyPath, record) => {
+      record.groupPolicy = "allowlist";
+      groupPaths.push(policyPath);
+    },
+  });
+  return { cfg, groupPaths, channelChanges };
 }
 
 async function collectSecurityPermissionTargets(params: {
@@ -242,6 +204,11 @@ export async function fixSecurityFootguns(opts?: {
   const { snapshot: snap, writeOptions } = await io.readConfigFileSnapshotForWrite();
   if (!snap.valid) {
     errors.push(...snap.issues.map((i) => `${i.path}: ${i.message}`));
+    visitConfiguredOpenInboundPolicies(snap.resolved, {
+      onOpenGroupPolicy: (policyPath) => {
+        errors.push(`${policyPath}: not changed because the config is invalid`);
+      },
+    });
   }
 
   let configWritten = false;
@@ -252,9 +219,7 @@ export async function fixSecurityFootguns(opts?: {
       env,
       channelPlugins: opts?.channelPlugins,
     });
-    changes = fixed.changes;
-
-    if (changes.length > 0) {
+    if (fixed.groupPaths.length > 0 || fixed.channelChanges.length > 0) {
       try {
         await replaceConfigFile({
           nextConfig: fixed.cfg,
@@ -264,8 +229,17 @@ export async function fixSecurityFootguns(opts?: {
           afterWrite: { mode: "auto" },
         });
         configWritten = true;
+        changes = [
+          ...fixed.groupPaths.map((policyPath) => `${policyPath}=open -> allowlist`),
+          ...fixed.channelChanges,
+        ];
       } catch (err) {
         errors.push(`replaceConfigFile failed: ${String(err)}`);
+        errors.push(
+          ...fixed.groupPaths.map(
+            (policyPath) => `${policyPath}: could not confirm allowlist was written`,
+          ),
+        );
       }
     }
   }

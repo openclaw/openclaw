@@ -11,8 +11,25 @@ export function listConfiguredOpenInboundPolicyPaths(
   cfg: OpenClawConfig,
   channels: readonly PluginPackageChannel[] = [],
 ): string[] {
+  const paths: string[] = [];
+  visitConfiguredOpenInboundPolicies(cfg, {
+    channels,
+    onOpenGroupPolicy: (path) => paths.push(path),
+    onOpenDmPolicy: (path) => paths.push(path),
+  });
+  return paths.toSorted();
+}
+
+export function visitConfiguredOpenInboundPolicies(
+  cfg: OpenClawConfig,
+  options: {
+    channels?: readonly PluginPackageChannel[];
+    onOpenGroupPolicy: (path: string, record: Record<string, unknown>) => void;
+    onOpenDmPolicy?: (path: string) => void;
+  },
+): void {
   const modes = new Map<string, ChannelDmAllowFromMode>();
-  for (const channel of channels) {
+  for (const channel of options.channels ?? []) {
     const mode = channel.doctorCapabilities?.dmAllowFromMode;
     if (mode && channel.id) {
       for (const id of [channel.id, ...(channel.aliases ?? [])]) {
@@ -20,21 +37,20 @@ export function listConfiguredOpenInboundPolicyPaths(
       }
     }
   }
-  const paths: string[] = [];
   const visit = (value: unknown, scope: string, mode: ChannelDmAllowFromMode) => {
     const record = asNullableRecord(value);
     if (!record) {
       return;
     }
     if (record.groupPolicy === "open") {
-      paths.push(`${scope}.groupPolicy`);
+      options.onOpenGroupPolicy(`${scope}.groupPolicy`, record);
     }
-    if (resolveChannelDmPolicy({ account: record, mode }) === "open") {
+    if (options.onOpenDmPolicy && resolveChannelDmPolicy({ account: record, mode }) === "open") {
       const nestedWins =
         mode === "nestedOnly"
           ? asNullableRecord(record.dm)?.policy != null
           : record.dmPolicy == null;
-      paths.push(`${scope}.${nestedWins ? "dm.policy" : "dmPolicy"}`);
+      options.onOpenDmPolicy(`${scope}.${nestedWins ? "dm.policy" : "dmPolicy"}`);
     }
     for (const [key, nested] of Object.entries(record)) {
       visit(nested, `${scope}.${key}`, mode);
@@ -45,5 +61,4 @@ export function listConfiguredOpenInboundPolicyPaths(
       visit(channel, `channels.${id}`, modes.get(id) ?? "topOnly");
     }
   }
-  return paths.toSorted();
 }

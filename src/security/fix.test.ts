@@ -2,10 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import type { OpenClawConfig } from "../config/config.js";
+import { createConfigIO, type OpenClawConfig } from "../config/config.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import { runSecurityAuditCore } from "./audit.js";
 import { fixSecurityFootguns } from "./fix.js";
 
 const isWindows = process.platform === "win32";
@@ -130,6 +131,70 @@ describe("security fix", () => {
     groupPolicy: "allowlist",
     accounts: { default: { groupPolicy: "allowlist" }, work: { groupPolicy: "allowlist" } },
   } as const;
+  const telegramConfig = (groupPolicy: "open" | "allowlist") =>
+    ({
+      channels: {
+        telegram: {
+          dmPolicy: "disabled",
+          groupPolicy,
+          groups: {
+            "-1001234567890": {
+              groupPolicy,
+              topics: { "7": { groupPolicy }, "8": { groupPolicy: "disabled" } },
+            },
+          },
+          accounts: { work: { groupPolicy, groups: { "-1009": { groupPolicy } } } },
+        },
+      },
+      tools: { profile: "full", elevated: { enabled: true } },
+    }) satisfies OpenClawConfig;
+  const telegramGroupPaths = [
+    "channels.telegram.groupPolicy",
+    "channels.telegram.groups.-1001234567890.groupPolicy",
+    "channels.telegram.groups.-1001234567890.topics.7.groupPolicy",
+    "channels.telegram.accounts.work.groupPolicy",
+    "channels.telegram.accounts.work.groups.-1009.groupPolicy",
+  ];
+
+  it("tightens every open Telegram group policy seen by the audit", async () => {
+    const stateDir = await createStateDir("telegram-group-policy");
+    const configPath = path.join(stateDir, "openclaw.json");
+    await fs.writeFile(configPath, JSON.stringify(telegramConfig("open")), "utf-8");
+
+    const result = await runFix(stateDir, configPath, []);
+    const { config } = await createConfigIO({ configPath }).readConfigFileSnapshot();
+    expect(result).toMatchObject({ ok: true, configWritten: true, errors: [] });
+    expect(result.changes.toSorted()).toEqual(
+      telegramGroupPaths.map((policyPath) => `${policyPath}=open -> allowlist`).toSorted(),
+    );
+    expect(config.channels?.telegram).toMatchObject(telegramConfig("allowlist").channels.telegram);
+    const audit = await runSecurityAuditCore({ config, stateDir, configPath, plugins: [] });
+    expect(
+      audit.findings.filter(
+        ({ checkId, severity }) =>
+          severity === "critical" && checkId.startsWith("security.exposure.open_"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("reports every unapplied group policy when config writes are disabled", async () => {
+    const stateDir = await createStateDir("readonly-group-policy");
+    const configPath = path.join(stateDir, "openclaw.json");
+    const original = JSON.stringify(telegramConfig("open"));
+    await fs.writeFile(configPath, original, "utf-8");
+    vi.stubEnv("OPENCLAW_CONFIG_READONLY", "1");
+    try {
+      const result = await runFix(stateDir, configPath, []);
+      expect(result).toMatchObject({ ok: false, configWritten: false, changes: [] });
+      for (const groupPath of telegramGroupPaths) {
+        expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining(groupPath)]));
+      }
+      expect(await fs.readFile(configPath, "utf-8")).toBe(original);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     {
       name: "tightens group policies after plugin fixes",
