@@ -232,7 +232,7 @@ export function stopChatRunFromEscape(
 export function focusChatComposerFromKeydown(
   root: HTMLElement,
   event: KeyboardEvent,
-  composer: HTMLTextAreaElement | null,
+  target: HTMLTextAreaElement | null | (() => HTMLTextAreaElement | null),
   options: { allowPaste?: boolean } = {},
 ): void {
   const nativePaste =
@@ -255,6 +255,7 @@ export function focusChatComposerFromKeydown(
   ) {
     return;
   }
+  const composer = typeof target === "function" ? target() : target;
   if (!composer || composer.disabled || composer.readOnly) {
     return;
   }
