@@ -39,13 +39,7 @@ export async function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
-    await enqueueCronNotification(
-      state,
-      notification.job,
-      notification.text,
-      notification.kind,
-      routing,
-    );
+    await enqueueCronNotification(state, notification, routing);
   } else {
     await transportFailureAlert(state, notification, routing);
   }
@@ -188,14 +182,7 @@ async function transportFailureAlert(
     // No transport means no send whose outcome could be recorded: the alert
     // goes straight to the in-app fallback queue and the intent stays
     // "unknown", matching the pre-existing contract for transport-less setups.
-    await enqueueCronNotification(
-      state,
-      params.job,
-      params.payload.text ?? "",
-      "failure-alert",
-      routing,
-      { failureAlertRoute: params.route },
-    );
+    await enqueueCronNotification(state, params, routing);
     return;
   }
   void state.deps
@@ -219,17 +206,7 @@ async function transportFailureAlert(
           outcome,
         );
         if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
-          await enqueueCronNotification(
-            state,
-            params.job,
-            params.payload.text ?? "",
-            "failure-alert",
-            routing,
-            {
-              failureAlertRoute: params.route,
-              failedTransport: true,
-            },
-          );
+          await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
       },
     })
