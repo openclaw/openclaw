@@ -187,6 +187,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       }
       return await this.readRetrievalIndexState(opts?.signal);
     };
+    let searchWeights: AbortSignal | undefined;
     const runSearch = async () => {
       opts?.onDebug?.({ backend: "builtin" });
       if (this.purpose === "cli") {
@@ -262,13 +263,18 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         return [];
       }
       const recoveringEmbeddingProvider = this.embeddingBootstrapFailure !== undefined;
-      if (recoveringEmbeddingProvider || (fuseRecallMetadata && !this.providerInitialized)) {
+      if (
+        recoveringEmbeddingProvider ||
+        this.provider?.weightsChanged?.aborted ||
+        (fuseRecallMetadata && !this.providerInitialized)
+      ) {
         await releaseReadGeneration();
       }
       const embeddingBootstrapKeywordOnly = await this.ensureEmbeddingProviderForSearch(
         indexState,
         opts?.onDebug,
       );
+      searchWeights = this.provider?.weightsChanged;
       const refreshSearchIdentity = () =>
         embeddingBootstrapKeywordOnly
           ? this.refreshKeywordFallbackIndexIdentity(indexState)
@@ -310,14 +316,28 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           refreshSearchIdentity();
         }
       }
-      const indexIdentity = refreshSearchIdentity();
+      let indexIdentity = refreshSearchIdentity();
+      if (indexIdentity.status === "mismatched" && !embeddingBootstrapKeywordOnly) {
+        await this.adoptPublishedFallbackProviderIfMatched(indexState, releaseReadGeneration);
+        if (!releaseGeneration) {
+          indexState = await readIndexState();
+          indexIdentity = refreshSearchIdentity();
+        }
+      }
+      const shouldRepairConfiguredScope =
+        searchSyncEnabled &&
+        indexIdentity.status === "mismatched" &&
+        indexIdentity.owner === "configuration" &&
+        indexIdentity.code === "scope";
       const shouldRepairIdentity =
         hasIndexedContent &&
         (indexIdentity.status === "missing" ||
+          shouldRepairConfiguredScope ||
           (searchSyncEnabled &&
             indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&
-            indexIdentity.versionOrder === "older"));
+            indexIdentity.versionOrder === "older" &&
+            !(opts?.lexicalOnly && indexIdentity.code === "embedding_weights")));
       const shouldUpgradeProviderKey =
         indexIdentity.status === "valid" &&
         this.provider &&
@@ -342,15 +362,8 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         });
         indexState = await readIndexState();
       }
-      let repairedIndexIdentity =
+      const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
-      if (
-        repairedIndexIdentity.status === "mismatched" &&
-        !embeddingBootstrapKeywordOnly &&
-        (await this.adoptPublishedFallbackProviderIfMatched(indexState))
-      ) {
-        repairedIndexIdentity = refreshSearchIdentity();
-      }
       // Format upgrades retain keyword rows only when the identity owner confirms
       // that every corpus constraint still matches; source/scope changes fail closed.
       const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
@@ -484,12 +497,13 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             if (opts?.signal?.aborted) {
               throw err;
             }
+            semanticProvider.weightsChanged?.throwIfAborted();
             if (fallbackAttempt) {
-              this.markLocalEmbeddingProviderDegraded(err);
+              this.markEmbeddingProviderFailure(err);
               throw err;
             }
             opts?.onPartialResults?.(null);
-            this.markLocalEmbeddingProviderDegraded(err);
+            this.markEmbeddingProviderFailure(err);
             const message = formatErrorMessage(err);
             const activatedFallback =
               isMemoryEmbeddingOperationError(err) && (await this.activateSearchFallback(message));
@@ -598,9 +612,21 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     };
     return await this.withManagerOperation(async () => {
       try {
-        const results = await runSearch();
-        assertReadOwner();
-        return results;
+        for (let retried = false; ; retried = true) {
+          try {
+            const results = await runSearch();
+            assertReadOwner();
+            (searchWeights ?? this.provider?.weightsChanged)?.throwIfAborted();
+            return results;
+          } catch (error) {
+            if (retried || !(searchWeights?.aborted || this.provider?.weightsChanged?.aborted)) {
+              throw error;
+            }
+            assertReadOwner();
+            await releaseReadGeneration();
+            searchWeights = undefined;
+          }
+        }
       } finally {
         await releaseReadGeneration();
         if (excludedSources.size > 0 && !database.readOnly) {

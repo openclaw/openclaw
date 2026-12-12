@@ -51,6 +51,34 @@ it("unwraps provider output in the compact trail without reformatting captured J
   );
 });
 
+it("names the timed-out review and its reviewer in tool details", () => {
+  const view = mountSolid(() => (
+    <ChatToolCard
+      card={{
+        id: "recorded-review",
+        name: "exec",
+        completed: true,
+        details: {
+          approvalReviews: [
+            {
+              id: "review",
+              label: "Guardian",
+              status: "timed_out",
+              rationale: "The automatic review did not finish before its deadline.",
+            },
+          ],
+        },
+      }}
+      options={{ messageKey: "recorded-review", expanded: true, onToggleExpanded: vi.fn() }}
+    />
+  ));
+  onTestFinished(view.unmount);
+  expect(view.getByText("Review by Guardian timed out", { exact: true })).toBeTruthy();
+  expect(
+    view.getByText("The automatic review did not finish before its deadline.", { exact: true }),
+  ).toBeTruthy();
+});
+
 it.each(["command", "generic"] as const)(
   "advances expanded %s output without enumerating static input again",
   async (kind) => {
@@ -177,7 +205,7 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
     ...card,
     live: true,
     outputText: `${card.id} output`,
-    details: { approvalReviews: [{ id: "review", label: "Reviewer", status: "approved" }] },
+    details: { approvalReviews: [{ id: "review", label: "Reviewer", status: "timed_out" }] },
   }));
   const [state, setState] = createSignal(prepared);
   const view = mountSolid(() => (
@@ -193,7 +221,12 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
     "printf second",
   ]);
   expect(view.container.querySelectorAll(".chat-command-trail__preview")).toHaveLength(2);
-  expect(view.container.querySelectorAll(".chat-tool-review")).toHaveLength(2);
+  expect(
+    Array.from(
+      view.container.querySelectorAll(".chat-tool-review__label"),
+      (label) => label.textContent,
+    ),
+  ).toEqual(["Review by Reviewer timed out", "Review by Reviewer timed out"]);
   rows[0]!.click();
   expect(initialToggle).toHaveBeenLastCalledWith("bubble-options:toolcard:0", false);
 

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ManagedRun, SpawnInput } from "../process/supervisor/types.js";
 import { DURABLE_LAUNCHD_WRAPPER_SOURCE } from "./bash-process-launchd-wrapper.js";
@@ -36,7 +37,6 @@ const list = (row?: string, whileInFlight?: () => Promise<unknown>) =>
   respond(`PID\tStatus\tLabel\n-\t0\tcom.apple.other\n${row ? `${row}\n` : ""}`, 0, whileInFlight);
 
 beforeEach(async () => {
-  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-launchd-"));
   await fs.mkdir(path.join(dir, "processes"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
@@ -49,6 +49,7 @@ afterEach(async () => {
 });
 
 it("refuses non-Aqua hosts and bootstraps a private job without command env in the plist", async () => {
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   respond("Background\n");
   await expect(supervisor.requireHost()).rejects.toThrow("GUI (Aqua)");
   respond();
@@ -117,7 +118,7 @@ it("checks the recorded process group after the wrapper is killed", async () => 
   expect(await read(Date.now())).toMatchObject({ state: "exited", result: "supervisor-lost" });
 });
 
-async function runWrapper(command: string, timeoutMs = 0) {
+async function runWrapper(command: string, signal: AbortSignal, timeoutMs = 0) {
   const statusPath = path.join(dir, "status.json");
   const wrapper = path.join(dir, "wrapper.cjs");
   const spec = path.join(dir, "spec.json");
@@ -136,24 +137,53 @@ async function runWrapper(command: string, timeoutMs = 0) {
       killGraceMs: 500,
     }),
   );
-  await once(spawnChild(process.execPath, [wrapper, spec], { stdio: "ignore" }), "exit");
+  const child = spawnChild(process.execPath, [wrapper, spec], { stdio: "ignore" });
+  try {
+    await once(child, "exit", { signal });
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
   await expect(fs.stat(spec)).rejects.toThrow();
   const recorded = JSON.parse(await fs.readFile(statusPath, "utf8"));
   return { status: recorded, log: await fs.readFile(logPath, "utf8") };
 }
 
-it("wrapper records the exit after the whole group ends and enforces the timeout", async () => {
-  const run = await runWrapper('echo "$SECRET-out"; (sleep 0.2; echo child-done) & exit 7');
-  expect(run.status).toMatchObject({
-    phase: "exited",
-    exitCode: 7,
-    exitSignal: null,
-    reason: "exit",
+it("wrapper records the command's exit while what it left running keeps running", async ({
+  signal,
+}) => {
+  const run = await runWrapper(
+    `
+    mkfifo ready
+    echo "$SECRET-out"
+    (echo ready > ready; exec sleep 600) &
+    echo $! > leftover.pid
+    read -r _ < ready
+    exit 3
+  `,
+    signal,
+  );
+  const leftover = Number(await fs.readFile(path.join(dir, "leftover.pid"), "utf8"));
+  try {
+    expect(run.status).toMatchObject({ phase: "exited", exitCode: 3, reason: "exit" });
+    expect(run.log).toBe("s-out\n");
+    await status(run.status);
+    let observed = await supervisor.read(label);
+    while (observed.state === "exited" && observed.survivors === undefined) {
+      await delay(50, undefined, { signal });
+      observed = await supervisor.read(label);
+    }
+    expect(observed).toMatchObject({ state: "exited", exitCode: 3 });
+    expect(observed.state === "exited" && observed.survivors?.map(({ pid }) => pid)).toEqual([
+      leftover,
+    ]);
+  } finally {
+    process.kill(leftover, "SIGKILL");
+  }
+  const timeout = await runWrapper("trap '' TERM; sleep 30 & wait", signal, 300);
+  expect(timeout.status).toMatchObject({
+    reason: "overall-timeout",
+    exitSignal: expect.stringMatching(/^SIG(TERM|KILL)$/),
   });
-  expect(run.log).toBe("s-out\nchild-done\n");
-  expect(run.status.durationMs).toBeGreaterThanOrEqual(150);
-  const timeout = await runWrapper("trap '' TERM; sleep 30 & wait", 300);
-  const signal = expect.stringMatching(/^SIG(TERM|KILL)$/);
-  expect(timeout.status).toMatchObject({ reason: "overall-timeout", exitSignal: signal });
   expect(timeout.status.durationMs).toBeLessThan(5000);
 });

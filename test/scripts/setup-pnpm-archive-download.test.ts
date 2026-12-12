@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { createServer } from "node:http";
-import { basename, delimiter, join } from "node:path";
+import { basename, delimiter, join, relative } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect } from "vitest";
 import { parse } from "yaml";
@@ -49,6 +49,13 @@ describe("pinned pnpm cold bootstrap", () => {
       for (const name of corruptStore) {
         fs.writeFileSync(join(f.store, "toolchain", name), "corrupt store");
       }
+      const cached = archives.filter(
+        (name) => !corruptStore.includes(name) && fs.existsSync(join(f.store, "toolchain", name)),
+      );
+      const cachedTime = new Date("2000-01-01T00:00:00Z");
+      for (const name of cached) {
+        fs.utimesSync(join(f.store, "toolchain", name), cachedTime, cachedTime);
+      }
       const result = await f.run(
         source === "registry" ? {} : { COREPACK_ENABLE_NETWORK: "0", CURL_FIXTURE_EXIT: "35" },
       );
@@ -72,6 +79,9 @@ describe("pinned pnpm cold bootstrap", () => {
         expect(fs.readFileSync(join(f.store, "toolchain", name))).toEqual(
           fs.readFileSync(join(f.registry, name)),
         );
+        if (cached.includes(name)) {
+          expect(fs.statSync(join(f.store, "toolchain", name)).mtimeMs).toBe(cachedTime.getTime());
+        }
       }
     }
     expect(read(f.calls).trim().split("\n")).toHaveLength(2);
@@ -233,6 +243,153 @@ fi
 });
 
 describe("pnpm version output owns its failure", () => {
+  it.for([
+    { packageManager: "pnpm@12.9.0" },
+    {
+      packageManager: "pnpm@12.15.0",
+      devEngines: { packageManager: { name: "pnpm", version: "12.9.0" } },
+    },
+  ])(
+    "rejects an affected declared pnpm before publishing setup inputs: %j",
+    async (pkg, { command }) => {
+      const root = command.createTempDir("pnpm-declared-version-");
+      const output = join(root, "outputs");
+      fs.writeFileSync(join(root, "package.json"), JSON.stringify(pkg));
+      fs.writeFileSync(output, "");
+      const step = action.runs.steps.find((entry: { id?: string }) => entry.id === "setup-pnpm");
+      const result = await command.run("bash", ["-eu", "-c", step.run], {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH,
+          CACHE_MODE: "restore",
+          PACKAGE_MANAGER_FILE: "package.json",
+          REQUESTED_NODE_VERSION: "",
+          NODE_VERSION: "",
+          GITHUB_ACTION_PATH: join(process.cwd(), ".github/actions/setup-pnpm-store-cache"),
+          GITHUB_OUTPUT: output,
+        },
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain("CVE-2026-145650");
+      expect(read(output)).not.toContain("package-manager=");
+    },
+  );
+
+  it("checks the published bounds and native pnpm identities", async ({ command }) => {
+    const checker = join(
+      process.cwd(),
+      ".github/actions/setup-pnpm-store-cache/check-pnpm-version.mjs",
+    );
+    for (const [selector, status] of [
+      ["11.15.1", 0],
+      ["12.0.0", 1],
+      ["@pnpm/exe@12.9.0", 1],
+      ["@pnpm/exe.linux-arm64@12.9.0", 1],
+      ["12.10.0-rc.1", 1],
+      ["pnpm@12.10.0+sha512.abcdef", 0],
+      ["12.15.0", 0],
+      ["12.x", 2],
+      ["npm@12.9.0", 2],
+    ] as const) {
+      const result = await command.run(process.execPath, [checker, selector]);
+      expect(result.status, `${selector}: ${result.stderr}`).toBe(status);
+    }
+  });
+
+  it("rejects an affected resolved pnpm before publishing its version", async ({ command }) => {
+    const root = command.createTempDir("pnpm-resolved-version-");
+    const output = join(root, "outputs");
+    fs.writeFileSync(output, "");
+    const step = action.runs.steps.find((entry: { id?: string }) => entry.id === "pnpm-version");
+    const result = await command.run(
+      "bash",
+      ["-eu", "-c", `pnpm() { printf '12.9.0\\n'; }\n${step.run}`],
+      {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH,
+          PROJECT_DIR: root,
+          GITHUB_ACTION_PATH: join(process.cwd(), ".github/actions/setup-pnpm-store-cache"),
+          GITHUB_OUTPUT: output,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("CVE-2026-145650");
+    expect(read(output)).toBe("");
+  });
+
+  it("shares the store archive across hosted and Boat workspace layouts", async ({ command }) => {
+    const root = command.createTempDir("pnpm-portable-store-");
+    const workspaces = [
+      join(root, "home/runner/work/repo/repo"),
+      join(root, "boat/_work/repo/repo"),
+    ];
+    const resolve = action.runs.steps.find(
+      (step: { name: string }) => step.name === "Resolve pnpm store path",
+    );
+    const restore = action.runs.steps.find(
+      (step: { name: string }) => step.name === "Restore pnpm store cache",
+    );
+    const cachePaths: string[] = [];
+    for (const workspace of workspaces) {
+      fs.mkdirSync(workspace, { recursive: true });
+      const output = join(workspace, "outputs");
+      const envFile = join(workspace, "env");
+      const result = await command.run("bash", ["-eu", "-c", resolve.run], {
+        cwd: workspace,
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_WORKSPACE: workspace,
+          GITHUB_OUTPUT: output,
+          GITHUB_ENV: envFile,
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const outputs = Object.fromEntries(
+        read(output)
+          .trim()
+          .split("\n")
+          .map((line) => {
+            const separator = line.indexOf("=");
+            return [line.slice(0, separator), line.slice(separator + 1)];
+          }),
+      );
+      cachePaths.push(
+        restore.with.path.replace(
+          /\$\{\{ steps\.pnpm-store\.outputs\.([^ ]+) \}\}/g,
+          (_: string, name: string) => expectDefined(outputs[name], "store cache path"),
+        ),
+      );
+      expect(read(envFile)).toContain(
+        "PNPM_CONFIG_STORE_DIR=" + join(workspace, ".cache/openclaw-pnpm-store") + "\n",
+      );
+    }
+    // Actions versions caches by the literal path input as well as the key.
+    expect(cachePaths[1]).toBe(cachePaths[0]);
+    const cachePath = cachePaths[0]!;
+    const publisher = parse(read(".github/workflows/vitest-cache-warm.yml"));
+    const save = publisher.jobs.dependencies.steps.find(
+      (step: { name: string }) => step.name === "Save pnpm store cache",
+    );
+    const setup = parse(read(".github/actions/setup-node-env/action.yml"));
+    expect(save.with.path).toBe("${{ steps.setup-node-env.outputs.pnpm-store-cache-path }}");
+    expect(setup.outputs["pnpm-store-cache-path"].value).toBe(
+      "${{ steps.setup-pnpm.outputs.store-cache-path }}",
+    );
+    expect(action.outputs["store-cache-path"].value).toBe(restore.with.path);
+    const entry = join(workspaces[0]!, cachePath, "entry");
+    fs.writeFileSync(entry, "cached package bytes\n");
+    const archive = join(root, "store.tar");
+    const pack = await command.run("tar", ["-cf", archive, "-C", workspaces[0]!, cachePath]);
+    expect(pack.status, pack.stderr).toBe(0);
+    const unpack = await command.run("tar", ["-xf", archive, "-C", workspaces[1]!]);
+    expect(unpack.status, unpack.stderr).toBe(0);
+    expect(read(join(workspaces[1]!, ".cache/openclaw-pnpm-store/entry"))).toBe(
+      "cached package bytes\n",
+    );
+  });
+
   it.for([false, true])(
     "restores the store root before pnpm runs (configured: %s)",
     async (configured, { command }) => {
@@ -259,7 +416,7 @@ describe("pnpm version output owns its failure", () => {
       });
       expect(result.error, "pnpm store action subprocess").toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
-      expect(read(output)).toBe(`path=${store}\n`);
+      expect(read(output)).toBe(`path=${store}\ncache-path=${relative(root, store)}\n`);
       expect(read(envFile)).toBe(
         `PNPM_CONFIG_STORE_DIR=${store}\nPNPM_CONFIG_CACHE_DIR=${store}/cache\n`,
       );
@@ -272,7 +429,7 @@ describe("pnpm version output owns its failure", () => {
     fs.writeFileSync(output, "");
     const step = action.runs.steps.find((entry: { id?: string }) => entry.id === "pnpm-version");
     const calls = join(root, "pnpm-calls");
-    const pnpm = `pnpm() { echo called >> "$PNPM_CALLS"; if [ ${status} -eq 0 ]; then printf '12.9.0\\n'; else return ${status}; fi; }`;
+    const pnpm = `pnpm() { echo called >> "$PNPM_CALLS"; if [ ${status} -eq 0 ]; then printf '12.15.0\\n'; else return ${status}; fi; }`;
     const run = `${pnpm}\n${step.run}`;
     const result = await command.run(
       "bash",
@@ -283,6 +440,7 @@ describe("pnpm version output owns its failure", () => {
         env: {
           PATH: process.env.PATH,
           PROJECT_DIR: root,
+          GITHUB_ACTION_PATH: join(process.cwd(), ".github/actions/setup-pnpm-store-cache"),
           GITHUB_OUTPUT: output,
           PNPM_CALLS: calls,
         },
@@ -290,7 +448,7 @@ describe("pnpm version output owns its failure", () => {
     );
     expect(result.error, "pnpm version action subprocess").toBeUndefined();
     expect(result.status, result.stderr).toBe(status);
-    expect(read(output)).toBe(status === 0 ? "pnpm-version=12.9.0\n" : "");
+    expect(read(output)).toBe(status === 0 ? "pnpm-version=12.15.0\n" : "");
     if (status === 0) {
       const nodeAction = parse(read(".github/actions/setup-node-env/action.yml"));
       const diagnostic = nodeAction.runs.steps.find(
@@ -325,7 +483,7 @@ describe("pnpm version output owns its failure", () => {
         { encoding: "utf8", cwd: root, env: { PATH: process.env.PATH, PNPM_CALLS: calls, ...env } },
       );
       expect(versions.status, versions.stderr).toBe(0);
-      expect(versions.stdout).toBe("fixture-node\nfixture-npm\n12.9.0\nfixture-bun\n");
+      expect(versions.stdout).toBe("fixture-node\nfixture-npm\n12.15.0\nfixture-bun\n");
     }
     expect(read(calls)).toBe("called\n");
   });

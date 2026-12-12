@@ -20,6 +20,7 @@ import {
   isCodexAppServerLiveThreadClaimed,
   releaseCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { forgetCodexMcpAppThread } from "./mcp-app-session-preparation.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type {
   CodexAppServerBindingIdentity,
@@ -189,6 +190,7 @@ export async function retireCodexAppServerSessionGeneration(params: {
   identity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>;
   mode: "reset" | "retire";
 }): Promise<CodexSessionGenerationRetirementResult> {
+  forgetCodexMcpAppThread(params.identity);
   const retireGeneration = () =>
     params.mode === "reset"
       ? params.bindingStore.resetSessionGeneration(params.identity)

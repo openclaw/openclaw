@@ -214,14 +214,29 @@ export async function findGitHubPublicationPullRequest(
   params: GitHubPublicationPullRequestLookup & {
     headCommit: string;
     recordObserved?: (url: string) => void | Promise<void>;
+    assertReuse?: (url: string) => Promise<void>;
   },
 ): Promise<string | undefined> {
   const { identity, candidates } = await loadGitHubPublicationPullRequests(params);
   if (params.publishedPullRequest && candidates.some((candidate) => candidate.state === "closed")) {
     throw new GitHubPublicationKnownFailure("The original published pull request was closed.", {
       code: "github_rejected",
-      nextAction: "Inspect the original pull request before requesting another publication.",
     });
+  }
+  const occupied = candidates.find(
+    (candidate) =>
+      candidate.state === "open" &&
+      candidate.headRef === params.branch &&
+      candidate.baseRef === params.baseBranch,
+  );
+  if (!params.pullRequest && occupied && occupied.userId !== identity.account.accountId) {
+    throw new GitHubPublicationKnownFailure("GitHub pull request is owned by another account.", {
+      code: "github_rejected",
+    });
+  }
+  if (occupied && !occupied.body.includes(params.marker)) {
+    await params.assertReuse?.(occupied.url);
+    params.assertCurrent();
   }
   const exact = matchingGitHubPublicationHeads(params, { identity, candidates });
   const found =
@@ -237,23 +252,9 @@ export async function findGitHubPublicationPullRequest(
         "GitHub pull request was closed before publication completed.",
         {
           code: "github_rejected",
-          nextAction:
-            "Reopen the closed pull request or retry to create a new publication request.",
         },
       );
     }
-  }
-  const occupied = candidates.find(
-    (candidate) =>
-      candidate.state === "open" &&
-      candidate.headRef === params.branch &&
-      candidate.baseRef === params.baseBranch,
-  );
-  if (!params.pullRequest && occupied && occupied.userId !== identity.account.accountId) {
-    throw new GitHubPublicationKnownFailure("GitHub pull request is owned by another account.", {
-      code: "github_rejected",
-      nextAction: "Check pull-request permission for the effective account, then retry.",
-    });
   }
   // A matching accepted result settles its receipt; later actions still check authority.
   if (found) {

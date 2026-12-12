@@ -15,7 +15,6 @@ import {
   acceptsCliLiveSession,
   closeCliLiveSession,
   createCliLiveSessionCapability,
-  getCliLiveSessionApprovalGrants,
   getCliLiveSessionGeneration,
   hasCliLiveSession,
   restartCliLiveSession,
@@ -43,6 +42,7 @@ async function createOwner(
     env?: Record<string, string>;
     nativeLogin?: string;
     mcpConfigHash?: string;
+    onProcessReused?: () => void;
   } = {},
 ) {
   const index = ++nextOwnerId;
@@ -99,6 +99,7 @@ async function createOwner(
     ...(options.cleanup ? { claimResources: () => options.cleanup } : {}),
     ...(options.capture ? { captureKey: options.capture.key } : {}),
     ...(options.requiredGeneration ? { requiredGeneration: options.requiredGeneration } : {}),
+    ...(options.onProcessReused ? { onProcessReused: options.onProcessReused } : {}),
   });
   const exited = createDeferred();
   const close = vi.fn(() => {
@@ -167,14 +168,12 @@ describe("generic plugin-owned live session registry", () => {
           await held.promise;
         },
       });
-      getCliLiveSessionApprovalGrants(original.context)?.add("Read");
       const next = await createOwner({ sessionId: original.sessionId });
 
       let restarting: Promise<void> | undefined;
       try {
         expect(next.capability.current()).toBe(original.session);
         expect(next.capability.fingerprint).not.toBe(original.session.fingerprint);
-        expect(getCliLiveSessionApprovalGrants(next.context)).toBeUndefined();
         expect(() => next.capability.activate(original.session)).toThrow("admitted run");
         restarting = next.capability.restart();
         await entered.promise;
@@ -184,7 +183,6 @@ describe("generic plugin-owned live session registry", () => {
         await restarting;
       }
       next.register();
-      expect(getCliLiveSessionApprovalGrants(next.context)?.size).toBe(0);
       expect(original.capability.current()).toBe(next.session);
       expect(original.close).toHaveBeenCalledOnce();
     },
@@ -240,6 +238,19 @@ describe("generic plugin-owned live session registry", () => {
     owner.capability.remove(owner.session);
     expect(owner.capability.current()).toBeUndefined();
     expect(hasCliLiveSession(identity)).toBe(false);
+  });
+
+  it("reports only a process an earlier turn started as reused", async () => {
+    const startedReused = vi.fn();
+    const original = await createOwner({ onProcessReused: startedReused });
+    original.register();
+    original.capability.activate(original.session);
+    expect(startedReused).not.toHaveBeenCalled();
+
+    const nextReused = vi.fn();
+    const next = await createOwner({ sessionId: original.sessionId, onProcessReused: nextReused });
+    next.capability.activate(original.session);
+    expect(nextReused).toHaveBeenCalledOnce();
   });
 
   it("rejects registration after cancellation", async () => {

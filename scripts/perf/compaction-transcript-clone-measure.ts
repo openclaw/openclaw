@@ -5,16 +5,21 @@
  * identical context/rewrite bytes, lower rewrite CPU/allocation, no >20% p95 regression.
  * Measures initial-context publication and a two-entry rewrite of hydrated 1,700-message
  * history. SQL setup/hydration is outside timing; rewrite commit is included.
+ * Generated IDs and ISO timestamps are fixed so persistedDigests compare raw stored
+ * event bytes.
+ * --initial-context measures publication alone and replaces immutable-data.ts with
+ * --owner-file. Require lower initial CPU/allocation and no >20% pooled p95 regression.
  */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
+import { mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { sessionManagerReadInitialContext } from "../../src/agents/sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../../src/agents/sessions/session-manager-view-types.js";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
@@ -24,6 +29,7 @@ const { values } = parseArgs({
     scratch: { type: "string" },
     output: { type: "string" },
     "owner-file": { type: "string" },
+    "initial-context": { type: "boolean", default: false },
     allocation: { type: "boolean", default: false },
     operations: { type: "string", default: "5" },
   },
@@ -39,14 +45,36 @@ process.env.OPENCLAW_STATE_DIR = directory;
 process.env.OPENCLAW_CONFIG_PATH = path.join(directory, "openclaw.json");
 process.env.OPENCLAW_AGENT_DIR = path.join(directory, "agents/main/agent");
 const ownerUrl = new URL(
-  "../../src/agents/embedded-agent-runner/transcript-rewrite.ts",
+  values["initial-context"]
+    ? "../../src/shared/immutable-data.ts"
+    : "../../src/agents/embedded-agent-runner/transcript-rewrite.ts",
   import.meta.url,
 );
 const replaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
+// Deterministic fixture IDs and event timestamps permit raw persisted-byte comparisons.
+const idUrl = new URL("../../src/agents/sessions/session-manager-id.ts", import.meta.url).href;
+let fixedIdsLoaded = false;
+const idFixture = registerHooks({
+  load(url, context, nextLoad) {
+    if (url === idUrl) {
+      fixedIdsLoaded = true;
+      return {
+        format: "module",
+        source: `let id = 0; export const generateSessionEntryId = () => "rewrite-" + ++id;
+export const createManagedSessionId = generateSessionEntryId;`,
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+const isoClock = mock.method(Date.prototype, "toISOString", () => "2026-01-01T00:00:00.000Z");
 const { rewriteTranscriptEntriesInSessionManager: rewrite } =
   await import("../../src/agents/embedded-agent-runner/transcript-rewrite.js");
 const { SessionManager } = await import("../../src/agents/sessions/session-manager.js");
-const { upsertSessionEntryCore } = await import("../../src/config/sessions/session-accessor.js");
+const sessionContext = await import("../../src/agents/sessions/session-manager-current-turn.js");
+const { upsertSessionEntryCore, loadTranscriptEvents } =
+  await import("../../src/config/sessions/session-accessor.js");
 const { replaceTranscriptEvents } =
   await import("../../src/config/sessions/session-accessor.sqlite-transcript-write.test-support.js");
 const { cleanupSessionStateForTest } =
@@ -54,6 +82,7 @@ const { cleanupSessionStateForTest } =
 const { waitForSessionTranscriptProjection } =
   await import("../../src/config/sessions/session-transcript-reconcile.js");
 assert(!values["owner-file"] || replaced(), "Baseline owner not loaded");
+assert(fixedIdsLoaded, "Deterministic ID fixture not loaded");
 const target = {
   agentId: "main",
   sessionId: "synthetic",
@@ -62,7 +91,7 @@ const target = {
 };
 const timestamp = "2026-01-01T00:00:00.000Z";
 const events = [
-  { type: "session", version: 4, id: "synthetic", cwd: directory, timestamp },
+  { type: "session", version: 4, id: "synthetic", cwd: "/synthetic", timestamp },
   ...Array.from({ length: 1700 }, (_, index) => {
     const turn = Math.floor(index / 4);
     const message =
@@ -123,16 +152,20 @@ const events = [
 const fixtureBytes = Buffer.byteLength(JSON.stringify(events));
 const samples: Array<{ phase: string; wallMs: number; cpuMs: number; bytes?: number }> = [];
 const digests: string[] = [];
+const persistedDigests: string[] = [];
 const inspector = new Session();
 const hostBefore = loadavg();
 async function measure<T>(
   phase: string,
   iteration: number,
   operation: () => T | Promise<T>,
+  nested = false,
 ): Promise<T> {
-  await setImmediate();
-  globalThis.gc!();
-  if (values.allocation && iteration >= 0) {
+  if (!nested) {
+    await setImmediate();
+    globalThis.gc!();
+  }
+  if (values.allocation && iteration >= 0 && !nested) {
     await startCollectedHeapSampling(inspector, 32768);
   }
   const startCpu = process.threadCpuUsage();
@@ -141,7 +174,7 @@ async function measure<T>(
   const wallMs = performance.now() - start;
   const used = process.threadCpuUsage(startCpu);
   let bytes: number | undefined;
-  if (values.allocation && iteration >= 0) {
+  if (values.allocation && iteration >= 0 && !nested) {
     bytes = sumSampledHeapBytes((await inspector.post("HeapProfiler.stopSampling")).profile.head);
     inspector.disconnect();
   }
@@ -156,9 +189,31 @@ try {
   for (let iteration = -1; iteration < operations; iteration++) {
     await waitForSessionTranscriptProjection(target);
     const manager = await SessionManager.openAsync(target, directory, { compaction: true });
+    const prepare = manager.prepareTranscriptRewriteAsync.bind(manager);
+    manager.prepareTranscriptRewriteAsync = async () => {
+      const prepared = await measure("prepare", iteration, prepare, true);
+      return {
+        sessionManager: prepared.sessionManager,
+        commit: (ids) => measure("commit", iteration, () => prepared.commit(ids), true),
+      };
+    };
     const before = await measure("initial-context", iteration, () =>
-      manager[sessionManagerReadInitialContext](),
+      manager[sessionContext.sessionManagerReadInitialContext](),
     );
+    if (values["initial-context"]) {
+      const expected = events.flatMap((entry) => {
+        if (!("message" in entry)) {
+          return [];
+        }
+        const { details: _details, ...message } = entry.message;
+        return [message];
+      });
+      assert.equal(JSON.stringify(before.messages), JSON.stringify(expected));
+      if (iteration >= 0) {
+        digests.push(hash("sha256", JSON.stringify(before)));
+      }
+      continue;
+    }
     const branch = manager[sessionManagerReadTranscriptBranch]();
     const entry = branch.at(-2);
     assert(entry?.type === "message" && entry.message.role === "toolResult");
@@ -173,7 +228,7 @@ try {
       }),
     );
     assert(outcome.changed);
-    const after = await manager[sessionManagerReadInitialContext]();
+    const after = await manager[sessionContext.sessionManagerReadInitialContext]();
     const expected = before.messages.slice();
     for (const [index, message] of expected.entries()) {
       if (message.role === "toolResult" && message.toolCallId === replacement.toolCallId) {
@@ -181,8 +236,16 @@ try {
       }
     }
     assert.equal(JSON.stringify(after.messages), JSON.stringify(expected));
+    const persisted = await loadTranscriptEvents(target);
+    await waitForSessionTranscriptProjection(target);
+    const reopened = await SessionManager.openAsync(target, directory, { compaction: true });
+    assert.equal(
+      JSON.stringify(await reopened[sessionContext.sessionManagerReadInitialContext]()),
+      JSON.stringify(after),
+    );
     if (iteration >= 0) {
       digests.push(hash("sha256", JSON.stringify(after)));
+      persistedDigests.push(hash("sha256", JSON.stringify(persisted)));
     }
   }
   writeFileSync(
@@ -196,6 +259,7 @@ try {
         ownerHash: hash("sha256", readFileSync(values["owner-file"] ?? ownerUrl)),
         samples,
         digests,
+        persistedDigests,
         hostBefore,
         hostAfter: loadavg(),
       },
@@ -204,6 +268,8 @@ try {
     ) + "\n",
   );
 } finally {
+  isoClock.mock.restore();
+  idFixture.deregister();
   await cleanupSessionStateForTest({ stateDir: directory });
   rmSync(directory, { recursive: true, force: true });
 }

@@ -48,7 +48,7 @@ Examples of shared IR renderers:
 | Telegram | HTML tags (`<b>`, `<i>`, `<s>`, `<code>`, `<pre><code>`, `<a href>`, `<tg-spoiler>`) | Also supports rich-message tables and headings (`<h1>`-`<h6>`) when `richMessages` is on |
 | WhatsApp | WhatsApp style markers                                                               | Uses shared IR; styled chunks are measured after rendering                               |
 
-Slack and WhatsApp emit `>` followed by a space on each nonempty blockquote line, including lines
+Signal, Slack and WhatsApp emit `>` followed by a space on each nonempty blockquote line, including lines
 continued into later message chunks. Prefixes are added while rendering, so they
 count toward each channel's message limit without changing IR span offsets.
 Fenced code contents keep their literal lines rather than receiving quote markers.
@@ -145,6 +145,10 @@ OpenClaw tells the model about this option only when the current reply surface
 supports it. Other channels, including Telegram accounts without rich messages,
 flatten each disclosure to `**Summary**` followed by the visible body so no
 content is hidden or lost.
+
+In Control UI chat, summary labels can use inline Markdown or matching HTML tags
+without attributes: `<strong>` or `<b>` for bold, `<em>` or `<i>` for italics,
+and `<code>` for inline code.
 
 ## Adding or updating a channel formatter
 

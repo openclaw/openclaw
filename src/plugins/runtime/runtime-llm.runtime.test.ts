@@ -1,6 +1,7 @@
 // Runtime LLM tests cover plugin provider hooks inside the model runtime adapter.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { resolveContextEngineCapabilities } from "../../agents/embedded-agent-runner/context-engine-capabilities.js";
 import { runContextEngineMaintenance } from "../../agents/embedded-agent-runner/context-engine-maintenance.js";
 import { buildAfterTurnRuntimeContext } from "../../agents/embedded-agent-runner/run/attempt-prompt-helpers.js";
@@ -9,12 +10,16 @@ import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
 } from "../../agents/prepared-model-runtime.errors.js";
+import * as preparedRuntime from "../../agents/prepared-model-runtime.js";
+import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { createRuntimeLlmUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../../config/types.plugins.js";
 import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
 import { PluginInventoryRetiredError } from "../plugin-instance-error.js";
+import * as metadata from "../plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugin-metadata.test-support.js";
 import { withPluginRuntimePluginScope } from "./gateway-request-scope.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 
@@ -163,6 +168,96 @@ describe("runtime.llm.complete", () => {
     primeCompletionMocks();
   });
 
+  it.each([
+    { utilityModel: "openai/gpt-5.4-mini", model: "gpt-5.4-mini" },
+    { utilityModel: "", model: "gpt-5.5" },
+  ])(
+    "dispatches the authorized host selection with utilityModel=$utilityModel",
+    async ({ utilityModel, model }) => {
+      hoisted.acquireSimpleCompletionModelForAgent.mockImplementationOnce(async (params) =>
+        createPreparedModel(resolveSimpleCompletionSelectionForAgent(params)?.modelId),
+      );
+      const llm = createRuntimeLlm({
+        getConfig: () => ({
+          agents: { defaults: { ...cfg.agents.defaults, utilityModel } },
+          plugins: {
+            entries: { "llm-task": { llm: { allowedCompletionModels: [`openai/${model}`] } } },
+          },
+        }),
+        authority: { allowComplete: true },
+      });
+
+      await withPluginRuntimePluginScope({ pluginId: "llm-task" }, () =>
+        llm.complete({
+          messages: [{ role: "user", content: "summarize" }],
+          useUtilityModel: true,
+        }),
+      );
+
+      expect(hoisted.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledWith(
+        expect.objectContaining({ model: expect.objectContaining({ id: model }) }),
+      );
+    },
+  );
+
+  it.each([
+    { allowedModel: "fixture/small", reachesPreparation: true },
+    { allowedModel: "fixture/primary", reachesPreparation: false },
+  ])(
+    "authorizes the acquisition snapshot's utility model with allowlist $allowedModel",
+    async ({ allowedModel, reachesPreparation }) => {
+      const runtime = await vi.importActual<
+        typeof import("../../agents/simple-completion-runtime.js")
+      >("../../agents/simple-completion-runtime.js");
+      hoisted.acquireSimpleCompletionModelForAgent.mockImplementationOnce(
+        runtime.acquireSimpleCompletionModelForAgent,
+      );
+      using snapshot = vi.spyOn(metadata, "resolvePluginMetadataSnapshot").mockReturnValue(
+        createPluginMetadataSnapshotFixture({
+          plugins: [
+            {
+              id: "fixture",
+              providers: ["fixture"],
+              modelCatalog: {
+                providers: { fixture: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
+              },
+            },
+          ],
+        }),
+      );
+      const stop = new Error("stop at prepared runtime acquisition");
+      using lease = vi
+        .spyOn(preparedRuntime, "acquireAgentRunPreparedModelRuntime")
+        .mockRejectedValue(stop);
+      const llm = createRuntimeLlm({
+        getConfig: () => ({
+          ...configWithPluginPolicy("llm-task", { allowedCompletionModels: [allowedModel] }),
+          agents: { defaults: { model: "fixture/primary" } },
+        }),
+        authority: { allowComplete: true },
+      });
+
+      const result = withPluginRuntimePluginScope({ pluginId: "llm-task" }, () =>
+        llm.complete({
+          messages: [{ role: "user", content: "summarize" }],
+          useUtilityModel: true,
+        }),
+      );
+
+      if (reachesPreparation) {
+        await expect(result).rejects.toBe(stop);
+        expect(lease.mock.calls[0]?.[0].runtimePluginSelections).toEqual([
+          { provider: "fixture", modelId: "small", agentId: "main" },
+        ]);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "LLM_COMPLETION_NOT_AUTHORIZED" });
+        expect(lease).not.toHaveBeenCalled();
+      }
+      expect(hoisted.completeWithPreparedSimpleCompletionModel).not.toHaveBeenCalled();
+      expect(snapshot).toHaveBeenCalled();
+    },
+  );
+
   it("denies context-engine model overrides without owning plugin llm policy", async () => {
     const runtimeContext = resolveContextEngineCapabilities({
       config: cfg,
@@ -254,6 +349,7 @@ describe("runtime.llm.complete", () => {
   it("does not trust a fallback-derived agent in the after-turn caller", async () => {
     const attempt = {
       sessionKey: "legacy-session",
+      admittedRunContext: createTestAdmittedRunContext("after-turn"),
       config: cfg,
       skillsSnapshot: undefined,
       provider: "openai",
@@ -535,13 +631,6 @@ describe("runtime.llm.complete", () => {
           type: "json_schema",
           json_schema: { name: "test_result", strict: true, schema: { type: "object" } },
         },
-      });
-      expectFields(requireRecord(result, "completion result"), {
-        text: "done",
-        provider: "openai",
-        model: "gpt-5.5",
-        responseModel: "gpt-5.5-2026-08-01",
-        stopReason: "stop",
       });
       expectFields(requireRecord(result.usage, "completion usage"), {
         inputTokens: 11,

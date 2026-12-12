@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -180,6 +181,7 @@ export async function createIngressMonitor(
   configureTelegramModuleMocks(stateDir, cfg);
   const { createTelegramBot } = await import("./bot.js");
   const bot = await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     botInfo: telegramBotInfoForTest,
     config: cfg,

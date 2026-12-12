@@ -19,7 +19,14 @@ An update request alone does not authorize switching installation methods.
 
 Installer-driven switches verify the replacement before the working owner is retired. Source wrappers are published atomically; same-path npm shim transitions use an identity-checked backup that is restored on failure, so a failed candidate leaves the previous command runnable. Before retiring an old source wrapper, the updater rechecks its identity and contents and confirms that it still owns the update. The `openclaw update` command prints its final success result only after post-core convergence and requested restart health checks succeed.
 
-Candidate validation failures leave the old Gateway serving. After activation,
+An explicit `openclaw update --channel stable` or `--channel beta` on a Git install
+prepares a package release separately while the old Gateway serves. The existing
+launcher trials the package and keeps the Git release for rollback; the source
+checkout's code is not replaced. A switch with `--no-restart` leaves the release
+pending until the next Gateway start. Switching install type is CLI-only:
+a saved channel or Gateway `update.run` still selects a Git version on a Git install.
+
+For installer-driven switches and already-running older updaters, candidate validation failures leave the old Gateway serving. After activation,
 package recovery can restore the retained previous package only when the shared
 and affected pre-existing per-agent database schema versions are unchanged and
 configuration has not changed since the candidate’s activation Doctor pass. A database first created by the candidate is neutral only
@@ -44,7 +51,7 @@ credentials, and workspace in `~/.openclaw`; it only changes which OpenClaw
 code install the CLI and gateway use.
 
 ```bash
-# npm package install -> editable git checkout
+# npm package install -> Git source checkout and built release
 openclaw update --channel dev
 
 # git checkout -> npm package install
@@ -58,11 +65,13 @@ openclaw update --channel dev --dry-run
 openclaw update --channel stable --dry-run
 ```
 
-`dev` creates or reuses a git checkout, builds it, and installs the global CLI from that
-checkout. The `stable`, `extended-stable`, and `beta` channels use package
-installs. Extended-stable is rejected on a git checkout without mutating or
-converting it. If the gateway is already installed, `openclaw update` refreshes
-the service metadata and restarts it unless you pass `--no-restart`.
+`dev` creates or reuses a Git source checkout and builds its first release.
+The checkout stays the source. The CLI runs the release link; the service starts
+through the release launcher. The `stable`, `extended-stable`, and `beta` channels use package
+installs. Extended-stable is rejected on a Git checkout without converting it.
+If the Gateway is installed, `openclaw update` refreshes the service metadata
+and restarts it unless you pass `--no-restart`. Git `--no-restart` builds the
+release and leaves it pending for the next service start.
 
 Automatic package-to-Git conversion currently requires an npm-owned package
 symlink. A pnpm- or Bun-owned install rejects `--channel dev` before stopping
@@ -70,15 +79,23 @@ the Gateway; use the [Git installer](/install/installer) when changing that
 installation's owner. Normal package-to-package updates keep using pnpm or Bun.
 
 Git updates build the complete runtime, including plugins and the Control UI,
-in a temporary candidate worktree. Dev updates preserve local commits by
-rebasing the candidate before its build. The updater publishes that prepared
-runtime during activation instead of repeating the build while stopped. It
-preserves the build timestamps, so ordinary CLI commands keep using that
-validated runtime without regenerating it after the move.
+in a detached release worktree at the path it serves from. Dev updates rebase
+linear local commits before the build. If local `main` contains a merge that
+upstream does not, the updater merges local `main` into the candidate so edits
+made while resolving the original merge are preserved. If the upstream tip
+conflicts, the updater tries older candidates, up to ten commits including the
+tip. You do not need to configure a Git name or email for the update. The
+updater supplies missing identity fields only for the command that creates the
+candidate commit; it does not change your Git configuration. After validation,
+it publishes a release link.
+It does not move the source checkout's `HEAD` or replace its built runtime.
+The running Gateway keeps its release; the next start loads the selected one.
 Candidate installs and nested build commands use a private pnpm virtual store,
 so preparing an update cannot prune dependencies used by the serving Gateway.
+The target's `pnpm-workspace.yaml` pins pnpm's project virtual store, so a
+user-level `virtualStoreType: global` setting does not stop the candidate build.
 The candidate's temporary workspace settings are restored before checking for
-source changes; the live checkout's workspace settings are preserved.
+source changes; the source checkout's workspace settings are preserved.
 Candidate commands keep the qualified Node first among Node providers on `PATH`,
 while preserving launcher-only prefixes such as scoped pnpm shims ahead of it.
 This also applies when the selected Node directory was already on `PATH`; its
@@ -148,9 +165,9 @@ native controls before rebuilding.
 By default, source-runner `gateway stop` and `gateway restart` use the existing
 built CLI so recovery does not rebuild first. To apply source changes, use the
 stop, build, and start sequence above.
-`openclaw update` can apply an available update, but `skipped` / `already-current`
-does not rebuild stale `dist`; use the stop, rebuild, and start sequence
-for that case.
+`openclaw update` builds a separate release. It does not rebuild this checkout's
+`dist`. Use the stop, rebuild, and start sequence to run local source changes
+directly from this checkout.
 
 A separate candidate checkout with independent output can build while the installed Gateway
 continues serving. This check observes current services; it does not prevent a
@@ -287,6 +304,39 @@ OPENCLAW_UPDATE_RESTART_CMD='' scripts/update-gateway.sh
 
 For a plain single-user source install, prefer `openclaw update --channel dev`
 instead — it manages the checkout, build, and gateway restart for you.
+
+### Git update fails at git-update-history
+
+Git installs on stable releases before **2026.12.1** can fail to update to dev
+when the Git object list exceeds 16 MiB. Look for `fetch-failed` with
+`outputLimitExceeded: true` at `git-update-history` ([#214174](https://github.com/openclaw/openclaw/issues/214174)).
+The Git-to-Git updater stopped using this step in **2026.12.1-beta.1**.
+
+Use this one-time recovery from a clean checkout at a release tag. Fetch the
+commit rather than pulling: a release tag need not be an ancestor of main.
+Check that `origin` is the official OpenClaw repository and `git status --short`
+is empty. Keep the same service account and profile, and stop any sibling
+Gateways sharing the checkout before rebuilding.
+
+```bash
+mkdir -p "$HOME/openclaw-backups" &&
+openclaw backup create --output "$HOME/openclaw-backups" --verify &&
+git fetch --no-tags origin refs/heads/main &&
+target=$(git rev-parse 'FETCH_HEAD^{commit}') &&
+openclaw gateway stop --force &&
+git switch --detach "$target" &&
+pnpm install --frozen-lockfile &&
+pnpm build &&
+openclaw doctor --fix --non-interactive &&
+openclaw gateway start &&
+openclaw gateway health &&
+openclaw update --channel dev &&
+openclaw gateway status --deep
+```
+
+Switching to the fetched commit leaves local branches alone. If a step fails,
+stop there and keep the [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup);
+switching Git back does not undo a database migration.
 
 ## Alternative: re-run the installer
 
@@ -432,6 +482,16 @@ manager, installation prefix, profile, and state/config overrides throughout.
 In a non-interactive shell, such as a script, `openclaw gateway stop` requires
 `--force`. For a custom supervisor or foreground Gateway, stop and start it
 through its owner instead of the `openclaw gateway` service commands.
+
+When a refusal or recovery message sends you here so that a newer CLI can run
+`openclaw update repair`, run that repair while the Gateway is still stopped:
+right after `openclaw doctor --fix`, before refreshing and starting the service.
+Recovering an interrupted update handoff counts a Gateway and its workers
+started within that handoff's recovery grace as possible handoff work, so repair
+can refuse with `Handoff descendants remain alive or unverified` and their PIDs.
+If you already started the Gateway, run `openclaw gateway stop`, then
+`openclaw update repair`, then `openclaw gateway start`; repair does not restart
+a Gateway that you stopped. See [`update repair`](/cli/update/repair-and-recovery#update-repair).
 
 Check `openclaw update status` for unfinished plugin upgrades and their repair
 commands. Normal CLI commands and Gateway startup do not apply deferred plugin

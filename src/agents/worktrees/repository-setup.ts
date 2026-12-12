@@ -65,6 +65,10 @@ export async function completeRepositoryWorktreeSetup(
             workerAuthority: current.workerAuthority,
           });
         });
+  const { prepareCheckout } = params;
+  if (prepareCheckout) {
+    await withWorktreeSource(params, (current) => prepareCheckout(worktreePath, current));
+  }
   if (runRepositorySetup) {
     await requireAllocationSpace(params, env, worktreePath, repository, setupBytes);
     await timeWorktreePreparationPhase("setup", () =>
@@ -260,7 +264,9 @@ export async function materializeRepositoryWorktree(
     provisionedBytes,
     setupBytes,
     runRepositorySetup,
-    warmPool: added.warmPool,
+    // A cached-base fallback is usable for this checkout, but it must not arm the
+    // idle default-branch refresher to repeat the same failed transfer unattended.
+    warmPool: base.fetchSucceeded === false ? undefined : added.warmPool,
   };
 }
 

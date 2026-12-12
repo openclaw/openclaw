@@ -133,7 +133,11 @@ untracked background processes; workspace bind mounts and the container's
 writable layer persist. The next turn starts the same container without rerunning
 one-time setup. Prepared dependency templates remain available for warm reuse.
 The existing `sandbox.prune` policy separately removes old containers; disabling
-removal does not disable idle stopping.
+removal does not disable idle stopping. If the Gateway cannot find `docker` in
+its PATH, housekeeping still marks expired Docker tool containers for removal,
+so new work cannot reuse them. It reports the missing CLI once instead of on
+every sweep. Restore the Docker CLI on the Gateway host; the next housekeeping
+sweep resumes removal. Turning sandbox mode off does not discard cleanup records.
 
 Container creation-policy changes are checked on the next use of each sandbox,
 not by recreating the inventory at startup. A cold container may be replaced on
@@ -188,6 +192,11 @@ environment setting for moving it outside the workspace before recovery.
 Android Gradle Plugin output under `build/intermediates`, `build/outputs/apk`,
 and `build/outputs/bundle` is also omitted at any module depth. Other `build/`
 paths, including source files and reports, remain workspace data.
+
+.NET output under `bin/Debug`, `bin/Release`, `obj/Debug`, and `obj/Release` is
+also omitted at any project depth. Other `bin/` and `obj/` paths remain workspace
+data, including authored scripts, custom configurations such as `bin/Staging`,
+and platform layouts such as `bin/x64/Debug`.
 
 ### Docker daemon
 

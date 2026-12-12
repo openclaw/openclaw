@@ -44,6 +44,7 @@ import { registerStatusInstallRecordReadTests } from "./status.gather.install-re
 import { gatherDaemonStatus } from "./status.gather.js";
 import { registerStatusLaunchdScanTests } from "./status.gather.launchd.test-support.js";
 import {
+  callArg,
   callGatewayStatusProbe,
   capturePrintedDaemonStatus,
   findExtraGatewayServices,
@@ -56,6 +57,7 @@ import {
   inspectPortUsage,
   inspectPortUsages,
   originalReadGatewayLastShutdown,
+  probeInput,
   readGatewayLastShutdownAsync,
   readGatewayRecentCrashesAsync,
   readGatewayRestartHandoffSync,
@@ -66,6 +68,7 @@ import {
 } from "./status.gather.probes.test-support.js";
 import {
   createStatusCommand,
+  expectObservedGatewayExtras,
   registerServiceInspectionStatusTests,
 } from "./status.gather.service-inspection.test-support.js";
 import { registerStatusTimeoutTests } from "./status.gather.timeout.test-support.js";
@@ -252,7 +255,8 @@ vi.mock("../../daemon/diagnostics.js", () => ({
   readLastGatewayErrorLine: (env: NodeJS.ProcessEnv) => readLastGatewayErrorLine(env),
 }));
 
-vi.mock("../../daemon/inspect.js", () => ({
+vi.mock("../../daemon/inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/inspect.js")>()),
   findExtraGatewayServices: (env: unknown, opts?: unknown) => findExtraGatewayServices(env, opts),
 }));
 
@@ -385,20 +389,6 @@ vi.mock("../../plugins/installed-plugin-index-record-reader.js", () => ({
 vi.mock("./restart-health.js", () => ({
   inspectGatewayRestart: (opts: unknown) => inspectGatewayRestart(opts),
 }));
-
-function callArg(mock: { mock: { calls: unknown[][] } }, index = 0): unknown {
-  const call = mock.mock.calls[index];
-  if (!call) {
-    throw new Error(`Expected mock call ${index}`);
-  }
-  return call[0];
-}
-
-function probeInput() {
-  const input = callGatewayStatusProbe.mock.calls[0]?.[0];
-  assert(input, "expected status probe");
-  return input;
-}
 
 function gatherStatus(overrides: Partial<Parameters<typeof gatherDaemonStatus>[0]> = {}) {
   return gatherDaemonStatus({ rpc: {}, probe: true, deep: false, ...overrides });
@@ -577,8 +567,7 @@ describe("gatherDaemonStatus", () => {
     try {
       const status = await gatherStatus({ probe: false, deep: true });
 
-      expect(status.extraServices).toEqual([userService, otherService]);
-      expect(status.service.label).toBe("systemd system");
+      expectObservedGatewayExtras(status, [userService, otherService]);
     } finally {
       serviceFixture.label = "LaunchAgent";
       Object.defineProperty(process, "platform", originalPlatform);
@@ -1195,50 +1184,49 @@ describe("gatherDaemonStatus", () => {
     expect(await fs.readFile(databasePath)).toEqual(before);
   });
 
-  it.each([false, true])(
-    "reports state inspection recovery instead of a config read failure (capacity: %s)",
-    async (capacity) => {
-      const stateDir = tempDirs.make("openclaw-status-unreadable-state-");
-      const env = { OPENCLAW_STATE_DIR: stateDir };
-      const databasePath = resolveOpenClawStateSqlitePath(env);
-      await fs.mkdir(path.dirname(databasePath), { recursive: true });
-      await fs.writeFile(databasePath, "not a sqlite database ".repeat(256));
-      const before = await fs.readFile(databasePath);
-      await useRealSchemaPreflight(env);
-      if (capacity) {
-        const snapshot = vi
-          .spyOn(snapshots, "prepareSqliteReadOnlyLocation")
-          .mockRejectedValueOnce(
-            new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
-          );
-        onTestFinished(() => snapshot.mockRestore());
-      }
-      const { program, writeJson, exit } = createStatusCommand();
-      await expect(
-        program
-          .parseAsync(["gateway", "status", "--deep", "--no-probe", "--json"], { from: "user" })
-          .then(() => undefined),
-      ).rejects.toThrow("status-exit");
-      const output = JSON.stringify(writeJson.mock.calls);
-      expect(output).toContain(
-        capacity
-          ? `shared state database inspection is unavailable at ${databasePath}`
-          : `shared state database is unreadable at ${databasePath}`,
-      );
-      expect(output).toContain(
-        capacity
-          ? "Free snapshot disk space or quota, then retry the inspection."
-          : "restore this file from a verified backup",
-      );
-      if (capacity) {
-        expect(output).not.toContain("restore this file");
-      }
-      expect(output).not.toContain("CONFIG_READ_FAILED");
-      expect(exit).toHaveBeenCalledWith(1);
-      expect(createConfigIOCalls).not.toHaveBeenCalled();
-      expect(await fs.readFile(databasePath)).toEqual(before);
-    },
-  );
+  it.each([
+    undefined,
+    new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
+    new Error("database disk image is malformed"),
+    Object.assign(new Error("disk I/O error"), { errcode: 778 }),
+    new AggregateError([new SqliteSnapshotCapacityError("disk full"), new Error("cleanup failed")]),
+  ])("reports state inspection recovery instead of a config read failure (%s)", async (failure) => {
+    const stateDir = tempDirs.make("openclaw-status-unreadable-state-");
+    const env = { OPENCLAW_STATE_DIR: stateDir };
+    const databasePath = resolveOpenClawStateSqlitePath(env);
+    await fs.mkdir(path.dirname(databasePath), { recursive: true });
+    await fs.writeFile(databasePath, "not a sqlite database ".repeat(256));
+    const before = await fs.readFile(databasePath);
+    await useRealSchemaPreflight(env);
+    if (failure) {
+      const snapshot = vi
+        .spyOn(snapshots, "prepareSqliteReadOnlyLocation")
+        .mockRejectedValueOnce(failure);
+      onTestFinished(() => snapshot.mockRestore());
+    }
+    const { program, writeJson, exit } = createStatusCommand();
+    await expect(
+      program
+        .parseAsync(["gateway", "status", "--deep", "--no-probe", "--json"], { from: "user" })
+        .then(() => undefined),
+    ).rejects.toThrow("status-exit");
+    const output = JSON.stringify(writeJson.mock.calls);
+    expect(output).toContain(
+      failure
+        ? `shared state database inspection ${"errcode" in failure ? "did not complete" : "was interrupted"} at ${databasePath}`
+        : `shared state database is unreadable at ${databasePath}`,
+    );
+    expect(output).toContain(
+      failure ? "rerun the command" : "restore this file from a verified backup",
+    );
+    if (failure) {
+      expect(output).not.toContain("restore this file");
+    }
+    expect(output).not.toContain("CONFIG_READ_FAILED");
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(createConfigIOCalls).not.toHaveBeenCalled();
+    expect(await fs.readFile(databasePath)).toEqual(before);
+  });
 
   it("keeps readable shutdown history when a registered agent database has a newer schema", async () => {
     const stateDir = tempDirs.make("openclaw-status-readable-schema-");
@@ -1531,7 +1519,7 @@ describe("gatherDaemonStatus", () => {
       const running = runtimeStatus === "running";
       const lastError = running
         ? "parse/handle error: Error: ENOSPC: no space left on device, write"
-        : "Gateway ownership could not be verified. Run `openclaw gateway recover-lock` to inspect the holder.";
+        : "Gateway ownership could not be verified. Stop the recorded Gateway before retrying.";
       serviceReadRuntime.mockResolvedValueOnce({ status: runtimeStatus });
       const portUsage: PortUsageTestSummary = {
         ...freePort(19001),
@@ -1645,4 +1633,3 @@ describe("gatherDaemonStatus", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

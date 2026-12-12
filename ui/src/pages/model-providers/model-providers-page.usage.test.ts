@@ -1,7 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ModelAuthProfileRenameResult,
+  ModelAuthStatusResult,
+} from "../../../../src/gateway/server-methods/models-auth-status.types.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import "../../lib/toast-host.tsx";
 import {
   expectAbsent,
   expectContent,
@@ -32,6 +38,159 @@ afterEach(() => {
 });
 
 describe("ModelProvidersPage usage convergence", () => {
+  it.each(["refused", "accepted with a status warning", "missing its reply"])(
+    "previews only the renamed usage label while a save is held and then %s",
+    async (outcome) => {
+      const { context, request, snapshot } = createHarness("main");
+      snapshot.hello!.features!.methods!.push("codex.accountUsage");
+      const original = request.getMockImplementation()!;
+      const pending = deferred<ModelAuthProfileRenameResult>();
+      const readback = deferred<ModelAuthStatusResult>();
+      const profileId = "openai:studio";
+      const unavailable = "The saved name is not published to live status yet.";
+      let settleReadback = false;
+      const inventory = (displayName: string) =>
+        createAuthStatus([
+          {
+            profiles: [
+              profile(profileId, { displayName, renameSupported: true }),
+              profile("openai:backup", { displayName: "Backup", renameSupported: true }),
+            ],
+            profileOrder: [profileId, "openai:backup"],
+          },
+        ]);
+      request.mockImplementation(async (method) => {
+        if (method === "models.authStatus") {
+          return settleReadback ? readback.promise : inventory("Studio");
+        }
+        if (method === "models.authProfileRename") {
+          return pending.promise;
+        }
+        if (method === "codex.accountUsage") {
+          return {
+            updatedAt: 1,
+            providers: [{ provider: "openai", displayName: "OpenAI", windows: [] }],
+          };
+        }
+        return original(method);
+      });
+      const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const openai = await expandProvider(page, "openai");
+      const labels = () =>
+        [
+          ...openai.querySelectorAll(
+            ".model-providers__segment-name .model-providers__account-name",
+          ),
+        ].map((label) => label.textContent);
+      const editor = () =>
+        openai.querySelector<HTMLInputElement>('input[aria-label="Account name"]');
+      await waitForSolid(() => expect(labels()).toEqual(["Studio", "Backup"]));
+      openai.querySelector<HTMLButtonElement>(".model-providers__segment-name")!.click();
+      await waitForSolid(() => expectPresent(openai, 'button[aria-label="Rename Studio"]'));
+      openai.querySelector<HTMLButtonElement>('button[aria-label="Rename Studio"]')!.click();
+      await waitForSolid(() => expect(editor()).not.toBeNull());
+      editor()!.value = "  Design  ";
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitForSolid(() => expect(editor()!.value).toBe("  Design  "));
+      expect(labels()).toEqual(["Studio", "Backup"]);
+      openai
+        .querySelector<HTMLButtonElement>('.model-providers__inline-form button[type="submit"]')!
+        .click();
+      await waitForSolid(() => {
+        expect(requestCount(request, "models.authProfileRename")).toBe(1);
+        expect(labels()).toEqual(["Design", "Backup"]);
+      });
+
+      if (outcome === "refused") {
+        const refusal = "Account name is not editable for this agent";
+        pending.reject(new GatewayRequestError({ code: "INVALID_REQUEST", message: refusal }));
+        await waitForSolid(() => {
+          expect(labels()).toEqual(["Studio", "Backup"]);
+          expect(editor()).toMatchObject({ value: "  Design  ", readOnly: false });
+          expect(toast.textContent).toContain(refusal);
+        });
+      } else if (outcome === "accepted with a status warning") {
+        settleReadback = true;
+        pending.resolve({ profileId, displayName: "Design", warning: unavailable });
+        readback.resolve({
+          ts: 2,
+          providers: [],
+          unavailable: { code: "PREPARED_MODEL_AUTH_UNAVAILABLE", message: unavailable },
+        });
+        await waitForSolid(() => {
+          expect(editor()).toBeNull();
+          expect(labels()).toEqual(["Design", "Backup"]);
+          expect(toast.textContent).toContain(unavailable);
+        });
+      } else {
+        const reads = requestCount(request, "models.authStatus");
+        settleReadback = true;
+        pending.reject(new Error("Rename reply timed out"));
+        await waitForSolid(() => {
+          expect(requestCount(request, "models.authStatus")).toBe(reads + 1);
+          expect(editor()?.readOnly).toBe(true);
+        });
+        readback.resolve(inventory("Design"));
+        await waitForSolid(() => {
+          expect(labels()).toEqual(["Design", "Backup"]);
+          expect(editor()).toMatchObject({ value: "  Design  ", readOnly: false });
+        });
+        expect(requestCount(request, "models.authProfileRename")).toBe(1);
+      }
+    },
+  );
+
+  it("refreshes only expired provider usage on activation and retains the displayed plan", async () => {
+    vi.useFakeTimers();
+    focusDocument();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const harness = createHarness("main");
+    const replacement = deferred<unknown>();
+    const request = harness.request.getMockImplementation()!;
+    harness.request.mockImplementation((method, ...args) =>
+      method === "usage.status" ? replacement.promise : request(method, ...args),
+    );
+    const plans = (plan: string) => ({
+      updatedAt: Date.now(),
+      providers: [{ provider: "openai", displayName: "OpenAI", plan, windows: [] }],
+    });
+    const page = createPage(harness.context);
+    mountPage(page);
+    const loadedAt = Date.now();
+    publishRouteData(page, {
+      ...createApiKeyProviderData(),
+      updatedAt: loadedAt,
+      providerUsage: plans("Original"),
+    });
+    const plan = () => page.querySelector(".provider-row__plan")?.textContent;
+    await waitForSolid(() => expect(plan()).toBe("Original"));
+    await waitForProviders(page);
+    expect(requestCount(harness.request, "usage.status")).toBe(0);
+    harness.request.mockClear();
+
+    const activate = () => window.dispatchEvent(new Event("focus"));
+    vi.setSystemTime(loadedAt + 300_000 - 1);
+    activate();
+    expect(harness.request).not.toHaveBeenCalled();
+
+    vi.setSystemTime(loadedAt + 300_000);
+    visibility.mockReturnValue("hidden");
+    activate();
+    expect(harness.request).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    activate();
+    activate();
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual(["usage.status"]);
+    expect(plan()).toBe("Original");
+
+    replacement.resolve(plans("Updated"));
+    await waitForSolid(() => expect(plan()).toBe("Updated"));
+    activate();
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual(["usage.status"]);
+  });
+
   it("keeps account quotas during config saves and refreshes them from the page", async () => {
     const { context, request, snapshot, runtimeConfig, notifyRuntimeConfig } =
       createHarness("main");
@@ -83,9 +242,11 @@ describe("ModelProvidersPage usage convergence", () => {
     const bars = openai.querySelector(".model-providers__usage-bars")!;
     const refresh = () =>
       page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
-    await vi.waitFor(() =>
-      expectContent(bars, ["Signed-in account: Offline", "Access token: Loading"]),
-    );
+    await vi.waitFor(() => expectContent(bars, ["Signed-in account: Offline", "Loading…"]));
+    expect([...bars.querySelectorAll('[role="status"]')].map((node) => node.textContent)).toEqual([
+      "Loading…",
+      "Signed-in account: Offline · Refresh to try again.",
+    ]);
     // Opening the pending account adds credential actions, not a second copy of the grid outcome.
     bars.querySelectorAll<HTMLButtonElement>(".model-providers__segment-name")[1]!.click();
     const expanded = () =>
@@ -107,7 +268,7 @@ describe("ModelProvidersPage usage convergence", () => {
     await vi.waitFor(() => expect(segments().map((el) => el.textContent)).toEqual(["90%", "—"]));
     slow.resolve();
     await vi.waitFor(() => expectLimits(90));
-    expectAbsent(bars, "small[role=status]");
+    expect(bars.textContent).not.toContain("Refresh to try again");
     expect(expanded()).not.toBeNull();
     expect(expanded()!.textContent).not.toMatch(/Timed out|Loading|90%/u);
     expect(accountRequests.slice(2)).toEqual([
@@ -263,6 +424,7 @@ describe("ModelProvidersPage usage convergence", () => {
     expectNoProviderReads();
     page.loaderPending = true;
     publishRouteData(page, createApiKeyProviderData());
+    page.routeData = { ...page.routeData!, provider: "openai" };
     await waitForSolid(() => expectPresent(page, '[data-provider-id="openai"]'));
     expect(usageReads).toBe(0);
     expect(requestCount(harness.request, "sessions.usage")).toBe(0);

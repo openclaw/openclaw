@@ -24,7 +24,8 @@ import { resolveSession } from "./session.js";
 
 const { loadSessionEntry } = sessionAccessor;
 
-vi.mock("../model-selection.js", () => ({
+vi.mock("../model-selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../model-selection.js")>()),
   isCliProvider: (provider: string, _cfg?: OpenClawConfig) =>
     ["claude-cli", "codex-cli", "google-gemini-cli"].includes(provider.trim().toLowerCase()),
   normalizeProviderId: (provider: string) => provider.trim().toLowerCase(),
@@ -587,3 +588,26 @@ describe("recordCliCompactionInStore", () => {
     },
   );
 });
+
+it.for(["repair", "fallback"] as const)(
+  "persists compatible Access without overwriting %s state",
+  async (scenario, { s }) => {
+    const model = "synthetic-access-model";
+    await s.seed({
+      providerOverride: "openai",
+      modelOverride: model,
+      modelProvider: "openai",
+      model,
+      cyberAccessProgram: "daybreak_blue",
+    });
+    await s.update({
+      result: runResult({
+        model,
+        cyberAccessProgram: "standard",
+        cyberAccessProgramRepair: { previous: "daybreak_blue", program: "standard" },
+      }),
+      preserveRuntimeModel: scenario === "fallback",
+    });
+    expect(s.read()?.cyberAccessProgram).toBe(scenario === "repair" ? "standard" : "daybreak_blue");
+  },
+);

@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { parseGitPluginSpec } from "../plugins/git-install.js";
+import { parseGitPluginSpec } from "../plugins/git-source-spec.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import * as fixture from "./plugins-cli-test-helpers.js";
 
@@ -124,6 +124,15 @@ describe("plugin install mutation-free preflight", () => {
     },
   );
 
+  it("passes the full local Git tag to the installer", () => {
+    const plan = resolvePluginInstallSourcePlan({ raw: "git:./demo#demo@1.2.3", mode: "install" });
+    const git = plan.ok && plan.request.source === "git" && parseGitPluginSpec(plan.request.spec);
+    expect(git).toMatchObject({
+      url: pathToFileURL(path.resolve("demo")).href.replaceAll("@", "%40"),
+      ref: "demo@1.2.3",
+    });
+  });
+
   it("resolves registered marketplace shorthand before ordinary source classification", async () => {
     fixture.resolveMarketplaceInstallShortcutMock.mockResolvedValue({
       ok: true,
@@ -171,6 +180,11 @@ describe("plugin install mutation-free preflight", () => {
     [["\t"], "Plugin install source must not be empty."],
     [["demo", "--marketplace", ""], "--marketplace requires a non-empty source."],
     [["demo", "--marketplace", "\t"], "--marketplace requires a non-empty source."],
+    [
+      ["demo", "--bundled", "--marketplace", "local/repo"],
+      "Choose either --bundled or --marketplace.",
+    ],
+    [["unknown-bundled-fixture", "--bundled"], "Unknown bundled plugin: unknown-bundled-fixture"],
     [
       ["demo", "--marketplace", "local/repo", "--link"],
       "--link is not supported with --marketplace.",

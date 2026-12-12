@@ -47,6 +47,7 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
     group.timestamp,
     group.isStreaming,
     group.runId,
+    group.compaction,
     ...group.messages.flatMap((source) => [
       source.key,
       source.message,
@@ -114,22 +115,29 @@ export function transcriptContextDependencies(
   props: Pick<
     ChatThreadProps,
     | "onRetryRun"
+    | "retryTimer"
     | "onStartNewSession"
-    | "failedMessageEditSource"
     | "failureActionsRunId"
     | "modelCatalog"
     | "displayFacts"
     | "replyMessageAccess"
+    | "sessionKey"
+    | "currentAgentId"
+    | "fullMessageAgentId"
   >,
   presented: boolean,
 ): unknown[] {
   if (item.kind === "notice") {
     return [
+      ...(item.pluginNotice
+        ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
+        : []),
       props.onRetryRun,
+      props.retryTimer,
       props.onStartNewSession,
-      props.failedMessageEditSource,
       props.failureActionsRunId,
-      item.modelChange ? props.modelCatalog : undefined,
+      // Model names and the failure heading's provider name come from the catalog.
+      item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,
     ];
   }
   const dependencies: unknown[] = [];

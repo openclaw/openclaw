@@ -1,4 +1,3 @@
-import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import {
   buildReplyUsageState,
@@ -8,11 +7,12 @@ import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../infra/diagn
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import type { AssistantMessageEvent, Message, Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../plugins/hook-agent-context.js";
-import { estimateAggregateUsageCostAsync, resolveModelCostConfig } from "../utils/usage-format.js";
+import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import { assertOperatorModelAllowed } from "./admitted-run-context.js";
 import { buildBtwQuestionPrompt, buildBtwSystemPrompt } from "./btw-prompts.js";
 import type { RunBtwSideQuestionParams } from "./btw-runtime.js";
@@ -112,7 +112,7 @@ async function resolveSideQuestionStream(input: SideQuestionStreamInput & { agen
   // Use the provider's own stream fn so providers like Ollama (which build
   // `/api/chat` or `/v1/chat/completions` paths based on api mode) construct
   // URLs correctly. Without this, streamSimple hits the provider's baseUrl
-  // directly and 404s on endpoints like Ollama Cloud (#68336).
+  // directly and 404s on endpoints like Ollama Cloud.
   const providerStreamFn = registerProviderStreamForModel({
     model: runtimeModel,
     cfg: params.cfg,
@@ -169,7 +169,6 @@ export async function runLightweightBtwStream(
       model: runtimeModel,
       config: params.cfg,
       workspaceDir: input.workspaceDir,
-      directApiKey: Boolean(apiKey) && !isAnthropicOAuthApiKey(apiKey),
     }),
     runtimeModel.provider,
   );
