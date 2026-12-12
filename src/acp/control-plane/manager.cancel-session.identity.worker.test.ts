@@ -1,15 +1,27 @@
 import { createIdentityFromStatus } from "@openclaw/acp-core/runtime/session-identity";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
-import { readAcpSessionEntry, upsertAcpSessionMeta } from "../runtime/session-meta.js";
+import {
+  deleteSessionEntryLifecycle,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { AcpRuntimeError } from "../runtime/errors.js";
+import {
+  readAcpSessionEntry,
+  readAcpSessionEntryAsync,
+  resolveSessionStorePathForAcp,
+  upsertAcpSessionMeta,
+} from "../runtime/session-meta.js";
 import {
   readDurableAcpSignals,
   withAcpCancellationFixture,
 } from "./manager.cancel-session.worker.test-support.js";
 import {
   createGate,
+  replaceRuntime,
+  runtimeHandle,
   startTurn,
   untilAborted,
 } from "./manager.cancellation-locator.test-support.js";
@@ -83,5 +95,49 @@ it.each(["owner", "lifecycle"] as const)(
         status.open();
         await result;
       }
+    }),
+);
+
+it.each(["trigger", "deleted"] as const)(
+  "fails closed and closes uncached handle when SQLite identity persistence hits %s",
+  (mode) =>
+    withAcpCancellationFixture(async (f) => {
+      await replaceRuntime(f, {
+        identity: createIdentityFromStatus({ status: { backendSessionId: "sid-stale" }, now: 1 }),
+      });
+      const close = vi.spyOn(f.runtime, "close");
+      if (mode === "trigger") {
+        openOpenClawStateDatabase({ env: f.state.env }).db.exec(
+          "CREATE TRIGGER block_acp_identity_update BEFORE UPDATE ON acp_sessions BEGIN SELECT RAISE(ABORT, 'acp identity persist unavailable'); END;",
+        );
+      }
+      f.ensureSession
+        .mockRejectedValueOnce(new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume"))
+        .mockImplementationOnce(async () => {
+          if (mode === "deleted") {
+            const key = f.target.sessionKey;
+            await upsertAcpSessionMeta({
+              ...f.target,
+              skipMaintenance: true,
+              mutate: () => null,
+            });
+            await deleteSessionEntryLifecycle({
+              agentId: f.target.agentId,
+              archiveTranscript: false,
+              env: f.state.env,
+              storePath: resolveSessionStorePathForAcp(f.target).storePath,
+              target: { canonicalKey: key, storeKeys: [key] },
+            });
+          }
+          return { ...runtimeHandle(f, "fresh-runtime"), backendSessionId: "acpx-sid-fresh" };
+        });
+      await expect(startTurn(f, mode)).rejects.toMatchObject({ code: "ACP_SESSION_INIT_FAILED" });
+      expect(f.runTurn).not.toHaveBeenCalled();
+      const fresh = expect.objectContaining({ backendSessionId: "acpx-sid-fresh" });
+      expect(close.mock.calls).toEqual([[{ handle: fresh, reason: "ensure-meta-failed" }]]);
+      expect(f.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+      const stored = (await readAcpSessionEntryAsync(f.target))?.acp;
+      expect(stored?.identity?.acpxSessionId).toBe(mode === "trigger" ? "sid-stale" : undefined);
+      expect(stored === undefined).toBe(mode === "deleted");
     }),
 );

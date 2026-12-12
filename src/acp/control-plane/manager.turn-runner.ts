@@ -275,7 +275,7 @@ export async function runManagerTurn(params: {
             .map((attempt) => `${attempt.backend}: ${attempt.error}`)
             .join(" | ");
           const errorToRecord =
-            backendAttempts.length > 1
+            backendAttempts.length > 1 && !isAcpMetadataPersistError(error)
               ? new AcpRuntimeError(
                   error.code,
                   `All ACP backends failed (${backendAttempts.length}): ${failedBackends}`,

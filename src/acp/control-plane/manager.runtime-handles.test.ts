@@ -501,29 +501,37 @@ describe("AcpSessionManager backend failover", () => {
         }
         return fresh;
       });
-      if (failureMode === "rejected") {
-        hoisted.upsertAcpSessionMetaMock.mockRejectedValue(cause);
-      } else {
-        hoisted.upsertAcpSessionMetaMock.mockResolvedValue(null);
-      }
-      await expect(f.turn(`persist-${failureMode}`)).rejects.toMatchObject({
+      hoisted.upsertAcpSessionMetaMock.mockImplementation(() =>
+        failureMode === "rejected" ? Promise.reject(cause) : Promise.resolve(null),
+      );
+      const expectedError = (message: string) => ({
         code: "ACP_SESSION_INIT_FAILED",
-        message: "OpenClaw couldn't save the conversation change and did not send the message.",
+        message,
         ...(failureMode === "rejected" ? { cause } : {}),
       });
+      const turnError = expectedError(
+        "OpenClaw couldn't save the conversation change and did not send the message.",
+      );
+      await expect(f.turn(`persist-${failureMode}`)).rejects.toMatchObject(turnError);
       expect(f.primary.close.mock.calls).toEqual([
         [{ handle: expect.objectContaining(fresh), reason: "ensure-meta-failed" }],
       ]);
       expect(f.primary.runTurn).not.toHaveBeenCalled();
       expect(f.fallback.ensureSession).not.toHaveBeenCalled();
-      expect(f.fallback.runTurn).not.toHaveBeenCalled();
       expect(f.primary.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
       expect(f.primary.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-stale");
-      await expect(f.primary.manager.getSessionStatus(f.primary.target)).rejects.toMatchObject({
-        code: "ACP_SESSION_INIT_FAILED",
-        message: "OpenClaw couldn't save the conversation change.",
-        ...(failureMode === "rejected" ? { cause } : {}),
-      });
+      await expect(f.primary.manager.getSessionStatus(f.primary.target)).rejects.toMatchObject(
+        expectedError("OpenClaw couldn't save the conversation change."),
+      );
+      f.primary.ensureSession.mockRejectedValueOnce(
+        new AcpRuntimeError("ACP_BACKEND_UNAVAILABLE", "primary unavailable"),
+      );
+      await expect(f.turn(`failover-${failureMode}`)).rejects.toMatchObject(turnError);
+      const fallbackHandle = expect.objectContaining({ backend: "fallback" });
+      expect(f.fallback.close.mock.calls).toEqual([
+        [{ handle: fallbackHandle, reason: "ensure-meta-failed" }],
+      ]);
+      expect(f.fallback.runTurn).not.toHaveBeenCalled();
     },
   );
 });
