@@ -74,6 +74,7 @@ export type ScribeJob = {
 
 /** One cron run history entry, as cron.runs returns it. */
 export type ScribeRun = {
+  report?: ScribeResult;
   ts: number;
   runAtMs?: number;
   status?: "ok" | "error" | "skipped";
@@ -100,6 +101,7 @@ type ScribeResult = {
 export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
+  runs?: ScribeRun[];
   session?: ScribeSession;
   /** The automation shown: the one in the scribe's conversation, or another when none is. */
   job?: ScribeJob;
@@ -215,6 +217,11 @@ const isRunMessage = (sent: string) =>
 const lastSent = (messages: readonly unknown[]) =>
   messages.findLastIndex((message) => isRecord(message) && message.role === "user");
 
+export const schedulerFailed = (run: ScribeRun) =>
+  run.status === "error" || run.completionStatus === "failed";
+
+export const runFailed = (run: ScribeRun) => schedulerFailed(run) || run.report?.state === "failed";
+
 /** Session run states that mean its last turn stopped before it could answer. */
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
@@ -227,14 +234,14 @@ const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeou
  *   answers its setup, and Failing when that turn stopped without an answer.
  */
 function deriveStatus(input: {
-  scribe: ScribeDefinition;
+  latest?: ScribeRun;
   session?: ScribeSession;
   job?: ScribeJob;
   result?: ScribeResult;
   /** The conversation received a message: the page's start prompt at least. */
   setupSent: boolean;
 }): ScribeStatus {
-  const { session, job, result, setupSent } = input;
+  const { session, job, result, setupSent, latest } = input;
   if (!session || session.archived) {
     return job ? "missing" : "available";
   }
@@ -249,7 +256,12 @@ function deriveStatus(input: {
     if (result?.state === "failed") {
       return "failing";
     }
-    if ((job.state.consecutiveErrors ?? 0) > 0 || job.state.lastRunStatus === "error") {
+    const hasLatest = latest && (latest.runAtMs ?? latest.ts) >= (job.state.lastRunAtMs ?? 0);
+    if (
+      hasLatest
+        ? schedulerFailed(latest)
+        : (job.state.consecutiveErrors ?? 0) > 0 || job.state.lastRunStatus === "error"
+    ) {
       return "failing";
     }
     return result?.state === "needs-attention" ? "attention" : "on";
@@ -371,38 +383,6 @@ async function readMessages(host: ScribeReader, session: ScribeSession, agentId:
 const messageTime = (message: unknown) =>
   isRecord(message) && typeof message.timestamp === "number" ? message.timestamp : undefined;
 
-/**
- * The status line of a `current` job's latest run, which ran in its own session, with the run's
- * start time. Read through `cron.history`, which keeps a run's transcript after its session is
- * cleaned up. Undefined when the job has not run in one or its transcript can't be read.
- * A job that runs in its conversation answers there instead; `loadScribes` reads those.
- */
-async function latestRunResult(
-  host: ScribeReader,
-  job: ScribeJob,
-  conversationKey: string,
-  agentId: string,
-) {
-  if (job.sessionTarget !== SCRIBE_SESSION_TARGET || !job.state.lastRunAtMs) {
-    return undefined;
-  }
-  const [run] = await loadRuns(host, job, agentId, 1).catch(() => []);
-  if (!run?.runId || !run.sessionKey || run.sessionKey === conversationKey) {
-    return undefined;
-  }
-  const at = run.runAtMs ?? run.ts;
-  // A run's recorded summary often ends with its status line; its transcript is read otherwise.
-  const summarized = run.summary ? statusFromText(run.summary) : undefined;
-  if (summarized) {
-    return { result: summarized, at, run };
-  }
-  const history = await host
-    .request<{ messages?: unknown[] }>("cron.history", { id: job.id, runId: run.runId, limit: 20 })
-    .catch(() => undefined);
-  const { result } = parseScribeResult(history?.messages ?? []);
-  return result && { result, at, run };
-}
-
 async function findSavedRecords(
   feature: Page["feature"],
   sessionKey: string | undefined,
@@ -440,6 +420,7 @@ export async function loadScribes(
   host: ScribeReader,
   agentId: string,
   feature?: Page["feature"],
+  detailId?: string,
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   return Promise.all(
@@ -459,23 +440,34 @@ export async function loadScribes(
       let result = answer.result;
       // A run of a `current` job answers in its own session; it supersedes the conversation's
       // answer unless a message was sent after it began.
+      const detail = scribe.id === detailId;
+      const child =
+        job?.sessionTarget === SCRIBE_SESSION_TARGET && job.state.lastRunAtMs && session;
+      const runs =
+        job && (detail || child)
+          ? await loadRuns(host, job, agentId, detail ? 10 : 1).catch(() => undefined)
+          : undefined;
+      const latest = runs?.[0];
       const run =
-        job && session ? await latestRunResult(host, job, session.key, agentId) : undefined;
-      if (run) {
-        result = run.result;
+        child && latest?.runId && latest.sessionKey && latest.sessionKey !== child.key
+          ? latest
+          : undefined;
+      if (run?.report) {
+        result = run.report;
         const sentAt = messageTime(messages[sentIndex]);
-        if (sentAt === undefined || run.at > sentAt) {
-          current = run.result;
+        if (sentAt === undefined || (run.runAtMs ?? run.ts) > sentAt) {
+          current = result;
         }
       }
       const snapshot: ScribeSnapshot = {
         scribe,
-        status: deriveStatus({ scribe, session, job, result: current, setupSent: sentIndex >= 0 }),
+        status: deriveStatus({ latest, session, job, result: current, setupSent: sentIndex >= 0 }),
+        runs,
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (feature && (result?.state === "done" || result?.state === "on")) {
-        const history = run?.run;
+        const history = run?.report ? run : undefined;
         const beforeAnswer = messages.slice(0, answer.index);
         snapshot.savedRecords = await findSavedRecords(
           feature,
@@ -494,7 +486,7 @@ export async function loadScribes(
 }
 
 /** Recent runs of a scribe's automation, newest first. */
-export async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string, limit = 10) {
+async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string, limit: number) {
   const result = await host.request<{ entries?: ScribeRun[] }>("cron.runs", {
     agentId,
     scope: "job",
@@ -503,7 +495,28 @@ export async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: stri
     sortDir: "desc",
     view: "summary",
   });
-  return result?.entries ?? [];
+  const runs = result?.entries ?? [];
+  for (const run of runs) {
+    run.report = statusFromText(run.summary ?? "");
+  }
+  const latest = runs[0];
+  if (
+    job.sessionTarget === SCRIBE_SESSION_TARGET &&
+    latest?.runId &&
+    latest.sessionKey &&
+    latest.sessionKey !== job.sessionKey &&
+    !latest.report
+  ) {
+    const history = await host
+      .request<{ messages?: unknown[] }>("cron.history", {
+        id: job.id,
+        runId: latest.runId,
+        limit: 20,
+      })
+      .catch(() => undefined);
+    latest.report = parseScribeResult(history?.messages ?? []).result;
+  }
+  return runs;
 }
 
 // Total rows of one sessions.list query; undefined when the Gateway did not count them.

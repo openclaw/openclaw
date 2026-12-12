@@ -1,7 +1,8 @@
 import { t } from "./i18n/index.js";
 import { button, chip, clock, el } from "./page-dom.js";
 import {
-  statusFromText,
+  runFailed,
+  schedulerFailed,
   type ScribeRun,
   type ScribeSnapshot,
   type ScribeStatus,
@@ -33,13 +34,6 @@ export const when = (ms: number) => {
 // Count copy with one and other forms under `key`.
 export const plural = (key: string, n: number) =>
   t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
-
-/** A run that errored, or was skipped because it could not complete. */
-const schedulerFailed = (run: ScribeRun) =>
-  run.status === "error" || run.completionStatus === "failed";
-/** A run the scheduler finished whose reply ends `Scribe status: failed`. */
-const reportedFailed = (run: ScribeRun) => statusFromText(run.summary ?? "")?.state === "failed";
-const runFailed = (run: ScribeRun) => schedulerFailed(run) || reportedFailed(run);
 
 // "3 recent runs, all succeeded" / "1 of 3 recent runs failed" from run history.
 export function runsSummary(runs: ScribeRun[]) {
@@ -83,10 +77,9 @@ function runText(run: ScribeRun) {
     return t("knowledge.scribes.runs.skippedRun");
   }
   // A scribe run's summary is its final reply; its status line holds the one-sentence summary.
-  return run.summary
-    ? t("knowledge.scribes.reported", {
-        summary: statusFromText(run.summary)?.summary || run.summary,
-      })
+  const summary = run.report?.summary || run.summary;
+  return summary
+    ? t("knowledge.scribes.reported", { summary })
     : t("knowledge.scribes.runs.finished");
 }
 

@@ -654,6 +654,37 @@ it("reports a skipped run that could not complete as failed", async () => {
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
 });
 
+it("uses the same scheduled run and transcript for the status and run history", async () => {
+  const at = reviewJob.state.lastRunAtMs;
+  const job = { ...reviewJob, sessionTarget: "current", sessionKey: "s-review" };
+  const run = {
+    ts: at + 100,
+    runAtMs: at,
+    runId: "r1",
+    sessionKey: "child",
+    status: "ok",
+    summary: "Scribe status: no_change",
+  };
+  const { ui, render, calls } = fixture({
+    sessions: reviewSession,
+    jobs: [job],
+    runs: [run],
+    history: { r1: [statusLine("failed", "could not read")] },
+  });
+  ui.s.scribe = "claim-consolidation";
+  const view = await render();
+  expect(view.querySelector(".scribe-status")?.textContent).toContain(
+    "Failing · Recent runs: 1 of 1 failed",
+  );
+  expect(view.querySelector(".scribe-run")?.textContent).toContain("could not read");
+  expect(calls.filter(([method]) => method === "cron.runs")).toHaveLength(1);
+  job.state = { ...job.state, lastRunStatus: "error" };
+  run.summary = "Scribe status: on — no pending claims";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toMatch(
+    /^On.*all succeeded/,
+  );
+});
+
 it("counts a finished run whose reply reports a failure as failed", async () => {
   const { render, ui } = fixture({
     sessions: reviewSession,

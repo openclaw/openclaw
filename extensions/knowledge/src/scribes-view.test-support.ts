@@ -69,6 +69,8 @@ export function fixture(world: {
               ? (world.history?.[params.sessionKey] ?? [])
               : [],
         };
+      case "cron.history":
+        return { messages: world.history?.[String(params?.runId)] ?? [] };
       case "cron.runs":
         return {
           entries: world.runs ?? [
