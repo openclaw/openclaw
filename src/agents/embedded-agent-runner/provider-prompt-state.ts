@@ -1,9 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isProxy } from "node:util/types";
 import {
   markModelPayloadObserver,
   modelRequestBodyState,
 } from "@openclaw/ai/internal/model-request-body";
 import {
+  PersistentResponsesTurn,
   responsesPromptObserver,
   type ResponsesPromptObservation,
 } from "@openclaw/ai/internal/openai";
@@ -50,9 +52,12 @@ type ProviderPromptSnapshot = {
 };
 
 export type ProviderPromptState = {
+  persistentReasoning?: PersistentResponsesTurn;
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
 };
+
+export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
 
 const PROVIDER_PROMPT_STATES_KEY = Symbol.for("openclaw.providerPromptStates");
 const providerPromptStates = resolveGlobalSingleton(
@@ -241,6 +246,7 @@ export function markLastProviderPromptContextRejected(
 /** Hashes the post-onPayload body for context-retry admission. */
 export function wrapStreamFnWithProviderPromptState(params: {
   streamFn: StreamFn;
+  persistent?: boolean;
   state: ProviderPromptState;
   effectiveContextTokenBudget: number;
   recordEvent?: (type: string, data?: Record<string, unknown>) => void;
@@ -254,12 +260,19 @@ export function wrapStreamFnWithProviderPromptState(params: {
   finalizePayload?: (payload: Record<string, unknown>) => void;
 }): StreamFn {
   return async (model, context, options) => {
-    params.state.lastAttempt = undefined; // Custom transports must not leave a stale candidate.
+    const summary = params.persistent && checkpointSummaryRequest.getStore();
+    const state: ProviderPromptState = summary ? {} : params.state;
+    state.lastAttempt = undefined; // Custom transports must not leave a stale candidate.
     let attempts = 0;
     let promptObservation: ResponsesPromptObservation | undefined;
     const originalOnPayload = options?.onPayload;
     const observedOptions: NonNullable<Parameters<StreamFn>[2]> = {
       ...options,
+      ...(params.persistent && !summary
+        ? {
+            persistentReasoning: (state.persistentReasoning ??= new PersistentResponsesTurn()),
+          }
+        : {}),
       onPayload: async (payload, payloadModel) => {
         const replacement = await originalOnPayload?.(payload, payloadModel);
         const preparedPayload = replacement === undefined ? payload : replacement;
@@ -271,7 +284,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
           // SAFETY: the guard admits a non-array request object. Replay before final policy.
           params.finalizePayload?.(preparedPayload as Record<string, unknown>);
           // Shallow: transports reassign top-level fields after the hook; items stay shared.
-          preparedRequests.set(params.state, { model: payloadModel, body: { ...preparedPayload } });
+          preparedRequests.set(state, { model: payloadModel, body: { ...preparedPayload } });
         }
         // Encoding transports may still alter the payload after onPayload.
         // Their final gate runs at encode; other transports gate here.
@@ -283,7 +296,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
           : preparedPayload;
         options?.signal?.throwIfAborted();
         await recordProviderPrompt({
-          state: params.state,
+          state,
           model: payloadModel,
           payload: finalPayload,
           signal: options?.signal,
@@ -292,7 +305,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
         return finalPayload;
       },
       onResponse: async (response, responseModel) => {
-        const wire = params.state.lastAttempt?.wire;
+        const wire = state.lastAttempt?.wire;
         if (wire) {
           const headers: Record<string, string | number> = {};
           // Fixed names only; neither arbitrary header names nor raw values enter logs.
@@ -337,14 +350,14 @@ export function wrapStreamFnWithProviderPromptState(params: {
       const wirePayload = finalizePayload ? finalizePayload(finalPayload) : finalPayload;
       options?.signal?.throwIfAborted();
       const encoded = await recordProviderPrompt({
-        state: params.state,
+        state,
         model,
         payload: wirePayload,
         signal: options?.signal,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
       });
-      const wire = params.state.lastAttempt?.wire;
+      const wire = state.lastAttempt?.wire;
       if (wire) {
         wire.routeHash = sha256Hex(model.baseUrl).slice(0, 16);
         wire.attempts = ++attempts;

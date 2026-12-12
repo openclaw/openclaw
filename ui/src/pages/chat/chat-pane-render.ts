@@ -97,6 +97,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined;
     const providerPaused = Boolean(selectedSession?.providerReview);
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
+    const isHomeDock = this.inputRegion === "dock" && !this.subagentReader;
     const progressPresentation = this.progressCardPresentation;
     const cachedSessionStatePending = Boolean(this.cachedSessionStatePending());
     const cachedSession = cachedSessionStatePending ? this.cachedSessionState() : undefined;
@@ -425,10 +426,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         placement?.state === "provisioning" ? placement.startStatus : undefined,
       waitingApproval: state.waitingApprovalStatuses.size > 0,
       compactionStatus: state.compactionStatus,
-      fallbackStatus: state.fallbackStatus,
+      fallbackStatus: isHomeDock ? null : state.fallbackStatus,
       providerPolicyNotice: catalogKey ? null : state.providerPolicyNotice,
       readProviderReview,
-      hideComposerSessionCards: this.inputRegion === "dock" && !this.subagentReader,
+      hideComposerSessionCards: isHomeDock,
       progressCard: progressPresentation?.card ?? null,
       progressCardIdentity: progressPresentation?.identity,
       progressCardLifetime: progressPresentation?.lifetime,
