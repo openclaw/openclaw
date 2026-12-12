@@ -82,7 +82,6 @@ export const runEmbeddedAgentMock = vi.fn();
 export const runCliAgentMock = vi.fn();
 export const lookupModelContextTokensMock =
   vi.fn<(params: ContextTokenResolutionParams) => number | undefined>();
-export const getCliSessionBindingMock = vi.fn();
 export const loadSessionEntryMock = vi.fn();
 const replaceSessionEntryMock = vi.fn();
 export const patchSessionEntryMock = vi.fn();
@@ -273,12 +272,10 @@ vi.mock("./run-execution.runtime.js", async (importOriginal) => ({
   resolveEffectiveModelFallbacks: resolveEffectiveModelFallbacksMock,
   resolveSubagentModelFallbacksOverride: resolveSubagentModelFallbacksOverrideMock,
   resolveBootstrapWarningSignaturesSeen: resolveBootstrapWarningSignaturesSeenMock,
-  getCliSessionBinding: getCliSessionBindingMock,
   runCliAgent: runCliAgentMock,
   resolveFastModeState: resolveFastModeStateMock,
   resolveCronAgentLane: resolveCronAgentLaneMock,
   LiveSessionModelSwitchError,
-  isCliProvider: isCliProviderMock,
   normalizeVerboseLevel: normalizeVerboseLevelMock,
   registerAgentRunContext: registerAgentRunContextMock,
   logWarn: (...args: unknown[]) => logWarnMock(...args),
@@ -614,7 +611,6 @@ function resetRunExecutionMocks(): void {
   runEmbeddedAgentMock.mockReset();
   runEmbeddedAgentMock.mockResolvedValue(makeDefaultEmbeddedResult());
   runCliAgentMock.mockReset();
-  getCliSessionBindingMock.mockReturnValue(undefined);
   listDescendantRunsForRequesterMock.mockReset().mockResolvedValue([]);
 }
 

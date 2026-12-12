@@ -1,9 +1,6 @@
 ## Validation
 
-For docs/skill-only changes, check the edited Markdown, its source claims and
-links, and `git diff --check`; runtime suites are unnecessary. For workflow or
-planner changes, use the changed-file plan and focused tests for the touched
-contract. These are available checks, not a mandatory bundle for every edit:
+Docs/skills: verify Markdown, claims, links and `git diff --check`; skip runtime suites. Workflows/planners: use the changed-file plan and focused contract tests. Choose applicable checks:
 
 ```bash
 node scripts/run-vitest.mjs test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.test.ts test/scripts/ci-workflow-evidence.test.ts
@@ -16,22 +13,17 @@ git diff --check
 If `pnpm docs:list` tries to reconcile dependencies in a linked Codex worktree,
 stop and use `node scripts/docs-list.js`.
 
-Follow the [shared review setup](../../autoreview/SKILL.md) and the
-[maintainer landing workflow](../../openclaw-pr-maintainer/references/landing.md)
-for review, proof, and authorized landing. Bind any CI watcher to the PR's full
-40-character head SHA:
+Follow [review and publication](../../openclaw-pr-maintainer/SKILL.md#review-and-publish).
+Bind any CI watcher to the PR’s full 40-character head SHA:
 
 ```bash
-python3 "$HOME/.agents/skills/autoreview/scripts/autoreview" --mode branch --base origin/main
 node scripts/watch-pr-ci.mjs <pr> <head-sha> --repo openclaw/openclaw
 ```
 
-Focused local proof; PR CI = broad proof. Testbox only for CI/local gaps, immediate grant.
-Observe existing CI; never dispatch/rerun/re-push just for green.
-CI fails → `pnpm test:ci-failed <pr>`; read classification, fix new failures →
-`pnpm test:ci-failed <pr> --run` until local pass → push once. Never local full-suite CI repair.
-Proven red-main repairs: maintainer workflow direct-main rule. Other changes:
-native PR route under existing user authorization. Never combine
+Use [focused proof](../../openclaw-testing/SKILL.md#proof-policy) and the
+[CI failure policy](../../openclaw-testing/SKILL.md#ci-failures). For proven
+[red main](../../openclaw-pr-maintainer/SKILL.md#maintainer-authority), use the direct repair route.
+Never combine
 `OPENCLAW_TESTBOX=1` with `OPENCLAW_PR_GATES_REMOTE=github`.
 
 ## Post-Land Monitoring

@@ -69,6 +69,7 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 import {
+  applySessionYieldWait,
   resolveEstimatedSessionCostUsd,
   prepareGatewaySessionBackgroundProcessScope,
   readStoreChildSessionLinks,
@@ -630,24 +631,7 @@ export function presentSessionRow(
   // Stamp the temporal projection, not the reusable materialized inputs.
   // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const { background, subagent: subagentWait } =
-    options.yieldWait ?? readSessionRowYieldWait(materialized);
-  if (background.count > 0) {
-    row.backgroundProcessCount = background.count;
-  }
-  if (subagentWait || background.waiting) {
-    row.yieldWaitReasons = [];
-    if (subagentWait === "children") {
-      row.yieldWaitReasons.push("children");
-    }
-    if (background.waiting) {
-      row.yieldWaitReasons.push("background-command");
-      row.waitingForBackgroundProcess = true;
-    }
-    if (subagentWait === "message") {
-      row.yieldWaitReasons.push("message");
-    }
-  }
+  applySessionYieldWait(row, options.yieldWait ?? readSessionRowYieldWait(materialized));
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });
   const { subagent, fields } =

@@ -94,6 +94,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         operation: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
         whenEmpty?: () => NoInfer<T>,
         content = true,
+        useLane = true,
       ): Promise<T> => {
         lease();
         // Content access is decided by the lease, before any store resolution.
@@ -114,16 +115,20 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         }
         const guarded: VaultAccess = {
           ...opened.access,
+          signal: context.signal,
           assertCurrent: () => {
             lease();
             opened.access.assertCurrent();
           },
         };
-        return opened.runtime.enqueue(guarded.assertCurrent, async () => {
+        const execute = async () => {
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
-        });
+        };
+        return useLane
+          ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
+          : execute();
       };
       return {
         provider: {
@@ -300,7 +305,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           candidates: (request) =>
             run(
               false,
-              async ({ client: storage, vaultId }, guarded) => {
+              async (runtime, guarded) => {
                 if (guarded.scope.visibility === "conversation") {
                   return {
                     hits: [],
@@ -320,18 +325,26 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
                 }
                 const limit = integer(request.limit, 48, 200);
-                const candidates = await storage.call("memoryCandidates", guarded, {
-                  kind: request.kind,
-                  limit,
-                });
+                const candidates = await stores.recallRead(
+                  runtime.vaultId,
+                  "memoryCandidates",
+                  guarded,
+                  {
+                    kind: request.kind,
+                    limit,
+                  },
+                );
                 const result = {
                   hits: candidates.records.map((record) => ({
-                    reference: reference(record, vaultId),
+                    reference: reference(record, runtime.vaultId),
                     excerpt: record.recall.summary,
                     source: "memory",
                     // Citation framing is stable metadata; no unapproved title/path text enters the prompt.
                     citations: [
-                      { label: `knowledge:${record.id}`, reference: reference(record, vaultId) },
+                      {
+                        label: `knowledge:${record.id}`,
+                        reference: reference(record, runtime.vaultId),
+                      },
                     ],
                     automaticRecall: {
                       eligible: true,
@@ -362,6 +375,8 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 coverage: "complete" as const,
                 warning: "No approved private candidates in this unprovisioned store.",
               }),
+              true,
+              false,
             ),
           health: async () => {
             const healthOnly = pinned.principal.healthOnly;

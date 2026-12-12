@@ -260,7 +260,7 @@ it.for(
       } else {
         expect(pending.total).toBe(0);
       }
-      if (goal && outcome !== "refused") {
+      if (goal) {
         expect(sessionAccessor.loadSessionEntry(f.scope)?.goal?.objective).toBe(request.message);
       }
       if (outcome === "refused" || (!chat && outcome === "unknown")) {
@@ -295,9 +295,6 @@ it.for(
         expect(JSON.stringify(inputs[0])).toContain(request.message);
       }
       if (outcome === "refused") {
-        if (goal) {
-          expect(sessionAccessor.loadSessionEntry(f.scope)?.goal).toBeUndefined();
-        }
         await expect(fs.stat(media.path)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
         expect(await fs.readFile(media.path)).toEqual(bytes);

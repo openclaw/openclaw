@@ -38,6 +38,13 @@ Native browser UI is available by default for enabled plugins, including
 user-installed and local development plugins. There is no Custom plugin UI
 Labs switch. Install and enable only plugins you trust: their browser code runs
 inside the Control UI with each signed-in viewer's Gateway permissions.
+The browser catalog and assets load for any viewer with session access
+(`operator.sessions.read`, which `operator.read`, `operator.write`, and
+`operator.sessions.write` include), so a guest limited to session scopes also
+gets plugin composer actions and pages. Contributions that declare
+`requiredScopes` stay hidden from viewers without those scopes, tabs served by
+Gateway-authenticated plugin routes still require `operator.read`, and each
+plugin method still checks its own scope.
 Plugin details list declared UI contributions under **Extensions**, with a short
 description of what each adds and where it appears. Existing enable reviews
 disclose a native UI entry when the inspected manifest declares one. Catalog

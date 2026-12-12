@@ -25,6 +25,7 @@ import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts
 import {
   detectImageReferences,
   hasHydratableMediaImages,
+  buildPromptImageFailureNotice,
 } from "../embedded-agent-runner/run/images.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "../failover-error.js";
@@ -44,6 +45,10 @@ import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execut
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
+import {
+  resolveCliExecutionInvocation,
+  resolveCliValidationLeadingArgv,
+} from "./execution-command.js";
 import { resolveCliChildEnv } from "./execution-env.js";
 import { readCliStreamRefusalOutput, recordCliStreamRefusalToolEffects } from "./exit-error.js";
 import {
@@ -87,6 +92,7 @@ function exactToolAvailabilityError(params: {
 type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
+  promptImageFailedCount?: number;
   forkImages?: ImageContent[];
   freshForkImageContext?: string;
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
@@ -253,7 +259,7 @@ export async function executePreparedCliRun(
     }
   }
   const skipFileImages = nodePlacement || promptContext?.forkInputImages;
-  const imagePayload = skipFileImages
+  const imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = skipFileImages
     ? { prompt, imagePaths: [] as string[] }
     : await prepareCliPromptImagePayload({
         backend,
@@ -267,9 +273,13 @@ export async function executePreparedCliRun(
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
         preparedImages: options?.promptImages,
+        structuredImages: Boolean(context.backendResolved.encodeInput),
         ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
   prompt = imagePayload.prompt;
+  if (options?.promptImageFailedCount) {
+    prompt = `${prompt.trimEnd()}\n\n${buildPromptImageFailureNotice(options.promptImageFailedCount)}`;
+  }
   const manualCompaction =
     params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
   const invocationBackend = manualCompaction
@@ -279,7 +289,14 @@ export async function executePreparedCliRun(
         systemPromptFileArg: manualCompaction.systemPromptFileArg ?? backend.systemPromptFileArg,
       }
     : backend;
-  const { argsPrompt, stdin } = resolvePromptInput({ backend: invocationBackend, prompt });
+  const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
+  const encodedInput =
+    !nodePlacement && !manualCompaction
+      ? context.backendResolved.encodeInput?.({ prompt, images: inputImages })
+      : undefined;
+  const { argsPrompt, stdin } = encodedInput
+    ? { argsPrompt: undefined, stdin: encodedInput.stdin }
+    : resolvePromptInput({ backend: invocationBackend, prompt });
   const baseArgs = useResume ? (backend.resumeArgs ?? backend.args ?? []) : (backend.args ?? []);
   const resolvedArgs = useResume
     ? baseArgs.map((entry) => entry.replaceAll("{sessionId}", resolvedSessionId ?? ""))
@@ -390,7 +407,9 @@ export async function executePreparedCliRun(
     });
     try {
       const logOutputText = isTruthyEnvValue(process.env[CLI_BACKEND_LOG_OUTPUT_ENV]);
-      const outputMode = useResume ? (backend.resumeOutput ?? backend.output) : backend.output;
+      const outputMode =
+        encodedInput?.output ??
+        (useResume ? (backend.resumeOutput ?? backend.output) : backend.output);
       const initialGatewayCaptureKey =
         nodePlacement || !context.mcpDeliveryCapture ? undefined : crypto.randomUUID();
       const mcpCaptureAttempt = nodePlacement
@@ -509,6 +528,41 @@ export async function executePreparedCliRun(
           });
         }
       }
+      if (!nodePlacement && context.backendResolved.validateExecution) {
+        const cwd = context.cwd ?? context.workspaceDir;
+        const invocation = resolveCliExecutionInvocation({ command: executionCommand, cwd, env });
+        executionCommand = invocation.command;
+        executionLeadingArgv = [...invocation.leadingArgv, ...executionLeadingArgv];
+        const assertAdmitted = resolveAdmittedRunActiveAssertion(
+          params.admittedRunContext,
+          params.abortSignal,
+        );
+        if (!assertAdmitted) {
+          throw new Error("CLI run admission is closed");
+        }
+        assertAdmitted();
+        try {
+          await context.backendResolved.validateExecution({
+            command: executionCommand,
+            leadingArgv: resolveCliValidationLeadingArgv({
+              command: executionCommand,
+              leadingArgv: executionLeadingArgv,
+              args: resolvedArgs,
+            }),
+            args: resolvedArgs,
+            cwd,
+            env,
+            abortSignal: params.abortSignal,
+          });
+        } catch (error) {
+          params.abortSignal?.throwIfAborted();
+          throw exactToolAvailabilityError({
+            code: "unsupported",
+            isolatedCompletion: params.isolatedCompletion === true,
+            message: formatErrorMessage(error),
+          });
+        }
+      }
       // Process supervision can add a scope wait after the CLI queue and backend setup.
       const resolveExecutionArgs = () => {
         const resolvedExecutionArgs = context.backendResolved.resolveExecutionArgs?.({
@@ -519,7 +573,9 @@ export async function executePreparedCliRun(
           modelId: context.modelId,
           authProfileId: context.effectiveAuthProfileId,
           thinkingLevel:
-            params.thinkLevel === "ultra" ? context.providerThinkingLevel : params.thinkLevel,
+            params.thinkLevel === "ultra" || params.thinkLevel === "persistent"
+              ? context.providerThinkingLevel
+              : params.thinkLevel,
           fastMode:
             params.fastMode === undefined
               ? undefined
@@ -556,7 +612,7 @@ export async function executePreparedCliRun(
           backend: nodePlacement
             ? { ...backend, systemPromptArg: undefined, systemPromptFileArg: undefined }
             : invocationBackend,
-          baseArgs: Array.from(executionBaseArgs),
+          baseArgs: [...executionBaseArgs, ...(encodedInput?.args ?? [])],
           modelId: context.normalizedModel,
           sessionId: resolvedSessionId,
           systemPrompt: nodePlacement || usePluginOwnedExecution ? undefined : systemPromptArg,
@@ -584,8 +640,7 @@ export async function executePreparedCliRun(
         recordCliTrajectoryEvent(context.trajectoryRecorder, "prompt.submitted", {
           prompt: sentPrompt,
           ...(systemPromptArg ? { systemPrompt: systemPromptArg } : {}),
-          imagesCount:
-            promptContext?.forkInputImages?.length ?? imagePayload.imagePaths?.length ?? 0,
+          imagesCount: inputImages.length || imagePayload.imagePaths?.length || 0,
         });
       }
       runOutput = await executeCliProcess({
@@ -609,6 +664,7 @@ export async function executePreparedCliRun(
         resolveExecutionArgs,
         env,
         prompt,
+        images: inputImages,
         ...(promptContext ? { promptContext } : {}),
         argsPrompt,
         stdin,

@@ -11,6 +11,7 @@ import {
 // The cache-state module keeps this lifecycle edge off the kysely value graph
 // so cold control-plane paths using transactions do not load kysely.
 import { clearNodeSqliteKyselyCacheForDatabase } from "./kysely-sync-cache-state.js";
+import { runWithMainThreadTask } from "./main-thread-stall.js";
 import {
   assertSyncTransactionResult,
   isPostgresSqlConnection,
@@ -210,11 +211,17 @@ function execTimedTransactionStep(params: {
   let failure: { error: unknown } | undefined;
   let elapsedMs: number;
   try {
-    if (beginAdmission) {
-      beginImmediateTransaction(params.db, beginAdmission);
-    } else {
-      params.db.exec(params.sql);
-    }
+    runWithMainThreadTask(
+      "sync-wait",
+      () => {
+        if (beginAdmission) {
+          beginImmediateTransaction(params.db, beginAdmission);
+        } else {
+          params.db.exec(params.sql);
+        }
+      },
+      params.step === "begin" ? "sqlite-begin" : "sqlite-commit",
+    );
   } catch (error) {
     failure = { error };
     throw error;
