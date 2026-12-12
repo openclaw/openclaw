@@ -84,6 +84,7 @@ final class NodePairingApprovalPrompter {
         let modelIdentifier: String?
         let caps: [String]?
         let commands: [String]?
+        let permissions: [String: Bool]?
         let remoteIp: String?
         let silent: Bool?
         let ts: Double
@@ -340,6 +341,7 @@ final class NodePairingApprovalPrompter {
             scopes: [],
             caps: req.caps ?? [],
             commands: req.commands ?? [],
+            permissions: req.permissions ?? [:],
             isRepair: false,
             previouslyPaired: self.trustUnknownRequestIds.contains(req.requestId)
                 ? nil

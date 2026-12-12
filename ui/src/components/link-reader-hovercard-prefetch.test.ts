@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { TEST_LINK_READER, testLinkPreview } from "../test-helpers/link-reader.ts";
+import { createLinkHover, TEST_LINK_READER, testLinkPreview } from "../test-helpers/link-reader.ts";
 import { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
 import { resolveLinkReaderTarget } from "./link-reader-target.ts";
 
@@ -28,11 +28,7 @@ function createIssueLink() {
   return { provider, anchor, request };
 }
 
-async function hover(anchor: HTMLAnchorElement) {
-  await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
-  anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-  await vi.advanceTimersByTimeAsync(250);
-}
+const hover = createLinkHover(vi);
 
 function leave(anchor: HTMLAnchorElement) {
   anchor.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, composed: true }));

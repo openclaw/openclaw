@@ -36,6 +36,7 @@ import {
 } from "./deliver-queue-state.js";
 import {
   areOutboundPayloadsIntentionallySuppressed,
+  hasMissingDeliveryIdentity,
   isOutboundDeliveryError,
   OutboundDeliveryError,
   isOutboundDeliveryAdmissionClosedError,
@@ -774,12 +775,8 @@ async function drainQueuedEntry(
     });
     const results = isOutboundDeliveryResultArray(result) ? result : [];
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
-    const adapterReturnedNoIdentity = payloadOutcomes.some(
-      (outcome) =>
-        outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity",
-    );
     if (
-      adapterReturnedNoIdentity ||
+      payloadOutcomes.some(hasMissingDeliveryIdentity) ||
       (results.length === 0 &&
         // Reported failures carry dispatch evidence and own retry classification.
         // Adapter handoff alone cannot override a proven pre-send failure.
@@ -1326,4 +1323,3 @@ export async function recoverPendingDeliveries(
   );
   return summary;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

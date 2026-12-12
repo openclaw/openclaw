@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { publishSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -13,6 +14,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { readSessionActorStorageResult } from "../config/sessions/session-actor-storage-result.js";
+import { bumpAgentRunIndexVersion } from "../infra/agent-run-registry-state.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { GitHubPublicationRow } from "../state/github-publication-read.types.js";
@@ -397,7 +399,7 @@ describe("shared worktree receipt observation", () => {
     };
     const coordinator = sharedPublicationCoordinator();
     const observe = () =>
-      coordinator.latestShared(identity, undefined, undefined, () => selected.readCurrent());
+      coordinator.latestShared(identity, undefined, () => selected.readCurrent());
     expect(await observe()).toBeNull();
     selected.release();
     await expect(observe()).rejects.toThrow("session lifecycle changed");
@@ -423,7 +425,7 @@ describe("shared worktree receipt observation", () => {
       }
     });
     const observe = () =>
-      coordinator.latestShared(identity, undefined, undefined, () => selected.readCurrent());
+      coordinator.latestShared(identity, undefined, () => selected.readCurrent());
     const burst = Promise.allSettled(Array.from({ length: 150 }, observe));
     let fresh: ReturnType<typeof observe> | undefined;
     let retired: ReturnType<typeof observe> | undefined;
@@ -452,6 +454,20 @@ describe("shared worktree receipt observation", () => {
       await fresh?.catch(() => {});
       await retired?.catch(() => {});
     }
+  });
+
+  it("publishes on the first attempt across an unrelated run-list refresh", async () => {
+    const bind = publicationSource.bindGitHubPublicationSource;
+    vi.spyOn(publicationSource, "bindGitHubPublicationSource").mockImplementationOnce((...args) => {
+      const bound = bind(...args);
+      bumpAgentRunIndexVersion();
+      bumpAgentRunIndexVersion("unrelated-run", session);
+      publishSubagentRunChanges();
+      return bound;
+    });
+    await expect(
+      sharedPublicationCoordinator().requestForSessionV2(publicationRequest("run-list-refresh")),
+    ).resolves.toMatchObject({ status: "published", headCommit: NEW_HEAD });
   });
 
   it("rehydrates a real publication from immutable receipts without Git, credentials, replay, or events", async () => {

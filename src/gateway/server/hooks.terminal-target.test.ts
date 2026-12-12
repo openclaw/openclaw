@@ -138,6 +138,7 @@ describe("global hook terminal target resolution", () => {
         expect(deferHookWakeMock).not.toHaveBeenCalled();
       } else {
         expect(deferHookWakeMock).toHaveBeenCalledExactlyOnceWith({
+          hookAction: "agent",
           text: "Hook Email: done",
           agentId: "main",
           expectedTarget: {

@@ -24,7 +24,12 @@ export function registerCatalogPageHostTests() {
     vi.useFakeTimers();
     try {
       const exhaustedHost: SessionCatalogHost = {
-        ...page("exhausted", "Retained remote session").catalogs[0]!.hosts[0]!,
+        ...catalogPage(
+          Array.from({ length: 7 }, (_, i) => ({
+            threadId: "exhausted-" + i,
+            name: i ? "Remote " + i : "Retained remote session",
+          })),
+        ).catalogs[0]!.hosts[0]!,
         hostId: "node:exhausted",
         label: "Exhausted host",
         kind: "node",
@@ -63,24 +68,25 @@ export function registerCatalogPageHostTests() {
         expect(retainedHost()).toEqual(exhaustedHost);
       };
       expect(request).toHaveBeenNthCalledWith(1, "sessions.catalog.list", listRequest);
-      expect(catalogRows()).toHaveLength(2);
+      expect(catalogRows()).toHaveLength(6); // Five of seven exhausted-host rows are visible.
+      expect(loadMore()?.disabled).toBe(false);
       loadMore()?.click();
       await settleCatalog(sidebar);
 
       expect(request).toHaveBeenNthCalledWith(2, "sessions.catalog.list", cursorRequest("page-2"));
-      expectPage(3, "Stale title", "Retained remote session");
+      expectPage(7, "Stale title", "Retained remote session");
 
       document.dispatchEvent(new Event("visibilitychange"));
       await settleCatalog(sidebar, 5_000);
       expect(request).toHaveBeenNthCalledWith(3, "sessions.catalog.list", listRequest);
       expect(request).toHaveBeenNthCalledWith(4, "sessions.catalog.list", cursorRequest("page-2"));
-      expectPage(3, "Newest refreshed", "Current title");
+      expectPage(7, "Newest refreshed", "Current title");
       expect(sidebar.textContent).not.toContain("Stale title");
 
       loadMore()?.click();
       await settleCatalog(sidebar);
       expect(request).toHaveBeenNthCalledWith(5, "sessions.catalog.list", cursorRequest("page-3"));
-      expectPage(4, "Oldest");
+      expectPage(8, "Oldest");
       expect(loadMore()).toBeNull();
     } finally {
       vi.useRealTimers();

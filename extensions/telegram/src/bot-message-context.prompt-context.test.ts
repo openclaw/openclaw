@@ -127,18 +127,46 @@ const ambientRows = [
 ] as const;
 
 describe("Telegram prompt composition", () => {
+  const topicThread = { message_thread_id: 77, is_topic_message: true };
   it.each([
-    { name: "fresh plain DM", existing: false, reply: false, include: true },
-    { name: "existing plain DM", existing: true, reply: false, include: false },
-    { name: "existing DM reply", existing: true, reply: true, include: true },
+    { name: "fresh plain DM", existing: false, reply: false, window: true, deliveryOnly: false },
+    { name: "existing plain DM", existing: true, reply: false, window: false, deliveryOnly: true },
+    { name: "existing DM reply", existing: true, reply: true, window: true, deliveryOnly: false },
+    {
+      name: "existing DM topic with its own session",
+      existing: true,
+      reply: false,
+      thread: topicThread,
+      sessionKey: "agent:main:main:thread:1234:77",
+      window: false,
+      deliveryOnly: true,
+    },
+    {
+      name: "fresh DM topic",
+      existing: false,
+      reply: false,
+      thread: topicThread,
+      sessionKey: "agent:main:main:thread:1234:77",
+      window: true,
+      deliveryOnly: false,
+    },
+    {
+      // Without topics the thread shares the DM session, so its native window stays.
+      name: "existing DM reply thread sharing the DM session",
+      existing: true,
+      reply: false,
+      thread: { message_thread_id: 77 },
+      window: true,
+      deliveryOnly: false,
+    },
   ])(
     "selects cached context for $name from recorded session state",
-    async ({ existing, reply, include }) => {
+    async ({ existing, reply, thread, sessionKey = "agent:main:main", window, deliveryOnly }) => {
       const cfg = config();
       if (existing) {
         await upsertSessionEntry({
           storePath: cfg.session!.store!,
-          sessionKey: "agent:main:main",
+          sessionKey,
           entry: {
             sessionId: "existing-dm",
             updatedAt: 1_700_000_000_000,
@@ -149,29 +177,29 @@ describe("Telegram prompt composition", () => {
         cfg,
         sessionRuntime: null,
         message: {
-          ...message(12, "continue"),
+          ...message(12, "continue", thread),
           ...(reply
             ? { reply_to_message: { ...message(10, "older target"), reply_to_message: undefined } }
             : {}),
         },
         promptContext: chatWindow([{ message_id: "10", body: "Earlier DM turn" }]),
       });
-      if (include) {
+      expect(ctx?.ctxPayload.SessionKey).toBe(sessionKey);
+      if (window) {
         expect(ctx?.ctxPayload.ChannelStructuredContext).toMatchObject([
           { payload: { messages: [{ message_id: "10", body: "Earlier DM turn" }] } },
         ]);
-        expect(ctx?.ctxPayload.SessionTranscriptContext).toMatchObject({
-          chatWindow: true,
-          historyLimit: 10,
-        });
-        expect(ctx?.ctxPayload.SessionTranscriptContext).not.toHaveProperty("deliveryOnly");
       } else {
         expect(ctx?.ctxPayload.ChannelStructuredContext).toBeUndefined();
-        expect(ctx?.ctxPayload.SessionTranscriptContext).toMatchObject({
-          chatWindow: true,
-          deliveryOnly: true,
-          historyLimit: 10,
-        });
+      }
+      expect(ctx?.ctxPayload.SessionTranscriptContext).toMatchObject({
+        chatWindow: true,
+        historyLimit: 10,
+      });
+      if (deliveryOnly) {
+        expect(ctx?.ctxPayload.SessionTranscriptContext).toHaveProperty("deliveryOnly", true);
+      } else {
+        expect(ctx?.ctxPayload.SessionTranscriptContext).not.toHaveProperty("deliveryOnly");
       }
     },
   );
@@ -268,6 +296,176 @@ describe("Telegram prompt composition", () => {
     const structuredJson = JSON.stringify(observed.ChannelStructuredContext);
     expect(structuredJson).not.toContain("ordinary user turn");
     expect(structuredJson).not.toContain("ordinary assistant reply");
+  });
+
+  describe("existing group topic sessions", () => {
+    const thread = 202;
+    const topicSession = `agent:main:telegram:group:${forumChat.id}:topic:${thread}`;
+    const usage = {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    const topicConfig = (): OpenClawConfig => ({
+      session: { store: createStorePath() },
+      messages: { groupChat: { unmentionedInbound: "user_request" } },
+      channels: {
+        telegram: {
+          groupPolicy: "open",
+          groupAllowFrom: ["*"],
+          groups: { "*": { requireMention: false } },
+          streaming: { mode: "off" },
+        },
+      },
+    });
+    // Telegram links every plain topic message to the topic's creation service message.
+    const topicRoot = {
+      message_id: thread,
+      date: 1_700_000_000,
+      chat: forumChat,
+      from,
+      message_thread_id: thread,
+      forum_topic_created: { name: "Models", icon_color: 7_322_096 },
+    };
+    const topicMessage = (id: number, text: string, replyTo: object = topicRoot) => ({
+      message_id: id,
+      date: Math.floor(Date.now() / 1000),
+      chat: forumChat,
+      from,
+      text,
+      message_thread_id: thread,
+      is_topic_message: true,
+      reply_to_message: replyTo,
+    });
+    async function seedSession(
+      storePath: string,
+      sessionId: string,
+      label: string,
+      startMs: number,
+    ) {
+      const owned = { agentId: "main", sessionId, sessionKey: topicSession, storePath };
+      await upsertSessionEntry({
+        storePath,
+        sessionKey: topicSession,
+        entry: { sessionId, updatedAt: startMs },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...owned,
+        message: {
+          role: "user",
+          content: [{ type: "text", text: `${label} user turn` }],
+          timestamp: startMs + 1_000,
+        },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...owned,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: `${label} assistant reply` }],
+          api: "openai-responses",
+          provider: "openai",
+          model: "gpt-5",
+          usage,
+          stopReason: "stop",
+          timestamp: startMs + 2_000,
+        },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...owned,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: `${label} cron announcement` }],
+          api: "openclaw-transcript-artifact",
+          provider: "openclaw",
+          model: "delivery-mirror",
+          openclawDeliveryMirror: { kind: "cron-direct-delivery-context" },
+          usage,
+          stopReason: "stop",
+          timestamp: startMs + 3_000,
+        },
+      });
+    }
+    async function deliverTopicMessage(cfg: OpenClawConfig, current: object) {
+      const bot = await createBot(true, true, cfg);
+      await deliverTelegramUpdate(bot, { update_id: 1, message: current });
+      expect(harness.replySpy).toHaveBeenCalledOnce();
+      const observed = harness.replySpy.mock.calls[0]![0];
+      expect(observed.SessionKey).toBe(topicSession);
+      return observed;
+    }
+
+    it("keeps only delivery-only rows when the session already replays its turns", async () => {
+      const cfg = topicConfig();
+      await seedSession(cfg.session!.store!, "topic-current", "earlier", 1_700_000_000_000);
+
+      const observed = await deliverTopicMessage(cfg, topicMessage(300, "next question"));
+
+      expect(observed.SessionTranscriptContext).toMatchObject({
+        chatWindow: true,
+        deliveryOnly: true,
+      });
+      expect(observed.ChannelStructuredContext).toMatchObject([
+        {
+          source: "session",
+          type: "chat_window",
+          payload: { messages: [{ sender: "OpenClaw", body: "earlier cron announcement" }] },
+        },
+      ]);
+      const structuredJson = JSON.stringify(observed.ChannelStructuredContext);
+      expect(structuredJson).not.toContain("earlier user turn");
+      expect(structuredJson).not.toContain("earlier assistant reply");
+    });
+
+    it("keeps the full transcript window for an explicit reply", async () => {
+      const cfg = topicConfig();
+      await seedSession(cfg.session!.store!, "topic-current", "earlier", 1_700_000_000_000);
+      const botReply = {
+        message_id: 250,
+        date: 1_700_000_002,
+        chat: forumChat,
+        from: telegramBotInfoForTest,
+        text: "earlier assistant reply",
+        message_thread_id: thread,
+        is_topic_message: true,
+        reply_to_message: topicRoot,
+      };
+
+      const observed = await deliverTopicMessage(cfg, topicMessage(301, "about that", botReply));
+
+      expect(observed.SessionTranscriptContext).not.toHaveProperty("deliveryOnly");
+      const structuredJson = JSON.stringify(observed.ChannelStructuredContext);
+      expect(structuredJson).toContain("earlier user turn");
+      expect(structuredJson).toContain("earlier assistant reply");
+    });
+
+    it("never reaches turns from an earlier session id of the same topic", async () => {
+      const cfg = topicConfig();
+      const storePath = cfg.session!.store!;
+      await seedSession(storePath, "topic-before-reset", "old", 1_700_000_000_000);
+      // A reset gives the same key a new session id; no start time bounds the read here.
+      await seedSession(storePath, "topic-after-reset", "new", 1_600_000_000_000);
+      const botReply = {
+        message_id: 251,
+        date: 1_600_000_002,
+        chat: forumChat,
+        from: telegramBotInfoForTest,
+        text: "new assistant reply",
+        message_thread_id: thread,
+        is_topic_message: true,
+        reply_to_message: topicRoot,
+      };
+
+      const observed = await deliverTopicMessage(cfg, topicMessage(302, "and this", botReply));
+
+      const structuredJson = JSON.stringify(observed.ChannelStructuredContext);
+      expect(structuredJson).toContain("new user turn");
+      expect(structuredJson).not.toContain("old user turn");
+      expect(structuredJson).not.toContain("old assistant reply");
+      expect(structuredJson).not.toContain("old cron announcement");
+    });
   });
 
   it("excludes old DM history but preserves explicit replies with a zero sender limit", async () => {

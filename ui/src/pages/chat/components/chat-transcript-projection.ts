@@ -1,7 +1,6 @@
-import type { JSX } from "@solidjs/web";
 import { merge } from "solid-js";
 import { currentThemeBranding } from "../../../app/theme-branding.ts";
-import { i18n } from "../../../i18n/index.ts";
+import { i18n, t } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
@@ -9,6 +8,8 @@ import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
+import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
+import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
@@ -40,7 +41,10 @@ import {
   createTranscriptActions,
   createTranscriptMessageOptions,
 } from "./chat-transcript-actions.ts";
-import { projectTranscriptActivity } from "./chat-transcript-activity.ts";
+import {
+  createLiveStatusSignature,
+  projectTranscriptActivity,
+} from "./chat-transcript-activity.ts";
 import { latestTranscriptAnnouncement } from "./chat-transcript-announcement.ts";
 import {
   resolveTranscriptAssistantIdentity,
@@ -62,7 +66,6 @@ import {
   guardChatRenderItems,
   trackTranscriptRenderDependencies,
   transcriptContextDependencies,
-  type TranscriptDependencyItem,
 } from "./chat-transcript-render-guard.ts";
 import type { NativeTranscriptView } from "./chat-transcript-rows.ts";
 import type { ChatTranscriptSession, TranscriptHeader } from "./chat-transcript-session.ts";
@@ -72,6 +75,7 @@ export function projectChatTranscript(
   props: ChatThreadProps,
   transcript: ChatTranscriptSession,
   search = getTranscriptState(props.paneId).search.snapshot,
+  projectAutomations?: AutomationProjection,
 ) {
   const state = getTranscriptState(props.paneId);
   const { actions, dependencies: actionDependencies } = createTranscriptActions(
@@ -81,6 +85,7 @@ export function projectChatTranscript(
   const actionProps = merge(props, actions);
   const recordedStopNames = indexRecordedSubagentStopNames(props.messages);
   const recordedStopNamesKey = JSON.stringify([...recordedStopNames]);
+  const contextGrowth = indexContextGrowth(props.messages);
   const subagentActions = merge(actionProps, {
     recordedStopNames,
     onOpenSession: actions.onOpenSessionLink
@@ -95,6 +100,7 @@ export function projectChatTranscript(
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
   const realtimeConversation = projectRealtimeTalkConversation(props);
   const { asyncQuestions, selectedSession: activeSession } = props;
+  const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
   const mediaPolicyKey = assistantMediaPolicyKey(activeSession, props.mediaPolicyEpoch);
   const { showReasoning, reasoning } = projectChatReasoning(props);
@@ -104,15 +110,26 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
+  const yieldWaitReasons =
+    activeSession &&
+    !activeSession.archived &&
+    !activeSession.hasActiveRun &&
+    !props.runActive &&
+    !props.runWorking &&
+    !searchFiltering
+      ? activeSession.yieldWaitReasons
+      : undefined;
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
+    soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
     messages: props.messages,
     toolMessages: props.toolMessages,
+    projectAutomations,
     guardianNotices: props.guardianNotices,
     streamSegments: props.streamSegments,
     get stream() {
@@ -124,6 +141,7 @@ export function projectChatTranscript(
     queue: props.queue,
     initialTurnId: props.initialTurnId,
     pendingInputs: props.pendingInputs,
+    canResend: props.canResend,
     workerSetupPending: ["requested", "provisioning", "syncing", "starting"].includes(
       activeSession?.placement?.state ?? "",
     ),
@@ -135,6 +153,7 @@ export function projectChatTranscript(
         : undefined,
     showToolCalls: props.showToolCalls,
     persistCommentary: props.persistCommentary,
+    revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
     runActive: Boolean(props.runActive),
@@ -144,7 +163,8 @@ export function projectChatTranscript(
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
-    searchQuery: search.query,
+    searchQuery: search,
+    skillCommands: searchFiltering ? props.skillCommands : undefined,
     messageRecovery: searchFiltering
       ? {
           messages: expandedAssistantMessages,
@@ -155,7 +175,7 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, resolveLiveStream } = createTranscriptStreamSource(
+  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
     chatItemsInput,
     searchFiltering,
   );
@@ -173,9 +193,10 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     messages: props.messages,
     activeRunId: props.runActive || props.runWorking ? props.runId : null,
-    activeRunIds: activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined,
+    activeRunIds,
     runWorking: Boolean(props.runWorking),
     searchActive: searchFiltering,
+    showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
     session: props.transcriptMetadata ?? activeSession,
   };
@@ -201,7 +222,6 @@ export function projectChatTranscript(
       !transcript.canFollowEnd &&
       getExplicitToolExpansion(expandedToolCards, completedWork.key) === undefined
     ) {
-      transcript.preserveReaderPosition();
       state.readerExpandedWork = {
         sessionKey: props.sessionKey,
         keys: new Set([...(state.readerExpandedWork?.keys ?? []), completedWork.key]),
@@ -223,7 +243,12 @@ export function projectChatTranscript(
   );
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
-    expandReplyTargetWork(transcriptItems, expandedToolCards, replyNavigationId);
+    expandReplyTargetWork(
+      transcriptItems,
+      expandedToolCards,
+      replyNavigationId,
+      props.replyMessageAccess?.revealedMessageKeys,
+    );
   }
   const readerExpandedWork = state.readerExpandedWork?.keys;
   const isWorkExpanded = (key: string) =>
@@ -243,6 +268,10 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
     toggleExpansionState(expandedToolCards, id, expanded);
+  const showingSearchResults = searchFiltering && !props.loading;
+  // A retained stream can be highlighted, but it isn't a saved history row to return to.
+  const noSearchHistoryRows =
+    showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
   const hasTypingActors = (props.typingActors?.length ?? 0) > 0;
   // An empty page is not an empty conversation. Keep the transcript mounted
   // while older history exists so the reader can request the next page.
@@ -250,12 +279,14 @@ export function projectChatTranscript(
     transcriptItems.length === 0 &&
     !props.loading &&
     !subagents.wait &&
+    !yieldWaitReasons?.length &&
     !hasTypingActors &&
     !realtimeConversation.hasEntries() &&
     (!props.historyPagination?.hasMore || search.open);
   const { isDirectThread, avatarPlacement } = resolveTranscriptAvatarPlacement(props, chatItems);
   transcript.layout.configureRows(props, avatarPlacement, searchFiltering || recovery.revision > 0);
-  const showLoadingSkeleton = props.loading && transcriptItems.length === 0 && !hasTypingActors;
+  const isLoading = props.loading && transcriptItems.length === 0 && !hasTypingActors;
+  const showLoadingSkeleton = isLoading && props.selectedSession?.hasMessages === true;
   // Pending nonempty rows must not settle an empty viewport or overwrite its saved reader.
   transcript.layout.ready &&= isEmpty;
   const presented =
@@ -303,6 +334,7 @@ export function projectChatTranscript(
       mediaPolicyKey,
       showAssistantAvatar: avatarPlacement === "gutter",
       bubbleMode: props.chatBubbleMode === true && !searchFiltering,
+      contextGrowth,
     },
   );
   // Actionable waits take precedence over the active tool bubble.
@@ -377,7 +409,7 @@ export function projectChatTranscript(
       channelAvatar: props.channelAvatar,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
       connected: props.connected,
-      onDiscardQueuedMessage: props.onDiscardQueuedMessage,
+      onDiscardQueuedMessage: actions.onDiscardQueuedMessage,
       queuedMessageAction: props.queuedMessageAction,
       personActivity: actions.personActivity,
       avatarPlacement,
@@ -391,40 +423,20 @@ export function projectChatTranscript(
       searchResult: searchFiltering,
     } satisfies NativeMessageGroupOptions;
   };
-  // Only working indicators depend on live usage and subagent status.
+  // Only working indicators depend on live usage and subagent wait status.
   const workingUsageKey = JSON.stringify([
     runOutputTokens,
     subagents.statusKey,
     presented,
     bubbleActivityGroupKey,
   ]);
-  const liveStatusSignature = (item: TranscriptDependencyItem): string => {
-    if (item.kind === "reading-indicator") {
-      return workingUsageKey;
-    }
-    if (item.kind === "stream-run") {
-      return item.parts.some((part) => part.kind === "reading-indicator") ? workingUsageKey : "";
-    }
-    if (item.kind !== "group" && item.kind !== "agent-run-frame") {
-      return "";
-    }
-    const duration = item.runId ? transcriptChain.runDurations.get(item.runId) : undefined;
-    const statusKey = `${duration ?? ""}|${item.key === latestAssistantItemKey ? "latest-assistant" : ""}`;
-    if (item.kind === "agent-run-frame") {
-      const hasWorkingIndicator = item.parts.some(
-        (part) =>
-          part.kind === "stream-run" &&
-          part.parts.some((streamPart) => streamPart.kind === "reading-indicator"),
-      );
-      return `${hasWorkingIndicator ? workingUsageKey : ""}|${statusKey}`;
-    }
-    const continuation = continuations.get(item.key);
-    // Continuation options already participate in the shared render context.
-    const continuationKey = continuation
-      ? `${continuation.map((part) => part.key).join(" ")}${workingUsageKey}`
-      : "";
-    return `${continuationKey}|${statusKey}|${searchFiltering ? "search-result" : ""}`;
-  };
+  const liveStatusSignature = createLiveStatusSignature(
+    workingUsageKey,
+    transcriptChain.runDurations,
+    latestAssistantItemKey,
+    continuations,
+    searchFiltering,
+  );
   // Deferred palettes apply leaf branding after the preference snapshot.
   const appliedBranding = currentThemeBranding();
   trackTranscriptRenderDependencies(state, [
@@ -506,13 +518,71 @@ export function projectChatTranscript(
     Boolean(props.onRetryQueuedMessage),
     Boolean(props.onSteerNow),
     props.connected,
-    props.onDiscardQueuedMessage,
+    Boolean(props.onDiscardQueuedMessage),
     props.queuedMessageAction?.id,
     props.queuedMessageAction?.label,
     props.queuedMessageAction?.onAction,
     props.queuedMessageAction?.onDiscard,
     props.replyMessageAccess?.navigationId ?? "",
   ]);
+  transcript.entryAnimations.project(chatItems);
+  transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
+    messages: props.messages,
+    search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
+  });
+  const contentRows: PlacedContentRow[] = [];
+  const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
+    contentRows.push({
+      kind: "content",
+      key,
+      content: new GuardedTranscriptItem([content], content),
+      after,
+    });
+  for (const { afterMessageId, content } of realtimeConversation.blocks()) {
+    appendContent(
+      afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,
+      content,
+      afterMessageId ? messageRowKeysById.get(afterMessageId) : afterMessageId,
+    );
+  }
+  if (subagents.wait && !subagents.placedWait && !searchFiltering) {
+    appendContent("waiting-subagents", {
+      kind: "wait",
+      sessionKey: props.sessionKey,
+      wait: subagents.wait,
+      options: streamGroupOptions,
+    });
+  }
+  if (yieldWaitReasons?.includes("background-command")) {
+    appendContent("waiting-background-process", {
+      kind: "status",
+      label: t("sessionsView.waitingForBackgroundProcess"),
+    });
+  }
+  if (yieldWaitReasons?.includes("message")) {
+    appendContent("waiting-message", { kind: "status", label: t("chat.waitingForMessage") });
+  }
+  if (props.typingActors?.length) {
+    appendContent("presence:typing", {
+      kind: "typing",
+      actors: props.typingActors,
+      avatarPlacement,
+      overflow: props.typingOverflow,
+    });
+  }
+  const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
+  const contextDependencies = {
+    onRetryRun: props.onRetryRun,
+    retryTimer: props.retryTimer,
+    onStartNewSession: props.onStartNewSession,
+    failureActionsRunId: props.failureActionsRunId,
+    modelCatalog: props.modelCatalog,
+    displayFacts: props.displayFacts,
+    replyMessageAccess: props.replyMessageAccess,
+    sessionKey: props.sessionKey,
+    currentAgentId: props.currentAgentId,
+    fullMessageAgentId: props.fullMessageAgentId,
+  };
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {
@@ -528,7 +598,7 @@ export function projectChatTranscript(
       return [
         liveStatusSignature(item),
         item.kind === "stream" || item.key === liveItem?.key ? resolveLiveStream : undefined,
-        ...transcriptContextDependencies(item, loadedReplySources, props, presented),
+        ...transcriptContextDependencies(item, loadedReplySources, contextDependencies, presented),
         ...(pendingSteerForMessage
           ? groups.flatMap((group) =>
               group.messages.map(({ message }) => pendingSteerForMessage(message)),
@@ -542,6 +612,17 @@ export function projectChatTranscript(
         hasTools ? sharedMessageRenderOptions.toolMessageSource : undefined,
         readsRoster ? subagents.rowsKey : undefined,
         hasTools ? recordedStopNamesKey : undefined,
+        hasTools
+          ? groups
+              .flatMap((group) =>
+                group.messages.flatMap(({ message }) =>
+                  extractToolCardsCached(message).map(
+                    (card) => contextGrowth.get(card.callId ?? "")?.tokens,
+                  ),
+                ),
+              )
+              .join(",")
+          : undefined,
       ];
     },
   );
@@ -604,46 +685,13 @@ export function projectChatTranscript(
         kind: "notice",
         item,
         modelCatalog: props.modelCatalog,
+        presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
       };
     }
     return undefined;
   });
-  transcript.entryAnimations.project(chatItems);
-  transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys);
-  const contentRows: PlacedContentRow[] = [];
-  const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
-    contentRows.push({
-      kind: "content",
-      key,
-      content: new GuardedTranscriptItem([content], content),
-      after,
-    });
-  for (const { afterMessageId, content } of realtimeConversation.blocks()) {
-    appendContent(
-      afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,
-      content,
-      afterMessageId ? messageRowKeysById.get(afterMessageId) : afterMessageId,
-    );
-  }
-  if (subagents.wait && !subagents.placedWait && !searchFiltering) {
-    appendContent("waiting-subagents", {
-      kind: "wait",
-      sessionKey: props.sessionKey,
-      wait: subagents.wait,
-      options: streamGroupOptions,
-    });
-  }
-  if (props.typingActors?.length) {
-    appendContent("presence:typing", {
-      kind: "typing",
-      actors: props.typingActors,
-      avatarPlacement,
-      overflow: props.typingOverflow,
-    });
-  }
-  const transcriptRows = projectTranscriptRows(rows, contentRows);
   state.transcriptRenderContext.threadMediaMessages = snapshot.threadMediaMessages;
   state.transcriptRenderContext.onSetReply = props.onSetReply;
   state.transcriptRenderContext.onOpenReply = (replyToId) => {
@@ -654,7 +702,7 @@ export function projectChatTranscript(
       ? projectTranscriptChain(
           // Navigation expands the stabilized row keys of the visible cache;
           // the gallery cache owns membership, not mounted disclosure identity.
-          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: "" }),
+          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
           {
             ...transcriptChainOptions,
             searchActive: false,
@@ -674,7 +722,9 @@ export function projectChatTranscript(
     if (searchFiltering) {
       state.search.close();
     }
-    if (loaded) {
+    if (props.replyMessageAccess) {
+      props.replyMessageAccess.open(replyToId);
+    } else if (loaded) {
       // Closing search must commit the original's row before reveal can find it.
       // Loaded originals also navigate in archived/read-only views.
       if (searchFiltering) {
@@ -682,9 +732,7 @@ export function projectChatTranscript(
       } else {
         transcript.revealMessage(replyToId);
       }
-      return;
     }
-    props.replyMessageAccess?.open(replyToId);
   };
   // Range-only renders reuse this projection; a new projection refreshes the
   // renderer for changed permissions, locale, content, or other presentation.
@@ -704,16 +752,18 @@ export function projectChatTranscript(
               : message,
         },
     isEmpty,
+    noSearchMatches: () =>
+      noSearchHistoryRows && (transcriptItems.length === 0 || liveReplyMissesSearch()),
+    isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,
-    renderRows: (overlay: JSX.Element = null, header: TranscriptHeader | null = null) => {
+    renderRows: (header: TranscriptHeader | null = null) => {
       transcript.layout.ready = !props.loading;
       return transcript.render(
         transcriptRows,
         renderRow,
         latestTranscriptAnnouncement(collapsedItems, liveItem),
         props.announceTranscript !== false && !search.open && !props.loading,
-        overlay,
         header,
         props.transcriptVisible ?? true,
         props.applicationContext,

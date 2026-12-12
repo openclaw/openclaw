@@ -4,6 +4,7 @@ import {
   readGeneratedSqliteFingerprint,
 } from "../state/postgres-schema.generated/sqlite-catalogs.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
+import { isCompatibleAdditiveColumnDefinition } from "./sqlite-additive-column.js";
 import {
   getSqlitePinnedReadSnapshot,
   runSqliteSchemaReadSnapshotSync,
@@ -44,6 +45,8 @@ import {
   quoteSqliteIdentifier,
   readSqlToken,
 } from "./sqlite-schema-sql.js";
+
+export { readSqliteSchemaCookie } from "./sqlite-pinned-read-snapshot.js";
 
 export type { SqliteSchemaCompatibility, SqliteSchemaIssue } from "./sqlite-schema-issues.js";
 
@@ -137,7 +140,6 @@ export function collectSqliteSchemaIssues(
         actualTable.definition,
         expectedTable.definition,
         compatibility,
-        !allowedMissingTables.has(tableName),
       ),
     );
     for (const issue of compareTablePragmaFacts(
@@ -534,7 +536,7 @@ function normalizeColumns(columns: readonly SqliteColumnCatalog[]) {
     .map(({ cid: _cid, name, type, dflt_value, ...column }) => ({
       ...column,
       name: normalizeSqlIdentifier(name),
-      type: type.toUpperCase(),
+      type: column.hidden === 1 ? "" : type.toUpperCase(),
       dflt_value: dflt_value === null ? null : normalizeSqlWhitespace(dflt_value),
     }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
@@ -626,7 +628,6 @@ function compareTableDefinitions(
   actual: SqliteTableDefinition | null,
   expected: SqliteTableDefinition | null,
   compatibility: SqliteSchemaCompatibility,
-  allowCompatibleAdditiveColumns: boolean,
 ): SqliteSchemaIssue[] {
   const issues: SqliteSchemaIssue[] = [];
   const add = (code: SqliteSchemaIssueCode, objectName: string) => {
@@ -647,7 +648,6 @@ function compareTableDefinitions(
         continue;
       }
       if (
-        allowCompatibleAdditiveColumns &&
         compatibility.allowCompatibleAdditiveColumns &&
         isCompatibleAdditiveColumnDefinition(definition)
       ) {
@@ -679,18 +679,6 @@ function compareTableDefinitions(
   return issues;
 }
 
-const SQLITE_STRICT_DATATYPES = new Set(["ANY", "BLOB", "INT", "INTEGER", "REAL", "TEXT"]);
-
-function isCompatibleAdditiveColumnDefinition(definition: string): boolean {
-  const name = readSqlToken(definition, 0);
-  const type = name ? readSqlToken(definition, name.end) : null;
-  return Boolean(
-    type?.keyword &&
-    SQLITE_STRICT_DATATYPES.has(type.keyword) &&
-    definition.slice(type.end).trim().length === 0,
-  );
-}
-
 function collectSqliteIndexContract(
   database: DatabaseSync,
   index: SqliteIndexListRow,
@@ -709,8 +697,4 @@ function collectSqliteIndexContract(
 
 function containsTrigger(triggers: readonly SqliteSchemaRow[], expected: SqliteSchemaRow): boolean {
   return triggers.some((trigger) => trigger.name === expected.name && trigger.sql === expected.sql);
-}
-
-export function readSqliteSchemaCookie(database: DatabaseSync) {
-  return database.prepare("PRAGMA schema_version").get()?.schema_version;
 }

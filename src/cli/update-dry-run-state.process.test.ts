@@ -78,16 +78,17 @@ function runPreview(root: string, command = "update") {
   );
 }
 
-async function snapshotTree(root: string): Promise<string[]> {
+async function snapshotTree(root: string, includeLogs = false): Promise<string[]> {
   const snapshot: string[] = [];
   const logDirectory = path.join("state", "logs");
   for (const { relativePath, dirent } of await listDirectoryTreeStrict(root)) {
     // Startup refusals can write daily diagnostics without mutating update state.
     if (
-      (relativePath === logDirectory && dirent.isDirectory()) ||
-      (path.dirname(relativePath) === logDirectory &&
-        dirent.isFile() &&
-        /^openclaw-\d{4}-\d{2}-\d{2}\.log$/u.test(dirent.name))
+      !includeLogs &&
+      ((relativePath === logDirectory && dirent.isDirectory()) ||
+        (path.dirname(relativePath) === logDirectory &&
+          dirent.isFile() &&
+          /^openclaw-\d{4}-\d{2}-\d{2}\.log$/u.test(dirent.name)))
     ) {
       continue;
     }
@@ -136,13 +137,13 @@ function runUpdateProcess(
 }
 
 async function expectUnrecordedPreview(root: string, before: string[]): Promise<void> {
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 
   const status = await runUpdateProcess(root, ["update", "status", "--timeout", "1", "--json"]);
   expect(status.code, status.stderr).toBe(0);
   const { activeRun, lastRun } = JSON.parse(status.stdout);
   expect([activeRun, lastRun]).toEqual([undefined, undefined]);
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 }
 
 async function expectImmutableRefusal(
@@ -160,6 +161,29 @@ async function expectImmutableRefusal(
 }
 
 describe("update process state", () => {
+  it("keeps registry timeout status byte-identical, including file logs", async () => {
+    const { root } = await createStateFixture("openclaw-status-timeout-");
+    const preload = path.join(root, "registry.mjs");
+    await fs.writeFile(
+      preload,
+      `globalThis.fetch = async (_input, { signal }) => {
+  return new Promise((_resolve, reject) => {
+    signal.throwIfAborted();
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+};
+`,
+    );
+    const args = ["update", "status", "--timeout", "1", "--json"];
+    const before = await snapshotTree(root, true);
+    const status = await runUpdateProcess(root, args, {}, preload);
+    expect(status.code, status.stderr).toBe(0);
+    const { activeRun, lastRun, update } = JSON.parse(status.stdout);
+    expect([activeRun, lastRun]).toEqual([undefined, undefined]);
+    expect(update.registry.error).toContain("TimeoutError: request timed out");
+    expect(await snapshotTree(root, true)).toEqual(before);
+  });
+
   it("allows cleanup after an admitted updater dies without finishing its ledger", async () => {
     const root = tempDirs.make("openclaw-cleanup-orphan-");
     const configPath = path.join(root, "config", "openclaw.json");
@@ -278,7 +302,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
 });
 `,
       );
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
       const result = await runUpdateProcess(
         root,
         [
@@ -314,7 +338,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       if (initialized) {
         await expectUnrecordedPreview(root, before);
       } else {
-        expect(await snapshotTree(root)).toEqual(before);
+        expect(await snapshotTree(root, true)).toEqual(before);
       }
     },
   );
@@ -329,7 +353,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     const legacyStore = path.join(stateDir, "tasks", "runs.sqlite");
     await writeFixture(`${legacyStore}.migrated`, "legacy migration marker\n");
     await writeFixture(`${legacyStore}-wal`, "legacy WAL marker\n");
-    const treeBefore = await snapshotTree(root);
+    const treeBefore = await snapshotTree(root, true);
     const result = await runPreview(root, "--update");
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -364,7 +388,10 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       expect(plan).toMatchObject({
         mutationAllowed: false,
         outcome: "refused",
-        refusal: { code: "candidate-artifact-digest-required" },
+        refusal: {
+          code: "candidate-artifact-digest-required",
+          message: expect.stringContaining("`openclaw update` verifies the staged candidate"),
+        },
         candidate: {
           root: path.resolve("."),
           version: expect.any(String),
@@ -544,7 +571,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         type: "session",
         id: sessionId,
       });
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
 
       const result = await runUpdateProcess(root, [
         "update",
@@ -555,7 +582,9 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         "--json",
       ]);
 
-      await expectImmutableRefusal(root, before, result, /--timeout must be a positive integer/iu);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("--timeout must be a positive integer");
+      expect(await snapshotTree(root, true)).toEqual(before);
     },
   );
 

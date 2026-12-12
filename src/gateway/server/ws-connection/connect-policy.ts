@@ -1,8 +1,25 @@
 import type { ConnectParams } from "../../../../packages/gateway-protocol/src/index.js";
+import type { GatewayAuthResult } from "../../auth.js";
 import { roleCanSkipDeviceIdentity } from "../../role-policy.js";
 import type { GatewayRole } from "../../role-policy.types.js";
 
 export type ControlUiPairingKind = "tailscale-device" | "auth-none" | null;
+
+export function isPersonalCredentialUi(state: {
+  isBrowserOperatorUi?: boolean;
+  isWebchat?: boolean;
+  isNativeAppUi?: boolean;
+  authResult: GatewayAuthResult;
+}): boolean {
+  return Boolean(
+    state.isBrowserOperatorUi ||
+    state.isWebchat ||
+    (state.isNativeAppUi &&
+      state.authResult.method === "trusted-proxy" &&
+      !state.authResult.openclawId &&
+      !state.authResult.delegation),
+  );
+}
 
 export function shouldSkipControlUiPairing(params: {
   isControlUi: boolean;
@@ -24,8 +41,7 @@ export function shouldSkipControlUiPairing(params: {
   // friction without security value since any client can already connect
   // without credentials. Guard with isControlUi because this function is
   // called for ALL clients (not just Control UI) at the call site.
-  // Scope to operator role so node-role sessions still need device identity
-  // (#43478 was reverted for skipping ALL clients).
+  // Scope to operator role so node-role sessions still need device identity.
   if (params.isControlUi && params.role === "operator" && params.authMode === "none") {
     return "auth-none";
   }

@@ -12,6 +12,15 @@ export type LocalWorkspacePausePhase =
   | "operation.pristine"
   | "operation.snapshot"
   | "operation.commit"
+  | "operation.callback"
+  | "operation.sourceAdmission"
+  | "operation.gitPolicy"
+  | "operation.snapshotSafety"
+  | "operation.snapshotIndex"
+  | "operation.snapshotStage"
+  | "operation.snapshotAdmission"
+  | "operation.snapshotVerification"
+  | "operation.snapshotCleanup"
   | "recovery"
   | "capture"
   | "scan"
@@ -101,6 +110,7 @@ export type SandboxScope = NonNullable<AgentSandboxConfig["scope"]>;
 export type SandboxConfig = {
   mode: "off" | "non-main" | "all";
   backend: SandboxBackendId;
+  dangerous_network_mode?: boolean;
   scope: SandboxScope;
   workspaceAccess: SandboxWorkspaceAccess;
   workspaceRoot: string;

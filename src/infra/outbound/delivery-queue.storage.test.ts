@@ -11,11 +11,13 @@ import {
   updateDeliveryQueueEntryInDatabase,
   upsertDeliveryQueueEntryInDatabase,
 } from "../delivery-queue-sqlite.kernel.js";
+import type { PostgresSqlConnection } from "../sql-connection.js";
 import { runSqliteReadOperationSync } from "../sqlite-schema-facts.js";
 import { failPendingDelivery } from "./delivery-queue-ack.js";
 import { ackDeliveryInDatabase } from "./delivery-queue-ack.kernel.js";
 import { releaseSpoolArtifacts } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
+import { outboundDeliveryQueueName } from "./delivery-queue-namespaces.js";
 import { renewDeliveryPlatformSendLease } from "./delivery-queue-platform-lease.js";
 import {
   ackDelivery,
@@ -279,6 +281,137 @@ describe("delivery-queue storage", () => {
     expect(await loadPendingDelivery(deleted, stateDir)).toBeNull();
   });
 
+  it("matches JSONB-exceptional delivery bodies during deleted-session cleanup", () => {
+    const database = openDb();
+    const anchor = requireNativeSqliteDatabase(database.db);
+    const generation = (sessionKey: string) =>
+      chatRef({ agentId: "main", storePath: "/store", sessionKey });
+    const matchingId = "matching-exceptional";
+    const unrelatedId = "unrelated-exceptional";
+    const rows = [
+      {
+        queue_name: outboundDeliveryQueueName({
+          sessionGeneration: generation("agent:main:deleted"),
+        }),
+        id: matchingId,
+        entry_json: JSON.stringify({
+          id: matchingId,
+          sessionGeneration: generation("agent:main:deleted"),
+          payloads: [{ text: "exceptional\u0000\uD800" }],
+        }),
+        enqueued_at: 1,
+        retry_count: 0,
+        last_attempt_at: null,
+        last_error: null,
+        platform_send_started_at: null,
+        recovery_state: null,
+      },
+      {
+        queue_name: outboundDeliveryQueueName({ sessionGeneration: generation("agent:main:kept") }),
+        id: unrelatedId,
+        entry_json: JSON.stringify({
+          id: unrelatedId,
+          sessionGeneration: generation("agent:main:kept"),
+          payloads: [{ text: "unrelated\u0000\uD800" }],
+        }),
+        enqueued_at: 2,
+        retry_count: 0,
+        last_attempt_at: null,
+        last_error: null,
+        platform_send_started_at: null,
+        recovery_state: null,
+      },
+    ];
+    expect(rows[0]!.entry_json).toContain("\\u0000");
+    expect(rows[0]!.entry_json).toContain("\\ud800");
+
+    const compiledQueries: string[] = [];
+    const postgres = {
+      [Symbol.for("openclaw.postgres-sync-connection")]: true,
+      anchor,
+      advisoryLockKey: 1n,
+      mutationRevision: 0,
+      isOpen: true,
+      isTransaction: false,
+      query(sql: string) {
+        compiledQueries.push(sql);
+        const resultRows =
+          compiledQueries.length === 1
+            ? rows.map(({ queue_name, id }) => ({ queue_name, id }))
+            : rows;
+        const columns =
+          compiledQueries.length === 1
+            ? [{ name: "queue_name" }, { name: "id" }]
+            : [
+                { name: "id" },
+                { name: "entry_json" },
+                { name: "enqueued_at" },
+                { name: "retry_count" },
+                { name: "last_attempt_at" },
+                { name: "last_error" },
+                { name: "platform_send_started_at" },
+                { name: "recovery_state" },
+                { name: "queue_name" },
+              ];
+        return { rows: resultRows, rowCount: resultRows.length, columns };
+      },
+      exec() {},
+      prepare() {
+        throw new Error("PostgreSQL queue reads must use query()");
+      },
+      close() {},
+      releaseIdleTransport() {},
+      runTransaction<T>(operation: () => T) {
+        return operation();
+      },
+    } satisfies PostgresSqlConnection;
+    const sessionGeneration = generation("agent:main:deleted");
+
+    const ids = readOutboundDeliveriesInDatabase(
+      { db: postgres },
+      { mode: "pending", sessionGeneration, idsOnly: true },
+    );
+    const deliveries = readOutboundDeliveriesInDatabase(
+      { db: postgres },
+      { mode: "pending", sessionGeneration, ids: ids.map(({ id }) => id) },
+    );
+
+    expect(ids.map(({ id }) => id).toSorted()).toEqual([matchingId, unrelatedId].toSorted());
+    expect(compiledQueries[0]).toContain("pg_input_is_valid");
+    expect(compiledQueries[0]).not.toContain("json_valid");
+    expect(compiledQueries[0]).not.toContain("json_extract");
+    expect(deliveries.map(({ entry }) => entry.id)).toEqual([matchingId]);
+    expect(compiledQueries[0]).toMatch(/\bor\b/i);
+    expect(compiledQueries[1]).not.toContain("pg_input_is_valid");
+    expect(compiledQueries[1]).not.toContain("#>>");
+  });
+
+  it("lists matching session IDs without hydrating delivery bodies", async () => {
+    const generation = (sessionKey: string) =>
+      chatRef({ agentId: "main", storePath: "/store", sessionKey });
+    for (let index = 0; index < 8; index += 1) {
+      await enqueueTextDelivery({
+        payloads: [{ text: "unrelated-" + index + "-" + "x".repeat(128 * 1024) }],
+        sessionGeneration: generation("agent:main:kept"),
+      });
+    }
+    const target = await enqueueTextDelivery({
+      payloads: [{ text: "deleted-session reply" }],
+      sessionGeneration: generation("agent:main:deleted"),
+    });
+
+    const input = {
+      mode: "pending" as const,
+      sessionGeneration: generation("agent:main:deleted"),
+      idsOnly: true as const,
+    };
+    const ids = readOutboundDeliveriesInDatabase(openDb(), input);
+
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toMatchObject({ id: target });
+    expect(ids[0]).not.toHaveProperty("entry");
+  });
+
   it("atomically reserves delivery attempts up to the producer budget", async () => {
     const id = await enqueueTextDelivery({
       payloads: [{ text: "attempt-budget" }],
@@ -299,21 +432,60 @@ describe("delivery-queue storage", () => {
     expect(readQueuedEntry(tmpDir(), id).attemptCount).toBe(2);
   });
 
-  it("claimless ack rejects a live-claimed row instead of deleting it", async () => {
-    const stateDir = tmpDir();
-    const id = await enqueueTextDelivery({
-      to: "+1",
-      payloads: [{ text: "claimless-ack-guard" }],
-    });
-    const attemptId = await claimDeliveryPlatformSendAttempt(id, stateDir);
-    assert(attemptId, "test invariant: the unclaimed row must accept a platform claim");
-    await expect(ackDelivery(id, stateDir)).rejects.toThrow(
-      `Delivery platform claim was lost: ${id}`,
-    );
-    const pending = await loadPendingDelivery(id, stateDir);
-    expect(pending).toMatchObject({ id, producerClaimId: attemptId });
-    expect(readStatus(id)).toBe("pending");
-  });
+  it.each(
+    ["producer_claimed", "send_attempt_started"].flatMap((stage) =>
+      [undefined, "permanent" as const].map((retention) => ({ stage, retention })),
+    ),
+  )(
+    "preserves claimed custody for $stage with $retention retention",
+    async ({ stage, retention }) => {
+      const stateDir = tmpDir();
+      const content = "the current delivery owner still needs these bytes";
+      const artifact = await createMedia("000000000092", content);
+      const id = await enqueueTextDelivery({
+        payloads: [{ text: "claimless-ack-guard", mediaUrl: artifact }],
+        completionRetention: retention,
+      });
+      const attemptId = await claimDeliveryPlatformSendAttempt(id, stateDir);
+      assert(attemptId, "test invariant: the unclaimed row must accept a platform claim");
+      if (stage === "send_attempt_started") {
+        await markDeliveryPlatformSendAttemptStarted(id, stateDir, undefined, attemptId);
+      }
+      const pending = await loadPendingDelivery(id, stateDir);
+      assert(pending, "test invariant: the claimed delivery must be pending");
+      expect(pending.recoveryState).toBe(stage);
+      const stored = readQueuedEntry(stateDir, id);
+      for (const options of [
+        undefined,
+        {},
+        { expectedPlatformSendAttemptId: null },
+        { expectedPlatformSendAttemptId: "foreign-claim" },
+      ]) {
+        const failure = await ackDelivery(id, stateDir, options).catch((error: unknown) => error);
+
+        expect(readStatus(id)).toBe("pending");
+        expect(readQueuedEntry(stateDir, id)).toEqual(stored);
+        expect(await loadPendingDelivery(id, stateDir)).toEqual(pending);
+        expect(await fs.readFile(artifact, "utf8")).toBe(content);
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).toHaveProperty("message", `Delivery platform claim was lost: ${id}`);
+      }
+
+      await ackDelivery(id, stateDir, { expectedPlatformSendAttemptId: attemptId });
+      expect(await loadPendingDelivery(id, stateDir)).toBeNull();
+      await expect(fs.stat(artifact)).rejects.toMatchObject({ code: "ENOENT" });
+      if (retention) {
+        expect(readStatus(id)).toBe("completed");
+        expect(readQueuedEntry(stateDir, id)).toMatchObject({
+          completionRetention: retention,
+          recoveryState: "completed_permanent",
+        });
+        expect(readQueuedEntry(stateDir, id)).not.toHaveProperty("preparedBatch");
+      } else {
+        expect(readStatus(id)).toBeUndefined();
+      }
+    },
+  );
 
   it("claimless ack reads the current retention policy only once", async () => {
     const stateDir = tmpDir();

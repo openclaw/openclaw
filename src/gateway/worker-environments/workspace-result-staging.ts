@@ -1,6 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { prepareWorktreeFilesystemMutation } from "../../agents/worktrees/filesystem-native.js";
+import {
+  nativeWorktreeFilesystem,
+  prepareWorktreeFilesystemMutation,
+} from "../../agents/worktrees/filesystem-native.js";
 import type { WorktreeWorkerAuthority } from "../../agents/worktrees/types.js";
 import {
   composeSessionSourceAssertion,
@@ -9,6 +12,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { runBestEffortCleanup } from "../../infra/non-fatal-cleanup.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { openCommandStdinFile } from "../../process/command-stdin-file.js";
 import { runCommandWithTimeout, runExec } from "../../process/exec.js";
 import type { WorkerLocalWorkspaceReconcileRequest } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
@@ -168,6 +172,7 @@ async function stageWorkerWorkspaceResult(
     gitHistory?: WorkerWorkspaceGitHistory;
     gitPackPath?: string;
     parentCommit?: string;
+    blobsOnly?: true;
   },
 ): Promise<string> {
   const root = await fs.realpath(params.root);
@@ -194,7 +199,7 @@ async function stageWorkerWorkspaceResult(
     // Preparation owns only a private input file, never the accepted refs.
     params.assertCurrent?.();
     await prepareWorkspaceStageInput({ ...params, inputPath }, params);
-    await using input = await fs.open(inputPath, "r");
+    await using input = await openCommandStdinFile(inputPath);
     const { stdout } = await withWorkspaceResultRefMutation(
       root,
       async (queuedEnv) => {
@@ -217,7 +222,7 @@ async function stageWorkerWorkspaceResult(
         source.assertCurrent();
         return await runExec("git", gitCommand(root, ["fast-import", "--quiet"]).slice(1), {
           baseEnv: queuedEnv,
-          stdinFileDescriptor: input.fd,
+          stdinFile: input.stdinFile,
           timeoutMs: PATCH_TIMEOUT_MS,
           maxBuffer: 1024 * 1024,
         });
@@ -295,7 +300,7 @@ async function withMaterializedWorkerWorkspaceResult<Snapshot, T>(
     return await use({ ...snapshot, stagingRoot });
   } finally {
     await runBestEffortCleanup({
-      cleanup: () => fs.rm(stagingRoot, { recursive: true, force: true }),
+      cleanup: () => nativeWorktreeFilesystem.remove(stagingRoot, { commitGuard: () => {} }),
       onError: (error) =>
         workspaceLog.warn(`worker workspace staging cleanup failed: ${boundedWorkerError(error)}`),
     });
@@ -427,6 +432,20 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
       metrics,
     );
   };
+  const publishStagedResult = async () => {
+    if (unchanged) {
+      return;
+    }
+    await updateWorkspaceResultRefs(
+      root,
+      [{ ref: stagedResult.ref, objectId: commit }, { ref: candidateRef }],
+      params.request.assertCurrent,
+    );
+    // Preserve the canonical ref on a SQLite failure so recovery can discover it.
+    params.request.assertCurrent?.();
+    await stagedResult.record(stagedResult.ref);
+    params.request.assertCurrent?.();
+  };
   return {
     applyPreparedStagedResult,
     ...(unchanged ? { acceptUnchangedStagedResult: applyPreparedStagedResult } : {}),
@@ -438,23 +457,15 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
       }
       await local.verifyLocalStable();
     },
-    publishStagedResult: async () => {
-      if (unchanged) {
-        return;
-      }
-      await updateWorkspaceResultRefs(
-        root,
-        [{ ref: stagedResult.ref, objectId: commit }, { ref: candidateRef }],
-        params.request.assertCurrent,
-      );
-      // Final fences precede publishing. Preserve the canonical ref on any
-      // SQLite failure so restart recovery can discover the verified result.
-      params.request.assertCurrent?.();
-      await stagedResult.record(stagedResult.ref);
-      params.request.assertCurrent?.();
-    },
+    publishStagedResult,
     discardPreparedStagedResult: async () => {
       if (!unchanged) {
+        if (appliedWorkspaceResult) {
+          // An applied journal forbids rollback. Keep its result discoverable for
+          // recovery to inspect and accept before releasing the interrupted claim.
+          await publishStagedResult();
+          return;
+        }
         await deleteStagedWorkerWorkspaceResult({
           root: params.request.localPath,
           stagedResultRef: candidateRef,

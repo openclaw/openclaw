@@ -4,6 +4,7 @@ import { hasFinalInboundReplyDispatch } from "openclaw/plugin-sdk/channel-inboun
 import { resolveChannelStreamingBlockEnabled } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   danger,
@@ -36,7 +37,6 @@ interface MonitorLineProviderOptions {
   accountId?: string;
   config: OpenClawConfig;
   runtime: RuntimeEnv;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
   abortSignal?: AbortSignal;
   webhookPath?: string;
   statusSink?: (patch: Omit<ChannelAccountSnapshot, "accountId">) => void;
@@ -61,7 +61,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
     accountId,
     config,
     runtime,
-    buildContext,
     abortSignal,
     webhookPath,
     statusSink,
@@ -80,7 +79,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
   const bot = createLineBot({
     accountId,
     runtime,
-    buildContext,
     config,
     onMessage: async (ctx, deliveryControl) => {
       const { ctxPayload, replyToken, route } = ctx;
@@ -200,6 +198,9 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
                     replyTokenUsed,
                     accountId: ctx.accountId,
                     cfg: turnConfig,
+                    mediaAccess: {
+                      localRoots: getAgentScopedMediaLocalRoots(turnConfig, route.agentId),
+                    },
                     textLimit,
                     onReplyError: (replyErr) => {
                       logVerbose(

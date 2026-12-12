@@ -153,6 +153,14 @@ Unscoped launches use fixed classifications such as `unscoped.shell-command`,
 and paths never become labels. Linux OOM-protection exec wrappers report the
 logical target command, since the spawn broker can omit the wrapper shell.
 Counts represent successful admitted launches, not a census of grandchildren.
+Shared command launches also report a bounded `transport` label: `broker`,
+`native.no-broker`, `native.ipc`, `native.independent`, `native.descriptor`,
+`native.inherit`, or `native.stdio`. These distinguish missing broker context
+from the option class requiring in-process spawning; native-process API stdio
+fallbacks use `native.stdio`. `thread` is `main` or `worker`. The Prometheus
+`openclaw_child_process_spawn_total` counter retains these labels alongside the
+operation and command family above, without recording arguments or paths.
+This diagnostic does not change spawn routing.
 
 Gateway RPC diagnostics retain exact core and registered plugin method names,
 including `node.invoke.result` and `workboard.cards.list`; unregistered request
@@ -203,11 +211,15 @@ known task segment from RPC handlers, scheduled jobs, diagnostic phases, timelin
 worker message handling, with elapsed and task milliseconds. Time awaiting I/O
 does not count as task execution. Prepared session-row reads carry the enclosing
 operation across waits and append `session-rows:select`, `session-rows:prepare`, or
-`session-rows:consume`; roster fact batches preserve their caller's task label. For example,
+`session-rows:consume`. Roster fact batches preserve their caller's task label. For example,
 `gateway:rpc:sessions.list:session-rows:select` identifies list selection, and
-scheduled work retains its `scheduler:<lane>:<task>` prefix. Labels contain only
-code-owned operation names, never session keys or request content. Labels cover
-the synchronous portion of explicit task scopes. Other asynchronous continuations
+scheduled work retains its `scheduler:<lane>:<task>` prefix. Session event fan-out
+uses `gateway:session-event:publish`. Local workspace bootstrap evidence reads
+use `workspace:bootstrap:read-evidence`. Labels contain only
+code-owned operation names, never session keys or request content. Host exec
+preparation uses `exec:spawn-prepare`; detached terminal-upload expiration uses
+`terminal-upload:cleanup`. Labels cover the synchronous portion of explicit task
+scopes. Other asynchronous continuations
 and unknown callbacks use best-effort unattributed
 delay warnings from the event-loop sampler; the Gateway does not install
 process-wide async hooks to time every promise continuation. During healthy idle
@@ -295,6 +307,20 @@ not milliseconds. Each call performs one inspect, with no OpenClaw polling or
 backoff. Engine-internal polling and cleanup waits remain inside their command's
 elapsed time. These fields use the existing slow-send line without enabling
 timeline logging; parent and child durations overlap.
+
+To investigate a run that fails before its error appears in chat, filter the
+diagnostics timeline by the run ID in span attributes.
+
+- `reply.failure_settlement.*` separates rollback of a patched model from any
+  visible-reply delivery check.
+- `reply.execution_close.*` separates deferred runtime cleanup from the wait for
+  retained terminal writes.
+- `gateway.session_lifecycle.*` separates the session-entry read, waiting behind
+  earlier lifecycle writes, unread-activity backfill, lifecycle commit, and
+  failure-notice commit.
+
+These spans contain no messages, tool payloads, or error text. Reads can overlap
+the wait behind earlier writes; don't add the durations together.
 
 Managed worktree preparation emits one info-level `managed worktree preparation`
 record on return or failure. `kind=managed` covers checkout creation;
@@ -583,9 +609,14 @@ The RPC supports Node and OpenClaw's Bun runtime and writes V8-compatible snapsh
 It accepts only an optional `reason` (at most 256 characters),
 recorded in the warning before capture. No configuration switch is needed. It
 writes `<state>/diagnostics/heap-<timestamp>.heapsnapshot` with owner-only file
-permissions and returns `path`, `sizeBytes`, `heapUsedBefore`, `heapUsedAfter`
+modes on POSIX and returns `path`, `sizeBytes`, `heapUsedBefore`, `heapUsedAfter`
 (bytes), and `elapsedMs` (native capture wall time). Snapshot contents never travel
-over the WebSocket or enter the diagnostics export. Worker isolates are excluded.
+over the WebSocket or enter the diagnostics export. Without `threadId`, worker
+isolates are excluded; see [Worker heap snapshot](#worker-heap-snapshot).
+
+On Windows, file modes do not establish owner-only access controls. Before taking
+a snapshot, restrict `<state>/diagnostics` and its inherited file permissions to
+the Gateway account.
 
 **Take snapshots in a quiet window.** A 3 GB heap snapshot can block the main
 thread for tens of seconds. V8 may need roughly twice the heap's memory while
@@ -603,6 +634,71 @@ tracking costs. Bun uses the native snapshot API without opening a heap-sampling
 inspector session.
 Failed captures remove partial files when possible; `cleanupFailed`
 reports whether profiler cleanup or file removal failed.
+
+### Worker heap snapshot
+
+To attribute worker heap growth, pass the `threadId` of one direct worker. Read
+the IDs from `workerHeaps[].threadId` or `workerMemoryMissing[].threadId` in the
+latest memory sample
+(`openclaw gateway stability --type diagnostic.memory.sample --limit 1 --json`):
+
+```bash
+openclaw gateway call diagnostics.heapSnapshot --params '{"threadId":7,"reason":"catalog worker growth"}' --timeout 180000 --json
+```
+
+**Take worker snapshots in a quiet window too.** The worker's isolate pauses while
+it builds its snapshot. On Node, the worker also serializes the snapshot through
+the inspector relay, keeping the native snapshot inside its owning isolate. The
+Gateway main thread writes the received chunks and can stall during transfer.
+The relay has no backpressure to the worker. On a slow diagnostics volume, queued
+chunks can approach the serialized snapshot size in addition to V8's capture
+memory. Reserve that extra host-memory headroom; the heap guard is not a bound on
+total Gateway memory. Bun materializes the complete serialized snapshot as a
+string in the Gateway and emits it as one byte-buffer chunk. Reserve memory for
+both representations even when the diagnostics volume is fast.
+
+The file goes to the same `<state>/diagnostics/heap-<timestamp>.heapsnapshot`
+path with the same permissions, `operator.admin` scope, 6 GiB heap guard (checked against the
+worker's heap), overlap refusal, and 60-second cooldown, which main and worker
+snapshots share. The result adds `threadId` and the worker's `script` label, and
+`heapUsedBefore` and `heapUsedAfter` describe the worker's heap. Cancellation or a
+closed connection stops accepting snapshot output and removes the partial file.
+It cannot interrupt native snapshot generation: the worker stays paused until
+that work finishes, and cleanup may still need to wait for it. A worker that exits
+mid-capture produces `capture-failed`. The worker statistics reads and capture
+share a 60-second deadline. Expiry stops accepting output and releases the capture
+slot after cleanup; Node inspector cleanup can wait another 60 seconds for the
+worker. Neither deadline interrupts native generation already running. These are
+event-loop deadlines, not hard wall-clock limits while the Gateway is blocked.
+
+On Node, a snapshot leaves V8 object-move tracking on in the captured isolate. After
+each worker capture the RPC turns it off in that worker, also when the capture
+fails or is cancelled. If it cannot (for example when the worker does not answer
+within 60 seconds), the RPC removes the file and reports `cleanup-failed` with
+`cleanupFailed: true`. Cleanup explicitly detaches every worker inspector session
+opened by the relay, including sessions for workers not selected for capture.
+Do not use an in-process profiler or snapshot inspector in any worker visible to
+Node's relay during capture, including nested workers. The relay attaches to those
+workers, and detaching its sessions can clear their heap-object IDs even when
+they were not selected for capture. These third-party sessions are not discoverable by the admission guards.
+The RPC also refuses Node captures when `NODE_DEBUG_NATIVE` enables inspector
+message logging, which could send unredacted heap chunks to service logs. It
+checks the value when OpenClaw's runtime helper first loads and again at capture.
+Disable native inspector logging before launching the Gateway. Clearing the
+variable in a `--require` or `--import` preload does not turn off Node's latched
+logging and can hide it from this check; do not use such preloads for snapshot
+capture.
+
+Only live direct workers in the Gateway's worker registry can be captured. The
+RPC refuses other IDs with an `UNAVAILABLE` reason:
+
+- `worker-not-found`: no live direct worker has that ID. This covers unknown and
+  exited workers and workers that another worker started (nested workers).
+- `worker-retiring`: the worker's owner has started retiring it.
+- `unsupported`: the ID belongs to a supervised native resource worker, which
+  has no snapshot API.
+
+Worker snapshots work on Node and OpenClaw's Bun runtime.
 
 Snapshots are **unredacted** and can contain credentials, prompts, and private
 messages. Keep them on the host, review any transfer separately, and delete them
@@ -692,7 +788,7 @@ openclaw gateway call diagnostics.heapProfile --params '{"includeCollected":true
 
 The RPC supports Node and OpenClaw's Bun runtime. It defaults to five seconds and an average sampling interval of
 32 KiB. `durationMs` and `samplingIntervalBytes` must be positive integers. With
-both collection flags false, durations are capped at 15 minutes (900,000 ms).
+both collection flags false, durations are capped at 2 hours (7,200,000 ms).
 Enabling either collection flag keeps the duration cap at 30 seconds;
 intervals below 4 KiB are clamped to 4 KiB. Smaller intervals
 collect more samples at greater CPU and memory cost. Choose a CLI timeout longer
@@ -702,7 +798,7 @@ pressure never starts a capture automatically.
 The response reports `requestedDurationMs`, `effectiveDurationMs` (the clamped
 sampling window), and `actualDurationMs`. `durationLimitReason` is
 `"collected-samples"` when the 30-second cap shortened the request,
-`"maximum-duration"` when the 15-minute cap shortened it, and `null` otherwise.
+`"maximum-duration"` when the 2-hour cap shortened it, and `null` otherwise.
 The collected-sample cap limits profiler memory growth; sampled allocation bytes
 do not end a capture early. Actual duration includes native start and stop work
 and can exceed the effective window when the event loop is busy. Setup, cleanup,
@@ -718,12 +814,12 @@ For retention attribution, keep both collection flags false (the default) and
 use a longer window with a coarser sampling interval:
 
 ```bash
-openclaw gateway call diagnostics.heapProfile --json --timeout 930000 --params '{"durationMs":900000,"samplingIntervalBytes":262144}'
+openclaw gateway call diagnostics.heapProfile --json --timeout 7230000 --params '{"durationMs":7200000,"samplingIntervalBytes":262144}'
 ```
 
 Read each node's `selfSize` in `profile.head` as estimated bytes **allocated
 during the window and still alive at stop**. These are allocation sites, not
-retaining paths or objects allocated before capture. The 930,000 ms CLI timeout
+retaining paths or objects allocated before capture. The 7,230,000 ms CLI timeout
 allows 30 seconds beyond the requested window for setup and cleanup; event-loop
 stalls can require more time. Disconnection, authority revocation, or Gateway
 shutdown cancels sampling and discards the partial profile after cleanup.
@@ -854,10 +950,15 @@ limit (`worker_heap_threshold`), including process-wide heap flag overrides. RSS
 includes every worker and native allocation, so `rss_threshold` uses the smaller of
 physical RAM and the process/cgroup memory constraint, independently of V8 heap
 limits. On Node/Linux with a positive process constraint below physical RAM,
-`process_memory_threshold` also checks the remaining constrained allowance using
-`process.availableMemory()`. Its `usedBytes` is the constraint minus that remaining
-allowance, not process RSS: cgroup charges can exhaust headroom before RSS reaches
-the same 80%/90% thresholds. This signal follows heap and RSS priority within each
+`process_memory_threshold` also checks the remaining constrained allowance. Its
+`usedBytes` is the constraint minus that remaining allowance, not process RSS: cgroup
+charges can exhaust headroom before RSS reaches the same 80%/90% thresholds. In a
+cgroup v2 hierarchy, the allowance respects visible ancestor limits and the remaining
+headroom in each ancestor's own working set, `memory.current` minus `inactive_file`.
+Sibling charges therefore reduce shared headroom; reclaimable file cache does not,
+while active file cache still does. The lowest limit and least headroom can come
+from different ancestors. Without a verified cgroup v2 view it is the constraint minus
+`process.availableMemory()`. This signal follows heap and RSS priority within each
 severity. Unknown limits are omitted; Bun's compatibility heap metadata is not
 treated as a V8 limit. RSS growth alone does not indicate pressure.
 
@@ -878,7 +979,8 @@ including its heap, measured heap limit, and external memory. Task workers also 
 bytes from inside their isolate; ArrayBuffers are already included in external
 memory, so do not add those values together. Other direct workers use native heap
 statistics and leave ArrayBuffer bytes unavailable. Nested workers are outside
-the parent registry's coverage.
+the parent registry's coverage. To see what fills one direct worker's heap, take a
+[worker heap snapshot](#worker-heap-snapshot) with its `threadId`.
 
 Worker script labels come from the runtime entrypoint manifest. Source and sealed
 entrypoints use their canonical built names; unknown dependency workers and eval
@@ -1145,11 +1247,13 @@ baselines and diagnostic session activity states. `openclaw_session_projection_o
 counts live projection owners. Both gauges have no labels or session identities.
 
 `openclaw_session_projection_rows_retained_bytes` estimates plain data reachable
-from those rows, deduplicating shared objects within each projection. Entry counts
-follow existing memory samples (normally every 30 seconds during diagnostic
-activity). Byte and truncation estimates refresh on the first sample and at most
-once every five minutes afterward, with a fixed 100,000-visit and 64-depth budget
-per projection; between refreshes they retain the last estimate. The estimator
+from those rows, deduplicating shared objects within each projection. It also
+includes encoded rows and sidebar facts that resident presentations keep outside
+the current list views. Entry counts follow existing memory samples (normally
+every 30 seconds during diagnostic activity). Byte and truncation estimates
+refresh on the first sample and at most once every five minutes afterward.
+The plain-data walk has a fixed budget of 100,000 visits and a depth of 64 per
+projection. Between refreshes the gauges retain the last estimate. The estimator
 never serializes contents, invokes getters, reads SQLite, or walks data on writes
 or Prometheus scrapes. `openclaw_session_projection_rows_estimate_truncated`
 counts owners whose estimate hit that budget or unsupported data; a nonzero value

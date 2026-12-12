@@ -1,7 +1,7 @@
 import { link, lstat, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { resolveFilesystemPath } from "../infra/home-dir.js";
@@ -169,7 +169,7 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
         cwd: stagingRoot,
         file: temporaryArtifact,
         // Stabilize supported zlib output without disabling normal match compression.
-        gzip: { level: 9, portable: true, strategy: ZLIB_FILTERED_STRATEGY },
+        gzip: { level: 9, strategy: ZLIB_FILTERED_STRATEGY },
         mtime: new Date(0),
         portable: true,
         prefix: "package",

@@ -17,7 +17,7 @@ export type AgentHarnessContextMedia = {
 /** maxChars=0 classifies the user source without hydrating attachment content. */
 export type AgentHarnessContextMediaRequest = { message: AgentMessage; maxChars: number };
 
-type AgentHarnessHostApprovalResult = Readonly<{
+export type AgentHarnessHostApprovalResult = Readonly<{
   decision: ApprovalDecision | null | undefined;
   terminalReason: ApprovalTerminalReason | null | undefined;
 }>;
@@ -94,6 +94,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
   assertNativeSubagentSpawnAllowed?: () => void;
   /** Binds the actual native model and Access selection; returns undefined only for runs without an operator source. */
   bindModelExecution?: AgentHarnessModelExecutionBinder;
+  cyberAccessPrograms?: readonly import("../../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram[];
   /** Retains the original source for already-admitted work beyond foreground completion. */
   retainSourceAuthority?: () =>
     | Readonly<{
@@ -186,6 +187,10 @@ export type AgentHarnessHostCapabilities = Readonly<{
   }>;
   /** Closure-bound non-secret maps prepared before harness placement. */
   preparedEnvironment?: () => AgentHarnessPreparedEnvironment;
+  /** Prepare disposable scratch only after selecting an admitted local execution root. */
+  prepareLocalExecScratch?: (
+    workspace: Readonly<{ cwd: string }>,
+  ) => Promise<Readonly<Record<"TMPDIR" | "TMP" | "TEMP", string>>>;
   /** Current bounded presence hint; physical activity does not identify the message source. */
   activeComputerContext?: () => string;
   /** Applies the exact host caller binding to a plugin-built tool surface. */
@@ -200,6 +205,9 @@ export type AgentHarnessHostCapabilities = Readonly<{
     options: AgentHarnessToolSurfaceOptions,
     bindingOptions?: AgentHarnessToolSurfaceBindingOptions,
   ) => Promise<AnyAgentTool[]>;
+  openToolLoopback?: (
+    options?: import("./host-tool-loopback.js").HarnessToolLoopbackOptions,
+  ) => Promise<import("./host-tool-loopback.js").HarnessToolLoopback | undefined>;
   /** Core-owned byte binding for a native command approval, scoped to this admitted run. */
   prepareMutableFileApproval?: (request: { command: string; cwd?: string }) => Promise<
     | {
@@ -227,6 +235,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
     description: string;
     /** Full action evidence for authenticated reviewer surfaces, not channel messages. */
     detail?: string;
+    /** Complete evidence retained with this live request for authenticated review. */
+    reviewEvidence?: string;
     severity: "info" | "warning";
     toolName: string;
     toolCallId?: string;
@@ -244,3 +254,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
     signal?: AbortSignal;
   }) => Promise<AgentHarnessHostApprovalResult | undefined>;
 }>;
+
+export type HostToolSurfaceOptions = Parameters<
+  NonNullable<AgentHarnessHostCapabilities["createToolSurfaceAsync"]>
+>[0];

@@ -112,9 +112,7 @@ async function promptFixture(
 it("keeps explicit task creation discoverable in Code Mode and removes revoked capability guidance", async () => {
   const { runtime, surface, capabilityToolNames, prepared } = await promptFixture(true);
   expect(surface.tools.map((tool) => tool.name)).not.toContain("sessions_create");
-  expect(prepared.systemPromptText).toContain('"spin up a new task"');
   expect(prepared.systemPromptText).toContain("`sessions_create`");
-  expect(prepared.systemPromptText).toContain("no completion event or yield expectation");
   expect(prepared.systemPromptText).not.toContain("## Delegation");
 
   const restricted = runtime.compactTools([createStubTool("sessions")]);
@@ -134,14 +132,15 @@ it.each(["tools", "directory"] as const)(
     expect(surface.tools.map((tool) => tool.name)).not.toContain("skills_read");
     if (mode === "tools") {
       expect(prepared.systemPromptText).toContain(
-        'call `dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}`',
+        '`{"id":"skills_read","args":{"name":"<name>"}}`',
       );
       expect(prepared.systemPromptText).toContain(
-        'by calling `dispatch_action` with `{"id":"skills_search","args":{"query":"<query>"}}`',
+        '`{"id":"skills_search","args":{"query":"<query>"}}`',
       );
-      expect(prepared.systemPromptText).not.toContain("use `skills_read` with its exact name");
+      expect(prepared.systemPromptText).toContain("`dispatch_action`");
     } else {
-      expect(prepared.systemPromptText).toContain("use `skills_read` with its exact name");
+      expect(prepared.systemPromptText).toContain("`skills_read`");
+      expect(prepared.systemPromptText).not.toContain("`dispatch_action`");
     }
   },
 );
@@ -215,9 +214,8 @@ it.each([
     }
     expect(submittedPrompt.includes("fixture_allowed")).toBe(toolsAllow?.length !== 0);
     if (toolsAllow?.length === 0) {
-      expect(submittedPrompt).not.toContain("Call dispatch_action");
+      expect(submittedPrompt).not.toContain("### Deferred Tool Schemas");
       expect(submittedPrompt).not.toContain("openclaw.tools.call");
-      expect(submittedPrompt).not.toContain("Call a unique deferred tool name directly");
     }
   },
 );

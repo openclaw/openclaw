@@ -1,15 +1,8 @@
-import type { BoundedConversation } from "../../../packages/agent-core/src/harness/compaction/utils.js";
-import type { BeforeCompactionHookMetrics } from "../../agents/embedded-agent-runner/compaction-hook-metrics.types.js";
-import type {
-  PreparedCompactionPlan,
-  PreparedCompactionPlanOptions,
-} from "../../agents/embedded-agent-runner/prepared-compaction-plan.types.js";
-import type { PreparedCompactionReplayOptions } from "../../agents/embedded-agent-runner/replay-history.types.js";
-import type { SessionHeader } from "../../agents/sessions/session-manager-types.js";
-import type { CacheTtlProjectionPrefix } from "./session-accessor.sqlite-contract.js";
-import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import type { CompactionReadCounts } from "./session-compaction-read-counts.types.js";
+import type { SessionCompactionPreparation } from "./session-history-read.types.js";
 import type { SessionTranscriptHydrationWorkerInput } from "./session-transcript-hydration.types.js";
 
+/** Gateway preflight: session facts and whether the active branch has anything to compact. */
 export type SessionPreparedCompactionInput = Omit<
   SessionTranscriptHydrationWorkerInput,
   | "kind"
@@ -21,50 +14,15 @@ export type SessionPreparedCompactionInput = Omit<
   | "compaction"
 > & {
   kind: "compaction-preparation";
-  operation:
-    | {
-        kind: "plan";
-        options: PreparedCompactionPlanOptions;
-        replay: PreparedCompactionReplayOptions;
-      }
-    | {
-        kind: "render";
-        sequences: number[];
-        version: SessionTranscriptContextVersion;
-        maxChars: number;
-      };
+  operation: { kind: "preflight" };
 };
 
 export type SessionPreparedCompactionValue = {
   kind: "compaction-preparation";
-} & SessionPreparedCompactionBody;
+  reads: CompactionReadCounts;
+  status: "preflight";
+  eventCount: number;
+  reason?: "Already compacted" | "Nothing to compact (session too small)";
+} & SessionCompactionPreparation;
 
-export type SessionPreparedCompactionBody =
-  | { status: "rendered"; conversation: BoundedConversation }
-  | { status: "unsupported"; reason: string }
-  | {
-      status: "skipped";
-      reason: string;
-      beforeHookMetrics: BeforeCompactionHookMetrics;
-    }
-  | {
-      status: "prepared";
-      plan: PreparedCompactionPlan;
-      header: SessionHeader;
-      version: SessionTranscriptContextVersion;
-      leafEntryId: string | null;
-      cacheTtlProjectionPrefixes?: CacheTtlProjectionPrefix[];
-      boundaryCount: number;
-      persistedSuffixStartSeq: number;
-      transcriptMutationAt: number | null;
-      beforeHookMetrics: BeforeCompactionHookMetrics;
-      hasRealConversation: boolean;
-    };
-
-/** Required retained context uses the canonical chunk channel, not the plan-fact budget. */
-export type SessionPreparedCompactionWireValue =
-  | Exclude<SessionPreparedCompactionValue, { status: "prepared" }>
-  | (Omit<Extract<SessionPreparedCompactionValue, { status: "prepared" }>, "plan"> & {
-      plan: Omit<PreparedCompactionPlan, "retained">;
-      retainedEventCount: number;
-    });
+export type SessionPreparedCompactionWireValue = SessionPreparedCompactionValue;

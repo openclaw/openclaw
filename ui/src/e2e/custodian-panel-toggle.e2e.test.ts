@@ -1,14 +1,25 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+} from "../../../src/gateway/control-ui-contract.js";
+import {
+  CUSTODIAN_PANEL_TOGGLE_EVENT,
+  HOME_PANEL_TOGGLE_EVENT,
+} from "../components/panel-toggle-contract.ts";
+import {
   controlUiSessionUrl,
   installMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { openDetailsPullRequests } from "./chat-details.test-support.ts";
+import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { installNativeWebChrome } from "./native-nav.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Ask OpenClaw panel toggle mocked Gateway E2E",
@@ -52,10 +63,110 @@ const custodianScenario: ControlUiMockGatewayScenario = {
 };
 
 suite.define(() => {
+  it.each(["saved", "live"] as const)(
+    "keeps PRs and %s task progress in full-page Details, not above the Home composer",
+    async (progress) => {
+      await suite.withPage({ ...contextOptions, reducedMotion: "reduce" }, async ({ page }) => {
+        const homeKey = "agent:main:main";
+        const active = progress === "live";
+        const transcript =
+          "I finished checking the release notes. The changes are ready for review.";
+        const { gateway, panel } = await openHome(page, {
+          featureMethods: [
+            ...chatMethods,
+            "progressCard.get",
+            SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+          ],
+          sessions: [
+            { key: WORK_SESSION_KEY, kind: "direct", label: "Release notes", updatedAt: 2 },
+            {
+              key: homeKey,
+              kind: "main",
+              label: "Release planning",
+              updatedAt: 1,
+              hasActiveRun: active,
+              activeRunIds: active ? ["home-release-notes"] : [],
+            },
+          ],
+          sessionTranscripts: {
+            [homeKey]: {
+              messages: [
+                { role: "user", content: "Could you check the release notes?" },
+                { role: "assistant", content: transcript },
+              ],
+            },
+          },
+          methodResponses: {
+            [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
+            "progressCard.get": {
+              cases: [
+                {
+                  match: { sessionKey: homeKey },
+                  response: {
+                    card: {
+                      sessionKey: homeKey,
+                      revision: 1,
+                      updatedAt: active ? Date.now() : Date.now() - 2 * 86_400_000,
+                      markdown: "Checked the release notes and opened the changes for review.",
+                    },
+                  },
+                },
+              ],
+              fallback: { card: null },
+            },
+          },
+        });
+        const home = panel.locator("openclaw-home-session");
+        const reply = home.getByText(transcript, { exact: true });
+        const composer = home.getByRole("textbox", { name: "Chat composer", exact: true });
+        await reply.waitFor();
+        await composer.fill("Thanks. What should we check next?");
+        await waitForWatchedSessionKey(gateway, homeKey);
+        const pullRequest = {
+          number: 42,
+          owner: "example",
+          repo: "release-notes",
+          branch: "fix/release-notes",
+          title: "Clarify the release notes",
+          url: "https://github.com/example/release-notes/pull/42",
+          state: "open",
+        };
+        const emitPullRequest = () =>
+          gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
+            sessions: {
+              [homeKey]: { pullRequests: [pullRequest], rateLimited: false, status: "ready" },
+            },
+          });
+        await emitPullRequest();
+        await expect
+          .poll(async () => (await gateway.getRequests("progressCard.get")).map((r) => r.params))
+          .toContainEqual({ sessionKey: homeKey });
+        expect(await home.locator(".chat-prs, .agent-chat__progress-float").count()).toBe(0);
+
+        const link = panel.getByRole("link", { name: /^Open .+ chat$/ });
+        expect(await link.getAttribute("href")).toBe("/chat/main");
+        expect(await panel.locator(".rail-header__title").textContent()).toBe("Release planning");
+        expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
+        await link.click();
+        await home.waitFor({ state: "hidden" });
+        await page.getByText(transcript, { exact: true }).waitFor();
+        // The mock acknowledges subscriptions but does not send the initial snapshot.
+        await waitForWatchedSessionKey(gateway, homeKey);
+        await emitPullRequest();
+        const details = await openDetailsPullRequests(page);
+        await details.getByRole("link", { name: /Clarify the release notes/ }).waitFor();
+        await page.locator('[data-progress-card-placement="details"]').waitFor();
+        expect(
+          await page.getByRole("textbox", { name: "Chat composer", exact: true }).inputValue(),
+        ).toBe("Thanks. What should we check next?");
+      });
+    },
+  );
+
   it("keeps Home available without an OpenClaw tab when openclaw.chat is not advertised", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { gateway, panel } = await openHome(page, { featureMethods: chatMethods });
-      await panel.getByRole("button", { name: "Home", exact: true }).waitFor();
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
         0,
       );
@@ -63,15 +174,110 @@ suite.define(() => {
     });
   });
 
-  it("opens the same OpenClaw conversation from Home and the palette", async () => {
+  it("continues the Mac titlebar across the right assistant dock", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await installNativeWebChrome(page);
+      const { panel } = await openHome(page, custodianScenario);
+      const background = (selector: string) =>
+        page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
+      expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await panel.getByText("Channel repaired.").waitFor();
+      expect(
+        await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
+      ).toBe(0);
+      expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
+    });
+  });
+
+  it("remembers separate Home and Ask widths and ignores old bottom requests", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      const { panel } = await openHome(page, custodianScenario);
+      const sheet = panel.locator(".assistant-panel");
+      const width = async () => (await sheet.boundingBox())?.width;
+      const divider = sheet.getByRole("separator", { name: "Resize assistant sidebar" });
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await divider.press("Home");
+      await expect.poll(width).toBe(480);
+      await page.reload();
+      await expect.poll(width).toBe(480);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await expect.poll(width).toBe(400);
+      await divider.press("End");
+      await expect.poll(width).toBe(360);
+      await page.reload();
+      await panel.getByText("Channel repaired.").waitFor();
+      await expect.poll(width).toBe(360);
+      for (const [event, expected] of [
+        [HOME_PANEL_TOGGLE_EVENT, 480],
+        [CUSTODIAN_PANEL_TOGGLE_EVENT, 360],
+      ] as const) {
+        await page.evaluate(
+          (name) =>
+            window.dispatchEvent(new CustomEvent(name, { detail: { open: true, dock: "bottom" } })),
+          event,
+        );
+        await expect.poll(width).toBe(expected);
+        expect(await sheet.getAttribute("class")).toContain("assistant-panel--right");
+      }
+    });
+  });
+
+  it("fills the phone with either built-in sheet without resizing the desktop sidebar", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);
-      const openClawTab = panel.getByRole("button", { name: "Ask OpenClaw", exact: true });
-      await openClawTab.click();
+      const sheet = panel.locator(".assistant-panel");
+      await page.setViewportSize({ width: 560, height: 844 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(560);
+      await expect
+        .poll(() => page.locator("main.content").evaluate((el) => getComputedStyle(el).marginRight))
+        .toBe("0px");
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      expect(await panel.getByRole("button", { name: "Collapse assistant sidebar" }).count()).toBe(
+        0,
+      );
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
       await panel.getByText("Channel repaired.").waitFor();
+      expect(
+        await panel.getByRole("button", { name: /(?:Collapse|Expand) assistant sidebar/ }).count(),
+      ).toBe(0);
+      expect(await sheet.getByRole("separator", { name: "Resize assistant sidebar" }).count()).toBe(
+        0,
+      );
+      expect((await sheet.boundingBox())?.width).toBe(390);
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(400);
+    });
+  });
 
-      await panel.getByRole("button", { name: "Close assistant sidebar", exact: true }).click();
-      await panel.getByText("Channel repaired.").waitFor({ state: "hidden" });
+  it("keeps system setup out of Home while allowing access through Settings and the palette", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const { panel } = await openHome(page, custodianScenario);
+      await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
+      expect(await panel.getByRole("button", { name: "Ask OpenClaw", exact: true }).count()).toBe(
+        0,
+      );
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator(".settings-sidebar").getByRole("link", { name: "Ask OpenClaw" }).click();
+      await page.getByText("Channel repaired.").waitFor();
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
 
       await page.locator(".sidebar-brand__search").click();
       await page

@@ -23,7 +23,7 @@ function renderComposer({
 }: ComposerOverrides & {
   session?: Partial<GatewaySessionRow>;
   authProfileId?: string | null;
-} = {}) {
+}) {
   const controls = createComposerControlsFixture();
   controls.model.accountSelection = {
     kind: "shared",
@@ -48,7 +48,8 @@ const part = (root: ParentNode, name: string) => root.querySelector(`.context-us
 const contextRingFor = (root: ParentNode) => root.querySelector(".context-ring");
 const compactButton = (root: ParentNode) =>
   root.querySelector<HTMLButtonElement>(".context-usage__actions .chat-context__compact");
-const statsTitle = (root: ParentNode) => part(root, "stats [title]")?.getAttribute("title");
+const statsTitle = (root: ParentNode) =>
+  part(root, 'usage [role="cell"][title]')?.getAttribute("title");
 const defaultSessions = () => ({ sessions: [], defaults: { contextTokens: 200_000 } });
 const textContents = (root: ParentNode, selector: string) =>
   [...root.querySelectorAll(selector)].map((element) => element.textContent);
@@ -87,7 +88,7 @@ function planProvider(
 const planUsage = (providers: ModelAuthStatusProvider[]) => ({
   modelAuthStatusResult: { ts: Date.now(), providers },
 });
-const assistant = (overrides: Record<string, unknown> = {}) => ({
+const assistant = (overrides: Record<string, unknown>) => ({
   role: "assistant",
   content: "hello",
   provider: "openai",
@@ -234,8 +235,8 @@ describe("renderChatComposer context usage", () => {
         session: { modelProvider: "anthropic", estimatedCostUsd: 0.02 },
         providerUsage: planUsage([provider]),
       });
-      expect(part(container, "stats")?.textContent).not.toContain("Cost");
-      expect(part(container, "stats")?.textContent).not.toContain("$0.02");
+      expect(part(container, "usage")?.textContent).not.toContain("Cost");
+      expect(part(container, "usage")?.textContent).not.toContain("$0.02");
       if (scenario !== "no-quota" && scenario !== "expired") {
         expect(container.textContent).toContain("Quota account unknown");
       }
@@ -297,8 +298,8 @@ describe("renderChatComposer context usage", () => {
         ),
     ).toBe(true);
     expect(limits[3]?.querySelector(".context-usage__limit-reset")).toBeNull();
-    expect(part(container, "stats")).not.toBeNull();
-    expect(part(container, "stats")?.textContent).not.toContain("Cost");
+    expect(part(container, "usage")).not.toBeNull();
+    expect(part(container, "usage")?.textContent).not.toContain("Cost");
   });
 
   it("keeps distinct subscription accounts separate when selecting a provider", async () => {
@@ -469,12 +470,12 @@ describe("renderChatComposer context usage", () => {
           messages: [{ role: "user", content: "hi" }, ...calls],
           sessions: defaultSessions() as never,
         }),
-        "stats",
+        'usage [data-chat-usage-row="run"]',
       )?.textContent;
     const measured = assistant({ usage: { input: 10, cacheRead: 990, cacheWrite: 0 } });
-    expect(run(measured, unmeasured("available"))).toContain("Cache49.50%");
-    expect(run(measured, unmeasured("unavailable"))).toContain("Cache99.00%");
-    expect(run(unmeasured("unavailable"))).not.toContain("Cache");
+    expect(run(measured, unmeasured("available"))).toContain("49.50%");
+    expect(run(measured, unmeasured("unavailable"))).toContain("99.00%");
+    expect(run(unmeasured("unavailable"))).not.toContain("%");
   });
 
   it("omits the cost tooltip when every recorded cost is zero", () => {
@@ -495,8 +496,8 @@ describe("renderChatComposer context usage", () => {
       sessions: defaultSessions() as never,
     });
 
-    expect(part(container, "stats [title]")).toBeNull();
-    expect(part(container, "stats")?.textContent).toContain("$0.00");
+    expect(part(container, 'usage [role="cell"][title]')).toBeNull();
+    expect(part(container, "usage")?.textContent).toContain("$0.00");
   });
 
   it("offers a secondary Compact beside View context in every popover state", () => {
@@ -599,5 +600,33 @@ describe("renderChatComposer context usage", () => {
         expect(container.textContent).not.toContain("Compact");
       }
     }
+  });
+
+  it("shows the prompt cache time as a usage row, never beside the ring", () => {
+    const now = Date.now();
+    const cacheRow = (root: ParentNode) =>
+      root.querySelector('.context-usage__usage [data-chat-usage-row="prompt-cache"]');
+    const cell = (root: ParentNode) => cacheRow(root)?.querySelector<HTMLElement>('[role="cell"]');
+    const render = (overrides: ComposerOverrides & { session?: Partial<GatewaySessionRow> }) =>
+      renderComposer({ sessions: defaultSessions() as never, ...overrides });
+
+    const warm = render({ session: { promptCacheExpiresAt: now + 3 * 60_000 + 12_000 } });
+    expect(warm.querySelector(".context-usage > :not(details)")).toBeNull();
+    expect(cacheRow(warm)?.querySelector('[role="rowheader"]')?.textContent).toBe("Prompt cache");
+    expect(cell(warm)?.textContent).toMatch(/^warm for 3:1[12]$/);
+    expect(cell(warm)?.tagName).toBe("B");
+
+    const long = render({ session: { promptCacheExpiresAt: now + 2 * 3_600_000 } });
+    expect(cell(long)?.textContent).toMatch(/^warm until \d/);
+
+    for (const [overrides, text] of [
+      [{ session: { promptCacheExpiresAt: now - 1 } }, "expired"],
+      [{ session: { promptCacheExpiresAt: now + 60_000 }, runActive: true }, "—"],
+    ] as const) {
+      const container = render(overrides);
+      expect(cell(container)?.textContent).toBe(text);
+      expect(cell(container)?.tagName).toBe("SPAN");
+    }
+    expect(cacheRow(render({ session: {} }))).toBeNull();
   });
 });

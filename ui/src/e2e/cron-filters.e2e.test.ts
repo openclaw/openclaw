@@ -152,6 +152,7 @@ suite.define(() => {
         { lastRunStatus: "ok", lastRunAtMs: Date.parse("2026-05-29T08:10:00.000Z") },
       ),
       description: "Explain the nightly digest without granting write access",
+      payload: agentPayload("# Nightly digest"),
     };
     await suite.withPage(contextOptions, async ({ page }) => {
       const gateway = await installCronGateway(
@@ -173,9 +174,9 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}cron`);
       await page.locator(".cron-overview-empty").waitFor();
       await expectCount(page, '[data-test-id="cron-new-task"]', 0);
+      await expectCount(page, '.sidebar-automations a[href*="?new"]', 0);
 
       await openAutomation(page, readOnlyJob.id);
-      await page.locator("fieldset.cron-editor:disabled").waitFor();
       await page.getByRole("note").filter({ hasText: "owner with automation access" }).waitFor();
       await expectCount(page, ".cron-job-menu", 0);
       expect(
@@ -185,11 +186,15 @@ suite.define(() => {
       await expectCount(page, '[data-test-id="cron-submit"]', 0);
       await expectCount(page, ".cron-editor-actions", 0);
 
-      await page.locator('[data-test-id="cron-detail-tab-history"]').click();
       await page.getByText("Read-only history remains available", { exact: true }).waitFor();
-      expect(
-        await page.locator('[data-test-id="cron-detail-description"]').textContent(),
-      ).toContain(readOnlyJob.description);
+      await page.locator('[data-test-id="cron-edit"]').click();
+      await page.locator("fieldset.cron-editor:disabled").waitFor();
+      await page.getByText("Prompt preview", { exact: true }).click();
+      await page
+        .getByRole("region", { name: "Prompt preview" })
+        .getByRole("heading", { name: "Nightly digest" })
+        .waitFor();
+      await expectCount(page, '[data-test-id="cron-submit"]', 0);
 
       const mutationMethods = new Set(["cron.add", "cron.remove", "cron.run", "cron.update"]);
       expect(
@@ -392,7 +397,6 @@ suite.define(() => {
         .toBeGreaterThan(previousHistoryRequestCount);
 
       await openAutomation(page, selectedJob.id);
-      await page.locator('[data-test-id="cron-detail-tab-history"]').click();
       await expectRunCount(page, "Selected task history", 1);
 
       await gateway.resolveDeferred(
@@ -403,6 +407,7 @@ suite.define(() => {
       await expectRunCount(page, "Selected task history", 1);
       await expectRunCount(page, "Late overview history", 0);
 
+      await page.locator('[data-test-id="cron-runs-filters-toggle"]').click();
       const statusTrigger = page.locator('[data-filter="status"] .cron-filter-dropdown__trigger');
       const deliveryTrigger = page.locator(
         '[data-filter="delivery"] .cron-filter-dropdown__trigger',
@@ -411,6 +416,31 @@ suite.define(() => {
       await page.keyboard.press("Enter");
       await expectCount(page, '[data-filter="status"] .oc-menu-item:focus', 1);
       await dismissDropdownToNextTrigger(page, statusTrigger, deliveryTrigger);
+    });
+  });
+
+  it("returns from Edit to the chosen automation’s history with Back", async () => {
+    const job = cronJob("morning-digest", "Morning digest", { kind: "every", everyMs: 86_400_000 });
+    await suite.withPage(contextOptions, async ({ page }) => {
+      await installCronGateway(page, {
+        "cron.list": cronListResponseFixture(cronListResponse([job])),
+        "cron.get": job,
+        "cron.runs": cronRunsResponse([run(1, job.id, "Morning report ready")]),
+      });
+      await page.goto(`${suite.server.baseUrl}cron`);
+      await openAutomationActivity(page);
+      await openAutomation(page, job.id);
+      const historyUrl = page.url();
+      await page.locator('[data-test-id="cron-edit"]').click();
+      await page.locator("fieldset.cron-editor").waitFor();
+      await page.goBack();
+      await page.locator('.cron-page[data-view="detail"] .cron-run-entry__header').click();
+      expect(page.url()).toBe(historyUrl);
+      await page.goForward();
+      await page.locator("fieldset.cron-editor").waitFor();
+      await page.locator('[data-test-id="cron-cancel"]').click();
+      await page.locator('.cron-page[data-view="detail"]').waitFor();
+      expect(page.url()).toBe(historyUrl);
     });
   });
 
@@ -435,7 +465,6 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}cron`);
       await page.locator('[data-test-id="cron-new-task"]').click();
-      await page.locator("#cron-name").fill("Created no-timeout task");
       await page.locator("#cron-payload-text").fill("Continue until the new task finishes");
       await page.locator("details.cron-advanced > summary").click();
       await page.locator("#cron-timeout-seconds").fill("0");
@@ -443,11 +472,13 @@ suite.define(() => {
 
       const addRequest = await gateway.waitForRequest("cron.add");
       expect(requestParams(addRequest)).toMatchObject({
-        name: "Created no-timeout task",
         payload: agentPayload("Continue until the new task finishes"),
       });
+      // The Gateway names a new automation from its prompt.
+      expect(requestParams(addRequest)).not.toHaveProperty("name");
 
       await openAutomation(page, existingJob.id);
+      await page.locator('[data-test-id="cron-edit"]').click();
       await page.locator("details.cron-advanced > summary").click();
       expect(await page.locator("#cron-timeout-seconds").inputValue()).toBe("0");
       await page.locator("#cron-payload-text").fill("Continue until the edited task finishes");
@@ -484,7 +515,7 @@ suite.define(() => {
     });
   });
 
-  it("shows only the rail beside Automations without an automation", async () => {
+  it("opens run history when no saved automation shows in the sidebar", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       await installCronGateway(page, {});
 
@@ -492,6 +523,8 @@ suite.define(() => {
       await page.locator(".cron-overview-empty").getByText("No automations yet").waitFor();
       await page.locator(".shell--nav-page-hidden").waitFor({ state: "attached" });
       expect(await page.locator(".sidebar-automations").isVisible()).toBe(false);
+      await page.getByRole("link", { name: "All runs", exact: true }).click();
+      await page.locator('.cron-page[data-panel-mode="activity"]').waitFor();
     });
   });
 });

@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import * as processExec from "../../process/exec.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import { resolveTarget } from "../../update/target.js";
 import * as databaseContexts from "./update-command-database-context.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
 import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
@@ -62,6 +63,40 @@ async function inspectFailure(root: string): Promise<{ code: string; message: st
     message: createUpdatePreflightFailure(code, result.metadataUnreadable).message,
   };
 }
+
+it("previews and selects the published Git tag, even when main has advanced", async () => {
+  const { checkout, source } = createGitFixture(tempDirs.make("update-git-pin-"));
+  const tag = "v2026.9.1";
+  const sha = git(source, "rev-parse", "HEAD");
+  git(source, "tag", "-a", tag, "-m", "release");
+  commitFile(
+    source,
+    "package.json",
+    JSON.stringify({ version: "2026.9.2", engines: { node: ">=26" } }),
+  );
+  git(source, "push", "origin", "main", `refs/tags/${tag}`);
+  git(checkout, "fetch", "--no-tags", "origin");
+  const linked = path.join(path.dirname(checkout), "invoking");
+  const localTag = git(checkout, "rev-parse", "origin/main");
+  git(checkout, "tag", tag, localTag);
+  git(checkout, "remote", "add", "alternate", checkout);
+  git(checkout, "config", "extensions.worktreeConfig", "true");
+  git(checkout, "worktree", "add", "--detach", linked);
+  git(linked, "config", "--worktree", "branch.main.remote", "alternate");
+  const target = { kind: "git", checkout: linked, tag, channel: "dev" } as const;
+  await expect(
+    inspectGitDryRunTargetSchemaVersions({
+      root: linked,
+      channel: "dev",
+      releaseTag: tag,
+      timeoutMs: 5000,
+    }),
+  ).resolves.toMatchObject({ nodeEngine: null });
+  await expect(resolveTarget(target)).resolves.toMatchObject({ sha, version: "2026.9.1" });
+  expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
+  git(source, "push", "origin", `:refs/tags/${tag}`);
+  await expect(resolveTarget(target)).rejects.toThrow(tag);
+});
 
 it("distinguishes a stale cached ref from an unreachable remote during a dry-run", async () => {
   const { checkout, source } = createGitFixture(tempDirs.make("update-git-dry-run-"));
