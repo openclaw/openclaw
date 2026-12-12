@@ -48,7 +48,11 @@ import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
-import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
+import {
+  assertAgyDefaultMode,
+  buildAgyContainedToolGuidance,
+  prepareAgyContainedLaunch,
+} from "./agy-contained.js";
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
@@ -500,6 +504,7 @@ export async function runAcpHarnessAttempt(params: {
               messageToolFinalByDefault: input.messageToolFinalByDefault,
             })
           : undefined,
+        contained ? buildAgyContainedToolGuidance(Boolean(loopback?.toolNames.length)) : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
