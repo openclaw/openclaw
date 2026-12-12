@@ -104,14 +104,21 @@ Personal enrollment is not capability consent:
   or `node.describe`, invoke it, or queue work on it.
 - `operator.pairing` keeps its Gateway-wide pairing reach. A pairing manager
   sees another person's personal device in `node.pair.list` and
-  `device.pair.list`, and can approve or reject its pending capability
-  requests, rename it, remove its node role, and remove the device. Rotating or
-  revoking its node token still requires `operator.admin`. Grant
-  `operator.pairing` only to people you trust to manage every device.
+  `device.pair.list`, and can reject its pending capability requests, rename
+  it, remove its node role, and remove the device. Approving a capability
+  request that lists commands also needs the scopes in
+  [API surface](#api-surface-gateway-protocol): `operator.write` for ordinary
+  commands. Rotating or revoking its node token still requires
+  `operator.admin`. Grant `operator.pairing` only to people you trust to manage
+  every device.
 - Personal node chat and voice requests require an explicit session and the same
   device's active signed-in operator connection. They use that account's normal
   session access. Subscriptions are delivered through the operator connection,
-  not the shared-node subscription channel.
+  not the shared-node subscription channel. On a personal device, the iOS app
+  sends an `openclaw://agent` link without a `sessionKey` to the chat it has
+  open, and shows that session in its confirmation prompt. It learns that the
+  device is personal from `personalNode` in the node connection's hello. On a
+  shared node such a link still goes to the `node-<nodeId>` session, as before.
 
 Ownership is retained in the existing device-pairing record across Gateway
 restarts and node-token rotation. Self-service cannot reactivate an explicitly
@@ -124,6 +131,35 @@ Older Gateways and direct state writers do not enforce or preserve personal-node
 ownership. Remove personal node roles before using a version without this
 feature. Existing shared-node pairings are unchanged by this feature.
 </Warning>
+
+An older Gateway that rotates a personal device's node token drops its owner.
+After you upgrade again, that device acts as a shared node. To restore it, an
+administrator removes its node role, and the owner enrolls the device again
+from the app.
+
+### Who a personal device is protected from
+
+Personal enrollment keeps one account's device out of other ordinary accounts'
+node lists, invocations, and queued work. It is not isolation between people
+who do not trust each other. These stay trusted, as described in the
+[trust model](/gateway/security/trust-model#scope-one-trust-boundary-per-gateway):
+
+- Administrators (`operator.admin`), who can list, invoke, and manage the device.
+- Pairing managers (`operator.pairing`), who can see and manage its pairing.
+- Anyone with access to the Gateway host or its state database.
+- Trusted plugins running in the Gateway.
+- Shared agents. A message from the device reaches an agent that other people
+  may also operate.
+
+For real separation between people, run separate Gateways.
+
+### Platform support
+
+The Gateway API is platform-neutral. Today only the iOS app enrolls itself as
+a personal device. The Android app still uses the older pairing methods. Apple
+Watch keeps the owner of a personal iPhone over its HTTP route but has no
+personal onboarding of its own. The iOS share extension keeps its own identity
+and administrator-approved enrollment.
 
 ## One-paste node pairing
 
