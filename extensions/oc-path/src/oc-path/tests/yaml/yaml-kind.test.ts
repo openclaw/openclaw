@@ -44,6 +44,37 @@ describe("YAML", () => {
     expect(parseYaml(set("name: old", "name", "new\n\n").raw).doc.get("name")).toBe("new\n\n");
     expect(set("count: 5\n", "count", "42").raw).toContain("count: 42");
   });
+
+  it("changes only the selected value's bytes in a hand-formatted file", () => {
+    const description = "word ".repeat(25).trim();
+    const raw = [
+      `description: ${description}`,
+      "jobs:",
+      "    build:",
+      "        steps:",
+      "        - run: make # build",
+      "        - run: test",
+      "",
+      "",
+      "tags: [ci, nightly]",
+      "notes: >",
+      "  first line",
+      "  second line",
+      "",
+    ].join("\n");
+    expect(set(raw, "jobs/build.steps.1.run", "make check").raw).toBe(
+      raw.replace("- run: test", "- run: make check"),
+    );
+  });
+
+  it.each([
+    ["a long value under deeper indentation", "outer:\n    key: short\n    next: 1\n", "outer/key"],
+    // Comparing expanded values exceeds the yaml alias limit; the edit still succeeds.
+    ["an alias-heavy document", `key: short\nbase: &b v\nrefs:\n${"  - *b\n".repeat(101)}`, "key"],
+  ])("falls back to a full rendering for %s", (_case, raw, address) => {
+    const value = "word ".repeat(25).trim();
+    expect(parseYaml(set(raw, address, value).raw).doc.getIn(address.split("/"))).toBe(value);
+  });
   it.each([
     [LOBSTER, "missing", "unresolved"],
     [MALFORMED, "key", "parse-error"],

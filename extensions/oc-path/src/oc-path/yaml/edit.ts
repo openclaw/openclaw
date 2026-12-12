@@ -17,6 +17,7 @@ import { formatOcPath } from "../oc-path.js";
 import { guardSentinel } from "../sentinel.js";
 import { sourceLineEnding } from "../source.js";
 import type { YamlAst } from "./ast.js";
+import { parseYaml } from "./parse.js";
 import { resolveYamlOcPath } from "./resolve.js";
 
 export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): YamlAst {
@@ -48,7 +49,37 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
     numericSources.delete(previous);
   }
   cloned.setIn(segments, newValue);
-  return { kind: "yaml", raw: stringifyDoc(cloned, ast.raw), doc: cloned, lineCounter };
+  const rendered = stringifyDoc(cloned, ast.raw);
+  return (
+    spliceEditedScalar(ast, segments, rendered) ?? {
+      kind: "yaml",
+      raw: rendered,
+      doc: cloned,
+      lineCounter,
+    }
+  );
+}
+
+// Serializing the whole document reflows untouched lines: long scalars fold, indentation
+// and blank lines are normalized. Copy only the edited scalar's rendering into the source,
+// and keep that only when it reads back as the same document as the full rendering.
+function spliceEditedScalar(
+  ast: YamlAst,
+  segments: readonly unknown[],
+  rendered: string,
+): YamlAst | undefined {
+  const before = ast.doc.getIn(segments, true);
+  const after = parseYaml(rendered);
+  const edited = after.doc.getIn(segments, true);
+  if (!isScalar(before) || !isScalar(edited) || !before.range || !edited.range) {
+    return undefined;
+  }
+  const spliced =
+    ast.raw.slice(0, before.range[0]) +
+    rendered.slice(edited.range[0], edited.range[1]) +
+    ast.raw.slice(before.range[1]);
+  // The comparison fails closed, including when alias expansion exceeds the yaml limit.
+  return hasSameDocumentValue(spliced, rendered) ? parseYaml(spliced) : undefined;
 }
 
 export function insertYamlOcPath(
