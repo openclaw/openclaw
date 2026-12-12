@@ -16,6 +16,7 @@ let estimateRenderedLlmBoundaryTokenPressure: typeof import("./preemptive-compac
 let formatPrePromptPrecheckLog: typeof import("./preemptive-compaction.js").formatPrePromptPrecheckLog;
 let shouldPreemptivelyCompactBeforePrompt: typeof import("./preemptive-compaction.js").shouldPreemptivelyCompactBeforePrompt;
 let resolveProjectedRequestPressure: typeof import("./preemptive-compaction.js").resolveProjectedRequestPressure;
+let resolvePersistedRequestAnchor: typeof import("./preemptive-compaction.js").resolvePersistedRequestAnchor;
 
 beforeAll(async () => {
   // Import after the session-token mock is installed so token estimates match
@@ -29,6 +30,7 @@ beforeAll(async () => {
     formatPrePromptPrecheckLog,
     shouldPreemptivelyCompactBeforePrompt,
     resolveProjectedRequestPressure,
+    resolvePersistedRequestAnchor,
   } = await import("./preemptive-compaction.js"));
 });
 
@@ -306,6 +308,29 @@ describe("preemptive-compaction", () => {
       pressureSource: "provider_context_usage",
       route: "compact_only",
     });
+    // Returning after another model's turn that reported no context usage: this model's own
+    // older measurement saw a different request, so neither scan reuses it.
+    const returning: AgentMessage[] = [
+      { role: "user", content: verboseHistory, timestamp: timestamp++ } as AgentMessage,
+      measured("openai", "gpt-5.5"),
+      { role: "user", content: "switch now", timestamp: timestamp++ } as AgentMessage,
+      Object.assign(makeUnavailableAssistant({ totalTokens: 4_000 }), {
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+      }),
+      { role: "user", content: "back again", timestamp: timestamp++ } as AgentMessage,
+    ];
+    expect(
+      shouldPreemptivelyCompactBeforePrompt({
+        messages: returning,
+        model,
+        systemPrompt: "sys",
+        prompt: "",
+        contextTokenBudget: 272_000,
+        reserveTokens: 20_000,
+      }),
+    ).toMatchObject({ pressureSource: "transcript_estimate", route: "fits" });
+    expect(resolvePersistedRequestAnchor(returning, model)).toBeUndefined();
   });
 
   it("counts the current system prompt after a provider usage boundary", () => {

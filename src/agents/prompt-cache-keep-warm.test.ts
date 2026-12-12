@@ -576,6 +576,15 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "none",
     },
+    // A copied chat checks its whole history before its first pings too.
+    {
+      name: "a copied chat in its first pings, answered before the planning window",
+      promptTokens: 160_000,
+      pings: 1,
+      copiedFork: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",

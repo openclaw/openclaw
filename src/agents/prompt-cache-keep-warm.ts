@@ -369,7 +369,16 @@ async function readPlan(
     entry.forkSource !== undefined &&
     entry.forkSource.entryId === undefined &&
     isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
-  if (switchView && copiedChat) {
+  // The plan reads a bounded suffix; a copied chat checks its whole history before any ping.
+  if (
+    copiedChat &&
+    (switchView ||
+      mayUseSwitchView(
+        (await SessionManager.openModelContextAsync(scope, { signal })).buildSessionContext()
+          .messages,
+        `${route.provider}/${route.model}`,
+      ))
+  ) {
     return "copied chat fork with a switch view";
   }
   let compaction: Series["compaction"];

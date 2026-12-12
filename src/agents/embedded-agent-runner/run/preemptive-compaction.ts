@@ -61,12 +61,11 @@ function resolveProviderContextBoundary(
     if (message && isProviderContextUsageBarrier(message)) {
       return undefined;
     }
-    // Another model measured a different request: a model-switch view replays less
-    // history than that reply saw, a full replay more.
+    // Another model answered a different request, measured or not: a model-switch view
+    // replays less history than an earlier measurement saw, a full replay more.
     if (
       model &&
       message?.role === "assistant" &&
-      message.usage?.contextUsage?.state === "available" &&
       message.provider &&
       message.model &&
       (message.provider !== model.provider || message.model !== model.id)
@@ -225,7 +224,7 @@ export function resolvePersistedRequestAnchor(
   messages: AgentMessage[],
   model: Pick<Model, "provider" | "id" | "api">,
 ): MeasuredRequestContext | undefined {
-  const boundary = resolveProviderContextBoundary(messages);
+  const boundary = resolveProviderContextBoundary(messages, model);
   const measured = boundary ? messages[boundary.index] : undefined;
   if (
     !boundary ||
