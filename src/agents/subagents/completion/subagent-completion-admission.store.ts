@@ -81,7 +81,7 @@ const NEXT_ACTION =
   "If you still need this work, resume it with sessions_send or start a new child with sessions_spawn.";
 
 /** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
-async function formatChildStatus(child: SubagentRunRecord, budget: number): Promise<string> {
+async function formatChildStatus(child: SubagentRunRecord, budget: number) {
   const pauseNotice = isSubagentPausedByYield(child)
     ? child.requesterSettleWake?.pauseNotice
     : undefined;
@@ -138,7 +138,11 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
       : resultBudget > note.length
         ? `${truncateUtf16Safe(shownText, resultBudget - note.length)}${note}`
         : "";
-  return [header, shownResult, nextAction].filter(Boolean).join("\n\n");
+  return {
+    content: [header, shownResult, nextAction].filter(Boolean).join("\n\n"),
+    noticeLabel:
+      pauseNotice || ended !== "ok" || shownText ? `"${truncateUtf16Safe(label, 80)}"` : undefined,
+  };
 }
 
 /**
@@ -192,9 +196,8 @@ async function appendChildStatusToRequester(
     MAX_CHILD_STATUS_CHARS,
     Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
   );
-  const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
-    "\n\n",
-  );
+  const reports = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
+  const content = reports.map((report) => report.content).join("\n\n");
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",
@@ -226,20 +229,18 @@ async function appendChildStatusToRequester(
   if (isSessionRunActive(current.sessionId)) {
     return;
   }
-  const labels = shown
-    .map(
-      (child) =>
-        `"${truncateUtf16Safe(child.label?.trim() || child.task?.trim() || "child task", 80)}"`,
-    )
-    .join(", ");
-  const one = shown.length === 1;
+  const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
+  if (noticeLabels.length === 0) {
+    return;
+  }
+  const labels = noticeLabels.join(", ");
+  const one = noticeLabels.length === 1;
   const waiting = shown.some(isSubagentPausedByYield);
   const failoverReason = reason ? classifyFailoverReasonCore(reason) : null;
   const plainReason = failoverReason ? PLAIN_DELIVERY_FAILURES[failoverReason] : undefined;
-  const noticeSummary = waiting
-    ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here.`
-    : `${one ? "Task" : "Tasks"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${plainReason ? ` because ${plainReason}` : ""}.`;
-  const notice = `${noticeSummary} Send a message to continue.`;
+  const notice = waiting
+    ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here. Send a message to continue.`
+    : `Couldn't deliver ${one ? `the automatic follow-up from ${labels}` : `automatic follow-ups from ${noticeLabels.length} helpers`}${plainReason ? ` because ${plainReason}` : ""}. ${one ? "Its status is" : "Their statuses are"} saved for the next turn.`;
   const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",

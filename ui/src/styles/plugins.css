@@ -2399,23 +2399,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   border-radius: var(--radius-sm);
 }
 
-.plugin-metadata__middle {
-  display: flex;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.plugin-metadata__middle > span:first-child {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.plugin-metadata__middle > span:last-child {
-  flex: none;
-}
-
 .plugin-metadata__facts--rail .plugin-metadata__categories {
   gap: 6px;
 }
@@ -2562,6 +2545,14 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     height: 32px;
     min-height: 32px;
     padding: 0;
+  }
+
+  /* While Sign in stands in for the switch, the buttons share the row and the gear keeps its size. */
+  .settings-page.oc-app-surface
+    .plugin-catalog-detail--rail
+    .plugin-catalog-detail__actions
+    > .plugin-catalog-detail__settings {
+    flex: none;
   }
 
   .plugin-catalog-detail--rail .plugin-catalog-detail__actions-divider {

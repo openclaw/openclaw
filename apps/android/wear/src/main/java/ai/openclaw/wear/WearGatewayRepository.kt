@@ -93,6 +93,7 @@ internal data class WearSession(
   val agentId: String? = null,
   val modelRef: String? = null,
   val gatewayRoute: String? = null,
+  val phoneAgentIdAtNotificationOpen: String? = null,
 )
 
 internal data class WearSessionList(

@@ -290,7 +290,7 @@ it("retains the focused capability row and management link through catalog refre
   await import("./chat-composer-plus-menu-subview.tsx");
   await waitForSolid(() => expect(checkbox("Focused skill")).toBeTruthy());
   for (const [name, description] of [
-    ["Broken", "Missing dependencies"],
+    ["Broken", "This skill’s requirements aren’t met."],
     ["Private", "Not available for this agent"],
   ]) {
     expect(
@@ -604,7 +604,9 @@ it("keeps skill navigation live through failure, retry and a retired connection 
   await waitForSolid(() => expect(document.activeElement).toBe(libraryRow));
   failed.reject(new Error("Synthetic skill read failure"));
   await waitForSolid(() =>
-    expect(view.getByRole("alert").textContent).toContain("Couldn’t load skills"),
+    expect(view.getByRole("alert").textContent).toBe(
+      "Couldn’t load skills for this agent. Close and reopen the + menu, then select Skills again.",
+    ),
   );
   expect(panel.matches(":popover-open")).toBe(true);
   expect(view.getByRole("menuitem", { name: "Skills", hidden: true })).toBe(back);
@@ -795,6 +797,42 @@ it("filters skills across groups and restores the catalog when header search clo
   );
 });
 
+it.each([
+  {
+    stale: false,
+    hint: "Web search is off for this Gateway. It can’t be turned on for a single session.",
+  },
+  {
+    stale: true,
+    hint: "Web search is off for this Gateway. Select Web search to clear this session’s choice to turn it on.",
+  },
+])(
+  "describes Web search when Gateway search is off (stale choice: $stale)",
+  async ({ stale, hint }) => {
+    const patch = vi.fn();
+    const skills = { "fixture-skill": false };
+    const menu = makeMenu({
+      open: true,
+      toolOverrides: stale ? { webSearch: true, skills } : null,
+      capabilityMenu: makeCapabilities({
+        webSearchBaseEnabled: false,
+        onPatchToolOverrides: patch,
+      }),
+    });
+    const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
+    const row = await view.findByRole("menuitemcheckbox", { name: "Web search", hidden: true });
+    expect(row.getAttribute("title")).toBe(hint);
+    expect(row.getAttribute("aria-checked")).toBe("false");
+    expect(row.hasAttribute("disabled")).toBe(!stale);
+    row.click();
+    if (stale) {
+      expect(patch).toHaveBeenCalledExactlyOnceWith({ skills });
+    } else {
+      expect(patch).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("expands one server at a time and keeps switch and bulk tool actions separate", async () => {
   const effectiveTools = docsTools(true);
   effectiveTools.groups[0]!.tools[1]!.label = "find";
@@ -930,6 +968,32 @@ it("keeps colliding tool labels distinct without replacing unique friendly label
   expect(patch).toHaveBeenCalledExactlyOnceWith({ mcpToolsDeny: { docs: ["search-items"] } });
 });
 
+it("describes a failed MCP tool inventory read and keeps Retry available", async () => {
+  const open = vi.fn();
+  const menu = makeMenu({
+    open: true,
+    view: "connectors",
+    capabilityMenu: makeCapabilities({
+      mcpServers: [docsServer(true)],
+      toolsEffectiveError: true,
+      onOpenToolAccess: open,
+    }),
+  });
+  const view = mountSolid(() => <ChatComposerPlusMenu menu={menu} />);
+  await waitForSolid(() =>
+    expect(view.queryByRole("menuitem", { name: "docs", hidden: true })).not.toBeNull(),
+  );
+  view.getByRole("menuitem", { name: "docs", hidden: true }).click();
+  await waitForSolid(() =>
+    expect(view.getByRole("status").textContent).toBe(
+      "Couldn’t load tools for this MCP server. Retry",
+    ),
+  );
+  open.mockClear();
+  view.getByRole("button", { name: "Retry", hidden: true }).click();
+  expect(open).toHaveBeenCalledExactlyOnceWith("docs");
+});
+
 it.each(["mcp-not-yet-connected", "mcp-not-yet-listed", "mcp-stale-catalog"])(
   "shows the Gateway discovery guidance without a failure or Retry (%s)",
   async (id) => {
@@ -955,7 +1019,7 @@ it.each(["mcp-not-yet-connected", "mcp-not-yet-listed", "mcp-stale-catalog"])(
     view.getByRole("menuitem", { name: "docs", hidden: true }).click();
     await waitForSolid(() => expect(view.getByRole("status").textContent).toBe(message));
     expect(view.queryByRole("button", { name: "Retry", hidden: true })).toBeNull();
-    expect(view.container.textContent).not.toContain("The server didn’t respond.");
+    expect(view.container.textContent).not.toContain("Couldn’t load tools for this MCP server.");
   },
 );
 

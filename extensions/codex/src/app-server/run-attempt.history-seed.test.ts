@@ -369,19 +369,21 @@ it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media be
     data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
   };
   const imageMessage = userMessage("IMAGE_CAPTION", 3);
+  const assistantImageMessage = assistantMessage("ASSISTANT_IMAGE_CAPTION", 4);
   assemble.mockResolvedValue({
     messages: [
       userMessage(history, 1),
       assistantMessage("BEFORE_IMAGE", 2),
       imageMessage,
-      assistantMessage("AFTER_IMAGE", 4),
+      assistantImageMessage,
+      assistantMessage("AFTER_IMAGE", 5),
     ],
     estimatedTokens: 350_000,
   });
   params.hostCapabilities = {
     ...params.hostCapabilities,
     prepareContextMedia: async ({ message }) => ({
-      images: message === imageMessage ? [image] : [],
+      images: message === imageMessage || message === assistantImageMessage ? [image] : [],
     }),
   };
   const entered = createDeferred<void>();
@@ -420,11 +422,16 @@ it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media be
     );
     expect(text).not.toContain(params.prompt);
     const imageIndex = content.findIndex(isImage);
+    const assistantImageIndex = content.findLastIndex(isImage);
     expect(content.filter(isImage)).toEqual([
+      { type: "input_image", image_url: `data:image/png;base64,${image.data}` },
       { type: "input_image", image_url: `data:image/png;base64,${image.data}` },
     ]);
     expect(historyText(content.slice(0, imageIndex))).toContain("IMAGE_CAPTION");
-    expect(historyText(content.slice(imageIndex + 1))).toContain("AFTER_IMAGE");
+    expect(historyText(content.slice(imageIndex + 1, assistantImageIndex))).toContain(
+      "ASSISTANT_IMAGE_CAPTION",
+    );
+    expect(historyText(content.slice(assistantImageIndex + 1))).toContain("AFTER_IMAGE");
     expect(getRequestInputText(harness)).toContain(params.prompt);
     expect(getRequestInputText(harness)).toContain("CURRENT_INBOUND_REFERENCE");
     expect(getRequestInputText(harness)).not.toContain("FULL_HISTORY_PREFIX");

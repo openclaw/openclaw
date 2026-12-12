@@ -75,7 +75,8 @@ const enChatSession = {
       guestWelcomeRetry: "Try again",
       publicIndicator: "Public",
       worldReadable: "Public — anyone can read without signing in.",
-      publicUnavailable: "Public access requires a saved, non-incognito session.",
+      publicUnavailable:
+        "You can only turn on public access for a saved session that isn’t incognito.",
     },
     reactions: {
       add: "Add reaction",
@@ -106,11 +107,6 @@ const enChatSession = {
       panels: "Panels",
       continueInTerminal: {
         action: "Continue in terminal…",
-        disconnected: "Reconnect to continue in a terminal.",
-        queryRouted:
-          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
-        unavailable:
-          "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
       workspaceAria: "Workspace actions for {workspace}",
       revealFinder: "Reveal in Finder",
@@ -120,15 +116,7 @@ const enChatSession = {
       copyBranch: "Copy branch name",
       copied: "Copied",
       branches: "Versions",
-      versionsHelp:
-        "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
-      versionsEmptyTitle: "No earlier versions yet.",
-      versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
       branchSwitchUnavailable: "Wait for the agent to finish before switching versions.",
-      untitledBranch: "Untitled version",
-      oneMessage: "{count} message",
-      messages: "{count} messages",
-      activeBranch: "Current version",
     },
     board: {
       resetTitle: "Reset conversation?",
@@ -166,7 +154,7 @@ const enChatSession = {
       inComposer: "Answer above the message box.",
       archived: "No longer pending",
       archivedReason: "The conversation moved on. You can still answer this question.",
-      sendFailed: "Couldn’t send your answer. Your draft is still here. Try again.",
+      sendFailed: "Your draft is still here.",
       queued: "Answer queued",
       sending: "Sending answer…",
       sent: "Answer sent",
@@ -174,8 +162,9 @@ const enChatSession = {
       awaitingConfirmation: "Awaiting delivery confirmation",
       retry: "Retry answer",
       draftStorageFailed:
-        "This answer is not saved on this device. Keep this page open or copy your answer.",
-      draftConflict: "This question was edited in another tab. Copy your answer before reloading.",
+        "OpenClaw couldn’t use this browser’s draft storage. Keep this page open or copy your answer.",
+      draftConflict:
+        "The saved draft changed. Your latest changes weren’t saved. Copy your answer before reloading.",
     },
     youtube: {
       video: "YouTube video",
@@ -195,7 +184,7 @@ const enChatSession = {
       showEarlier: "Show earlier",
       retryEarlier: "Retry earlier messages",
       earlierUnavailable: "Couldn’t load earlier messages. Try again.",
-      earlierInterrupted: "History refreshed before this page loaded. Try again.",
+      earlierInterrupted: "Loading earlier messages was interrupted.",
       earlierHint: "Scroll up for earlier messages",
       noMatches: "No matches in the messages loaded so far.",
       noMessages: "No messages yet",

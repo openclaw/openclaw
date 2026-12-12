@@ -260,15 +260,20 @@ class WearChatEventFlowTest {
   }
 
   @Test
-  fun notificationOpensItsAgentWithoutChangingOrdinaryRefresh() =
+  fun notificationChatSurvivesReconnectUntilRefreshOrPhoneAgentChange() =
     withFlow { flow ->
       val originalKey = "agent:main:notification"
+
+      fun openNotification() {
+        flow.vm.openNotificationSession(originalKey, "phone-a", "gateway-a")
+        flow.idle()
+      }
+
       flow.offListSessionKey = originalKey
       flow.phoneActiveChat = "other" to "agent:other:phone"
       flow.sessionList = """[{"key":"agent:other:phone","agentId":"other"}]"""
       flow.historyMessages = """[{"role":"assistant","content":"Reply from the notification's chat"}]"""
-      flow.vm.openNotificationSession(originalKey, "phone-a", "gateway-a")
-      flow.idle()
+      openNotification()
       assertEquals(originalKey, flow.state.selectedSession?.key)
       assertEquals("main", flow.state.draftTarget?.agentId)
       assertEquals(
@@ -277,9 +282,35 @@ class WearChatEventFlowTest {
           .single()
           .text,
       )
-      flow.vm.refresh()
+      flow.connection(false)
+      flow.connection(true)
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      flow.statusFails = true
+      flow.connection(true)
+      flow.observeApp()
+      flow.statusFails = false
+      flow.clickAppAction("Retry")
+      flow.idle()
+      assertEquals(originalKey, flow.state.selectedSession?.key)
+      flow.vm.refreshFromControls()
       flow.idle()
       assertEquals("agent:other:phone", flow.state.selectedSession?.key)
+
+      openNotification()
+      flow.gatewayConnected = false
+      flow.connection(false)
+      flow.vm.refreshFromControls()
+      flow.idle()
+      flow.gatewayConnected = true
+      flow.connection(true)
+      assertEquals("agent:other:phone", flow.state.selectedSession?.key)
+
+      openNotification()
+      flow.connection(false)
+      flow.phoneActiveChat = "third" to "agent:third:phone"
+      flow.sessionList = """[{"key":"agent:third:phone","agentId":"third"}]"""
+      flow.connection(true)
+      assertEquals("agent:third:phone", flow.state.selectedSession?.key)
     }
 
   @Test
@@ -4020,7 +4051,7 @@ class WearChatEventFlowTest {
             buildJsonObject {
               put("sessions", Json.parseToJsonElement(sessions))
               lookupKey?.let {
-                val valid = it == offListSessionKey && (phoneActiveChat?.first != "other" || request.params["notification"]?.jsonPrimitive?.content == "true")
+                val valid = it == offListSessionKey && ((phoneActiveChat?.first ?: "main") == "main" || request.params["notification"]?.jsonPrimitive?.content == "true")
                 put("selectedSessionValid", valid)
                 if (valid) put("selectedSessionAgentId", "main")
               }
