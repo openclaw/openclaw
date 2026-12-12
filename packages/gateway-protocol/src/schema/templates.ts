@@ -539,6 +539,7 @@ const TemplateMcpDeclarationSchema = closedObject({
   url: Type.Optional(NonEmptyString),
   urlDigest: Type.Optional(NonEmptyString),
   queryParameterNames: Type.Optional(Type.Array(NonEmptyString)),
+  headerInputs: Type.Optional(Type.Array(NonEmptyString)),
   environment: Type.Optional(
     Type.Array(closedObject({ name: NonEmptyString, sourceName: NonEmptyString })),
   ),
@@ -649,7 +650,7 @@ export const TemplateLifecyclePlanResultSchema = closedObject({
       ready: Type.Boolean(),
       requirements: Type.Array(
         closedObject({
-          kind: stringLiteralUnion(["environment", "oauth", "plugin-setup"]),
+          kind: stringLiteralUnion(["environment", "oauth", "plugin-setup", "mcp-header"]),
           owner: NonEmptyString,
         }),
       ),

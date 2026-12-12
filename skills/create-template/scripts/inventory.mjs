@@ -365,13 +365,12 @@ function copyConnection(name, server) {
   if (!isTemplateMcpEndpoint(url)) {
     return `Skipped the ${name} connection. Use HTTPS for connections to another computer.`;
   }
-  if (Object.keys(server.headers ?? {}).length) {
-    return `Skipped the ${name} connection because it needs HTTP headers.`;
-  }
+  const headerInputs = Object.keys(server.headers ?? {});
   return {
     ...common,
     url: url.href,
     transport: server.transport ?? "streamable-http",
+    ...(headerInputs.length ? { headerInputs } : {}),
     ...(server.auth === "oauth" ? { auth: "oauth" } : {}),
   };
 }
