@@ -612,6 +612,27 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
   expect(job.state.oneShotEnded).toBeUndefined();
 });
 
+it("backs off a source-bound recurring command after a nonzero exit but stops on refusal", async () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    payload: { kind: "command", argv: [process.execPath, "-e", "process.exit(1)"] },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    state: { consecutiveErrors: 9 },
+  });
+  const result = await runCronCommandJob({ job });
+  expect(result.error).toContain("command exited with code 1");
+  apply(result);
+  const { storePath } = timerRegressionFixtures.makeStorePath();
+  await saveCronStore(storePath, { version: 1, jobs: [job] });
+  const [saved] = (await loadCronStore(storePath)).jobs;
+  expect(saved).toMatchObject({
+    enabled: true,
+    state: { consecutiveErrors: 10, nextRunAtMs: startedAt + 10 + 60 * 60_000 },
+  });
+  apply({ status: "error", errorClassification: { kind: "permanent" } });
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
 it.each([
   { failure: "command exited with code 1", argv: [process.execPath, "-e", "process.exit(1)"] },
   { failure: "ENOENT", argv: ["openclaw-command-that-does-not-exist"] },
