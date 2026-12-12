@@ -3,6 +3,7 @@ import type { PathLike, StatOptions } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it as baseIt, vi } from "vitest";
+import { doctorMigrationBackupPath } from "../../commands/doctor-migration-backup-names.js";
 import { saveLegacySessionStore as saveSessionStore } from "../../infra/state-migrations.legacy-session-store.js";
 import { createFixtureSkillEntry } from "../../skills/test-support/test-helpers.js";
 import {
@@ -160,6 +161,72 @@ describe("enforceSessionDiskBudget", () => {
       "legacy.jsonl.pre-doctor-openai-codex-repair-2026-08-30T10-20-30-000Z.bak": 4096,
     });
     expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({ totalBytes: 100 });
+  });
+
+  it("excludes Doctor startup-migration recoveries from usage and eviction (#211853)", async ({
+    dir,
+    storePath,
+  }) => {
+    const databasePath = resolveSqliteTargetFromSessionStorePath(storePath).path;
+    const backupId = "0f0e0d0c-0b0a-4090-8070-605040302010";
+    const doctorImage = doctorMigrationBackupPath(databasePath, backupId, "full");
+    await fs.writeFile(doctorImage, "r".repeat(4 * 1024));
+    await fs.writeFile(
+      doctorMigrationBackupPath(databasePath, backupId, "restart-recovery"),
+      "r".repeat(1024),
+    );
+    const store = {
+      "agent:main:subagent:old-worker": archivedEntry("old", 1),
+      "agent:main:main": makeEntry("active", 2),
+    };
+    await writeStore(storePath, store);
+    const baseline = await measureSessionPhysicalDiskUsage(storePath);
+    await enforceBudget(storePath, store, 1024, 512, commitStore(storePath, store));
+    expect(store).toHaveProperty("agent:main:subagent:old-worker");
+    await expectPathExists(doctorImage);
+    const unrelatedImage = doctorMigrationBackupPath(
+      path.join(dir, "other.sqlite"),
+      backupId,
+      "full",
+    );
+    await fs.writeFile(unrelatedImage, "u".repeat(4096));
+    expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({
+      totalBytes: baseline.totalBytes + 4096,
+    });
+    await expectPathExists(unrelatedImage);
+  });
+
+  it("excludes recovery images of the physical database target (#211853)", async ({ dir }) => {
+    const storePath = path.join(dir, "alias.sqlite");
+    const physicalDatabasePath = path.join(dir, "physical.sqlite");
+    await fs.writeFile(physicalDatabasePath, "db");
+    await fs.symlink(physicalDatabasePath, storePath);
+    const backupId = "0f0e0d0c-0b0a-4090-8070-605040302010";
+    const doctorImage = doctorMigrationBackupPath(physicalDatabasePath, backupId, "full");
+    await fs.writeFile(doctorImage, "r".repeat(4096));
+    const withImage = await measureSessionPhysicalDiskUsage(storePath);
+    await fs.rm(doctorImage);
+    const withoutImage = await measureSessionPhysicalDiskUsage(storePath);
+    expect(withImage.totalBytes).toBe(withoutImage.totalBytes);
+    const nonAliasImage = doctorMigrationBackupPath(storePath, backupId, "full");
+    await fs.writeFile(nonAliasImage, "r".repeat(4096));
+    expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({
+      totalBytes: withoutImage.totalBytes,
+    });
+  });
+
+  it("keeps counting backups of unrecognized sibling databases (#211853)", async ({ dir }) => {
+    const storePath = path.join(dir, "sessions.json");
+    await writeStore(storePath, activeStore());
+    const backupId = "0f0e0d0c-0b0a-4090-8070-605040302010";
+    const siblingDatabasePath = path.join(dir, "openclaw-agent.other.sqlite");
+    await fs.writeFile(siblingDatabasePath, "db");
+    const siblingImage = doctorMigrationBackupPath(siblingDatabasePath, backupId, "full");
+    const baseline = await measureSessionPhysicalDiskUsage(storePath);
+    await fs.writeFile(siblingImage, "u".repeat(4096));
+    expect(await measureSessionPhysicalDiskUsage(storePath)).toMatchObject({
+      totalBytes: baseline.totalBytes + 4096,
+    });
   });
 
   it("counts durable fixed-store agent partitions and their WAL files", async ({ dir }) => {

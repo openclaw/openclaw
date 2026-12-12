@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import pMap from "p-map";
+import { isDoctorMigrationBackupPath } from "../../commands/doctor-migration-backup-names.js";
 import { resolveRealpathOrAbsolute as canonicalizePathForComparison } from "../../infra/boundary-path.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { isMigrationArchiveArtifactName } from "./artifacts.js";
@@ -83,12 +84,39 @@ async function readSqliteDatabaseFiles(
   return files;
 }
 
+export async function excludeDoctorMigrationBackups(
+  storePath: string,
+  files: readonly SessionsDirFileStat[],
+): Promise<SessionsDirFileStat[]> {
+  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  const databasePaths =
+    candidates.length === 1
+      ? candidates
+      : (
+          await import("./session-sqlite-target.js")
+        ).listDurableSqliteTargetPathsForSessionStorePath(storePath);
+  const backupSources = new Set<string>();
+  for (const databasePath of databasePaths) {
+    backupSources.add(databasePath);
+    backupSources.add(canonicalizePathForComparison(databasePath));
+  }
+  return files.filter(
+    (file) =>
+      ![...backupSources].some((databasePath) =>
+        isDoctorMigrationBackupPath(databasePath, file.path),
+      ),
+  );
+}
+
 /** Measures current physical session artifacts plus the agent SQLite main file and WAL. */
 export async function readSessionPhysicalDiskUsage(
   storePath: string,
 ): Promise<SessionPhysicalDiskUsage> {
   const sessionsDir = resolveSessionArtifactDirectory(storePath);
-  const sessionsDirFiles = await readSessionsDirFiles(sessionsDir);
+  const sessionsDirFiles = await excludeDoctorMigrationBackups(
+    storePath,
+    await readSessionsDirFiles(sessionsDir),
+  );
   const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
   const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
   const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
