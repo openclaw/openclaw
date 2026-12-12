@@ -135,6 +135,20 @@ class ChatComposerDraftTest {
   }
 
   @Test
+  fun restoredDocumentsShareTheMessageLimitAndReportAnAttachmentOmission() {
+    val owner = ChatComposerOwner("gateway", "main", "child")
+    val state = ChatComposerStateStore()
+    val encoder = java.util.Base64.getEncoder()
+
+    fun pdf(mib: Int) = SessionEditorAttachment("application/pdf", encoder.encodeToString(ByteArray(mib * 1024 * 1024)), "$mib.pdf")
+
+    state.seedForkDraft(owner, "Review", listOf(pdf(6), pdf(3)))
+
+    assertEquals("6.pdf", state.attachments.value[owner]?.single()?.fileName)
+    assertEquals(ChatComposerAttachmentNotice.Attachment, state.attachmentNotices.value[owner])
+  }
+
+  @Test
   fun textDraftSnapshotRestoresEveryOwnerAfterProcessRecreation() {
     var saved = arrayListOf<String>()
     val first = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "agent:main:first")
