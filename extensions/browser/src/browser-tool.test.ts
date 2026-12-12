@@ -2181,7 +2181,13 @@ function registeredTool(context: OpenClawPluginToolContext) {
       registerTool,
       runtime: {
         system: loginEvents,
-        state: { openKeyedStore: () => ({ register: vi.fn(), entries: vi.fn() }) },
+        state: {
+          openKeyedStore: () => ({
+            register: vi.fn(),
+            entries: vi.fn(),
+            withCurrent: () => ({ entries: async () => [] }),
+          }),
+        },
       } as unknown as OpenClawPluginApi["runtime"],
     }),
   );

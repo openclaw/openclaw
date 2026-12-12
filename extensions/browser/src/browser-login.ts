@@ -6,11 +6,16 @@ import {
   browserLoginForSession,
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
+  getPendingBrowserDashboardRegistrations,
   isBrowserStateRuntimeCurrent,
 } from "./browser-runtime-state.js";
 import type { BrowserTabsResult } from "./browser/client.types.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
+import {
+  findRetainedBrowserDashboardTab,
+  readBrowserDashboardTabs,
+} from "./browser/session-tab-store.js";
 import { resolveTargetIdFromTabs } from "./browser/target-id.js";
 
 const logger = createSubsystemLogger("browser");
@@ -67,6 +72,21 @@ export async function requestBrowserLogin(params: {
   if (params.targetUrl && URL.parse(params.targetUrl)?.href !== URL.parse(tab.url)?.href) {
     throw new Error(
       "The tab and URL don’t match. List the open tabs and select the one for sign-in.",
+    );
+  }
+  if (
+    [...(runtime.sessionDashboards?.values() ?? [])].some(
+      (dashboard) => dashboard.page?.targetId === tab.targetId,
+    ) ||
+    getPendingBrowserDashboardRegistrations(runtime, tab.targetId, undefined).length > 0 ||
+    findRetainedBrowserDashboardTab(
+      tab.targetId,
+      undefined,
+      await readBrowserDashboardTabs(undefined, { runtime }),
+    )
+  ) {
+    throw new Error(
+      "Sign-in is unavailable on dashboard tabs. Open the site in a regular browser tab.",
     );
   }
   const previous = browserLoginForSession(sessionKey, runtime);
