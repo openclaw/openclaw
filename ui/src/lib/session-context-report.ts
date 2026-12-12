@@ -254,7 +254,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       const next = empty();
       // Known values stay across a reconnect in one scope, never once reads are refused.
       entry.snapshot =
-        kept && !next.blockedReason
+        kept && !next.blockedReason && entry.target.sessionId
           ? { ...next, report: entry.snapshot.report, cost: entry.snapshot.cost }
           : next;
     }
@@ -277,7 +277,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       if (!retained) {
         entry.retry.cancel();
         entry.resolved = false;
-        if (entries.size > RETAINED_LIMIT) {
+        // Without an instance id a reset under the same key is indistinguishable: never retain.
+        if (entries.size > RETAINED_LIMIT || !entry.target.sessionId) {
           entries.delete(key);
         }
       }

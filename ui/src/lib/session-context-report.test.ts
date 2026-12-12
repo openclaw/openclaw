@@ -431,6 +431,28 @@ it("keeps a retained total provisional after a reconnect or remount at the same 
   expect(store.get(target).cost).toMatchObject({ partial: true, cacheHitRate: null });
 });
 
+it("never retains a breakdown for a row without an instance id", async () => {
+  const unidentified = { sessionKey: target.sessionKey, used: target.used };
+  const { gateway, publish, request, store } = setup();
+  request.mockResolvedValueOnce(response());
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, unidentified);
+  await store.refresh(unidentified);
+  expect(store.get(unidentified).report).toEqual(report);
+  const connected = gateway.snapshot;
+  publish({ ...connected, phase: "reconnecting" });
+  expect(store.get(unidentified).report).toBeNull();
+  request.mockResolvedValueOnce(response());
+  publish(connected);
+  await store.refresh(unidentified);
+  expect(store.get(unidentified).report).toEqual(report);
+  store.unwatch(owner);
+  request.mockReturnValue(new Promise(() => {}));
+  store.watch(owner, unidentified);
+  expect(store.get(unidentified).report).toBeNull();
+});
+
 it("keeps a priced session's total and breakdown while a drifting read is unfinished", async () => {
   const priced = (
     totalCost: number | null,
