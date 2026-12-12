@@ -3,6 +3,7 @@ import {
   type AnyMessageContent,
   type MiscMessageGenerationOptions,
   type WAMessage,
+  type WAMessageUpdate,
   type WASocket,
 } from "baileys";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
@@ -42,6 +43,8 @@ import {
   type WhatsAppNormalizedInboundMessage,
 } from "./message-normalization.js";
 import { addWhatsAppOutboundMentionsToContent } from "./outbound-mentions.js";
+import { emitWhatsAppPollEventHook } from "./poll-events-hook.js";
+import { createWhatsAppPollEventProcessor } from "./poll-events.js";
 import { normalizeWhatsAppSendResult } from "./send-result.js";
 import type { WhatsAppAttachedSocketSession } from "./socket-session.js";
 import type { WebInboundCallbackMessage } from "./types.js";
@@ -71,10 +74,10 @@ function recordAcceptedInboundActivity(accountId: string): void {
 
 type WhatsAppMessageDeliveryOptions = {
   cfg: OpenClawConfig;
+  authDir: string;
   loadConfig?: () => OpenClawConfig;
   verbose: boolean;
   accountId: string;
-  authDir: string;
   sock: WASocket;
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
@@ -110,6 +113,24 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   } = socketSession;
   const durableInboundQueue =
     options.durableInboundQueue ?? createWhatsAppDurableInboundQueue(options.accountId);
+  const pollEventProcessor = createWhatsAppPollEventProcessor();
+  const isPollEventHookEnabled = () => {
+    const config = options.loadConfig?.() ?? options.cfg;
+    const channelConfig = config.channels?.whatsapp;
+    const accountConfig = channelConfig?.accounts?.[options.accountId];
+    return (
+      accountConfig?.pluginHooks?.messageReceived ??
+      channelConfig?.pluginHooks?.messageReceived ??
+      false
+    );
+  };
+  const pollEventMeId =
+    self.jid ?? self.lid ?? (self.e164 ? `${self.e164.replace(/\D/g, "")}@s.whatsapp.net` : "");
+  const pollEventAlternateMeIds = [
+    self.jid,
+    self.lid,
+    self.e164 ? `${self.e164.replace(/\D/g, "")}@s.whatsapp.net` : undefined,
+  ].filter((jid): jid is string => Boolean(jid && jid !== pollEventMeId));
   const pendingMessageHandlers = new Set<Promise<void>>();
   let durableIngressActive = false;
   let nextReceiveOrder = 0;
@@ -492,6 +513,24 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
 
+      if (pollEventMeId && isPollEventHookEnabled()) {
+        try {
+          const pollEvent = pollEventProcessor.processMessage(
+            msg,
+            pollEventMeId,
+            pollEventAlternateMeIds,
+          );
+          if (pollEvent) {
+            emitWhatsAppPollEventHook({ event: pollEvent, accountId: options.accountId });
+          }
+        } catch (error) {
+          inboundLogger.warn(
+            { error: formatError(error) },
+            "whatsapp poll event processing failed; continuing normal inbound handling",
+          );
+        }
+      }
+
       const receiveOrder = nextReceiveOrder++;
       // A reaction sent by this Gateway is not the account holder's approval.
       const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
@@ -603,6 +642,27 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       publishPendingWorkState();
     });
   };
+  const handleMessagesUpdateEvent = (updates: WAMessageUpdate[]) => {
+    if (!pollEventMeId || !isPollEventHookEnabled()) {
+      return;
+    }
+    try {
+      for (const { key, update } of updates) {
+        for (const pollEvent of pollEventProcessor.processMessageUpdate(
+          key,
+          update,
+          pollEventMeId,
+        )) {
+          emitWhatsAppPollEventHook({ event: pollEvent, accountId: options.accountId });
+        }
+      }
+    } catch (error) {
+      inboundLogger.warn(
+        { error: formatError(error) },
+        "whatsapp poll update processing failed; continuing normal inbound handling",
+      );
+    }
+  };
   const drainInboundBeforeSocketClose = async () => {
     // Interleave force-flush with event-driven wait for drain dispatch so close
     // cannot deadlock inside the debounce window. Debounce semantics stay intact.
@@ -651,16 +711,20 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
   };
   let detachMessagesUpsert: (() => void) | undefined;
+  let detachMessagesUpdate: (() => void) | undefined;
   const start = () => {
     if (detachMessagesUpsert) {
       return;
     }
     detachMessagesUpsert = socketSession.listen("messages.upsert", handleMessagesUpsertEvent);
+    detachMessagesUpdate = socketSession.listen("messages.update", handleMessagesUpdateEvent);
     durableInboundMonitor.start();
   };
   const stopIntake = () => {
     detachMessagesUpsert?.();
     detachMessagesUpsert = undefined;
+    detachMessagesUpdate?.();
+    detachMessagesUpdate = undefined;
   };
 
   return {

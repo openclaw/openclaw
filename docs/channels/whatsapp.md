@@ -263,6 +263,11 @@ Inbound WhatsApp messages can carry personal content, phone numbers, group ident
 
 Scope the opt-in to one account under `channels.whatsapp.accounts.<id>.pluginHooks.messageReceived`. Only enable this for plugins you trust with inbound WhatsApp content and identifiers.
 
+For polls created by the connected WhatsApp account, the same hook also receives
+normalized `poll_created` and `poll_vote` events. Poll details are available under
+`event.metadata.whatsappPoll`. Vote observation lasts only for the current WhatsApp
+connection; polls seen before a reconnect are not retained.
+
 ## Access control
 
 ### Access control and activation

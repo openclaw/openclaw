@@ -17,43 +17,13 @@ import { resolveComparableIdentity, type WhatsAppReplyContext } from "../identit
 import { jidToE164 } from "../targets-runtime.js";
 import { parseVcard } from "../vcard.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
+import {
+  projectWhatsAppInboundMessage,
+  type WhatsAppInboundMessageProjection,
+} from "./message-projection.js";
 import type { WhatsAppStructuredContactContext } from "./types.js";
-
-function getFutureProofInnerMessage(message: proto.IMessage): proto.IMessage | undefined {
-  const contentType = getContentType(message);
-  const candidate = contentType ? (message as Record<string, unknown>)[contentType] : undefined;
-  if (
-    candidate &&
-    typeof candidate === "object" &&
-    "message" in candidate &&
-    (candidate as { message?: unknown }).message &&
-    typeof (candidate as { message: unknown }).message === "object"
-  ) {
-    const inner = normalizeMessageContent((candidate as { message: proto.IMessage }).message);
-    if (inner) {
-      const innerType = getContentType(inner);
-      if (innerType && innerType !== contentType) {
-        return inner;
-      }
-    }
-  }
-  return undefined;
-}
-
-type WhatsAppInboundMessageProjection = readonly proto.IMessage[];
+export { projectWhatsAppInboundMessage } from "./message-projection.js";
 type WhatsAppInboundMessageSource = proto.IMessage | WhatsAppInboundMessageProjection | undefined;
-
-export function projectWhatsAppInboundMessage(
-  message: proto.IMessage | undefined,
-): WhatsAppInboundMessageProjection {
-  const chain: proto.IMessage[] = [];
-  let current = normalizeMessageContent(message);
-  while (current && chain.length < 4) {
-    chain.push(current);
-    current = getFutureProofInnerMessage(current);
-  }
-  return chain;
-}
 
 function isWhatsAppInboundMessageProjection(
   message: WhatsAppInboundMessageSource,
