@@ -617,9 +617,7 @@ src/channels/message/ingress-queue.ts	1
 src/channels/message/live.ts	4
 src/channels/status-reactions.ts	1
 src/channels/turn/admitting-gateway-delivery.ts	1
-src/channels/turn/direct-delivery-active.ts	2
 src/channels/turn/direct-delivery-custody.ts	1
-src/channels/turn/pending-delivery-notice.ts	5
 src/cli/daemon-cli/install-restore-cli.ts	1
 src/cli/daemon-cli/lifecycle-unmanaged.ts	3
 src/cli/daemon-cli/restart-health-diagnostics.ts	3

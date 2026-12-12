@@ -910,12 +910,6 @@ describe("initSessionState RawBody", () => {
         displayName: "Dashboard Chat",
         topicName: "Invoices",
         deviceFolder: { deviceId: "rollover-device", path: "/existing/project" },
-        pendingDeliveryNotice: {
-          createdAt: staleStartedAt,
-          context: { channel: "telegram", to: "chat-1", accountId: "default" },
-          intentId: "intent-rollover",
-          state: "owed",
-        },
       } as const;
       await writeSessionStoreFast(storePath, {
         [sessionKey]: {

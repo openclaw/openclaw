@@ -346,14 +346,13 @@ describe("delivery-queue recovery", () => {
     const storePath = path.join(tmpDir(), "pending-final-sessions.json");
     const lifecycleRevision = "pending-final-recovery-revision";
     const writerRunId = "pending-final-recovery-writer";
-    const context = { channel: "demo-channel-a", to: "+1" };
     const text = "recovered delivery identity may have been lost";
     const { completion: base, entry } = createPendingFinalFixture(
       storePath,
       deliveryId,
       sessionKey,
       {
-        context,
+        context: { channel: "demo-channel-a", to: "+1" },
         text,
         now: Date.now(),
       },
@@ -385,7 +384,7 @@ describe("delivery-queue recovery", () => {
       payloads: [{ text }],
       deliveryCompletion: completion,
     });
-    return { completion, context };
+    return { completion };
   }
   it("finalizes a persisted conversation operation during queue recovery", async () => {
     const scope = await conversation("operation-recovery");
@@ -441,10 +440,10 @@ describe("delivery-queue recovery", () => {
     expect(auditEvents).toHaveLength(1);
   });
   it.each([undefined, "adapter_returned_no_identity"] as const)(
-    "keeps an uncertainty notice owed when recovery returns no delivery identity (%s)",
+    "keeps the final unknown when recovery returns no delivery identity (%s)",
     async (reason) => {
       const deliveryId = "pending-final-unknown-recovery";
-      const { completion, context } = await pendingFinal(deliveryId);
+      const { completion } = await pendingFinal(deliveryId);
       const { auditEvents, unsubscribe } = captureAuditEvents();
       deliver = vi.fn(async (params: Parameters<DeliverFn>[0]) => {
         expect(params.deliveryCompletion).toBeUndefined();
@@ -459,11 +458,6 @@ describe("delivery-queue recovery", () => {
       expect(loadSessionEntry(finalSessionScope(completion))).toMatchObject({
         pendingFinalDelivery: {
           deliveries: [{ id: deliveryId, state: "unknown" }],
-        },
-        pendingDeliveryNotice: {
-          intentId: completion.intentId,
-          state: "owed",
-          context,
         },
       });
       expect(result).toEqual(RECOVERY_SUMMARY.failed);

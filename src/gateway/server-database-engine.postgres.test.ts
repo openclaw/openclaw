@@ -26,10 +26,7 @@ import { migrateLegacyDesktopStreamOptOuts } from "../infra/device-pairing-node-
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { markFinal } from "../infra/outbound/delivery-completion.shard-test-support.js";
-import {
-  enqueueDeliveryOnce,
-  markDeliveryPlatformOutcomeUnknown,
-} from "../infra/outbound/delivery-queue-storage.js";
+import { enqueueDeliveryOnce } from "../infra/outbound/delivery-queue-storage.js";
 import type { QueuedDelivery } from "../infra/outbound/delivery-queue-types.js";
 import { dropPostgresTestSchemas } from "../infra/postgres-sync/schema-cleanup.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -58,7 +55,6 @@ import { writeSinkPlugin } from "./gateway.sessions-send-provenance.transport.te
 import {
   createDeliveryCrashPreload,
   createDeliveryCrashReader,
-  recoverNoticeCommitCrash,
   readPostgresAnchor,
 } from "./server-database-engine-delivery-crash.test-support.js";
 import { installGatewayDatabaseEngine } from "./server-database-engine.js";
@@ -322,18 +318,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       expect(persisted).toEqual([{ value_json: JSON.stringify(PREFS_PATH) }]);
     }));
 
-  it.for([
-    "receipt-before-ack",
-    "acceptance-before-receipt",
-    "response-lost",
-    "notice-ack-reply-lost",
-    "notice-transcript-reply-lost",
-  ] as const)(
+  it.for(["receipt-before-ack", "acceptance-before-receipt", "response-lost"] as const)(
     "recovers a queued final after its Gateway dies at %s",
     { timeout: 90_000 },
     async (window, { signal }) => {
       const receiptCommitted = window === "receipt-before-ack";
-      const noticeCrash = window.startsWith("notice-");
       await using resources = new AsyncDisposableStack();
       type Boundary = { id: string; pid: number };
       const held = createDeferred<Boundary>();
@@ -459,16 +448,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       const source: InternalSessionEntry = {
         sessionId: "final-receipt-crash",
         updatedAt: Date.now(),
-        ...(noticeCrash
-          ? {
-              delivery: {
-                kind: "external" as const,
-                route: { channel: "telegram", accountId: "default" },
-                context,
-                origin: {},
-              },
-            }
-          : {}),
       };
       // Seed produced output through real workers; Gateway startup owns both transport settlements.
       await replaceSessionEntry(scope, source);
@@ -482,17 +461,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         completion.deliveryId,
         current.stateDir,
       );
-      // Seed uncertain answer custody through its worker owner. The earlier windows
-      // prove remote answer acceptance; this case sends only the recovery notice.
-      if (noticeCrash) {
-        await markDeliveryPlatformOutcomeUnknown(completion.deliveryId, current.stateDir);
-      }
       await closeOpenClawAgentDatabasesAsync(current.stateDir);
       await closeStateDatabaseForTest();
-      const noticeId = `main-session-restart-recovery:pending-final:${completion.intentId}`;
       gatewayPrefix.push(
         "--import",
-        createDeliveryCrashPreload({ window, id: completion.deliveryId, noticeId, serverUrl }),
+        createDeliveryCrashPreload({ window, id: completion.deliveryId, serverUrl }),
       );
       await instance.startGateway();
       const firstChild = instance.child!;
@@ -507,30 +480,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       if (!anchor || !agentAnchor) {
         throw new Error("Gateway final delivery did not persist both PostgreSQL anchors");
       }
-      const reader = createDeliveryCrashReader(
+      const { readEntry, readQueue } = createDeliveryCrashReader(
         client,
         anchor.namespace,
         agentAnchor.namespace,
         sessionKey,
         boundary.id,
       );
-      const { readEntry, readQueue } = reader;
-      if (noticeCrash) {
-        await recoverNoticeCommitCrash({
-          transcriptCommitted: window === "notice-transcript-reply-lost",
-          reader,
-          instance,
-          completion,
-          noticeId,
-          gatewayPrefix,
-          serverUrl,
-          recovered: recovered.promise,
-          signal,
-          deliveries,
-          target,
-        });
-        return;
-      }
       const entry = await readEntry();
       expect(entry.sessionId).toEqual(expect.any(String));
       const queue = await readQueue();
@@ -615,10 +571,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           deliveries: [{ id: boundary.id, state: "unknown" }],
         });
         expect(settledEntry.pendingFinalDelivery?.deliveries?.[0]?.receipt).toBeUndefined();
-        expect(settledEntry.pendingDeliveryNotice).toMatchObject({
-          intentId: identity.intentId,
-          state: "owed",
-        });
       }
       await instance.stopGateway();
       expect(deliveries).toHaveLength(1);

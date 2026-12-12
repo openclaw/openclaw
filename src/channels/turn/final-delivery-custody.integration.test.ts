@@ -22,7 +22,6 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { runPreparedChannelTurn } from "./execution.js";
 import { dispatchRoutedChannelTurn } from "./lifecycle.js";
 import type { ChannelTurnDeliveryAdapter } from "./types.js";
 
@@ -53,8 +52,8 @@ vi.mock("../../config/sessions/transcript.js", async (importOriginal) => ({
   readRecentUserAssistantTextForSession: vi.fn(async () => []),
 }));
 
-describe("pending delivery notice end to end", () => {
-  const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-notice-e2e-");
+describe("final delivery custody end to end", () => {
+  const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-final-custody-e2e-");
   let storePath: string;
   const sessionKey = "agent:main:telegram:direct:chat-1";
   const route = { channel: "telegram", accountId: "default" };
@@ -84,8 +83,10 @@ describe("pending delivery notice end to end", () => {
       },
       delivery,
     });
-  const expectNoticeState = (suppressed: boolean) =>
-    expect(entry()?.pendingDeliveryNotice?.state).toBe(suppressed ? "unresolved" : "acknowledged");
+  const expectNoExtraMessage = () => {
+    expect(sendNotice).not.toHaveBeenCalled();
+    expect(appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+  };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -113,38 +114,6 @@ describe("pending delivery notice end to end", () => {
     });
     return dispatch({ deliver });
   };
-
-  it("passes the context owner to a global record target before dispatch", async () => {
-    await settle("unknown");
-    const secondary = { agentId: "secondary", sessionKey: "global", storePath };
-    await replaceSessionEntry(secondary, { ...entry()!, sessionId: "secondary-global" });
-    const runDispatch = vi.fn(async () => {
-      expect(appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          ...secondary,
-          expectedSessionId: "secondary-global",
-          expectedLifecycleRevision: null,
-        }),
-      );
-      expect(loadSessionEntry(secondary)?.pendingDeliveryNotice?.state).toBe("acknowledged");
-      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
-    });
-    await runPreparedChannelTurn({
-      ...route,
-      storePath,
-      routeSessionKey: "agent:secondary:telegram:direct:chat-1",
-      ctxPayload: {
-        AgentId: "secondary",
-        SessionKey: "agent:secondary:command:telegram:chat-1",
-        CommandAuthorized: false,
-      },
-      record: { sessionKey: secondary.sessionKey },
-      recordInboundSession: async () => undefined,
-      runDispatch,
-    });
-    expect(runDispatch).toHaveBeenCalledOnce();
-    expect(entry()?.pendingDeliveryNotice?.state).toBe("owed");
-  });
   const freshTurn = () => runTurn(visible, false);
   function queueFinal(prepared: boolean, custody = completion, beforeIdle = Promise.resolve()) {
     dispatchCore.mockImplementationOnce(async (params) => {
@@ -165,38 +134,38 @@ describe("pending delivery notice end to end", () => {
     });
   }
 
-  it.each(["prepared", "queued"] as const)("silent during %s send", async (state) => {
-    if (state === "queued") {
-      await settle("queued");
-    }
-    const sending = createDeferred();
-    const finish = createDeferred();
-    const attempt = runTurn(async () => {
-      sending.resolve();
-      const finalization = finish.promise.then(visible);
-      return state === "queued" ? { visibleReplySent: false, finalization } : await finalization;
-    });
-    await sending.promise;
-    try {
-      await freshTurn();
-      expect(sendNotice).not.toHaveBeenCalled();
-      expect(appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
-      expect(entry()?.pendingDeliveryNotice?.state).toBe("owed");
+  it.each(["prepared", "queued"] as const)(
+    "keeps custody while a %s send is live",
+    async (state) => {
+      if (state === "queued") {
+        await settle("queued");
+      }
+      const sending = createDeferred();
+      const finish = createDeferred();
+      const attempt = runTurn(async () => {
+        sending.resolve();
+        const finalization = finish.promise.then(visible);
+        return state === "queued" ? { visibleReplySent: false, finalization } : await finalization;
+      });
+      await sending.promise;
+      try {
+        await freshTurn();
+        expectNoExtraMessage();
 
-      // A refused duplicate admission cannot release the original send's custody.
-      const duplicate = vi.fn(visible);
-      await runTurn(duplicate);
-      expect(duplicate).not.toHaveBeenCalled();
+        // A refused duplicate admission cannot release the original send's custody.
+        const duplicate = vi.fn(visible);
+        await runTurn(duplicate);
+        expect(duplicate).not.toHaveBeenCalled();
+        await freshTurn();
+        expectNoExtraMessage();
+      } finally {
+        finish.resolve();
+        await attempt;
+      }
       await freshTurn();
-      expect(sendNotice).not.toHaveBeenCalled();
-    } finally {
-      finish.resolve();
-      await attempt;
-    }
-    await freshTurn();
-    expect(sendNotice).not.toHaveBeenCalled();
-    expect(entry()?.pendingDeliveryNotice).toBeUndefined();
-  });
+      expectNoExtraMessage();
+    },
+  );
 
   it("preserves ambiguous sends after deferred admission refusal", async () => {
     await settle("unknown");
@@ -224,20 +193,16 @@ describe("pending delivery notice end to end", () => {
       ).resolves.toMatchObject({ dispatched: true });
       const afterReplay = await readSessionEntryReadOnlyInWorker(locator());
       expect(afterReplay?.pendingFinalDelivery).toEqual(admittedEntry?.pendingFinalDelivery);
-      expect(afterReplay?.pendingDeliveryNotice).toEqual({
-        ...admittedEntry?.pendingDeliveryNotice,
-        state: "acknowledged",
-      });
     }
     expect(platformSend).not.toHaveBeenCalled();
-    expect(sendNotice).toHaveBeenCalledOnce();
+    expectNoExtraMessage();
   });
 
   it.each([
     { failure: "rejected", operation: "raw", state: "suppressed" },
     { failure: "retryable", operation: "prepared", state: "prepared" },
     { failure: "queue-owned", operation: "raw", state: "queued" },
-  ] as const)("no notice: $failure/$operation", async ({ failure, operation, state }) => {
+  ] as const)("records $failure/$operation failures", async ({ failure, operation, state }) => {
     const cause = new PlatformMessageNotDispatchedError("sender preflight failed", {
       cause: undefined,
       retryable: failure !== "rejected",
@@ -259,11 +224,9 @@ describe("pending delivery notice end to end", () => {
     const onError = vi.fn();
     await dispatch({ deliver, durable: {}, onError });
 
-    const current = entry();
-    expect(current?.pendingFinalDelivery?.deliveries).toEqual([
+    expect(entry()?.pendingFinalDelivery?.deliveries).toEqual([
       { id: completion.deliveryId, state },
     ]);
-    expect(current?.pendingDeliveryNotice).toBeUndefined();
     expect(deliver).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledExactlyOnceWith(error, { kind: "final" });
     expect(peekSystemEvents(sessionKey)).toEqual(
@@ -273,38 +236,26 @@ describe("pending delivery notice end to end", () => {
     );
 
     await freshTurn();
-    expect(sendNotice).not.toHaveBeenCalled();
+    expectNoExtraMessage();
   });
 
-  it.each([false, true])("settles suppression=%s once", async (suppressed) => {
-    sendNotice.mockResolvedValue({ suppressed });
+  it("keeps an ambiguous final unknown without a warning on later turns", async () => {
     const ambiguous = new Error("socket closed before response");
     await expect(runTurn(() => Promise.reject(ambiguous))).rejects.toBe(ambiguous);
+    const recorded = entry()?.pendingFinalDelivery;
+    expect(recorded?.deliveries).toEqual([{ id: completion.deliveryId, state: "unknown" }]);
 
-    expect(entry()).toMatchObject({
-      pendingFinalDelivery: { deliveries: [{ id: completion.deliveryId, state: "unknown" }] },
-      pendingDeliveryNotice: { intentId: completion.intentId, state: "owed" },
-    });
-    expect(sendNotice).not.toHaveBeenCalled();
-
-    await freshTurn();
-    expect(sendNotice).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        ...context,
-        text: expect.stringContaining("couldn’t confirm"),
-      }),
-    );
-    expectNoticeState(suppressed);
-    if (suppressed) {
-      expect(appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
-    }
+    const nextTurn = vi.fn(visible);
+    await runTurn(nextTurn, false);
+    expect(nextTurn).toHaveBeenCalledOnce();
+    expectNoExtraMessage();
 
     await closeOpenClawAgentDatabasesAsync(path.dirname(storePath));
     closeOpenClawAgentDatabasesForTest(path.dirname(storePath));
     // A queue restart can repeat owner settlement after its first write committed.
     await settleDurableDelivery(completion, { platformSendStarted: true });
     await freshTurn();
-    expect(sendNotice).toHaveBeenCalledTimes(1);
-    expectNoticeState(suppressed);
+    expect(entry()?.pendingFinalDelivery).toEqual(recorded);
+    expectNoExtraMessage();
   });
 });

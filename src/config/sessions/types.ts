@@ -556,6 +556,7 @@ type SessionEntryCore = SessionEntryProvenance &
     usageReport?: { state: "available" | "unavailable" };
     totalTokens?: number;
     pendingFinalDelivery?: PendingFinalDeliveryState;
+    /** @deprecated No longer written or read; dropped on the next write of the row. */
     pendingDeliveryNotice?: PendingDeliveryNoticeState;
     /**
      * Ordered durable backlog of delivered assistant finals that failed to

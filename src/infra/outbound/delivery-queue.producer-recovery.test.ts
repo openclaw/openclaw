@@ -341,7 +341,6 @@ describe("exhausted delivery producer recovery", () => {
     expect(queueStatus(id)).toBe("failed");
     expect(loadSession()).toMatchObject({
       pendingFinalDelivery: { deliveries: [{ id, state: "unknown" }] },
-      pendingDeliveryNotice: { intentId: completion.intentId, state: "owed" },
     });
     expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("deliveryCompletion");
     expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("settlement");

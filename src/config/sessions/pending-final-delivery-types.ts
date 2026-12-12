@@ -15,9 +15,9 @@ export type PendingFinalDeliveryState = {
 } & ({ kind: "replayable"; text: string } | { kind: "transport-only" });
 
 /**
- * Owed user-visible notice that a final's delivery outcome stayed unknown.
- * Settled unknown custody records the debt here; the next same-route turn
- * sends it once, so an ambiguous loss never ends silently.
+ * @deprecated Older versions stored a pending unconfirmed-delivery notice here.
+ * It is no longer created, read or sent; stored values are dropped on write.
+ * Kept only so plugin code that names the field still type-checks.
  */
 export type PendingDeliveryNoticeState = {
   createdAt: number;
