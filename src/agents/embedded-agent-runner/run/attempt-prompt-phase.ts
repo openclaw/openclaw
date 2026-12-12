@@ -41,6 +41,7 @@ import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
+import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
 
 type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0]["state"];
 
@@ -172,11 +173,17 @@ export async function runEmbeddedAttemptPromptPhase(
     }
     const { hookCtx, promptBuildPrependContext, promptBuildAppendContext } = promptAssembly;
     transcriptLeafId = promptAssembly.transcriptLeafId;
+    const currentInboundContext = isRawModelRun
+      ? attempt.currentInboundContext
+      : await appendWorkspaceDependencyNotice(attempt.currentInboundContext, sandbox);
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
       supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
-      attempt,
+      attempt:
+        currentInboundContext === attempt.currentInboundContext
+          ? attempt
+          : { ...attempt, currentInboundContext },
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
       capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,

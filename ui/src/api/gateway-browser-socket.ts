@@ -100,14 +100,11 @@ export function createBrowserGatewaySocket(
       : undefined) ?? new WebSocket(transportUrl);
   const listeners = new AbortController();
   const listenerOptions = { signal: listeners.signal };
-  let opening = true;
+  let openingErrorReported = false;
   let openingTimer: ReturnType<typeof setTimeout> | undefined;
   const finishOpening = () => {
-    opening = false;
-    if (openingTimer !== undefined) {
-      clearTimeout(openingTimer);
-      openingTimer = undefined;
-    }
+    clearTimeout(openingTimer);
+    openingTimer = undefined;
   };
   const finishClose = (code: number, reason: string) => {
     if (listeners.signal.aborted) {
@@ -134,7 +131,12 @@ export function createBrowserGatewaySocket(
     socket,
     "error",
     () => {
-      finishOpening();
+      if (openingTimer !== undefined) {
+        if (openingErrorReported) {
+          return;
+        }
+        openingErrorReported = true;
+      }
       handlers.error(new Error("websocket error"));
     },
     listenerOptions,
@@ -144,17 +146,23 @@ export function createBrowserGatewaySocket(
   // opening phase to the same default preauth budget used by the Node client.
   openingTimer = setTimeout(() => {
     openingTimer = undefined;
-    if (!opening) {
-      return;
-    }
-    opening = false;
     const reason = t("runtimeErrors.socketTimeout", {
       milliseconds: String(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
     });
     try {
-      handlers.error(new Error(reason));
+      if (!openingErrorReported) {
+        handlers.error(new Error(reason));
+      }
     } finally {
-      socket.close();
+      try {
+        if (!listeners.signal.aborted) {
+          socket.close();
+        }
+      } catch (error) {
+        try {
+          console.warn(error);
+        } catch {}
+      }
       finishClose(1006, reason);
     }
   }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
