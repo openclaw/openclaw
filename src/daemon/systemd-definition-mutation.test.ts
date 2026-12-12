@@ -241,6 +241,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     environmentFiles: Array<[string, boolean]> = [],
     isLoaded = async () => true,
     includeLoadedLookup = false,
+    managerArguments = ["/usr/bin/node", "gateway"],
   ) {
     busctl.mockImplementation(async (_env, args) => {
       const loaded = await isLoaded();
@@ -258,11 +259,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
                   loadState: loaded ? "loaded" : "not-found",
                 })
               : buildSystemdManagerPropertyOutput({
-                  programArguments: [
-                    "/usr/bin/node",
-                    path.join(process.cwd(), "openclaw.mjs"),
-                    "gateway",
-                  ],
+                  programArguments: managerArguments,
                   environment: [
                     "TOKEN=manager-secret-canary",
                     ...(env.OPENCLAW_PROFILE ? [`OPENCLAW_PROFILE=${env.OPENCLAW_PROFILE}`] : []),
@@ -278,7 +275,11 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     const legacy = path.join(root, ".config/systemd/user/openclaw-work.service");
     const canonical = path.join(root, ".config/systemd/user/openclaw-gateway-work.service");
     await writeFixtureFile(legacy, previousUnit);
-    managerDefinition(legacy);
+    managerDefinition(legacy, [], [], undefined, false, [
+      "/usr/bin/node",
+      path.join(process.cwd(), "openclaw.mjs"),
+      "gateway",
+    ]);
 
     await expect(stage()).resolves.toEqual({ unitPath: legacy });
     expect(await read(legacy)).toContain("/srv/openclaw/dist/index.js");

@@ -225,7 +225,7 @@ export async function assertNoSystemGatewayOwnership(
     selected !== candidates[0] && candidates.includes(selected)
       ? [selected, candidates[0]]
       : [selected];
-  let unverified: unknown;
+  let unverified: Error | undefined;
   for (const name of names) {
     try {
       await assertNoSystemSystemdOwnership(`${name}.service`, timeoutMs);
