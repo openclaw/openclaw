@@ -15,11 +15,13 @@ import { handleAgentEvent } from "./tool-stream.ts";
 export function observeMovedTurn(
   context: ApplicationContext,
   state: ChatPageHost,
-  sessionKey: string,
+  source: NonNullable<GatewaySessionRow["forkSource"]>,
+  movedRunId: string,
   agentId: string,
   currentPane: () => boolean,
   parent: () => GatewaySessionRow | null,
 ) {
+  const { sessionKey, sessionId } = source;
   const client = state.client;
   let stopEvents: (() => void) | undefined;
   let sequence = 0;
@@ -33,7 +35,7 @@ export function observeMovedTurn(
     const moved = messages;
     const start = Number(asRecord(moved[0])?.timestamp ?? 0);
     state.followedTurn = {
-      sessionKey,
+      movedRunId,
       runId: holder.chatRunId,
       toolMessages,
       merge(own) {
@@ -73,6 +75,10 @@ export function observeMovedTurn(
     if (current !== sequence || !currentPane() || !history || isHistoryCursor(history)) {
       return;
     }
+    const run = history.inFlightRun;
+    if (history.sessionId !== sessionId || run?.runId !== movedRunId) {
+      return;
+    }
     const all = history.messages ?? [];
     const start = all.findLastIndex((message) => asRecord(message)?.role === "user");
     messages = all
@@ -81,33 +87,40 @@ export function observeMovedTurn(
         (message) =>
           asRecord(message)?.role !== "assistant" || asRecord(message)?.stopReason === "toolUse",
       );
-    const run = history.inFlightRun;
-    holder.chatRunId = run?.runId ?? null;
-    for (const event of run?.events ?? []) {
-      handleAgentEvent(holder, event, "history");
+    holder.chatRunId = movedRunId;
+    for (const event of run.events ?? []) {
+      if (event.runId === movedRunId) {
+        handleAgentEvent(holder, event, "history");
+      }
     }
-    if (run) {
-      prunePersistedToolStreamMessages(holder, persistedCurrentToolStreamIds(messages, holder));
-    } else {
-      resetToolStream(holder);
-    }
+    prunePersistedToolStreamMessages(holder, persistedCurrentToolStreamIds(messages, holder));
     publish();
   };
   const read = () => {
     timer ??= setTimeout(() => void load(), 500);
   };
   const stop = () => {
+    sequence += 1;
     stopEvents?.();
     stopEvents = undefined;
     clearTimeout(timer);
     timer = undefined;
+    holder.chatRunId = null;
+    resetToolStream(holder);
   };
   const refresh = () => {
     const row = parent();
-    if (!client || !row || !isSessionRunStateActive(row) || (row.snoozedUntil ?? 0) <= Date.now()) {
+    if (
+      !client ||
+      !row ||
+      row.sessionId !== sessionId ||
+      !areUiSessionKeysEquivalent(row.spawnedBy, state.sessionKey) ||
+      !areUiSessionKeysEquivalent(row.key, sessionKey) ||
+      !isSessionRunStateActive(row) ||
+      !row.activeRunIds?.includes(movedRunId)
+    ) {
       if (stopEvents) {
         stop();
-        void load();
       }
       return;
     }
@@ -117,8 +130,12 @@ export function observeMovedTurn(
     }
     const subscription = context.sessions.subscribeMessages(sessionKey, { agentId });
     const unsubscribe = context.gateway.subscribeEvents((event) => {
-      const key = asRecord(event.payload)?.sessionKey;
-      if (typeof key !== "string" || !areUiSessionKeysEquivalent(key, sessionKey)) {
+      const payload = asRecord(event.payload);
+      if (
+        payload?.runId !== movedRunId ||
+        typeof payload.sessionKey !== "string" ||
+        !areUiSessionKeysEquivalent(payload.sessionKey, sessionKey)
+      ) {
         return;
       }
       handleAgentEvent(holder, readLiveAgentEvent(event));

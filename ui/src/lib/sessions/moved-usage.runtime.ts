@@ -52,8 +52,8 @@ export async function readMovedUsage(
       break;
     }
     partial ||= Boolean(response.partial || row?.computing || !row?.usage);
-    next = session.movedTurn ? session.forkSource : undefined;
-    partial ||= Boolean(session.movedTurn && !next);
+    next = session.movedRunId ? session.forkSource : undefined;
+    partial ||= Boolean(session.movedRunId && !next);
   }
   return { usage: measured ? usage : undefined, partial };
 }

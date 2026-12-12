@@ -118,7 +118,7 @@ export type ChatPageHost = ChatHost &
     fallbackStatus: FallbackStatus | null;
     observerDigest: SessionObserverDigest | null;
     followedTurn: {
-      sessionKey: string;
+      movedRunId: string;
       merge: (messages: unknown[]) => unknown[];
       runId: string | null;
       toolMessages: Record<string, unknown>[];

@@ -550,25 +550,34 @@ export async function createChildSession(
       return "failed";
     }
     if (key && options.background) {
-      await scope.sessions.patch(
-        key,
-        { sidebarRoot: true },
-        {
-          agentId,
-          ...(typeof created?.entry?.sessionId === "string"
-            ? { expectedSessionId: created.entry.sessionId }
-            : {}),
-        },
-      );
-      await patchSession(
-        deps,
-        session,
-        { snoozedUntil: Date.now() + BACKGROUND_CHAT_SNOOZE_MS },
-        scope,
-        { sessionScope: true },
-      );
+      const copy = await scope.sessions
+        .patch(
+          key,
+          { sidebarRoot: true },
+          {
+            agentId,
+            ...(typeof created?.entry?.sessionId === "string"
+              ? { expectedSessionId: created.entry.sessionId }
+              : {}),
+          },
+        )
+        .catch(() => null);
+      const placement =
+        copy && "ok" in copy
+          ? await patchSession(
+              deps,
+              session,
+              { snoozedUntil: Date.now() + BACKGROUND_CHAT_SNOOZE_MS },
+              scope,
+              { sessionScope: true, handleError: () => true },
+            )
+          : "failed";
       if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
         return "stale";
+      }
+      if (placement !== "completed") {
+        deps.sessionData.publishSessionMutationError(scope, t("sessionsView.backgroundMoveFailed"));
+        return placement;
       }
       const navigation = scope.context.navigation;
       const pinned = serializeSidebarEntry({ type: "session", key: session.key });

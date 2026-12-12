@@ -4,25 +4,31 @@ import type {
   WorktreesListResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { serializeSidebarEntry } from "../../app-navigation.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
 import type {
   SidebarSessionMutationScope,
   SidebarSessionMutationResult,
 } from "../../components/app-sidebar-session-types.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
+import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { t } from "../../i18n/index.ts";
 import { requestCheckoutSnapshot } from "../../lib/checkout-snapshot.ts";
 import { openEditor } from "../../lib/editor-links.ts";
+import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import {
   areUiSessionKeysEquivalent,
+  isSubagentSessionKey,
   parseAgentSessionKey,
   isPinnableUiSessionRow,
   isNativeCatalogAdoptionSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { runSessionNavigationAction } from "../../lib/sessions/session-menu-navigation.ts";
+import { showToast } from "../../lib/toast.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import type {
   ChatHeaderSessionActionSource,
@@ -359,12 +365,82 @@ export async function runHeaderSessionMutation(
     const { runHeaderSessionOperation } = await retryControlUiImport(
       () => import("./chat-pane-session-operations.ts"),
     );
+    if (!isCurrent(scope)) {
+      return "stale";
+    }
+    const toActionSession = (actionRow: GatewaySessionRow) => {
+      const label = owner.resolveHeaderSessionTitle(actionRow);
+      return {
+        key: actionRow.key,
+        sessionId: actionRow.sessionId,
+        sharingRole: actionRow.sharingRole,
+        label,
+        pinned: actionRow.pinned === true,
+        unread: actionRow.unread === true,
+        archived: actionRow.archived === true,
+        category: actionRow.category,
+        sidebarRoot: actionRow.sidebarRoot,
+        isChild:
+          !isSubagentSessionKey(actionRow.key) &&
+          Boolean(resolveSidebarSessionParentKey(actionRow, new Set())),
+        active: true,
+        hasActiveRun: actionRow.hasActiveRun ?? actionRow.status === "running",
+        gatewayHasActiveRun: actionRow.hasActiveRun,
+        hasActiveSubagentRun: actionRow.hasActiveSubagentRun,
+        hasArchiveDescendants:
+          action.kind === "toggle-archived" &&
+          hasSessionArchiveDescendants(actionRow, owner.state?.sessionsResult?.sessions ?? []),
+        hasAutomation: actionRow.hasAutomation === true,
+      };
+    };
+    const session = toActionSession(capturedRow);
+    // Refresh metadata only on the selected instance. Replacements retain the
+    // captured ID so the Gateway rejects them; no-ID rows still need roster presence.
+    const resolveCurrentSession = (notify = false) => {
+      const currentRow = scope.sessions.state.result?.sessions.find(
+        (candidate) =>
+          areUiSessionKeysEquivalent(candidate.key, capturedRow.key) &&
+          (!session.sessionId || candidate.sessionId === session.sessionId),
+      );
+      const resolvedRow = currentRow ?? (session.sessionId ? capturedRow : null);
+      if (!resolvedRow && notify) {
+        showToast({ severity: undefined, message: t("common.refresh") });
+      }
+      return resolvedRow ? toActionSession(resolvedRow) : null;
+    };
     return await runHeaderSessionOperation(action, capturedRow, scope, {
-      isCurrent,
-      publishError: (error) => owner.publishHeaderError(error, outcomeOwner),
-      selectSession: (key) => owner.onPaneSessionChange?.(owner.paneId, key),
-      label: (candidate) => owner.resolveHeaderSessionTitle(candidate),
-      rows: () => owner.state?.sessionsResult?.sessions ?? [],
+      session,
+      resolveCurrentSession,
+      host: {
+        sessionData: {
+          isSessionMutationScopeCurrent: isCurrent,
+          publishSessionMutationError: (candidate, error) => {
+            if (isCurrent(candidate)) {
+              owner.publishHeaderError(error, outcomeOwner);
+            }
+          },
+          refreshSidebarSessions: async (agentId) => {
+            const outcome = await scope.sessions.reconcileMutation(agentId);
+            if (outcome.status === "failed" && isCurrent(scope)) {
+              owner.publishHeaderError(outcome.error, outcomeOwner);
+            }
+          },
+        },
+        pruneSidebarSessionEntry: (key) => {
+          const entry = serializeSidebarEntry({ type: "session", key });
+          const sidebarEntries = scope.context.navigation.snapshot.sidebarEntries.filter(
+            (candidate) => candidate !== entry,
+          );
+          scope.context.navigation.update({ sidebarEntries });
+        },
+        selectSession: (key) => owner.onPaneSessionChange?.(owner.paneId, key),
+        sidebarSessionStatusFilter: () => "active",
+        knownSessionGroups: () =>
+          collectKnownSessionGroups(
+            scope.sessions.state.groups,
+            scope.sessions.state.result?.sessions ?? [],
+          ),
+      },
       state: () => owner.state,
       draftSignal,
       beginRename: (state) => {

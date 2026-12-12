@@ -158,6 +158,8 @@ const enSessionOrganization = {
     renameSessionStale:
       "Connection changed before the rename was confirmed. Review the current name before trying again.",
     sessionNameInUse: "A session already uses this name. Enter a different name.",
+    backgroundMoveFailed:
+      "The workflow is attached to the copy, but the sidebar move failed. Open the copy to follow it.",
     newGroupMoveSkipped:
       "Group created, but the move was skipped because the list changed. Move from the row menu.",
     stopCloudWorkerConfirm: sharedSessions.stopCloudWorkerConfirm,

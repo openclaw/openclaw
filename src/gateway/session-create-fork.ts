@@ -24,7 +24,12 @@ import type {
 export async function prepareGatewaySessionFork(params: {
   request: Pick<
     CreateGatewaySessionParams,
-    "cfg" | "creation" | "spawnDepth" | "forkFrom" | "movedTurn" | "loadGatewayModelCatalogSnapshot"
+    | "cfg"
+    | "creation"
+    | "spawnDepth"
+    | "forkFrom"
+    | "movedRunId"
+    | "loadGatewayModelCatalogSnapshot"
   >;
   target: GatewaySessionStoreTargetWithStore;
   entry: SessionEntry;
@@ -90,7 +95,7 @@ export async function prepareGatewaySessionFork(params: {
     fork.transcript,
     { sessionKey: parent.target.canonicalKey, entry: parent.entry },
     params.existingEntry,
-    request.movedTurn,
+    request.movedRunId,
   );
   if (request.creation?.via === "spawn") {
     const requester = captureGatewayForkRequester(

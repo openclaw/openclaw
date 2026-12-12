@@ -219,21 +219,30 @@ export type ChatSubagentActivity = {
 // A count or a name says which children are left, so it waits for the pane's
 // own child query. Rows seeded from another list can hold only some of them.
 export function directChildren(
-  session: Pick<GatewaySessionRow, "key" | "childSessions">,
+  session: Pick<GatewaySessionRow, "key" | "childSessions" | "movedRunId" | "forkSource">,
   roster: Pick<SubagentRoster, "subagentSessions" | "subagentSessionsHydrated">,
 ) {
   if (!roster.subagentSessionsHydrated) {
     return [];
   }
   return (roster.subagentSessions ?? []).filter((row) => {
+    if (row.archived || areUiSessionKeysEquivalent(row.key, session.key)) {
+      return false;
+    }
+    const movedRunId = movedSkillRunId(session, row);
+    if (movedRunId) {
+      return (
+        session.forkSource?.sessionId === row.sessionId &&
+        areUiSessionKeysEquivalent(row.spawnedBy, session.key) &&
+        (isSessionRunStateActive(row)
+          ? row.activeRunIds?.includes(movedRunId)
+          : !row.lastRunId || row.lastRunId === movedRunId)
+      );
+    }
     const parent = resolveUiSessionNavigationParentKey(row);
-    return (
-      !row.archived &&
-      !areUiSessionKeysEquivalent(row.key, session.key) &&
-      (parent
-        ? areUiSessionKeysEquivalent(parent, session.key)
-        : session.childSessions?.some((key) => areUiSessionKeysEquivalent(key, row.key)))
-    );
+    return parent
+      ? areUiSessionKeysEquivalent(parent, session.key)
+      : session.childSessions?.some((key) => areUiSessionKeysEquivalent(key, row.key));
   });
 }
 
@@ -285,7 +294,7 @@ export function hasListedDetailsSubagents(
     directChildren(session, input).some(
       (row) =>
         (!isDashboardSessionKey(row.key) && isSubagentsPanelSession(row)) ||
-        isMovedSkill(session, row),
+        Boolean(movedSkillRunId(session, row)),
     ),
   );
 }
@@ -300,7 +309,7 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
     return [];
   }
   return directChildren(session, input)
-    .filter((row) => !isDashboardSessionKey(row.key) || isMovedSkill(session, row))
+    .filter((row) => !isDashboardSessionKey(row.key) || Boolean(movedSkillRunId(session, row)))
     .toSorted(byLaunch)
     .map((row): ChatSubagentActivity => {
       const status =
@@ -318,18 +327,18 @@ export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
           status === "running" && digest?.runId && row.activeRunIds?.includes(digest.runId)
             ? digest.headline.trim() || undefined
             : undefined,
-        listed: isSubagentsPanelSession(row) || isMovedSkill(session, row),
+        listed: isSubagentsPanelSession(row) || Boolean(movedSkillRunId(session, row)),
       };
     });
 }
 
-/** A skill moved to the background keeps running in the chat this one was copied from. */
-function isMovedSkill(session: GatewaySessionRow, row: GatewaySessionRow) {
-  return Boolean(
-    session.movedTurn &&
-    session.forkSource &&
-    areUiSessionKeysEquivalent(session.forkSource.sessionKey, row.key),
-  );
+function movedSkillRunId(
+  session: Pick<GatewaySessionRow, "movedRunId" | "forkSource">,
+  row: GatewaySessionRow,
+) {
+  return session.movedRunId && areUiSessionKeysEquivalent(session.forkSource?.sessionKey, row.key)
+    ? session.movedRunId
+    : undefined;
 }
 
 /**

@@ -40,7 +40,10 @@ test("sessions.create attaches the running workflow before replying to the fork"
   const runId = "warehouse-check";
   const skillFile = path.join(dir, "SKILL.md");
   await fs.writeFile(skillFile, '---\nmetadata: { "openclaw": { "kind": "workflow" } }\n---\n');
-  await writeSessionStore({ entries: { [sessionKey]: sessionStoreEntry("warehouse") } });
+  const forkSource = { sessionKey: "agent:main:dashboard:older", sessionId: "older" };
+  await writeSessionStore({
+    entries: { [sessionKey]: sessionStoreEntry("warehouse", { forkSource }) },
+  });
   await seedSessionTranscript({
     sessionKey,
     sessionId: "warehouse",
@@ -61,8 +64,11 @@ test("sessions.create attaches the running workflow before replying to the fork"
     expect(copy.ok, JSON.stringify(copy.error)).toBe(true);
     expect(copy.payload).not.toHaveProperty("runError");
     const key = requireNonEmptyString(copy.payload?.key, "copy key");
+    expect(loadSessionEntry({ sessionKey: key, storePath })?.movedRunId).toBe(runId);
     expect(getSubagentRunByRunId(runId)?.requesterSessionKey).toBe(key);
-    expect(loadSessionEntry({ sessionKey, storePath })?.spawnedBy).toBe(key);
+    const source = loadSessionEntry({ sessionKey, storePath });
+    expect(source).toMatchObject({ sessionId: "warehouse", spawnedBy: key, forkSource });
+    expect(source?.movedRunId).toBeUndefined();
   } finally {
     await resetSubagentRegistryForTests({ persist: false });
     emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
@@ -162,6 +168,7 @@ test("an explicit API chat fork preserves searchable history larger than its mod
     sessionId: parent.sessionId,
   });
   expect(created.payload?.entry?.forkedFromParent).toBe(true);
+  expect(created.payload?.entry).not.toHaveProperty("movedRunId");
   expect(created.payload?.entry?.totalTokens).toBeUndefined();
   expect(created.payload?.entry?.totalTokensFresh).toBe(false);
   expect(created.payload?.sessionId).not.toBe(parent.sessionId);

@@ -411,14 +411,14 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
         key: original.sessionKey,
         sessionId: original.sessionId,
         ...originalRow,
-        movedTurn: repeated,
+        movedRunId: repeated ? "stock-check" : undefined,
         forkSource: earlier,
       },
       {
         key: earlier.sessionKey,
         sessionId: earlier.sessionId,
         usage: usage(0.5),
-        movedTurn: true,
+        movedRunId: "shelf-audit",
         forkSource: original,
       },
     ];

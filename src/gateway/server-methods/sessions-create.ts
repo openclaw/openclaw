@@ -607,7 +607,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       worktree: p.worktree,
       fork: p.fork,
       forkFrom: p.forkFrom,
-      ...(backgroundTurn ? { movedTurn: true as const } : {}),
+      movedRunId: backgroundTurn?.runId,
       ...resolveSessionCreateSpawnContext({
         client,
         creation: sessionCreation,

@@ -92,6 +92,32 @@ describe("persistent child-session creation", () => {
     expect(h.selectSession).not.toHaveBeenCalled();
   });
 
+  it.each(["copy", "source"])(
+    "keeps the pin and selection if placing the %s fails",
+    async (step) => {
+      const h = createHarness({ methods: ["sessions.create", "sessions.patch"] });
+      const parent = sessionRow(0);
+      const update = vi.spyOn(h.scope.context.navigation, "update");
+      Object.assign(h.scope.sessions, {
+        createResult: async () => ({ key: "agent:main:copy" }),
+      });
+      if (step === "source") {
+        h.patch.mockResolvedValueOnce({ ok: true, key: "agent:main:copy" });
+      }
+      h.patch.mockRejectedValueOnce(new Error("Placement refused"));
+      expect(
+        await createChildSession(h.host, parent, h.scope, { fork: true, background: true }),
+      ).toBe("failed");
+      expect(h.patch).toHaveBeenCalledTimes(step === "source" ? 2 : 1);
+      expect(h.publishSessionMutationError).toHaveBeenCalledWith(
+        h.scope,
+        expect.stringContaining("attached to the copy"),
+      );
+      expect(update).not.toHaveBeenCalled();
+      expect(h.selectSession).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps the running chat visible when the copy could not take its workflow", async () => {
     const h = createHarness({ methods: ["sessions.create", "sessions.patch"] });
     Object.assign(h.scope.sessions, {

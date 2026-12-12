@@ -261,13 +261,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         });
     const ownMessages = catalog ? this.history.catalogMessages : state.chatMessages;
     const followed = state.followedTurn;
-    const following =
-      followed &&
-      selectedSession?.movedTurn &&
-      selectedSession.parentSessionKey &&
-      areUiSessionKeysEquivalent(selectedSession.parentSessionKey, followed.sessionKey)
-        ? followed
-        : undefined;
+    const following = followed?.movedRunId === selectedSession?.movedRunId ? followed : null;
     const messages = following ? following.merge(ownMessages) : ownMessages;
     const publicationScope = this.captureConnectionScope();
     const readPublicationRow = () => {

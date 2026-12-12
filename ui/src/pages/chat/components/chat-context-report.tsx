@@ -54,7 +54,7 @@ export function ChatContextReport(
       sessionId: props.session.sessionId,
       model: props.session.activeModel || props.session.model,
       provider: props.session.modelProvider,
-      movedFrom: props.session.movedTurn ? props.session.forkSource : undefined,
+      movedFrom: props.session.movedRunId ? props.session.forkSource : undefined,
     }),
     {
       equals: (a, b) =>
