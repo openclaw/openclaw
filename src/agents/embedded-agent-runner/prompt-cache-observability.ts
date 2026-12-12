@@ -574,7 +574,16 @@ export function completePromptCacheObservation(
   tracker.pendingChanges = null;
 
   const cacheRead = params.usage?.cacheRead;
-  if (params.usage?.cacheTelemetry?.state === "unavailable" || cacheRead === undefined) {
+  if (
+    params.usage?.cacheTelemetry?.state === "unavailable" ||
+    cacheRead === undefined ||
+    // A blank usage report measures no prompt; it is not a miss and not a new baseline.
+    ((params.usage?.input ?? 0) + cacheRead + (params.usage?.cacheWrite ?? 0) === 0 &&
+      !(
+        params.usage?.contextUsage?.state === "available" &&
+        params.usage.contextUsage.promptTokens > 0
+      ))
+  ) {
     // Keep cause evidence paired with the last measured cache hit, not a usage-less request.
     tracker.unmeasuredChanges = changes;
     return null;
@@ -610,7 +619,6 @@ export function completePromptCacheObservation(
     tokenDrop >= MIN_CACHE_BREAK_TOKEN_DROP;
   const completeMiss =
     cacheRead === 0 &&
-    ((params.usage?.input ?? 0) > 0 || (params.usage?.cacheWrite ?? 0) > 0) &&
     previousSnapshot !== undefined &&
     diffSnapshots(previousSnapshot, tracker.snapshot) === null;
   return hasMeaningfulDrop || completeMiss

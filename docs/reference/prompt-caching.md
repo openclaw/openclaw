@@ -921,7 +921,8 @@ body, such as Anthropic Messages, record no final wire prefix and report
 `unattributed:provider-prompt-unavailable`. Unattributed drops log at debug level,
 except a request that reuses none of a prefix the previous request wrote cold,
 which logs a warning. A complete miss counts when the request wrote or sent
-uncached input; usage with no tokens at all is not a miss.
+uncached input. A usage report with no prompt tokens at all is not a miss; like
+missing telemetry, it keeps the previous baseline and pending change evidence.
 
 The `[prompt-cache] cache read dropped`
 warning includes `systemPromptSeries=pinned` when the saved series was reused,

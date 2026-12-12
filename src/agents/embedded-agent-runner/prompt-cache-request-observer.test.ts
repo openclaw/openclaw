@@ -300,18 +300,75 @@ describe("prompt cache request observer", () => {
     });
   });
 
-  it("flags a small complete miss when every prompt token is written again", async () => {
-    const observer = createObserver(scopedKey("small-miss"));
-    const observe = async (cacheRead: number, cacheWrite: number) => {
+  const blank = { input: 0, cacheRead: 0, cacheWrite: 0 };
+  const noTelemetry = {
+    input: 6_000,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheTelemetry: { state: "unavailable" as const },
+  };
+  const used = (input: number, cacheRead: number, cacheWrite: number) => ({
+    input,
+    cacheRead,
+    cacheWrite,
+  });
+  it.each([
+    [
+      "read baseline, blank report, input-only miss, healthy return",
+      [used(50, 9_000, 0), blank, used(9_050, 0, 0), used(50, 0, 9_000), used(50, 9_000, 100)],
+      [false, false, true, false, false],
+    ],
+    [
+      "write baseline, blank report, write-only miss, healthy return",
+      [used(50, 0, 6_000), blank, used(0, 0, 6_000), used(50, 6_000, 100)],
+      [false, false, true, false],
+    ],
+    [
+      "drop just below the token threshold",
+      [used(50, 0, 6_000), used(50, 5_100, 900)],
+      [false, false],
+    ],
+    [
+      "drop just above the token threshold",
+      [used(50, 0, 6_000), used(50, 4_900, 1_100)],
+      [false, true],
+    ],
+    [
+      "small complete miss below the threshold, then reuse",
+      [used(0, 0, 500), used(0, 0, 500), used(0, 500, 20), blank],
+      [false, true, false, false],
+    ],
+    [
+      "baseline kept across a report without cache telemetry",
+      [used(50, 0, 6_000), noTelemetry, used(0, 0, 6_000)],
+      [false, false, true],
+    ],
+  ])("measures %s", async (name, usages, expected) => {
+    const observer = createObserver(scopedKey(`matrix-${name}`));
+    const broke: Array<boolean | undefined> = [];
+    for (const usage of usages) {
       await requestContext(observer);
-      observer.onModelUsage({ input: 0, cacheRead, cacheWrite });
-      return observer.getObservation()?.broke;
-    };
-    expect(await observe(0, 500)).toBe(false);
-    expect(await observe(0, 500)).toBe(true);
-    expect(await observe(500, 20)).toBe(false);
-    // Blank usage is not a measured miss.
-    expect(await observe(0, 0)).toBe(false);
+      observer.onModelUsage(usage);
+      broke.push(observer.getObservation()?.broke);
+    }
+    expect(broke).toEqual(expected);
+  });
+
+  it("keeps cause evidence across a blank usage report", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const observer = createObserver(scopedKey("blank-evidence"));
+    await requestContext(observer, "before");
+    observer.onModelUsage(used(50, 9_000, 0));
+    await requestContext(observer, "after");
+    observer.onModelUsage(blank);
+    await requestContext(observer, "after");
+    observer.onModelUsage(used(9_050, 0, 0));
+    expect(observer.getObservation()).toMatchObject({
+      broke: true,
+      previousReusable: 9_000,
+      dropCause: "tracked-input-change",
+      changes: [{ code: "systemPrompt" }],
+    });
   });
 
   it("keeps the baseline unknown when a response's final context is unavailable", async () => {
