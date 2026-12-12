@@ -16,7 +16,7 @@ type PluginStoreOptionSignature = Record<string, string | number | undefined>;
 
 type PluginStoreOptionPolicy<T extends PluginStoreOptionSignature> = {
   resolveOverflowPolicy(value: unknown): "evict-oldest" | "reject-new";
-  assertConsistent(pluginId: string, namespace: string, signature: T): void;
+  assertConsistent(pluginId: string, namespace: string, signature: T, owner?: object): void;
   clear(): void;
 };
 
@@ -25,6 +25,7 @@ export function createPluginStoreOptionPolicy<T extends PluginStoreOptionSignatu
   invalid: (message: string) => Error;
 }): PluginStoreOptionPolicy<T> {
   const signatures = new Map<string, T>();
+  let ownedSignatures = new WeakMap<object, Map<string, T>>();
 
   return {
     resolveOverflowPolicy(value) {
@@ -36,11 +37,16 @@ export function createPluginStoreOptionPolicy<T extends PluginStoreOptionSignatu
       }
       throw params.invalid(`${params.label} overflowPolicy must be evict-oldest or reject-new`);
     },
-    assertConsistent(pluginId, namespace, signature) {
+    assertConsistent(pluginId, namespace, signature, owner) {
+      let selected = signatures;
+      if (owner) {
+        selected = ownedSignatures.get(owner) ?? new Map<string, T>();
+        ownedSignatures.set(owner, selected);
+      }
       const key = `${pluginId}\0${namespace}`;
-      const existing = signatures.get(key);
+      const existing = selected.get(key);
       if (!existing) {
-        signatures.set(key, signature);
+        selected.set(key, signature);
         return;
       }
       const compatible =
@@ -54,6 +60,7 @@ export function createPluginStoreOptionPolicy<T extends PluginStoreOptionSignatu
     },
     clear() {
       signatures.clear();
+      ownedSignatures = new WeakMap();
     },
   };
 }

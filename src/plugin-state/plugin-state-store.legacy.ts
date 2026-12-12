@@ -36,11 +36,14 @@ export function createSyncKeyedStoreForPluginId<T>(
   options: OpenKeyedStoreOptions,
   warn = true,
   warningPluginId?: string,
+  assertActive?: () => void,
+  namespaceOwner: object | undefined = assertActive,
 ): Required<PluginStateSyncKeyedStore<T>> {
+  assertActive?.();
   requireBoundedOptions(options);
   return createSyncKeyedStore<T>(
-    prepareKeyedStoreOptions(pluginId, options),
-    undefined,
+    prepareKeyedStoreOptions(pluginId, options, namespaceOwner),
+    assertActive,
     warn ? "PluginStateSyncKeyedStore" : undefined,
     warningPluginId,
   );
@@ -56,6 +59,7 @@ export function createSyncKeyedStore<T>(
   const scope = { pluginId, namespace, env };
   const writeScope = { ...scope, maxEntries, overflowPolicy };
   const warnLegacyUse = (method: string, replacement = `openKeyedStoreV2().${method}()`) => {
+    assertActive?.();
     if (legacyContract) {
       warnPluginSdkDeprecation({
         pluginId: warningPluginId,

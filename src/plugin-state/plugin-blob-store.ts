@@ -108,7 +108,10 @@ function createPluginBlobStoreInternal<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   env?: NodeJS.ProcessEnv,
+  assertActive?: () => void,
+  namespaceOwner: object | undefined = assertActive,
 ): PluginBlobStoreWithReceipts<TMetadata> {
+  assertActive?.();
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
@@ -133,15 +136,14 @@ function createPluginBlobStoreInternal<TMetadata>(
   }
   const overflowPolicy = optionPolicy.resolveOverflowPolicy(options.overflowPolicy);
   const defaultTtlMs = validateTtl(options.defaultTtlMs, "open");
-  optionPolicy.assertConsistent(pluginId, namespace, {
-    maxEntries,
-    maxBytesPerEntry,
-    maxBytesPerNamespace,
-    overflowPolicy,
-    defaultTtlMs,
-  });
+  optionPolicy.assertConsistent(
+    pluginId,
+    namespace,
+    { maxEntries, maxBytesPerEntry, maxBytesPerNamespace, overflowPolicy, defaultTtlMs },
+    namespaceOwner,
+  );
 
-  const scope = { pluginId, namespace, ...(env ? { env } : {}) };
+  const scope = { pluginId, namespace, assertActive, ...(env ? { env } : {}) };
   const prepareWrite = (
     key: string,
     bytes: Uint8Array,
@@ -217,12 +219,19 @@ function createPluginBlobStoreInternal<TMetadata>(
   };
 }
 
-/** Opens an async blob namespace for a non-core plugin id. */
-export function createPluginBlobStore<TMetadata>(
+export function createPluginBlobRuntimeStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
+  assertActive: () => void,
+  namespaceOwner: object = assertActive,
 ): PluginBlobStoreWithReceipts<TMetadata> {
-  return createPluginBlobStoreInternal<TMetadata>(pluginId, options);
+  return createPluginBlobStoreInternal<TMetadata>(
+    pluginId,
+    options,
+    undefined,
+    assertActive,
+    namespaceOwner,
+  );
 }
 
 /** Test-only factory with an isolated state environment. */

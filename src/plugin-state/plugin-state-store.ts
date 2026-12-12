@@ -141,25 +141,20 @@ function createKeyedStoreForPluginId<T>(
   assertActive?: () => void,
   moduleSource?: PluginStateOperationModuleSource,
   warningPluginId?: string,
+  namespaceOwner: object | undefined = assertActive,
 ): Required<PluginStateKeyedStore<T>> {
-  const prepared = prepareKeyedStoreOptions(pluginId, options);
-  const assertRetainedActive = options.retention === "retained" ? assertActive : undefined;
+  assertActive?.();
+  const prepared = prepareKeyedStoreOptions(pluginId, options, namespaceOwner);
   let legacyStore: Required<PluginStateSyncKeyedStore<T>> | undefined;
   const getLegacyStore = () =>
     (legacyStore ??= createSyncKeyedStore<T>(
       prepared,
-      assertRetainedActive,
+      assertActive,
       "PluginStateKeyedStore",
       warningPluginId,
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
-    ...createAsyncKeyedStore<T>(
-      prepared,
-      assertRetainedActive,
-      assertActive,
-      undefined,
-      moduleSource,
-    ),
+    ...createAsyncKeyedStore<T>(prepared, assertActive, assertActive, undefined, moduleSource),
     withCurrent: ({ assertCurrent, sessionEntryCurrent }) => {
       if (typeof assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
@@ -465,39 +460,39 @@ export function createPluginStateRuntimeStores(
   pluginId: string,
   assertRuntimeCurrent: () => void,
   captureModuleSource?: () => PluginStateOperationModuleSource | undefined,
+  namespaceOwner: object = assertRuntimeCurrent,
 ) {
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
   return {
     openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
-      if (options.retention === "retained") {
-        assertRuntimeCurrent();
-      }
       return createKeyedStoreForPluginId<T>(
         pluginId,
         options,
         assertRuntimeCurrent,
         captureModuleSource?.(),
         pluginId,
+        namespaceOwner,
       );
     },
     openKeyedStoreV2: <T>(
       options: OpenAsyncKeyedStoreOptions,
       authority?: PluginStateActionAuthority,
-    ) =>
-      createPluginStateKeyedStoreV2<T>(
-        pluginId,
-        options,
-        {
-          assertCurrent: () => {
-            assertRuntimeCurrent();
-            authority?.assertCurrent();
-          },
-          sessionEntryCurrent: authority?.sessionEntryCurrent,
-        },
+    ) => {
+      const assertCurrent = () => {
+        assertRuntimeCurrent();
+        authority?.assertCurrent();
+      };
+      assertCurrent();
+      return createAsyncKeyedStore<T>(
+        prepareKeyedStoreOptions(pluginId, options, namespaceOwner),
+        assertCurrent,
+        assertCurrent,
+        authority?.sessionEntryCurrent,
         captureModuleSource?.(),
-      ),
+      );
+    },
     openSyncKeyedStore: <T>(options: OpenKeyedStoreOptions) => {
       warnPluginSdkDeprecation({
         pluginId,
@@ -505,7 +500,14 @@ export function createPluginStateRuntimeStores(
         method: "api.runtime.state.openSyncKeyedStore",
         replacement: "api.runtime.state.openKeyedStoreV2 and await its operations",
       });
-      return createSyncKeyedStoreForPluginId<T>(pluginId, options, true, pluginId);
+      return createSyncKeyedStoreForPluginId<T>(
+        pluginId,
+        options,
+        true,
+        pluginId,
+        assertRuntimeCurrent,
+        namespaceOwner,
+      );
     },
   };
 }

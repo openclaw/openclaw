@@ -19,7 +19,11 @@ import {
   importPluginStateEntriesForDoctorForTests,
 } from "../plugin-sdk/plugin-state-test-runtime.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
-import { markPluginRegistryActive, revokePluginRecord } from "../plugins/registry-lifecycle.js";
+import {
+  markPluginRegistryActive,
+  markPluginRegistryRetired,
+  revokePluginRecord,
+} from "../plugins/registry-lifecycle.js";
 import type { PluginRecord } from "../plugins/registry-types.js";
 import { createPluginRegistry } from "../plugins/registry.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
@@ -292,15 +296,20 @@ describe("plugin-state-store.authority", () => {
           throw new Error(`Synthetic ${authority} authority closed`);
         }
       });
+      const options = {
+        namespace: "visitors",
+        maxEntries: 10,
+        overflowPolicy: "reject-new" as const,
+        env: state.env,
+      };
       const store = createPluginStateKeyedStore<{ expiresAt: number }>(
         "visitor-access",
-        {
-          namespace: "visitors",
-          maxEntries: 10,
-          overflowPolicy: "reject-new",
-          env: state.env,
-        },
+        options,
         authority === "plugin" ? assertInvocationCurrent : undefined,
+      );
+      const inspector = createPluginStateKeyedStore<{ expiresAt: number }>(
+        "visitor-access",
+        options,
       );
       const email = "visitor@example.test";
       const previous = { expiresAt: Date.now() + 60_000 };
@@ -346,7 +355,9 @@ describe("plugin-state-store.authority", () => {
           revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
         );
       }
-      expect(await store.lookup(email)).toEqual(revocation === "after commit" ? renewed : previous);
+      expect(await inspector.lookup(email)).toEqual(
+        revocation === "after commit" ? renewed : previous,
+      );
     },
   );
 
@@ -390,7 +401,7 @@ describe("plugin-state-store.runtime", () => {
   function setup(
     id: string,
     origin: PluginRecord["origin"] = "bundled",
-    active = false,
+    active = true,
     trustedOfficialInstall?: boolean,
   ) {
     const record = pluginRecord({
@@ -574,6 +585,95 @@ describe("plugin-state-store.runtime", () => {
     expect(await canonicalRetained.lookup("denied")).toBeUndefined();
   });
 
+  it("preserves successor state against retired legacy and blob handles", async ({
+    state: _state,
+  }) => {
+    const previous = setup("replacement-owner");
+    const keyed = previous.runtime.openKeyedStore<string>(keyedOptions);
+    const sync = previous.runtime.openSyncKeyedStore<string>(keyedOptions);
+    const blob = previous.runtime.openBlobStore<string>(blobOptions);
+    await keyed.register("key", "A");
+    await blob.register("key", new Uint8Array([1]), "A");
+    const observed = await keyed.observe!("key");
+    markPluginRegistryRetired(previous.registry.registry);
+    const next = setup("replacement-owner");
+    const current = next.runtime.openKeyedStoreV2<string>(keyedOptions);
+    const currentBlob = next.runtime.openBlobStore<string>(blobOptions);
+    await current.register("key", "B");
+    await currentBlob.register("key", new Uint8Array([2]), "B");
+    const sibling = next.addPlugin("other-owner", "bundled").openKeyedStoreV2<string>(keyedOptions);
+    await sibling.register("key", "other");
+    markPluginRegistryActive(previous.registry.registry);
+    const inactive = /runtime is no longer active/u;
+    for (const operation of [
+      () => keyed.register("key", "late"),
+      () => keyed.registerIfAbsent("fresh", "late"),
+      () => keyed.observe!("key"),
+      () =>
+        keyed.compareAndApply!("key", observed.comparison, {
+          operation: "delete",
+          action: "delete",
+        }),
+      () => keyed.update!("key", () => "late"),
+      () => keyed.deleteIf!("key", () => true),
+      () => keyed.deleteIfEqual!("key", "B"),
+      () => keyed.lookup("key"),
+      () => keyed.lookupMany!(["key"]),
+      () => keyed.consume("key"),
+      () => keyed.delete("key"),
+      () => keyed.entries(),
+      () => keyed.entriesInKeyRange!({ keyStartInclusive: "a", keyEndExclusive: "z", limit: 1 }),
+      () => keyed.count!(),
+      () => keyed.clear(),
+      () => blob.register("key", new Uint8Array([3]), "late"),
+      () => blob.registerIfAbsent("fresh", new Uint8Array([3]), "late"),
+      () => blob.registerIfAbsentWithReceipt("fresh", new Uint8Array([3]), "late"),
+      () => blob.lookup("key"),
+      () => blob.entries(),
+      () => blob.delete("key"),
+      () => blob.deleteExpiredKey("key"),
+      () => blob.deleteExpired(),
+      () => blob.clear(),
+    ]) {
+      await expect(operation()).rejects.toThrow(inactive);
+    }
+    for (const operation of [
+      () => sync.register("key", "late"),
+      () => sync.registerIfAbsent("fresh", "late"),
+      () => sync.update!("key", () => "late"),
+      () => sync.deleteIf!("key", () => true),
+      () => sync.lookup("key"),
+      () => sync.lookupMany!(["key"]),
+      () => sync.consume("key"),
+      () => sync.delete("key"),
+      () => sync.entries(),
+      () => sync.count!(),
+      () => sync.clear(),
+      () => keyed.withCurrent!({ assertCurrent() {} }),
+      () => previous.runtime.openKeyedStore(keyedOptions),
+      () => previous.runtime.openKeyedStoreV2(keyedOptions),
+      () => previous.runtime.openSyncKeyedStore(keyedOptions),
+      () => previous.runtime.openBlobStore(blobOptions),
+    ]) {
+      expect(operation).toThrow(inactive);
+    }
+    expect(await current.lookup("key")).toBe("B");
+    expect((await currentBlob.lookup("key"))?.metadata).toBe("B");
+    expect(await sibling.lookup("key")).toBe("other");
+    markPluginRegistryRetired(next.registry.registry);
+    const upgraded = setup("replacement-owner").runtime;
+    expect(
+      await upgraded.openKeyedStoreV2<string>({ ...keyedOptions, maxEntries: 20 }).lookup("key"),
+    ).toBe("B");
+    expect(
+      (await upgraded.openBlobStore<string>({ ...blobOptions, maxEntries: 20 }).lookup("key"))
+        ?.metadata,
+    ).toBe("B");
+    expect(() => upgraded.openSyncKeyedStore({ ...keyedOptions, maxEntries: 30 })).toThrow(
+      /incompatible options/u,
+    );
+  });
+
   it("fences revoked ingress reads, admission, and recovery", async ({ state }) => {
     const { record, registry, queue, claimed } = await ingress("config", "claimed");
     const entered = createDeferredCore();
@@ -680,7 +780,7 @@ describe("plugin-state-store.runtime", () => {
   });
 
   it("ignores plugin-supplied state directory overrides", async ({ state }) => {
-    const { runtime } = setup("diffs", "global", false, true);
+    const { runtime } = setup("diffs", "global", true, true);
     const redirectedEnv = {
       ...state.env,
       OPENCLAW_STATE_DIR: `${state.stateDir}-redirected`,
