@@ -575,8 +575,11 @@ and the prompt its runs get before anything is saved or run.
   so setup stops before saving the schedule. Connection-only drafts do not
   require skill files. Setup checks the approved connection tools and the
   required Knowledge tools against the scribe's own conversation before
-  saving. If that check fails, you can retry setup in
-  the same conversation after the tools become available.
+  saving. It checks the connection's current owner and read-only declaration
+  again. If the new conversation has not connected to its server yet, setup
+  checks the agent's main catalog again for that configured server. The
+  scribe's own tool restrictions still apply. If a check fails, you can
+  retry setup in the same conversation after the tools become available.
 - When removal or replacement is confirmed, or the plugin starts supplying its
   own scribe, the next administrator to open Scribes pauses the draft. An
   incomplete skill inventory leaves the automation unchanged. If a pause

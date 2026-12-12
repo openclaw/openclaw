@@ -619,6 +619,53 @@ it("checks a new connection draft against its conversation before saving", async
   expect(dialog.textContent).toContain("knowledge_grep");
 });
 
+it.each(["changed", "reassigned", "cold", "cold-changed"] as const)(
+  "confirms the approved connection when its catalog is %s",
+  async (state) => {
+    const tool = {
+      id: "crm__search",
+      pluginId: "crm",
+      mcpServer: "crm",
+      source: "mcp",
+      mcpReadOnly: true,
+    };
+    const w = fixture({
+      plugins: [{ id: "crm", name: "CRM", origin: "global", enabled: true }],
+      effective: [tool],
+      assess: () => ({ worth: true, reason: "Deals", recipe: "Read deals." }),
+    });
+    buttonNamed(rows(await w.render(), "Learn from CRM")[0]!, "Set up…").click();
+    await flush();
+    const dialog = w.page.querySelector("dialog")!;
+    const request = w.request.getMockImplementation()!;
+    w.request.mockImplementation(async (method, params) => {
+      if (method === "tools.effective" && params?.sessionKey === "agent:main:dock:new") {
+        const current =
+          state === "changed" ? { ...tool, mcpReadOnly: false } : { ...tool, pluginId: "other" };
+        return state.startsWith("cold")
+          ? { groups: [], notices: [{ id: "mcp-not-yet-connected", servers: ["crm"] }] }
+          : { groups: [{ tools: [current] }] };
+      }
+      return request(method, params);
+    });
+    if (state === "cold-changed") {
+      tool.mcpReadOnly = false;
+    }
+    buttonNamed(dialog, "Start").click();
+    await flush();
+    expect(w.request).toHaveBeenCalledWith("tools.effective", {
+      agentId: "main",
+      sessionKey: "agent:main:dock:new",
+    });
+    if (state === "cold") {
+      expect(writes(w.calls).map(([method]) => method)).toEqual(["cron.add"]);
+    } else {
+      expect(writes(w.calls)).toEqual([]);
+      expect(dialog.textContent).toContain(tool.id);
+    }
+  },
+);
+
 const fieldNotesJob = {
   id: "job-d",
   name: "Knowledge scribe · Learn from Field Notes",

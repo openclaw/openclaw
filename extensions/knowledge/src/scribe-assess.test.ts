@@ -50,6 +50,9 @@ it("preflights ingestion and limits the skill reader check to skill drafts", asy
   });
   await expect(check(false)).resolves.toEqual({ missing: ["knowledge_scribe_checkpoint"] });
   denied.clear();
+  denied.add("knowledge_status");
+  await expect(check(false)).resolves.toEqual({ missing: ["knowledge_status"] });
+  denied.clear();
   await expect(check(true)).resolves.toEqual({ missing: [] });
   sandbox.mode = "non-main";
   await expect(check(true)).resolves.toEqual({ missing: ["skills_read"] });

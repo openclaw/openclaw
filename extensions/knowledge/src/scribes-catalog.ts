@@ -229,37 +229,43 @@ export const SCRIBES: readonly ScribeDefinition[] = [
 
 const isBuiltIn = (id: string): id is BuiltInScribeId => SCRIBES.some((scribe) => scribe.id === id);
 
+export const DRAFT_WORKFLOW_TOOLS = {
+  status: "knowledge_status",
+  checkpoint: "knowledge_scribe_checkpoint",
+  grep: "knowledge_grep",
+  ontology: "knowledge_ontology",
+  createClaim: "knowledge_create_claim",
+  verify: "knowledge_verify",
+} as const;
+
 export const DRAFTED_TOOLS = [
-  "annotate",
-  "attach",
-  "attachment",
-  "connections",
-  "correct",
-  "create_claim",
-  "create_relationship",
-  "edit_body",
-  "evidence_read",
-  "extract_section",
-  "grep",
-  "history",
-  "lookup",
-  "merge",
-  "mutation",
-  "ontology",
-  "publish_batch",
-  "record",
-  "records",
-  "remember",
-  "resume",
-  "save_page",
-  "scribe_checkpoint",
-  "source_check",
-  "status",
-  "supersede",
-  "timeline",
-  "verify",
-  "withdraw",
-].map((tool) => `knowledge_${tool}`);
+  ...Object.values(DRAFT_WORKFLOW_TOOLS),
+  ...[
+    "annotate",
+    "attach",
+    "attachment",
+    "connections",
+    "correct",
+    "create_relationship",
+    "edit_body",
+    "evidence_read",
+    "extract_section",
+    "history",
+    "lookup",
+    "merge",
+    "mutation",
+    "publish_batch",
+    "record",
+    "records",
+    "remember",
+    "resume",
+    "save_page",
+    "source_check",
+    "supersede",
+    "timeline",
+    "withdraw",
+  ].map((tool) => `knowledge_${tool}`),
+].sort();
 
 export const SCRIBE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
 export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -591,10 +597,8 @@ type RunWording = {
   amounts?: true;
 };
 
-const ACCESS_UNPROVISIONED =
-  "Call knowledge_status. Go on when the scope is private and writes are enabled, or the store is unprovisioned (a vault that was never written reports writes off until its first write). Otherwise stop: this conversation lacks the owner's private Knowledge access.";
-const ACCESS_NEVER_WRITTEN =
-  'Call knowledge_status. Go on when the scope is private and writes are enabled; a never-written store reports "unprovisioned" and is created by your first Knowledge call. Otherwise stop: this conversation lacks the owner\'s private Knowledge access.';
+const ACCESS_UNPROVISIONED = `Call ${DRAFT_WORKFLOW_TOOLS.status}. Go on when the scope is private and writes are enabled, or the store is unprovisioned (a vault that was never written reports writes off until its first write). Otherwise stop: this conversation lacks the owner's private Knowledge access.`;
+const ACCESS_NEVER_WRITTEN = `Call ${DRAFT_WORKFLOW_TOOLS.status}. Go on when the scope is private and writes are enabled; a never-written store reports "unprovisioned" and is created by your first Knowledge call. Otherwise stop: this conversation lacks the owner's private Knowledge access.`;
 // Consolidation framed as claim filing only, before runs followed every step of its skill.
 const CLAIMS_ONLY = {
   work: {

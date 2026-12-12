@@ -24,7 +24,12 @@ import {
 } from "./scribe-run-history.js";
 import { openScheduleDialog } from "./scribe-schedule-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
-import { assessedScribe, offersReading, suggestScribes } from "./scribe-suggestions.js";
+import {
+  assessedScribe,
+  offersReading,
+  readConnectionTools,
+  suggestScribes,
+} from "./scribe-suggestions.js";
 import {
   ensureScribeConversation,
   needsUpgrade,
@@ -338,7 +343,7 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
       const { drafted } = snapshot.scribe;
       if (snapshot.scribe.requiredTools || drafted) {
         const preflight = async (sessionKey?: string) => {
-          const { missing } = await ui.base.invoke(
+          const { missing: unavailable } = await ui.base.invoke(
             "scribe_preflight",
             {
               agent: agentId,
@@ -351,6 +356,16 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
             },
             sessionKey ? { agentId, sessionKey } : undefined,
           );
+          let missing = unavailable;
+          if (sessionKey && drafted?.tools.length && !missing.length) {
+            const current = await readConnectionTools(host, agentId, sessionKey).catch(() => []);
+            const available = new Set(
+              current.filter((tool) => tool.pluginId === drafted.pluginId).map((tool) => tool.id),
+            );
+            missing = drafted.tools
+              .filter((tool) => !available.has(tool.id))
+              .map((tool) => tool.id);
+          }
           if (missing.length) {
             throw new ScribeActionError(
               t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),

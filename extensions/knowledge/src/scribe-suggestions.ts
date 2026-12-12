@@ -4,6 +4,7 @@ import { t } from "./i18n/index.js";
 import { SCRIBE_ASSESSMENT_LIMITS as limits } from "./limits.js";
 import {
   DRAFTED_TOOLS,
+  DRAFT_WORKFLOW_TOOLS,
   listWords,
   SCRIBE_NAME,
   scribeDeclarationKey,
@@ -110,9 +111,57 @@ export function assessedScribe(
     supplied: {
       ...scribe.supplied!,
       blurb: reason,
-      work: `Read what is new in ${source}: ${reads.join(", and ")}. Use only those readers and Knowledge's tools. Do not modify ${source}.\n\n${recipe}\n\nUse only the per-item progress rule from the Scribe runs section of knowledge-source-ingest. Skip the manifest scripts. Before reading, call knowledge_scribe_checkpoint with operation "read", scribe "drafted" and prefix "${scribeDeclarationKey(scribe.id)}/". Follow next as after. Use that prefix plus a stable item ID as the key. Skip only items whose saved version still matches. For new or changed items, check knowledge_grep for existing facts, use knowledge_ontology and knowledge_create_claim to save new facts with their evidence, and check the saved records with knowledge_verify. Only after verifying an item, call knowledge_scribe_checkpoint with operation "record", the same scribe and an entry containing its key and version in state. Leave incomplete items pending and never infer deletion from a partial read. If ${source} holds nothing new worth remembering, say so in the status line.`,
+      work: `Read what is new in ${source}: ${reads.join(", and ")}. Use only those readers and Knowledge's tools. Do not modify ${source}.\n\n${recipe}\n\nUse only the per-item progress rule from the Scribe runs section of knowledge-source-ingest. Skip the manifest scripts. Before reading, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "read", scribe "drafted" and prefix "${scribeDeclarationKey(scribe.id)}/". Follow next as after. Use that prefix plus a stable item ID as the key. Skip only items whose saved version still matches. For new or changed items, check ${DRAFT_WORKFLOW_TOOLS.grep} for existing facts, use ${DRAFT_WORKFLOW_TOOLS.ontology} and ${DRAFT_WORKFLOW_TOOLS.createClaim} to save new facts with their evidence, and check the saved records with ${DRAFT_WORKFLOW_TOOLS.verify}. Only after verifying an item, call ${DRAFT_WORKFLOW_TOOLS.checkpoint} with operation "record", the same scribe and an entry containing its key and version in state. Leave incomplete items pending and never infer deletion from a partial read. If ${source} holds nothing new worth remembering, say so in the status line.`,
     },
   };
+}
+
+export async function readConnectionTools(
+  host: Pick<ControlUiHost, "request">,
+  agentId: string,
+  sessionKey?: string,
+): Promise<(Tool & { pluginId: string; server?: string })[]> {
+  const effective = await host.request<{ groups?: { tools?: unknown[] }[]; notices?: unknown[] }>(
+    "tools.effective",
+    { agentId, sessionKey: sessionKey ?? `agent:${agentId}:main` },
+  );
+  const tools =
+    effective?.groups
+      ?.flatMap((group) => group.tools ?? [])
+      .filter((tool) => isRecord(tool) && tool.source === "mcp") ?? [];
+  if (sessionKey && !tools.length) {
+    const cold = effective?.notices?.find((n) => isRecord(n) && n.id === "mcp-not-yet-connected");
+    if (isRecord(cold) && Array.isArray(cold.servers)) {
+      const configured = new Set(cold.servers);
+      return (await readConnectionTools(host, agentId)).filter(
+        (tool) => tool.server && configured.has(tool.server),
+      );
+    }
+  }
+  return tools.flatMap((tool) => {
+    if (
+      !isRecord(tool) ||
+      tool.mcpReadOnly !== true ||
+      tool.deniedBySession === true ||
+      typeof tool.pluginId !== "string" ||
+      typeof tool.id !== "string" ||
+      !tool.id ||
+      tool.id.length > limits.toolIdChars
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: tool.id,
+        pluginId: tool.pluginId,
+        server: typeof tool.mcpServer === "string" ? tool.mcpServer : undefined,
+        description:
+          typeof tool.description === "string"
+            ? truncateUtf16Safe(tool.description, limits.descriptionChars)
+            : "",
+      },
+    ];
+  });
 }
 
 export async function suggestScribes(
@@ -167,32 +216,9 @@ export async function suggestScribes(
     }
   }
   if (sources.size) {
-    const effective = await host
-      .request<{ groups?: { tools?: unknown[] }[] }>("tools.effective", {
-        agentId,
-        sessionKey: `agent:${agentId}:main`,
-      })
-      .catch(() => undefined);
-    for (const tool of effective?.groups?.flatMap((group) => group.tools ?? []) ?? []) {
-      if (
-        !isRecord(tool) ||
-        tool.source !== "mcp" ||
-        tool.mcpReadOnly !== true ||
-        tool.deniedBySession === true ||
-        typeof tool.pluginId !== "string" ||
-        typeof tool.id !== "string" ||
-        !tool.id ||
-        tool.id.length > limits.toolIdChars
-      ) {
-        continue;
-      }
-      sources.get(tool.pluginId)?.tools.push({
-        id: tool.id,
-        description:
-          typeof tool.description === "string"
-            ? truncateUtf16Safe(tool.description, limits.descriptionChars)
-            : "",
-      });
+    const readers = await readConnectionTools(host, agentId).catch(() => []);
+    for (const { id, pluginId, description } of readers) {
+      sources.get(pluginId)?.tools.push({ id, description });
     }
   }
   const fromClawHub: Source[] = [];

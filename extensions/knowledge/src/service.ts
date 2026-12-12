@@ -43,7 +43,7 @@ import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import { NOTHING_SAVED } from "./remember-contract.js";
 import { assessSource } from "./scribe-assess.js";
-import { scribeById } from "./scribes-catalog.js";
+import { DRAFT_WORKFLOW_TOOLS, scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -837,13 +837,7 @@ export function createKnowledgeService(
           ? scribeById(input.scribe)?.requiredTools
           : {
               core: input.scribe.readsSkills ? ["skills_read"] : [],
-              knowledge: [
-                "knowledge_scribe_checkpoint",
-                "knowledge_grep",
-                "knowledge_ontology",
-                "knowledge_create_claim",
-                "knowledge_verify",
-              ],
+              knowledge: Object.values(DRAFT_WORKFLOW_TOOLS),
             };
       if (!required) {
         throw new Error("Unknown Scribe preflight.");
