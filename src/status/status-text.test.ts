@@ -934,6 +934,24 @@ describe("prepared status", () => {
     );
   });
 
+  it("names the reason when the provider declined Fast for the session's model", async () => {
+    await expectText(
+      render({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        sessionEntry: entry({
+          fastMode: true,
+          fastModeDeclined: {
+            provider: "anthropic",
+            model: "claude-opus-5-5",
+            reason: "extra_usage_disabled",
+          },
+        }),
+      }),
+      ["fast off (Anthropic declined Fast: usage credits are turned off for this account)"],
+    );
+  });
+
   it("uses the latest transcript until complete committed usage is available", async () => {
     const target = {
       agentId: "main",

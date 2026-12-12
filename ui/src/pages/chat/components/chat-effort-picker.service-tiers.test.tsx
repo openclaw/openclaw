@@ -141,3 +141,55 @@ it("keeps an uncommitted reasoning preview when other picker props refresh", asy
   slider.dispatchEvent(new Event("change", { bubbles: true }));
   expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "reasoning-preview");
 });
+
+it("names a provider's declined Fast and lets Fast be chosen again to retry", async () => {
+  const onFastModeSelect = vi.fn(async () => undefined);
+  const model: ModelCatalogEntry = {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    provider: "anthropic",
+    available: true,
+    supportsFastMode: true,
+  };
+  mountSolid(
+    ChatEffortPicker,
+    {
+      disabled: false,
+      thinkingDisabled: false,
+      sessionKey: "fast-declined",
+      thinking: resolveChatThinkingSelectState({
+        catalog: [],
+        sessionKey: "fast-declined",
+        sessionsResult: null,
+      }),
+      // The Gateway resolves a declined Fast to standard speed and names the reason.
+      fastMode: resolveChatFastModeSelectState({
+        catalog: [model],
+        connected: true,
+        currentModelOverride: "anthropic/claude-opus-5-5",
+        fastModeTarget: {
+          model: "claude-opus-5-5",
+          modelProvider: "anthropic",
+          fastMode: true,
+          effectiveFastMode: false,
+          fastModeDeclinedReason: "extra_usage_disabled",
+        },
+        gatewayAvailable: true,
+        loading: false,
+        sessionsResult: null,
+      }),
+      onFastModeSelect,
+      onThinkingSelect: vi.fn(async () => undefined),
+    },
+    host,
+  );
+  const declined =
+    "Anthropic declined Fast: usage credits are turned off for this account. Choose Fast to try again.";
+  expect(summary().title).toContain(declined);
+  await openPicker();
+  expect(host.querySelector("[data-chat-fast-declined]")?.textContent).toBe(declined);
+  const fast = host.querySelector<HTMLButtonElement>('[data-chat-speed-option="on"]')!;
+  expect(fast.getAttribute("aria-checked")).toBe("false");
+  fast.click();
+  expect(onFastModeSelect).toHaveBeenCalledWith("on", "fast-declined");
+});

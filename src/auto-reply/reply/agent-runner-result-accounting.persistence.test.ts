@@ -701,3 +701,24 @@ it("records an unavailable diagnostic after preflight compaction without usage",
 });
 
 registerAccountingReplacementRaceCases(createFixture);
+
+it("records a declined Fast turn on the session so later turns run at standard speed", async () => {
+  const fixture = await createFixture();
+  await fixture.patch({ fastMode: true });
+  fixture.setMeta({
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    fastModeDeclinedReason: "extra_usage_disabled",
+  });
+
+  await finalizeReplyAgentRun(fixture.context);
+
+  expect(fixture.read()).toMatchObject({
+    fastMode: true,
+    fastModeDeclined: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      reason: "extra_usage_disabled",
+    },
+  });
+});

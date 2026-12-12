@@ -488,6 +488,11 @@ type SessionEntryCore = SessionEntryProvenance &
     /** Explicit requested access program; omission follows the model/project default. */
     cyberAccessProgram?: SessionRow["cyberAccessProgram"];
     fastMode?: FastMode;
+    /**
+     * The provider ran a requested Fast turn on this model at standard speed. Fast stays off for
+     * this model until the session's speed or model changes, so later turns stop asking for it.
+     */
+    fastModeDeclined?: { provider: string; model: string; reason: string };
     toolOverrides?: SessionToolOverrides;
     /** Swarm group for collector-mode child sessions. */
     swarmGroupId?: string;

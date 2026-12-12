@@ -3409,6 +3409,15 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 }
 
+.chat-controls__speed-note {
+  margin: 0;
+  padding: 0 var(--oc-menu-item-padding-inline, 8px) 6px;
+  max-width: 32ch;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 /* Speed is a text row. Only the selected option paints its background. */
 .chat-controls__speed-panel--inline {
   display: flex;

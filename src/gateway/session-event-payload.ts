@@ -154,6 +154,7 @@ export function buildGatewaySessionSnapshot(params: {
     fastMode: sessionRow.fastMode,
     effectiveFastMode: sessionRow.effectiveFastMode,
     effectiveFastModeSource: sessionRow.effectiveFastModeSource,
+    fastModeDeclinedReason: sessionRow.fastModeDeclinedReason,
     fastAutoOnSeconds: sessionRow.fastAutoOnSeconds,
     toolOverrides: sessionRow.toolOverrides ?? null,
     verboseLevel: sessionRow.verboseLevel,

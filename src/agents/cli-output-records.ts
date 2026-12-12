@@ -548,6 +548,18 @@ export function parseCliJson(
   return { text, sessionId, usage };
 }
 
+// Claude Code answers a refused Fast request by resending it at standard speed and reports why.
+// `sdk_opt_in_required` only means this turn did not ask for Fast.
+function readClaudeFastModeDeclinedReason(parsed: Record<string, unknown>): string | undefined {
+  const reason = parsed.fast_mode_disabled_reason;
+  return parsed.fast_mode_state === "off" &&
+    typeof reason === "string" &&
+    /^[a-z0-9_]{1,64}$/u.test(reason) &&
+    reason !== "sdk_opt_in_required"
+    ? reason
+    : undefined;
+}
+
 export function parseClaudeCliJsonlResult(params: {
   backend: CliBackendConfig;
   providerId: string;
@@ -573,10 +585,14 @@ export function parseClaudeCliJsonlResult(params: {
   const childReceipt = isClaudeStreamJsonDialect(params)
     ? params.parsed.openclaw_child_runs
     : undefined;
+  const fastModeDeclinedReason = isClaudeStreamJsonDialect(params)
+    ? readClaudeFastModeDeclinedReason(params.parsed)
+    : undefined;
   return {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
+    ...(fastModeDeclinedReason ? { fastModeDeclinedReason } : {}),
     ...(isRecord(childReceipt) && Array.isArray(childReceipt.runs)
       ? {
           childRuns: {

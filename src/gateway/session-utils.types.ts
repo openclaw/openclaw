@@ -75,6 +75,8 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   fastMode?: FastMode;
   effectiveFastMode?: FastMode;
   effectiveFastModeSource?: FastModeSource;
+  /** Provider reason the session's model declined Fast; turns run at standard speed. */
+  fastModeDeclinedReason?: string;
   fastAutoOnSeconds?: number;
   verboseLevel?: string;
   traceLevel?: string;

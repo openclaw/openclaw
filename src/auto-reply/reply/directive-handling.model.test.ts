@@ -1111,6 +1111,32 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     );
   });
 
+  it("reports a declined Fast with its reason until Fast is chosen again", async () => {
+    const sessionEntry = createSessionEntry({
+      fastMode: true,
+      fastModeDeclined: {
+        provider: "anthropic",
+        model: "claude-opus-4-6",
+        reason: "extra_usage_disabled",
+      },
+    });
+    const run = (command: string) =>
+      runHandleCommand(command, {
+        provider: "anthropic",
+        model: "claude-opus-4-6",
+        sessionEntry,
+        currentFastMode: sessionEntry.fastMode,
+      });
+
+    expect((await run("/fast status"))?.text).toContain(
+      "Current fast mode: off (Anthropic declined Fast: usage credits are turned off for this account).",
+    );
+    await run("/fast on");
+    expect(sessionEntry).toMatchObject({ fastMode: true });
+    expect(sessionEntry.fastModeDeclined).toBeUndefined();
+    expect((await run("/fast status"))?.text).toContain("Current fast mode: on");
+  });
+
   it("persists and reports elevated-mode directives when allowed", async () => {
     const sessionEntry = createSessionEntry();
     for (const [command, text, level] of [

@@ -505,12 +505,18 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
             selected={view().selectedSpeed}
             disabled={props.fastMode.disabled}
             onSelect={(value) => {
-              if (value !== props.fastMode.persistedOverride) {
+              // A declined Fast keeps the saved choice; selecting it again is the retry.
+              if (value !== props.fastMode.persistedOverride || props.fastMode.declined) {
                 void props.onFastModeSelect(value, props.sessionKey);
               }
             }}
           />
         </div>
+      )}
+      {props.fastMode.supported && props.fastMode.declined && (
+        <p class="chat-controls__speed-note" role="status" data-chat-fast-declined="true">
+          {props.fastMode.hint}
+        </p>
       )}
     </div>
   );

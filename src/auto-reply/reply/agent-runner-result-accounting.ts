@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
-import { resolveFastModeState } from "../../agents/fast-mode.js";
+import { formatFastModeDeclined, resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
@@ -36,6 +36,7 @@ import { incrementCompactionCount } from "./session-updates.js";
 import { prepareSessionUsageUpdate } from "./session-usage.js";
 
 const modelFallbackLog = createSubsystemLogger("model-fallback");
+const fastModeLog = createSubsystemLogger("fast-mode");
 
 type AgentTurnAccountingContext = Pick<
   FinalizeReplyAgentRunInput,
@@ -385,6 +386,20 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       { kind: "fallback-notice", notice: fallbackNotice },
       { kind: "activity", updatedAt: Date.now() },
     ]);
+  }
+  const fastModeDeclinedReason = runResult.meta?.agentMeta?.fastModeDeclinedReason;
+  if (fastModeDeclinedReason && providerUsed && modelUsed) {
+    fastModeLog.warn(
+      `${formatFastModeDeclined({ provider: providerUsed, reason: fastModeDeclinedReason })} (${fastModeDeclinedReason}). ${providerUsed}/${modelUsed} ran at standard speed; session ${sessionKey ?? followupRun.run.sessionId} stops requesting Fast for this model until its speed or model changes.`,
+    );
+    if (!preserveUserFacingSessionState) {
+      activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
+        {
+          kind: "fast-mode-declined",
+          declined: { provider: providerUsed, model: modelUsed, reason: fastModeDeclinedReason },
+        },
+      ]);
+    }
   }
   const runtimeContextTokens =
     ctxTokens !== undefined && Number.isFinite(ctxTokens) && ctxTokens > 0

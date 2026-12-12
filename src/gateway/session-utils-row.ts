@@ -471,6 +471,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("toolOverrides", entry?.toolOverrides),
     ...definedSessionRowField("effectiveFastMode", input.fastModeState?.mode),
     ...definedSessionRowField("effectiveFastModeSource", input.fastModeState?.source),
+    ...definedSessionRowField("fastModeDeclinedReason", input.fastModeState?.declinedReason),
     ...definedSessionRowField("fastAutoOnSeconds", input.fastModeState?.fastAutoOnSeconds),
     ...definedSessionRowField("verboseLevel", entry?.verboseLevel),
     ...definedSessionRowField("traceLevel", entry?.traceLevel),

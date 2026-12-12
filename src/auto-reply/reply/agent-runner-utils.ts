@@ -214,7 +214,7 @@ export function resolveRunFastModeForFallbackCandidate(params: {
   config: OpenClawConfig;
   provider: string;
   model: string;
-  sessionEntry?: Pick<SessionEntry, "fastMode">;
+  sessionEntry?: Pick<SessionEntry, "fastMode" | "fastModeDeclined">;
   sessionModel?: { provider: string; model: string };
 }) {
   const state = resolveFastModeState({

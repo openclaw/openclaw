@@ -181,3 +181,41 @@ describe("fast-mode request assembly", () => {
     },
   );
 });
+
+it("stops requesting Fast for the model whose provider declined it in this session", () => {
+  const run = {
+    agentId: "main",
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    thinkingCatalog: [],
+  } as unknown as FollowupRun["run"];
+  const sessionEntry = {
+    fastMode: true,
+    fastModeDeclined: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      reason: "extra_usage_disabled",
+    },
+  };
+  const candidate = (model: string) =>
+    resolveRunFastModeForFallbackCandidate({
+      run: { ...run, model },
+      config: {},
+      provider: "anthropic",
+      model,
+      sessionEntry,
+      sessionModel: { provider: "anthropic", model },
+    }).fastMode;
+
+  // Claude CLI receives `--fast-mode on` only for `fastMode === true`.
+  expect(candidate("claude-opus-5-5")).toBe(false);
+  expect(candidate("claude-fable-5-2")).toBe(true);
+  expect(
+    resolveFastModeState({
+      cfg: {},
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      sessionEntry,
+    }),
+  ).toMatchObject({ mode: false, enabled: false, source: "session", declinedReason: "extra_usage_disabled" });
+});

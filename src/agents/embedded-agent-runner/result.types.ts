@@ -21,6 +21,8 @@ import type { NormalizedUsage } from "../usage.js";
 export type EmbeddedAgentMeta = {
   sessionId: string;
   requestedFastMode?: FastMode;
+  /** Provider reason a requested Fast turn ran at standard speed (Claude CLI). */
+  fastModeDeclinedReason?: string;
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   cyberAccessProgramFallback?: AccessProgramFallback;
   cyberAccessProgramRepair?: {
