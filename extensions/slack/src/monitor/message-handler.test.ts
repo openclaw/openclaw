@@ -590,7 +590,7 @@ describe("createSlackMessageHandler", () => {
         botToken: "unused",
         mediaLimit: (await ctx.readRuntimeContext()).mediaLimit,
         preloadedMedia: new Map([
-          [file, { path: "/tmp/note.txt", placeholder: "[Slack file: note.txt]" }],
+          [file, { path: "/tmp/note.txt", size: 1, placeholder: "[Slack file: note.txt]" }],
         ]),
       });
       const prepared = {
