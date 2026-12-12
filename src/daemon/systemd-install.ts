@@ -49,7 +49,7 @@ import {
   readSystemctlDetail,
   reloadSystemdUserManager,
 } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -624,10 +624,11 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  const unitName = `${resolveSystemdServiceName(env)}.service`;
+  const installed = await findSystemdGatewayScope(env, "user");
+  const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
   await disableSystemdUserUnitForRemoval(env, unitName);
 
-  const unitPath = resolveSystemdUnitPath(env);
+  const unitPath = installed?.unitPath ?? resolveSystemdUnitPath(env);
   let removed = false;
   try {
     await fs.unlink(unitPath);
