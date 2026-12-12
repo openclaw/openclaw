@@ -13,16 +13,105 @@ import { mergeSessionTranscriptContext } from "./session-transcript-context.runt
 
 const dirs = useSessionStoreTempDirs(afterAll, "reaction-pending-context-");
 
+async function createSession(sessionId: string) {
+  const scope = {
+    agentId: "main",
+    sessionId,
+    sessionKey: "agent:main:main",
+    storePath: path.join(dirs.make(), "sessions.json"),
+  };
+  const sessionEntry = { sessionId, chatType: "group" as const, updatedAt: 1 };
+  await replaceSessionEntry(scope, sessionEntry);
+  return { scope, sessionEntry };
+}
+
+const deliveredReaction = {
+  role: "toolResult",
+  toolName: "message",
+  toolCallId: "reaction",
+  timestamp: 3000,
+  content: [{ type: "text", text: '{"ok":true}' }],
+  details: {
+    messageDelivery: {
+      status: "settled",
+      partialDelivery: false,
+      createdThreadIds: [],
+      sourceReplyDelivered: true,
+    },
+  },
+};
+
+it("matches a delivered reaction to its run across an intervening request", async () => {
+  const { scope } = await createSession("interleaved");
+  const history = [
+    { messageId: "original", sender: "User", body: "React to my message." },
+    { messageId: "steer", sender: "User", body: "Use a thumbs up." },
+    { messageId: "other", sender: "User", body: "What time is it?" },
+  ];
+  await persistTurn(scope, {
+    updateMode: "none",
+    messages: history.map(({ messageId, body }) => ({
+      message: {
+        role: "user",
+        content: body,
+        __openclaw: {
+          transport: { messageId },
+          runId: `run-${messageId}`,
+          ...(messageId === "steer" ? { steerTargetRunId: "run-original" } : {}),
+        },
+      },
+    })),
+  });
+  await persistTurn(scope, {
+    updateMode: "none",
+    runId: "run-original",
+    messages: [{ message: deliveredReaction }],
+  });
+  for (const historyKind of ["pending", "recent"] as const) {
+    const ctx: FinalizedMsgContext = {
+      Body: "Next request",
+      SessionKey: scope.sessionKey,
+      CommandAuthorized: false,
+      SessionTranscriptContext: { historyLimit: 3, historyKind },
+      InboundHistory: history.slice(),
+    };
+    await mergeSessionTranscriptContext({ ...scope, ctx });
+    const prompt = buildInboundUserContext(ctx).text;
+    expect(prompt).toContain("What time is it?");
+    expect(prompt).not.toContain("React to my message.");
+    expect(prompt).not.toContain("Use a thumbs up.");
+  }
+});
+
+it("does not attribute a reaction across a user outside the timestamp window", async () => {
+  const { scope } = await createSession("clock-skew");
+  await persistTurn(scope, {
+    updateMode: "none",
+    messages: [
+      {
+        role: "user",
+        content: "Still pending.",
+        timestamp: 1000,
+        __openclaw: { transport: { messageId: "pending" } },
+      },
+      { role: "user", content: "React to this.", timestamp: 4100 },
+      deliveredReaction,
+    ].map((message) => ({ message })),
+  });
+  const ctx: FinalizedMsgContext = {
+    Body: "Next request",
+    SessionKey: "agent:main:running",
+    CommandAuthorized: false,
+    SessionTranscriptContext: { historyLimit: 1, beforeTimestampMs: 4000 },
+  };
+  await mergeSessionTranscriptContext({ ...scope, ctx });
+  expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(["Still pending."]);
+});
+
 it.each(["empty", "image", "image-page"])(
   "restores the visible-text window across sessions with %s user turns",
   async (kind) => {
-    const scope = {
-      agentId: "main",
-      sessionId: `cross-session-${kind}`,
-      sessionKey: "agent:main:recorded",
-      storePath: path.join(dirs.make(), "sessions.json"),
-    };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const { scope } = await createSession(`cross-session-${kind}`);
     await persistTurn(scope, {
       updateMode: "none",
       messages: [
@@ -72,14 +161,7 @@ it.each([
 ] as const)(
   "retains only pending requests after a %s reaction",
   async (label, status, sourceReplyDelivered, partialDelivery, pending) => {
-    const scope = {
-      agentId: "main",
-      sessionId: label,
-      sessionKey: "agent:main:main",
-      storePath: path.join(dirs.make(), "sessions.json"),
-    };
-    const sessionEntry = { sessionId: label, chatType: "group" as const, updatedAt: 1 };
-    await replaceSessionEntry(scope, sessionEntry);
+    const { scope, sessionEntry } = await createSession(label);
     const user = (text: string, messageId: string, timestamp: number) =>
       persistUserTurnTranscript({
         ...scope,
@@ -108,20 +190,13 @@ it.each([
         },
         {
           message: {
-            role: "toolResult",
+            ...deliveredReaction,
             toolName: label === "non-messaging" ? "exec" : "message",
             isError: label === "presentation-error",
-            toolCallId: "reaction",
-            timestamp: 3000,
-            content: [
-              {
-                type: "text",
-                text:
-                  label === "presentation-error"
-                    ? "Presentation failed after delivery"
-                    : '{"ok":true}',
-              },
-            ],
+            content:
+              label === "presentation-error"
+                ? [{ type: "text", text: "Presentation failed after delivery" }]
+                : deliveredReaction.content,
             details: {
               messageDelivery: {
                 status,
@@ -204,6 +279,6 @@ it.each([
     const visible = await readText({ ...scope, includeMessageToolSourceReplies: true });
     expect(visible).toHaveLength(label === "media-only-followup" ? 4 : 3);
     expect(visible.every((entry) => entry.text.length > 0)).toBe(true);
-    expect(visible.some((entry) => "hasCompletedAnswer" in entry)).toBe(false);
+    expect(visible.some((entry) => "isCompletedAnswer" in entry)).toBe(false);
   },
 );
