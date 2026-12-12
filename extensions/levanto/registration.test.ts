@@ -125,7 +125,7 @@ it("registers a decision-only agent-scoped provider with standard credential set
       chat: false,
       decision: {
         questions: {
-          choice: { probabilities: "categorical", maxImageOptions: 20 },
+          choice: { probabilities: "categorical", maxOptions: 256, maxImageOptions: 20 },
           score: { probabilities: "categorical", minOptions: 2, maxOptions: 26 },
         },
         reasoning: { default: "off" },
@@ -251,13 +251,37 @@ it("preserves native sort without pairwise fan-out", async () => {
   expect(outcome.result.usage).toBeUndefined();
   expect(fetch).toHaveBeenCalledOnce();
 });
+it("sends a text choice with the native maximum of 256 options", async () => {
+  const options = Array.from({ length: 256 }, (_, i) => `option ${i}`);
+  const input = questionBatch("c", {
+    type: "choice",
+    criteria: Object.fromEntries(options.map((option) => [option, null])),
+  });
+  const native = nativeReply("c", "choice", {
+    chosen: "option 0",
+    probability: 0.9,
+    probabilities: options.map((option, i) => ({ option, probability: i === 0 ? 0.9 : 0 })),
+  });
+  const { provider, context, fetch } = fixture(native);
+  await expect(provider.evaluate(input, context)).resolves.toMatchObject({ status: "ok" });
+  expect(sentRequest(fetch).body.question.options).toHaveLength(256);
+});
 it.each<DecisionBatchV2>([
   questionBatch("s", { type: "score", criteria: ["only"] }),
   questionBatch("s", { type: "score", criteria: Array.from({ length: 27 }, () => "level") }),
   questionBatch("c", {
     type: "choice",
-    criteria: Object.fromEntries(Array.from({ length: 121 }, (_, i) => [String(i), null])),
+    criteria: Object.fromEntries(Array.from({ length: 257 }, (_, i) => [String(i), null])),
   }),
+  {
+    ...imageBatch,
+    questions: {
+      c: {
+        type: "choice",
+        criteria: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [String(i), null])),
+      },
+    },
+  },
   questionBatch("t", {
     type: "tags",
     criteria: Object.fromEntries(Array.from({ length: 121 }, (_, i) => [String(i), null])),

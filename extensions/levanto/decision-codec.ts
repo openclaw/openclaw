@@ -145,7 +145,7 @@ export function encodeSageDecisionInput(batch: DecisionBatchV2) {
   for (const q of questions) {
     if (
       (q.kind === "scale" && q.levels.length > 26) ||
-      (q.kind === "choice" && q.options.length > (batch.state.type === "image" ? 20 : 120)) ||
+      (q.kind === "choice" && q.options.length > (batch.state.type === "image" ? 20 : 256)) ||
       (q.kind === "tags" && q.tags.length > 120)
     ) {
       return undefined;
