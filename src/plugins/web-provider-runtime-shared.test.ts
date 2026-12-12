@@ -103,143 +103,108 @@ describe("web-provider-runtime-shared", () => {
     },
   );
 
-  it.each([
-    {
-      label: "loaded candidate stays in generation",
-      generationPlugins: [pluginRecord("brave", "loaded")],
-      config: {},
-      params: { onlyPluginIds: ["brave"] },
-    },
-    {
-      label: "settled disabled candidate stays in generation without reloading",
-      generationPlugins: [pluginRecord("brave", "disabled")],
-      config: {},
-      params: { onlyPluginIds: ["brave"] },
-    },
-    {
-      label: "settled failed candidate stays in generation without reloading",
-      generationPlugins: [pluginRecord("brave", "error")],
-      config: {},
-      params: { onlyPluginIds: ["brave"] },
-    },
-    {
-      label: "non-allowlisted explicit candidate stays in generation without loading",
-      generationPlugins: [pluginRecord("search-fusion", "loaded")],
-      config: { plugins: { allow: ["search-fusion"] } },
-      params: { onlyPluginIds: ["brave"] },
-    },
-  ])("generation stays authoritative: $label", ({ generationPlugins, config, params }) => {
-    const registry = createEmptyPluginRegistry();
-    registry.plugins.push(...generationPlugins);
-    const requestRegistry = createEmptyPluginRegistry();
-    const mapRegistryProviders = vi.fn(() => []);
+  it.each<[string, PluginRecord[], { plugins?: { allow?: string[] } }]>([
+    ["loaded", [pluginRecord("brave", "loaded")], {}],
+    ["disabled", [pluginRecord("brave", "disabled")], {}],
+    ["failed", [pluginRecord("brave", "error")], {}],
+    [
+      "non-allowlisted",
+      [pluginRecord("search-fusion", "loaded")],
+      { plugins: { allow: ["search-fusion"] } },
+    ],
+  ])(
+    "generation stays authoritative for %s explicit candidate",
+    (_label, generationPlugins, config) => {
+      const registry = createEmptyPluginRegistry();
+      registry.plugins.push(...generationPlugins);
+      const mapRegistryProviders = vi.fn(() => []);
 
-    const result = withPluginRuntimeRegistryScope(requestRegistry, () =>
-      withPluginRuntimeGenerationRegistryScope(registry, () =>
-        resolvePluginWebProviders(
-          { config, ...params },
-          resolution({
-            resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-              config,
-              activationSourceConfig: config,
-              autoEnabledReasons: {},
-              manifestRecords,
+      const result = withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+        withPluginRuntimeGenerationRegistryScope(registry, () =>
+          resolvePluginWebProviders(
+            { config, onlyPluginIds: ["brave"] },
+            resolution({
+              resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+                config,
+                activationSourceConfig: config,
+                autoEnabledReasons: {},
+                manifestRecords,
+              }),
+              mapRegistryProviders,
             }),
-            mapRegistryProviders,
-          }),
+          ),
         ),
-      ),
-    );
-
-    expect(result).toEqual([]);
-    expect(mapRegistryProviders).toHaveBeenCalledExactlyOnceWith({
-      registry,
-      onlyPluginIds: ["brave"],
-    });
-    expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
-  });
-
-  it.each(["sync", "async"] as const)(
-    "supplements only unrecorded candidates and preserves settled generation outcomes (%s)",
-    async (mode) => {
-      const generationRegistry = createEmptyPluginRegistry();
-      const pinnedEntry = searchEntry("pinned-broker");
-      generationRegistry.plugins.push(
-        pluginRecord("pinned-broker", "loaded"),
-        pluginRecord("disabled-search", "disabled"),
-        pluginRecord("failed-search", "error"),
-      );
-      generationRegistry.webSearchProviders.push(pinnedEntry);
-
-      const loadedRegistry = createEmptyPluginRegistry();
-      const delegateFromLoad = searchEntry("delegate-search");
-      loadedRegistry.plugins.push(pluginRecord("delegate-search", "loaded"));
-      loadedRegistry.webSearchProviders.push(delegateFromLoad);
-      mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
-      mocks.loadOpenClawPluginsAsync.mockResolvedValue(loadedRegistry);
-
-      const candidates = ["pinned-broker", "disabled-search", "failed-search", "delegate-search"];
-      let seenRegistry: PluginRegistry | undefined;
-      const mapRegistryProviders = vi.fn(({ registry }: { registry: PluginRegistry }) => {
-        seenRegistry = registry;
-        return registry.webSearchProviders.map((entry) => entry.provider.id);
-      });
-      const res = resolution({
-        resolveCandidatePluginIds: () => candidates,
-        mapRegistryProviders,
-      });
-
-      const result = await withPluginRuntimeGenerationRegistryScope(generationRegistry, () =>
-        mode === "async"
-          ? resolvePluginWebProvidersAsync({ config: {}, includeUnloadedCandidates: true }, res)
-          : resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, res),
       );
 
-      expect(result).toEqual(["pinned-broker", "delegate-search"]);
-      expect(seenRegistry?.webSearchProviders).toEqual([pinnedEntry, delegateFromLoad]);
-      expect(seenRegistry?.plugins.map((plugin) => `${plugin.id}:${plugin.status}`)).toEqual([
-        "pinned-broker:loaded",
-        "disabled-search:disabled",
-        "failed-search:error",
-        "delegate-search:loaded",
-      ]);
-
-      const loaderMock =
-        mode === "async" ? mocks.loadOpenClawPluginsAsync : mocks.loadOpenClawPlugins;
-      expect(loaderMock).toHaveBeenCalledOnce();
-      expect(requireRecord(loaderMock.mock.calls[0]?.[0])).toMatchObject({
-        cache: true,
-        activate: false,
-        onlyPluginIds: ["delegate-search"],
+      expect(result).toEqual([]);
+      expect(mapRegistryProviders).toHaveBeenCalledExactlyOnceWith({
+        registry,
+        onlyPluginIds: ["brave"],
       });
+      expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
     },
   );
 
-  it("supplements an unrecorded explicit onlyPluginIds request from scoped load", () => {
+  it("supplements unrecorded candidates, preserves settled outcomes, and shares loader scope", async () => {
     const generationRegistry = createEmptyPluginRegistry();
-    generationRegistry.plugins.push(pluginRecord("pinned-broker", "loaded"));
-    const loadedRegistry = createEmptyPluginRegistry();
-    loadedRegistry.plugins.push(pluginRecord("brave", "loaded"));
-    loadedRegistry.webSearchProviders.push(searchEntry("brave"));
-    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
-
-    const result = withPluginRuntimeGenerationRegistryScope(generationRegistry, () =>
-      resolvePluginWebProviders(
-        { config: {}, onlyPluginIds: ["brave"] },
-        resolution({
-          mapRegistryProviders: ({ registry }) =>
-            registry.webSearchProviders.map((entry) => entry.provider.id),
-        }),
-      ),
+    const pinnedEntry = searchEntry("pinned-broker");
+    generationRegistry.plugins.push(
+      pluginRecord("pinned-broker", "loaded"),
+      pluginRecord("disabled-search", "disabled"),
+      pluginRecord("failed-search", "error"),
     );
+    generationRegistry.webSearchProviders.push(pinnedEntry);
 
-    expect(result).toEqual(["brave"]);
-    expect(mocks.loadOpenClawPlugins).toHaveBeenCalledOnce();
+    const delegateEntry = searchEntry("delegate-search");
+    const extra = createEmptyPluginRegistry();
+    extra.plugins.push(pluginRecord("delegate-search", "loaded"));
+    extra.webSearchProviders.push(delegateEntry);
+    mocks.loadOpenClawPlugins.mockReturnValue(extra);
+    mocks.loadOpenClawPluginsAsync.mockResolvedValue(extra);
+
+    let seenRegistry: PluginRegistry | undefined;
+    const deps = resolution({
+      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+        onlyPluginIds
+          ? [...onlyPluginIds]
+          : ["pinned-broker", "disabled-search", "failed-search", "delegate-search"],
+      mapRegistryProviders: ({ registry, onlyPluginIds }) => {
+        seenRegistry = registry;
+        return registry.webSearchProviders
+          .filter((entry) => !onlyPluginIds || onlyPluginIds.includes(entry.pluginId))
+          .map((entry) => entry.provider.id);
+      },
+    });
+
+    const [listed, searched, unscoped, listedAsync] =
+      await withPluginRuntimeGenerationRegistryScope(generationRegistry, async () => [
+        resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, deps),
+        resolvePluginWebProviders({ config: {}, onlyPluginIds: ["delegate-search"] }, deps),
+        resolvePluginWebProviders({ config: {} }, deps),
+        await resolvePluginWebProvidersAsync({ config: {}, includeUnloadedCandidates: true }, deps),
+      ]);
+
+    expect(listed).toEqual(["pinned-broker", "delegate-search"]);
+    expect(searched).toEqual(["delegate-search"]);
+    expect(unscoped).toEqual(["pinned-broker"]);
+    expect(listedAsync).toEqual(["pinned-broker", "delegate-search"]);
+    expect(seenRegistry?.webSearchProviders).toEqual([pinnedEntry, delegateEntry]);
+    expect(seenRegistry?.plugins.map((p) => `${p.id}:${p.status}`)).toEqual([
+      "pinned-broker:loaded",
+      "disabled-search:disabled",
+      "failed-search:error",
+      "delegate-search:loaded",
+    ]);
+    expect(mocks.loadOpenClawPlugins).toHaveBeenCalledTimes(2);
+    expect(mocks.loadOpenClawPlugins.mock.calls[0]?.[0]).toEqual(
+      mocks.loadOpenClawPlugins.mock.calls[1]?.[0],
+    );
     expect(requireRecord(mocks.loadOpenClawPlugins.mock.calls[0]?.[0])).toMatchObject({
       cache: true,
       activate: false,
-      onlyPluginIds: ["brave"],
+      onlyPluginIds: ["delegate-search"],
     });
+    expect(mocks.loadOpenClawPluginsAsync).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -265,62 +230,6 @@ describe("web-provider-runtime-shared", () => {
       expect(mocks.loadOpenClawPlugins).toHaveBeenCalledTimes(owner ? 0 : 1);
     },
   );
-
-  it("uses the same supplemental loader scope across listing and explicit search", () => {
-    const generationRegistry = createEmptyPluginRegistry();
-    generationRegistry.plugins = [pluginRecord("pinned-broker", "loaded")];
-    generationRegistry.webSearchProviders = [searchEntry("pinned-broker")];
-
-    const delegateEntry = searchEntry("delegate");
-    const extra = createEmptyPluginRegistry();
-    extra.plugins = [
-      pluginRecord("delegate", "loaded"),
-      pluginRecord("disabled-search", "disabled"),
-    ];
-    extra.webSearchProviders = [delegateEntry];
-    mocks.loadOpenClawPlugins.mockReturnValue(extra);
-
-    const mapRegistryProviders = vi.fn(
-      ({
-        registry,
-        onlyPluginIds,
-      }: {
-        registry: PluginRegistry;
-        onlyPluginIds?: readonly string[];
-      }) =>
-        registry.webSearchProviders
-          .filter((entry) => !onlyPluginIds || onlyPluginIds.includes(entry.pluginId))
-          .map((entry) => entry.provider.id),
-    );
-    const deps = resolution({
-      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-        onlyPluginIds ? [...onlyPluginIds] : ["delegate", "disabled-search", "pinned-broker"],
-      mapRegistryProviders,
-    });
-
-    const listed = withPluginRuntimeGenerationRegistryScope(generationRegistry, () =>
-      resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, deps),
-    );
-    const searched = withPluginRuntimeGenerationRegistryScope(generationRegistry, () =>
-      resolvePluginWebProviders({ config: {}, onlyPluginIds: ["delegate"] }, deps),
-    );
-    const unscoped = withPluginRuntimeGenerationRegistryScope(generationRegistry, () =>
-      resolvePluginWebProviders({ config: {} }, deps),
-    );
-
-    expect(listed).toEqual(["pinned-broker", "delegate"]);
-    expect(searched).toEqual(["delegate"]);
-    expect(unscoped).toEqual(["pinned-broker"]);
-    expect(mocks.loadOpenClawPlugins).toHaveBeenCalledTimes(2);
-    expect(mocks.loadOpenClawPlugins.mock.calls[0]?.[0]).toEqual(
-      mocks.loadOpenClawPlugins.mock.calls[1]?.[0],
-    );
-    expect(requireRecord(mocks.loadOpenClawPlugins.mock.calls[0]?.[0])).toMatchObject({
-      cache: true,
-      activate: false,
-      onlyPluginIds: ["delegate", "disabled-search"],
-    });
-  });
 
   it("loads only the candidate plugins when no generation is bound", () => {
     const loadedRegistry = createEmptyPluginRegistry();

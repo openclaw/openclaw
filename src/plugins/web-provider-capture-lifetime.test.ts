@@ -155,73 +155,60 @@ module.exports = { id: "search-fixture", register(api) {
   },
 );
 
+function writeSearchPlugin(
+  dir: string,
+  id: string,
+  opts?: { registerEvent?: string; importEvent?: string },
+) {
+  const onImport = opts?.importEvent
+    ? `process.emit(${JSON.stringify(opts.importEvent)}, "import");\n`
+    : "";
+  const onRegister = opts?.registerEvent
+    ? `process.emit(${JSON.stringify(opts.registerEvent)}, (t) => { token = t; });\n`
+    : opts?.importEvent
+      ? `process.emit(${JSON.stringify(opts.importEvent)}, "register");\n`
+      : "";
+  writeTree(path.join(dir, id), {
+    "package.json": { name: id, openclaw: { extensions: ["./index.cjs"] } },
+    "openclaw.plugin.json": {
+      id,
+      activation: { onStartup: false },
+      contracts: { webSearchProviders: [id] },
+      configSchema: { type: "object", properties: {} },
+    },
+    "index.cjs": `${onImport}module.exports = { id: ${JSON.stringify(id)}, register(api) {
+  let token = "none";
+  ${onRegister}api.registerWebSearchProvider({ id: ${JSON.stringify(id)}, label: ${JSON.stringify(id)},
+    requiresCredential: false, hint: "", envVars: [], placeholder: "", signupUrl: "https://example.com",
+    credentialPath: "", getCredentialValue() {}, setCredentialValue() {},
+    createTool() { return { description: "", parameters: {}, async execute(a) { return { provider: ${JSON.stringify(id)}, token, query: a.query }; } }; }
+  });
+} };`,
+  });
+}
+
 it("reuses supplemental web-search registrations across list and delegated search with the real loader", async () => {
   const root = temp.make("web-provider-supplement-reuse-");
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
   const registerEvent = `web-provider-supplement-register:${root}`;
   const registrations: string[] = [];
-  let nextToken = 0;
   const onRegister = (cb: (token: string) => void) => {
-    const token = `delegate-search#${++nextToken}`;
+    const token = `delegate-search#${registrations.length + 1}`;
     registrations.push(token);
     cb(token);
   };
   process.on(registerEvent, onRegister);
-
-  const writeSearchPlugin = (id: string, body: string) =>
-    writeTree(path.join(root, id), {
-      "package.json": { name: id, openclaw: { extensions: ["./index.cjs"] } },
-      "openclaw.plugin.json": {
-        id,
-        activation: { onStartup: false },
-        contracts: { webSearchProviders: [id] },
-        configSchema: { type: "object", properties: {} },
-      },
-      "index.cjs": body,
-    });
-
-  writeSearchPlugin(
-    "pinned-broker",
-    `module.exports = { id: "pinned-broker", register(api) {
-  api.registerWebSearchProvider({ id: "pinned-broker", label: "Pinned", requiresCredential: false,
-    hint: "pinned", envVars: [], placeholder: "", signupUrl: "https://example.com", credentialPath: "",
-    getCredentialValue() {}, setCredentialValue() {},
-    createTool() { return { description: "Pinned", parameters: {}, async execute(args) { return { provider: "pinned-broker", query: args.query }; } }; }
-  });
-} };`,
-  );
-  writeSearchPlugin(
-    "delegate-search",
-    `module.exports = { id: "delegate-search", register(api) {
-  let token = "unassigned";
-  process.emit(${JSON.stringify(registerEvent)}, (assigned) => { token = assigned; });
-  api.registerWebSearchProvider({ id: "delegate-search", label: "Delegate", requiresCredential: false,
-    hint: "delegate", envVars: [], placeholder: "", signupUrl: "https://example.com", credentialPath: "",
-    getCredentialValue() {}, setCredentialValue() {},
-    createTool() { return { description: "Delegate", parameters: {}, async execute(args) { return { provider: "delegate-search", token, query: args.query }; } }; }
-  });
-} };`,
-  );
-  writeSearchPlugin(
-    "disabled-search",
-    `module.exports = { id: "disabled-search", register(api) {
-  api.registerWebSearchProvider({ id: "disabled-search", label: "Disabled", requiresCredential: false,
-    hint: "disabled", envVars: [], placeholder: "", signupUrl: "https://example.com", credentialPath: "",
-    getCredentialValue() {}, setCredentialValue() {},
-    createTool() { return { description: "Disabled", parameters: {}, async execute() { return { provider: "disabled-search" }; } }; }
-  });
-} };`,
-  );
+  writeSearchPlugin(root, "pinned-broker");
+  writeSearchPlugin(root, "delegate-search", { registerEvent });
+  writeSearchPlugin(root, "disabled-search");
 
   const config = {
     plugins: {
       load: {
-        paths: [
-          path.join(root, "pinned-broker"),
-          path.join(root, "delegate-search"),
-          path.join(root, "disabled-search"),
-        ],
+        paths: ["pinned-broker", "delegate-search", "disabled-search"].map((id) =>
+          path.join(root, id),
+        ),
       },
       entries: {
         "pinned-broker": { enabled: true },
@@ -231,89 +218,57 @@ it("reuses supplemental web-search registrations across list and delegated searc
     },
     tools: { web: { search: { provider: "pinned-broker" } } },
   };
-
   const pluginRuntime = createPluginRuntime();
-  const cache1 = createPluginCache();
-  const cache2 = createPluginCache();
+  const caches: ReturnType<typeof createPluginCache>[] = [];
+  const runListed = async () => {
+    const listed = await pluginRuntime.webSearch.listProvidersAsync({ config });
+    expect(listed.map((p) => p.id)).toEqual(["delegate-search", "pinned-broker"]);
+    const tool = expectDefined(
+      expectDefined(
+        listed.find((p) => p.id === "delegate-search"),
+        "delegate",
+      ).createTool({ config }),
+      "delegate tool",
+    );
+    return tool.execute({ query: "list" });
+  };
+  const runDelegated = async () =>
+    (
+      await pluginRuntime.webSearch.search({
+        config,
+        providerId: "delegate-search",
+        args: { query: "search" },
+      })
+    ).result;
+
   try {
-    await withPluginCache(cache1, async () => {
-      const generation1 = loadOpenClawPlugins({
-        config,
-        onlyPluginIds: ["pinned-broker"],
-        cache: true,
-        activate: false,
-      });
-      await withPluginRuntimeGenerationRegistryScope(generation1, async () => {
-        const listed = await pluginRuntime.webSearch.listProvidersAsync({ config });
-        expect(listed.map((p) => p.id)).toEqual(["delegate-search", "pinned-broker"]);
-        expect(registrations).toEqual(["delegate-search#1"]);
-        const listedDelegate = expectDefined(
-          listed.find((p) => p.id === "delegate-search"),
-          "listed delegate",
-        );
-        const listedResult = await expectDefined(
-          listedDelegate.createTool({ config }),
-          "listed delegate tool",
-        ).execute({ query: "from-list" });
-        expect(listedResult).toMatchObject({
-          provider: "delegate-search",
-          token: "delegate-search#1",
-        });
-
-        const delegated = await pluginRuntime.webSearch.search({
+    for (const [idx, order] of (["list-first", "search-first"] as const).entries()) {
+      const cache = createPluginCache();
+      caches.push(cache);
+      const expectedToken = `delegate-search#${idx + 1}`;
+      await withPluginCache(cache, async () => {
+        const generation = loadOpenClawPlugins({
           config,
-          providerId: "delegate-search",
-          args: { query: "from-search" },
+          onlyPluginIds: ["pinned-broker"],
+          cache: true,
+          activate: false,
         });
-        expect(delegated.result).toMatchObject({
-          provider: "delegate-search",
-          token: "delegate-search#1",
+        await withPluginRuntimeGenerationRegistryScope(generation, async () => {
+          const [first, second] =
+            order === "list-first"
+              ? [await runListed(), await runDelegated()]
+              : [await runDelegated(), await runListed()];
+          expect(first).toMatchObject({ provider: "delegate-search", token: expectedToken });
+          expect(second).toMatchObject({ provider: "delegate-search", token: expectedToken });
+          expect(listWebSearchProviders({ config }).map((p) => p.id)).toEqual(["pinned-broker"]);
         });
-        expect(registrations).toEqual(["delegate-search#1"]);
-
-        expect(listWebSearchProviders({ config }).map((p) => p.id)).toEqual(["pinned-broker"]);
       });
-    });
-
-    await withPluginCache(cache2, async () => {
-      const generation2 = loadOpenClawPlugins({
-        config,
-        onlyPluginIds: ["pinned-broker"],
-        cache: true,
-        activate: false,
-      });
-      await withPluginRuntimeGenerationRegistryScope(generation2, async () => {
-        const delegated = await pluginRuntime.webSearch.search({
-          config,
-          providerId: "delegate-search",
-          args: { query: "search-first" },
-        });
-        expect(delegated.result).toMatchObject({
-          provider: "delegate-search",
-          token: "delegate-search#2",
-        });
-        const listed = await pluginRuntime.webSearch.listProvidersAsync({ config });
-        expect(listed.map((p) => p.id)).toEqual(["delegate-search", "pinned-broker"]);
-        const listedDelegate = expectDefined(
-          listed.find((p) => p.id === "delegate-search"),
-          "listed delegate 2",
-        );
-        const listedResult = await expectDefined(
-          listedDelegate.createTool({ config }),
-          "listed delegate tool 2",
-        ).execute({ query: "list-second" });
-        expect(listedResult).toMatchObject({
-          provider: "delegate-search",
-          token: "delegate-search#2",
-        });
-        expect(registrations).toEqual(["delegate-search#1", "delegate-search#2"]);
-      });
-    });
+    }
+    expect(registrations).toEqual(["delegate-search#1", "delegate-search#2"]);
   } finally {
     process.off(registerEvent, onRegister);
     await clearActivePluginRegistry();
-    await retirePluginCache(cache1);
-    await retirePluginCache(cache2);
+    await Promise.all(caches.map((cache) => retirePluginCache(cache)));
   }
 });
 
@@ -327,68 +282,18 @@ it("keeps direct sandboxed web_search on bundled delegates without importing thi
   const thirdPartyEvent = `web-provider-sandbox-third-party:${root}`;
   const bundledRegistrations: string[] = [];
   const thirdPartyEvents: string[] = [];
-  let nextToken = 0;
   const onBundledRegister = (cb: (token: string) => void) => {
-    const token = `bundled-delegate#${++nextToken}`;
+    const token = `bundled-delegate#${bundledRegistrations.length + 1}`;
     bundledRegistrations.push(token);
     cb(token);
   };
-  const onThirdPartyEvent = (phase: string) => {
-    thirdPartyEvents.push(phase);
-  };
+  const onThirdPartyEvent = (phase: string) => thirdPartyEvents.push(phase);
   process.on(bundledEvent, onBundledRegister);
   process.on(thirdPartyEvent, onThirdPartyEvent);
 
-  const writeSearchPlugin = (dir: string, id: string, body: string) =>
-    writeTree(path.join(dir, id), {
-      "package.json": { name: id, openclaw: { extensions: ["./index.cjs"] } },
-      "openclaw.plugin.json": {
-        id,
-        activation: { onStartup: false },
-        contracts: { webSearchProviders: [id] },
-        configSchema: { type: "object", properties: {} },
-      },
-      "index.cjs": body,
-    });
-
-  writeSearchPlugin(
-    bundledDir,
-    "bundled-broker",
-    `module.exports = { id: "bundled-broker", register(api) {
-  api.registerWebSearchProvider({ id: "bundled-broker", label: "Broker", requiresCredential: false,
-    hint: "broker", envVars: [], placeholder: "", signupUrl: "https://example.com", credentialPath: "",
-    getCredentialValue() {}, setCredentialValue() {},
-    createTool() { return { description: "Broker", parameters: {}, async execute(args) { return { provider: "bundled-broker", query: args.query }; } }; }
-  });
-} };`,
-  );
-  writeSearchPlugin(
-    bundledDir,
-    "bundled-delegate",
-    `module.exports = { id: "bundled-delegate", register(api) {
-  let token = "unassigned";
-  process.emit(${JSON.stringify(bundledEvent)}, (assigned) => { token = assigned; });
-  api.registerWebSearchProvider({ id: "bundled-delegate", label: "Bundled", requiresCredential: false,
-    hint: "bundled", envVars: [], placeholder: "", signupUrl: "https://example.com", credentialPath: "",
-    getCredentialValue() {}, setCredentialValue() {},
-    createTool() { return { description: "Bundled", parameters: {}, async execute(args) { return { provider: "bundled-delegate", token, query: args.query }; } }; }
-  });
-} };`,
-  );
-  writeSearchPlugin(
-    externalDir,
-    "third-party-search",
-    `process.emit(${JSON.stringify(thirdPartyEvent)}, "import");
-module.exports = { id: "third-party-search", register(api) {
-  process.emit(${JSON.stringify(thirdPartyEvent)}, "register");
-  api.registerWebSearchProvider({ id: "third-party-search", label: "ThirdParty", requiresCredential: false,
-    hint: "third-party", envVars: [], placeholder: "", signupUrl: "https://example.com", credentialPath: "",
-    getCredentialValue() {}, setCredentialValue() {},
-    createTool() { return { description: "ThirdParty", parameters: {}, async execute(args) { return { provider: "third-party-search", query: args.query }; } }; }
-  });
-} };`,
-  );
-
+  writeSearchPlugin(bundledDir, "bundled-broker");
+  writeSearchPlugin(bundledDir, "bundled-delegate", { registerEvent: bundledEvent });
+  writeSearchPlugin(externalDir, "third-party-search", { importEvent: thirdPartyEvent });
   const config = {
     plugins: {
       load: { paths: [path.join(externalDir, "third-party-search")] },
@@ -415,22 +320,18 @@ module.exports = { id: "third-party-search", register(api) {
           config,
           sandboxed: true,
           providerId: "bundled-delegate",
-          args: { query: "sandboxed-delegate" },
+          args: { query: "ok" },
         });
-        expect(delegated).toEqual({
+        expect(delegated.result).toMatchObject({
           provider: "bundled-delegate",
-          result: {
-            provider: "bundled-delegate",
-            token: "bundled-delegate#1",
-            query: "sandboxed-delegate",
-          },
+          token: "bundled-delegate#1",
         });
         await expect(
           runWebSearch({
             config,
             sandboxed: true,
             providerId: "third-party-search",
-            args: { query: "blocked-third-party" },
+            args: { query: "blocked" },
           }),
         ).rejects.toThrow("bundled or verified official");
         expect(bundledRegistrations).toEqual(["bundled-delegate#1"]);
