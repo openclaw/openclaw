@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import type { RequestListener } from "node:http";
 import { createServer as createHttp2Server } from "node:http2";
 import type { ServerHttp2Stream } from "node:http2";
@@ -388,6 +388,7 @@ it("retries the same exhausted chain when EC2 metadata access is available", asy
       provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
       [],
       [0, 0],
+      { probeMetadataRole: async () => true },
     ),
   ).resolves.toMatchObject({ accessKeyId: "TEST_RECOVERED" });
   expect(provider).toHaveBeenCalledTimes(2);
@@ -531,4 +532,90 @@ it("sets up memory embeddings and signs a cold embedding request after a dropped
       }
     });
   });
+});
+
+it("does not retry a terminal role-less metadata response", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-no-role-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      res.statusCode = 404;
+      res.end("not found");
+      return;
+    }
+    res.statusCode = 404;
+    res.end("not found");
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    const startedAt = Date.now();
+    const provider = bedrockCredentialDefaultProvider({});
+    await expect(
+      (provider as unknown as () => Promise<unknown>)({ ignoreCache: true }),
+    ).rejects.toThrow("Could not load credentials");
+    expect(Date.now() - startedAt).toBeLessThan(700);
+    // One chain attempt plus the probe, no backoff retry.
+    expect(tokenRequests).toBe(2);
+    expect(roleRequests).toBe(2);
+  });
+});
+
+it("does not retry a configured credential_process failure", async () => {
+  const dir = tempDirs.make("bedrock-credential-helper-");
+  const counter = path.join(dir, "invocations.txt");
+  const helper = path.join(dir, "helper.cjs");
+  await writeFile(
+    helper,
+    `require("node:fs").appendFileSync(${JSON.stringify(counter)}, "x\\n");` +
+      `console.error("token fetch failed: helper configuration missing");` +
+      `process.exit(1);`,
+  );
+  const configFile = path.join(dir, "config");
+  const credentialsFile = path.join(dir, "credentials");
+  await writeFile(
+    configFile,
+    `[profile helper]
+credential_process = "${process.execPath}" "${helper}"
+`,
+  );
+  await writeFile(credentialsFile, "");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_PROFILE", "helper");
+  await expect(defaultProvider({ profile: "helper", ignoreCache: true })()).rejects.toThrow(
+    "Could not load credentials",
+  );
+  // The pinned SDK runs the helper twice inside one chain attempt; the wrapper must
+  // not add backoff retries for a configured profile.
+  const directInvocations = await readFile(counter, "utf8");
+  expect(directInvocations.length).toBeGreaterThan(0);
+  const helperProvider = bedrockCredentialDefaultProvider({ profile: "helper" });
+  await expect(
+    (helperProvider as unknown as () => Promise<unknown>)({ ignoreCache: true }),
+  ).rejects.toThrow("Could not load credentials");
+  expect(await readFile(counter, "utf8")).toBe(directInvocations + directInvocations);
+});
+
+it("does not retry generic exhaustion when a profile owns the failure", async () => {
+  const provider = vi.fn(async () => {
+    throw Object.assign(new Error("Could not load credentials from any providers"), {
+      name: "CredentialsProviderError",
+    });
+  });
+  await expect(
+    resolveBedrockCredentialsWithRetry(
+      provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
+      [],
+      [0, 0],
+      { profile: "helper", probeMetadataRole: async () => true },
+    ),
+  ).rejects.toThrow("Could not load credentials");
+  expect(provider).toHaveBeenCalledTimes(1);
 });
