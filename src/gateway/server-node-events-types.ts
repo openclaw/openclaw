@@ -27,6 +27,7 @@ export type NodeEventContext = Pick<
       event: "exec.started" | "exec.finished" | "exec.denied";
     },
   ) => boolean | NonNullable<ReturnType<NodeRegistry["authorizeSystemRunEventWithState"]>>;
+  agentFinishedPushVersions?: Map<string, number>;
   updateNodePresenceActivity?: (
     params: Omit<NodePresenceActivityUpdate, "observedAtMs">,
   ) => { lastActiveAtMs: number; presenceUpdatedAtMs: number } | null;

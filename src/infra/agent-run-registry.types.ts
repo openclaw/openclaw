@@ -18,6 +18,13 @@ export type { AutomationResult } from "../../packages/gateway-protocol/src/schem
 
 /** Per-run metadata used to stamp events and gate Control UI visibility. */
 export type AgentRunContext = {
+  iosCompletion?: Readonly<{
+    deviceId: string;
+    profileId?: string;
+    peerKey?: string;
+    currentVersion: () => number | undefined;
+    claim: () => boolean;
+  }>;
   execSourceRunId?: string;
   onRestartResumeSaved?: RestartResumeNotice;
   /** Trusted refusal fact consumed only by this run's existing terminal mutation. */

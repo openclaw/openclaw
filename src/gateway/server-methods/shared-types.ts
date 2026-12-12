@@ -698,6 +698,9 @@ type GatewayBroadcastStateVersion = {
 
 /** The ending run's facts, read from its owners before terminal cleanup or id remapping. */
 export type NotificationRunFacts = Readonly<{
+  iosCompletion?: NonNullable<
+    import("../../infra/agent-run-registry.types.js").AgentRunContext["iosCompletion"]
+  > & { sessionId: string };
   /** An automation started the run and no person's message has taken it over. */
   automation: boolean;
   /** The run replied even though its final carries no message, as transcript-owned text. */

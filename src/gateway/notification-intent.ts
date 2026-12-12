@@ -95,6 +95,7 @@ export type NotificationIntent = {
   canReceive: (access: NotificationRecipientAccess) => boolean;
   /** The chat conversation the run's reply went to; chat apps send nothing into it. */
   replyOrigin?: NotificationRunFacts["replyOrigin"];
+  iosCompletion?: NotificationRunFacts["iosCompletion"];
   /** Sanitized conversation content shown only at the `detailed` level, under the body. */
   detail?: string;
   /** What a `detailed` utility-model summary describes; it replaces `detail` when generated. */
@@ -271,6 +272,7 @@ export function resolveEventNotificationIntent(
       ...routing,
       sessionScoped: true,
       // The reply already reached that chat conversation; it gets no copy there.
+      ...(run.iosCompletion ? { iosCompletion: run.iosCompletion } : {}),
       ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
       ...(sessionKey && reply
         ? {

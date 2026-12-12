@@ -7,6 +7,7 @@ struct NativeNotificationSettingsRow: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(NotificationServingPreference.storageKey)
     private var servingEnabled = NotificationServingPreference.defaultEnabled
+    @AppStorage(AgentFinishedNotification.storageKey) private var agentFinished = false
     @State private var authorization: UNAuthorizationStatus?
     @State private var isVisible = false
     @State private var actionTask: Task<Void, Never>?
@@ -129,6 +130,25 @@ struct NativeNotificationSettingsRow: View {
                 Task { await self.refreshAuthorization() }
             }
         }
+
+        Toggle(isOn: self.$agentFinished) {
+            Label {
+                Text("Agent finished").font(SettingsType.label)
+            } icon: {
+                NativeSettingsRowIcon(systemName: "checkmark.bubble")
+            }
+        }
+        .tint(OpenClawBrand.switchOn)
+        .disabled(!self.agentFinished && !self.canEnableCompletion)
+        .accessibilityIdentifier("NativeSettings.AgentFinished")
+        .onChange(of: self.agentFinished) { _, _ in
+            Task { await self.appModel.retryNotificationRegistration(shouldContinue: { true }) }
+        }
+    }
+
+    private var canEnableCompletion: Bool {
+        guard let authorization, self.enrollmentEnabled else { return false }
+        return SettingsNotificationStatus(authorization).allowsNotifications
     }
 
     private func refreshAuthorization() async {

@@ -1678,6 +1678,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPermissionsSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.935a67942fc05429","source":"Only admins can turn on Full access."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPermissionsSheet.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ea0206bd54b5451b","source":"Uses this agent’s settings."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposerPermissionsSheet.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.49e10e1db017a3f0","source":"Permissions"},
+    {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.da093dd7e5343d45","source":"Agent finished"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-call","surface":"apple","id":"native.apple.deebeb1717b97adf","source":"Notifications"},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.61f337bc3f66990f","source":"Couldn’t open iOS Settings."},
     {"path":"apps/ios/Sources/Settings/DeviceSettings/NativeNotificationSettingsRow.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ec1394b01feca8dc","source":"Waiting for Apple"},
