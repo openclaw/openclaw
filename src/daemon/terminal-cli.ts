@@ -12,7 +12,6 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { isExecutableFileAsync, resolveExecutablePathAsync } from "../infra/executable-path.js";
-import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -26,8 +25,6 @@ import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./
 import type { GatewayServiceInstallArgs } from "./service-types.js";
 
 const signature = "#!/bin/sh\n# OpenClaw managed terminal CLI\n";
-const gitReleaseLauncherSignature =
-  /^#!\/usr\/bin\/env node\n\/\/ OpenClaw (?:release launcher, written by openclaw update\. Services and the CLI on PATH run this file\.|launcher format: \d+)\n/;
 type Snapshot = Awaited<ReturnType<typeof readRegularFile>> | undefined;
 
 async function snapshot(file: string): Promise<Snapshot> {
@@ -109,15 +106,10 @@ export async function installGatewayTerminalCli(params: {
     const entrypoint = layout?.entrypoint;
     const packageRoot = layout?.packageRoot;
     const runtime = command.programArguments[0] ?? "";
-    const releaseLauncher = path.join(resolveGitReleasePrefix(env), GIT_RELEASE_LAUNCHER);
+    const releaseLauncher = index === undefined ? undefined : command.programArguments[index];
+    const { isManagedReleaseLauncher } = await import("../update/launcher.js");
     const usesReleaseLauncher =
-      index !== undefined &&
-      command.programArguments[index] === releaseLauncher &&
-      (await lstatIfExists(releaseLauncher))?.isFile() &&
-      gitReleaseLauncherSignature.test(
-        (await snapshot(releaseLauncher))?.buffer.toString("utf8") ?? "",
-      );
-    // Validate the selected package, but let the resident launcher follow later release switches.
+      releaseLauncher !== undefined && (await isManagedReleaseLauncher(releaseLauncher, env));
     const packageEntrypoint = usesReleaseLauncher ? layout?.entrypointReal : entrypoint;
     const packaged =
       index !== undefined &&
