@@ -114,14 +114,11 @@ describe("xAI Responses reported cost", () => {
     requests.length = 0;
     const baseStreamFn =
       transport === "simple" ? streamSimple : createOpenAIResponsesTransportStreamFn();
-    const streamFn =
-      selected.provider === "xai"
-        ? wrapXaiProviderStream({
-            provider: selected.provider,
-            modelId: selected.id,
-            streamFn: baseStreamFn,
-          })
-        : baseStreamFn;
+    const streamFn = wrapXaiProviderStream({
+      provider: selected.provider,
+      modelId: selected.id,
+      streamFn: baseStreamFn,
+    });
     assert(streamFn);
     const result = await (
       await streamFn(
@@ -195,46 +192,39 @@ describe("xAI Responses reported cost", () => {
       },
     );
 
-    it.each(["xai", "openai"])(
-      "preserves cache/tier estimates and scopes the bill to %s",
-      async (provider) => {
-        const selected: Model = {
-          ...model,
-          provider,
-          baseUrl: provider === "xai" ? model.baseUrl : "https://api.openai.com/v1",
-          cost: {
-            input: 1,
-            output: 1,
-            cacheRead: 1,
-            cacheWrite: 1,
-            tieredPricing: [{ range: [1000], input: 2, output: 6, cacheRead: 0.5, cacheWrite: 3 }],
+    it("keeps cache and tier component estimates beside the billed total", async () => {
+      const selected: Model = {
+        ...model,
+        cost: {
+          input: 1,
+          output: 1,
+          cacheRead: 1,
+          cacheWrite: 1,
+          tieredPricing: [{ range: [1000], input: 2, output: 6, cacheRead: 0.5, cacheWrite: 3 }],
+        },
+      };
+      const { result, record } = await sample(
+        transport,
+        {
+          ...tokens,
+          cost_in_usd_ticks: 37_756_000,
+          input_tokens_details: {
+            cached_tokens: 200,
+            cache_write_tokens: 100,
+            cache_write_tokens_details: { ttl_30m_tokens: 40, ttl_12h_tokens: 60 },
           },
-        };
-        const { result, record } = await sample(
-          transport,
-          {
-            ...tokens,
-            cost_in_usd_ticks: 37_756_000,
-            input_tokens_details: {
-              cached_tokens: 200,
-              cache_write_tokens: 100,
-              cache_write_tokens_details: { ttl_30m_tokens: 40, ttl_12h_tokens: 60 },
-            },
-          },
-          selected,
-          "completed",
-          "priority",
-        );
-        expect(result.usage).toMatchObject({ ...expectedTokens, input: 700, cacheWrite: 100 });
-        expect(result.usage.cost.input).toBeCloseTo(0.0028, 10);
-        expect(result.usage.cost.output).toBeCloseTo(0.0012, 10);
-        expect(result.usage.cost.cacheRead).toBeCloseTo(0.0002, 10);
-        expect(result.usage.cost.cacheWrite).toBeCloseTo(0.00096, 10);
-        expect(record.costTotal).toBeCloseTo(provider === "xai" ? 0.0037756 : 0.00516, 10);
-        expect(record.costBreakdown?.totalOrigin).toBe(
-          provider === "xai" ? "provider-billed" : undefined,
-        );
-      },
-    );
+        },
+        selected,
+        "completed",
+        "priority",
+      );
+      expect(result.usage).toMatchObject({ ...expectedTokens, input: 700, cacheWrite: 100 });
+      expect(result.usage.cost.input).toBeCloseTo(0.0028, 10);
+      expect(result.usage.cost.output).toBeCloseTo(0.0012, 10);
+      expect(result.usage.cost.cacheRead).toBeCloseTo(0.0002, 10);
+      expect(result.usage.cost.cacheWrite).toBeCloseTo(0.00096, 10);
+      expect(record.costTotal).toBe(0.0037756);
+      expect(record.costBreakdown?.totalOrigin).toBe("provider-billed");
+    });
   });
 });

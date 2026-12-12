@@ -419,12 +419,9 @@ export function createResponsesTerminalController(params: {
         : (response.service_tier ?? options.serviceTier);
       options.applyServiceTierPricing(output.usage, tier);
     }
-    if (model.provider === "xai") {
-      const ticks = asOptionalRecord(response.usage)?.cost_in_usd_ticks;
-      if (typeof ticks === "number" && ticks >= 0) {
-        // xAI's final bill uses 1e-10 USD ticks, inclusive of cache/tier discounts and tools.
-        applyProviderReportedUsageCost(output.usage, ticks / 1e10);
-      }
+    const billedTicks = asOptionalRecord(response.usage)?.cost_in_usd_ticks;
+    if (typeof billedTicks === "number") {
+      applyProviderReportedUsageCost(output.usage, billedTicks / 1e10);
     }
   };
   const finalizeResponse = (
