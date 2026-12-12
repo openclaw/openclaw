@@ -301,6 +301,58 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   heldGet.mockRestore();
 });
 
+it("names each parallel tool result's own entry in its switch-view stub", async () => {
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+  for (let turn = 0; turn < 40; turn++) {
+    const assistant = createAssistantOutput(previous);
+    assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
+    fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+  }
+  const call = createAssistantOutput(previous);
+  call.content = ["call_a", "call_b"].map((id) => ({
+    type: "toolCall" as const,
+    id,
+    name: "lookup",
+    arguments: {},
+  }));
+  call.stopReason = "toolUse";
+  const results = ["call_a", "call_b"].map((toolCallId) => ({
+    role: "toolResult" as const,
+    toolCallId,
+    toolName: "lookup",
+    content: [{ type: "text" as const, text: `${toolCallId} `.repeat(2_000) }],
+    isError: false,
+    timestamp: 500,
+  }));
+  const done = createAssistantOutput(previous);
+  done.content = [{ type: "text", text: "done" }];
+  fixture.messages.push(
+    { role: "user", content: "look both up", timestamp: 499 },
+    call,
+    ...results,
+    done,
+  );
+  const entries = fixture.messages.map((message, index) => ({
+    type: "message" as const,
+    id: `entry-${index}`,
+    message,
+  }));
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: { getSessionTarget: () => undefined, getBranch: () => entries },
+  });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+  });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  const stubs = fixture.agent.state.messages
+    .filter((message) => message.role === "toolResult")
+    .map((message) => JSON.stringify(message.content).match(/messageId (entry-\d+)/)?.[1]);
+  const ids = results.map((result) => entries.find((entry) => entry.message === result)!.id);
+  expect(stubs).toEqual(ids);
+});
+
 it("reuses restored tool history fragments across turns without changing request bytes", async () => {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);

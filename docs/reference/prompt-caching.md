@@ -434,6 +434,10 @@ means it is never committed. A Gateway restart loses it as usual, and
 turning off `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm`
 discards it for every model.
 
+A session whose history another model answered (after a switch or a fallback)
+gets keep-warm pings but no idle summary on its current model: its requests may
+carry a bounded switch view, while a summary has to read the whole history.
+
 If applying a held summary fails, the Gateway keeps it for the next eligible
 request. It reloads the transcript before allowing the current request to
 continue, and checks it again before another application. A checkpoint that

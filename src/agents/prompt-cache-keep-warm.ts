@@ -41,6 +41,7 @@ import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-s
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { resolveFastModeState } from "./fast-mode.js";
+import { mayUseSwitchView } from "./harness/context-handoff.js";
 import {
   isIdleSummaryDisabled,
   matchesIdleCompactionHistory,
@@ -351,8 +352,14 @@ async function readPlan(
   const anchorAt = reply.timestamp;
   // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
   // summary, unless compaction is off or a selected context engine may own it.
+  // A session another model answered may send this route a bounded switch view. Its pings warm
+  // that view, but an idle summary needs the whole history, so such a session only pings.
   let compaction: Series["compaction"];
-  if (idleEnabled && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS) {
+  if (
+    idleEnabled &&
+    promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS &&
+    !mayUseSwitchView(manager.buildSessionContext().messages, `${route.provider}/${route.model}`)
+  ) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,

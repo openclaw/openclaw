@@ -102,6 +102,27 @@ function messageRoute(message: AgentMessage): string | undefined {
     : undefined;
 }
 
+/**
+ * Whether a request on `route` can get a switch view of `messages[start, end)`: another route
+ * answered in it, or this route did not answer first (and so has not read all of it).
+ */
+export function mayUseSwitchView(
+  messages: readonly AgentMessage[],
+  route: string,
+  start = 0,
+  end = messages.length,
+): boolean {
+  let firstReply: string | undefined;
+  for (let index = start; index < end; index++) {
+    const replyRoute = messageRoute(messages[index]!);
+    if (replyRoute !== undefined && replyRoute !== route) {
+      return true;
+    }
+    firstReply ??= messages[index]!.role === "assistant" ? (replyRoute ?? "") : undefined;
+  }
+  return firstReply !== route;
+}
+
 /** The model that wrote the newest assistant reply, as `provider/model`. */
 function previousHandoffModel(messages: readonly AgentMessage[]): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -341,16 +362,8 @@ export function selectSwitchView(params: {
   while (pendingStart > first && messages[pendingStart - 1]?.role === "user") {
     pendingStart--;
   }
-  // Only another route's replies make a switch, and a route that answered first read the whole
-  // history; skip measuring when neither holds.
-  let otherReply = false;
-  let firstReply: string | undefined;
-  for (let index = first; index < pendingStart && !otherReply; index++) {
-    const replyRoute = messageRoute(messages[index]!);
-    firstReply ??= messages[index]!.role === "assistant" ? (replyRoute ?? "") : undefined;
-    otherReply = replyRoute !== undefined && replyRoute !== route;
-  }
-  if (!otherReply && firstReply === route) {
+  // Skip measuring when this route has read the whole history.
+  if (!mayUseSwitchView(messages, route, first, pendingStart)) {
     return undefined;
   }
   // Rows between a tool call and its result (even a displaced one) never start a turn or a

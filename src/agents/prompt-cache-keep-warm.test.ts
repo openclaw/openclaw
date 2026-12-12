@@ -233,6 +233,8 @@ describe("keep-warm eligibility", () => {
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
+    /** Provider of the earlier answers, when another model answered them. */
+    earlierProvider?: string;
   }) {
     const scope = {
       agentId: "main",
@@ -274,7 +276,7 @@ describe("keep-warm eligibility", () => {
         role: "assistant",
         content: [{ type: "text", text: `earlier answer ${turn}. `.repeat(200) }],
         api: "openai-responses",
-        provider: "openai",
+        provider: params.earlierProvider ?? "openai",
         model: "gpt-5.6",
         usage: {
           input: 10,
@@ -516,6 +518,15 @@ describe("keep-warm eligibility", () => {
       heldOther: true,
       slot: "ping",
     },
+    // Another model answered earlier, so this route may get a bounded switch view: pings warm
+    // that view, and no summary is built from the whole history.
+    {
+      name: "a large session another model answered earlier",
+      promptTokens: 160_000,
+      pings: 2,
+      earlier: "anthropic",
+      slot: "ping",
+    },
     // Turning idle summaries off retires another model's summary too.
     {
       name: "a session switched away from its held summary's model with idle compaction off",
@@ -620,6 +631,7 @@ describe("keep-warm eligibility", () => {
           pings: row.pings,
           ...("automation" in row ? { automation: true as const } : {}),
           ...("nativeMemory" in row && !("group" in row) ? { direct: true as const } : {}),
+          ...("earlier" in row ? { earlierProvider: row.earlier } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);

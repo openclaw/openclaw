@@ -33,6 +33,7 @@ import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
@@ -85,6 +86,17 @@ function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalPar
       ),
     resolveEmbeddedSessionContextLimits(attempt),
   ).map(project);
+}
+
+/**
+ * Transcript identity of a replay copy that projection replaced: role and time, plus the call
+ * id for a tool result, since parallel results can share a millisecond.
+ */
+function replayIdentity(message: AgentMessage): string {
+  const time = Reflect.get(message, "timestamp");
+  return message.role === "toolResult"
+    ? `toolResult:${message.toolCallId}:${time}`
+    : `${message.role}:${time}`;
 }
 
 export async function prepareEmbeddedAttemptHistory(
@@ -365,14 +377,11 @@ export async function prepareEmbeddedAttemptHistory(
             for (const entry of sessionManager.getBranch()) {
               if (entry.type === "message") {
                 entryIds.set(entry.message, entry.id);
-                entryIds.set(`${entry.message.role}:${entry.message.timestamp}`, entry.id);
+                entryIds.set(replayIdentity(entry.message), entry.id);
               }
             }
           }
-          return (
-            entryIds.get(message) ??
-            entryIds.get(`${message.role}:${Reflect.get(message, "timestamp")}`)
-          );
+          return entryIds.get(message) ?? entryIds.get(replayIdentity(message));
         },
       });
       if (view) {
