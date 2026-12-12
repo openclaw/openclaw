@@ -280,6 +280,23 @@ it.each([
   { channel: "stable", target: "release-tag", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: false, selected: true },
+  {
+    channel: "stable",
+    target: "sha",
+    tracked: true,
+    selected: true,
+    version: "2026.9.3",
+    risk: false,
+  },
+  {
+    channel: "stable",
+    target: "sha",
+    tracked: true,
+    selected: true,
+    version: "2026.9.4",
+    risk: false,
+  },
+  { channel: "stable", target: "sha", tracked: true, selected: true, version: null, risk: null },
   { channel: "stable", target: "tag-sha", tracked: false, selected: true },
   { channel: "dev", target: "implicit", tracked: true, selected: true },
   { channel: "stable", target: "implicit", tracked: true, selected: false },
@@ -290,9 +307,10 @@ it.each([
     const base = tempDirs.make("git-selected-preview-");
     const { checkout, source } = createGitFixture(base);
     const legacy = "legacy" in scenario;
-    const releasedVersion = legacy ? "2026.9.1-2" : "2026.9.1";
+    const releasedVersion =
+      "version" in scenario ? scenario.version : legacy ? "2026.9.1-2" : "2026.9.1";
     const currentVersion = legacy ? "2026.9.1.beta.1" : "2026.9.3";
-    if (legacy) {
+    if (legacy || "version" in scenario) {
       commitFile(
         source,
         "package.json",
@@ -300,13 +318,15 @@ it.each([
       );
     }
     const releasedSha = git(source, "rev-parse", "HEAD");
-    git(source, "tag", "-a", `v${releasedVersion}`, "-m", "release");
-    const tagSha = git(source, "rev-parse", `v${releasedVersion}`);
-    commitFile(
-      source,
-      "package.json",
-      JSON.stringify({ name: "openclaw", version: currentVersion }),
-    );
+    git(source, "tag", "-a", `v${releasedVersion ?? "2026.9.1"}`, "-m", "release");
+    const tagSha = git(source, "rev-parse", `v${releasedVersion ?? "2026.9.1"}`);
+    if (releasedVersion !== currentVersion) {
+      commitFile(
+        source,
+        "package.json",
+        JSON.stringify({ name: "openclaw", version: currentVersion }),
+      );
+    }
     const servingSha = git(source, "rev-parse", "HEAD");
     git(source, "push", "origin", "main", "--tags");
     git(checkout, "fetch", "origin", "--tags");
@@ -365,7 +385,7 @@ it.each([
       ...(intent === "sha" || intent === "tag-sha"
         ? { sha: intent === "tag-sha" ? tagSha : releasedSha }
         : {}),
-      ...(intent === "release-tag" ? { tag: `v${releasedVersion}` } : {}),
+      ...(intent === "release-tag" ? { tag: `v${releasedVersion ?? "2026.9.1"}` } : {}),
     };
     const target: Parameters<typeof previewUpdateCommand>[0]["target"] = {
       root: checkout,
@@ -405,10 +425,10 @@ it.each([
       opts,
     });
     expect(preflight?.gitTarget).toMatchObject({
-      version: channel === "dev" ? currentVersion : releasedVersion,
+      version: channel === "dev" ? currentVersion : (releasedVersion ?? undefined),
       sha: channel === "dev" ? servingSha : releasedSha,
     });
-    await previewUpdateCommand({
+    const preview: Parameters<typeof previewUpdateCommand>[0] = {
       target,
       prepared: {
         shouldRestart: false,
@@ -421,13 +441,15 @@ it.each([
       preflight,
       runId: historicalRun.runId,
       updateStepTimeoutMs: 5_000,
-    });
+    };
+    await previewUpdateCommand(preview);
     const refused = !legacy && channel !== "dev" && !opts.sha && !opts.tag;
     expect(output).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         currentVersion: selected ? currentVersion : VERSION,
         targetVersion: channel === "dev" ? null : releasedVersion,
-        downgradeRisk: refused || Boolean(opts.tag),
+        downgradeRisk:
+          "risk" in scenario ? scenario.risk : legacy ? false : channel === "dev" ? null : true,
         run: historicalRun,
         ...(refused
           ? {
@@ -444,6 +466,12 @@ it.each([
     );
     if (!refused) {
       expect(output.mock.calls[0]?.[0]).not.toHaveProperty("failures");
+    }
+    if (opts.sha || channel === "dev") {
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+      await previewUpdateCommand({ ...preview, opts: { ...opts, json: false } });
+      const printed = log.mock.calls.map(([line]) => line).join("\n");
+      expect(printed).not.toMatch(/confirmation|would be required/iu);
     }
     expect(refuseUpdate).not.toHaveBeenCalled();
     expect(git(checkout, "show-ref")).toBe(refs);

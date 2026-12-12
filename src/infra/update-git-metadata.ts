@@ -1,9 +1,12 @@
+import path from "node:path";
 import hostedGitInfo from "hosted-git-info";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runCommandWithTimeout } from "../process/exec.js";
 import { executeGitCommand } from "./git-exec.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import { isFullGitObjectId } from "./update-dev-target.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
+import type { CommandRunner } from "./update-runner-types.js";
 
 export type GitFetchTarget = { remote: string; mergeRef: string };
 export type GitUpdateSourceHint = { root: string; sha: string; upstreamRef?: string };
@@ -16,6 +19,21 @@ const updateLog = createSubsystemLogger("update");
 const DEV_COMMIT_LIMIT = 5;
 const DEV_COMMIT_SUBJECT_MAX_LENGTH = 120;
 const DEV_COMMIT_LOG_MAX_OUTPUT_BYTES = 8 * 1024;
+
+/** The checkout a release is a worktree of. */
+export async function resolveGitReleaseCheckout(
+  release: string,
+  fallback: string,
+  timeoutMs: number,
+  runCommand: CommandRunner = runCommandWithTimeout,
+) {
+  const res = await runCommand(
+    ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { timeoutMs },
+  ).catch(() => null);
+  const commonDir = res?.code === 0 ? res.stdout.trim() : "";
+  return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : fallback;
+}
 
 /** Git's storage format determines whether an object ID is complete. */
 export async function readGitObjectIdLength(

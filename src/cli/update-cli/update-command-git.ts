@@ -14,6 +14,7 @@ import {
 } from "../../infra/update-dev-target.js";
 import {
   readGitUpdateFetchTarget,
+  resolveGitReleaseCheckout,
   resolveGitUpdateTrackingRef,
 } from "../../infra/update-git-metadata.js";
 import {
@@ -49,7 +50,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
-import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import { retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
 import {
   ensureGitCheckout,
   resolveGitInstallDir,
@@ -130,7 +131,7 @@ async function resolveCurrentRemoteTagRevision(
     channel: Exclude<UpdateChannel, "dev" | "extended-stable">;
     releaseTag?: string;
   },
-): Promise<{ revision?: string; metadataUnreadable?: string }> {
+): Promise<{ root: string; revision?: string; metadataUnreadable?: string }> {
   const step = createGitStepFactory(params.root, (name, argv, cwd) => ({
     name,
     argv,
@@ -140,20 +141,21 @@ async function resolveCurrentRemoteTagRevision(
     stepIndex: 0,
     totalSteps: 0,
   }));
-  const source = await readGitReleaseSource(step, params.releaseTag);
+  const source = await readGitReleaseSource({ ...params, step, tag: params.releaseTag });
+  const root = source?.root ?? params.root;
   if (params.releaseTag) {
     return source?.revision
-      ? { revision: source.revision }
-      : { metadataUnreadable: "could not resolve the selected Git release tag" };
+      ? { root, revision: source.revision }
+      : { root, metadataUnreadable: "could not resolve the selected Git release tag" };
   }
   const remote = source?.remote;
   if (!remote) {
-    return { metadataUnreadable: "could not resolve a remote for the selected Git release" };
+    return { root, metadataUnreadable: "could not resolve a remote for the selected Git release" };
   }
-  const selected = await readGitRemoteChannelTarget({ ...params, remote });
+  const selected = await readGitRemoteChannelTarget({ ...params, root, remote });
   return selected
-    ? { revision: selected.sha }
-    : { metadataUnreadable: "could not resolve the selected Git release tag" };
+    ? { root, revision: selected.sha }
+    : { root, metadataUnreadable: "could not resolve the selected Git release tag" };
 }
 
 export async function inspectGitDryRunTargetSchemaVersions(params: {
@@ -177,11 +179,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
       env: { ...options.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
     });
   try {
-    // Releases belong to the common checkout; dev previews retain the invoking branch.
-    const root =
-      params.releaseTag || params.channel === "stable" || params.channel === "beta"
-        ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
-        : params.root;
+    let root = params.root;
     let revision: string | null = null;
     if (params.channel === "extended-stable") {
       return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
@@ -206,6 +204,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
       if (resolved.metadataUnreadable) {
         return { metadataUnreadable: resolved.metadataUnreadable };
       }
+      root = resolved.root;
       revision = resolved.revision ?? null;
     } else {
       const branch = await readBranchName(runCommand, root, params.timeoutMs);

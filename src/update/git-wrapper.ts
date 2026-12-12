@@ -5,6 +5,7 @@ import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { hasNodeErrorCode } from "../infra/path-guards.js";
+import { resolveGitReleaseCheckout } from "../infra/update-git-metadata.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { createSystemPackageOwnershipInspection } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -179,17 +180,3 @@ const WINDOWS_WRAPPER_EXIT = "@exit /b %errorlevel%";
 
 /** Bash `printf %q` style quoting, as the installer writes the wrapper. */
 const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
-
-/** The checkout a release is a worktree of. */
-export async function resolveGitReleaseCheckout(
-  release: string,
-  fallback: string,
-  timeoutMs: number,
-) {
-  const res = await runCommandWithTimeout(
-    ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs },
-  ).catch(() => null);
-  const commonDir = res?.code === 0 ? res.stdout.trim() : "";
-  return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : fallback;
-}

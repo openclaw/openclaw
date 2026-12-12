@@ -43,7 +43,6 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
-import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 
 export type UpdateTarget =
   | { kind: "git"; checkout: string; sha: string; version: string; replayedRoot?: string }
@@ -257,9 +256,7 @@ export async function resolveTarget(params: {
     throw new Error("unsupported_git_channel");
   }
   const deadline = Date.now() + timeoutMs;
-  const checkout = params.tag
-    ? await resolveGitReleaseCheckout(params.checkout, params.checkout, timeoutMs)
-    : params.checkout;
+  let checkout = params.checkout;
   const runCommand: RunStepOptions["runCommand"] = (argv, options) => {
     const operation = retryableGitNetworkOperation(argv.slice(1));
     return withGitNetworkRetry(
@@ -319,6 +316,7 @@ export async function resolveTarget(params: {
           : "Git target fetch failed."),
     );
   }
+  checkout = fetched.releaseRoot ?? checkout;
   const explicit = params.sha ?? fetched.releaseRevision;
   const release =
     !explicit && params.channel !== "dev" && fetched.releaseRemote

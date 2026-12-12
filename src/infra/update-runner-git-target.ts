@@ -20,11 +20,13 @@ import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js"
 import {
   readGitRefFetchTarget,
   readGitUpdateFetchTarget,
+  resolveGitReleaseCheckout,
   type GitFetchTarget,
 } from "./update-git-metadata.js";
 import { cleanupUpdateTemporaryDirectory } from "./update-maintenance.js";
 import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
+import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "./update-run-timeouts.js";
 import { runStep } from "./update-runner-command.js";
 import {
   createGitStepFactory,
@@ -381,10 +383,29 @@ export function readRemoteTagRevisions(stdout: string): Map<string, string> | nu
   return new Map([...direct, ...peeled]);
 }
 
-export async function readGitReleaseSource(
-  step: ReturnType<typeof createGitStepFactory>,
-  tag?: string,
-) {
+export async function readGitReleaseSource(params: {
+  root: string;
+  channel: UpdateChannel;
+  tag?: string;
+  step: ReturnType<typeof createGitStepFactory>;
+}) {
+  const probe = params.step("git-release-root");
+  // Release authority belongs to the common checkout; development keeps its invoking branch.
+  const root =
+    params.tag || params.channel === "stable" || params.channel === "beta"
+      ? await resolveGitReleaseCheckout(
+          params.root,
+          params.root,
+          probe.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+          probe.runCommand,
+        )
+      : params.root;
+  const step: typeof params.step = (name, ...args) => ({
+    ...params.step(name, ...args),
+    argv: ["git", "-C", root, ...args],
+    cwd: root,
+  });
+  const { tag } = params;
   const listed = await runStep(step("git-remote", "remote"));
   if (isFailedUpdateStep(listed)) {
     return null;
@@ -406,7 +427,7 @@ export async function readGitReleaseSource(
           ? remotes[0]
           : undefined;
   if (!tag || !remote) {
-    return { remotes, remote };
+    return { root, remotes, remote };
   }
   const ref = `refs/tags/${tag}`;
   const advertised = await runStep(
@@ -422,7 +443,7 @@ export async function readGitReleaseSource(
     ),
   );
   const revision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(tag);
-  return !isFailedUpdateStep(advertised) && revision ? { remotes, remote, revision } : null;
+  return !isFailedUpdateStep(advertised) && revision ? { root, remotes, remote, revision } : null;
 }
 
 export async function fetchGitUpdateTarget(params: {
@@ -439,12 +460,14 @@ export async function fetchGitUpdateTarget(params: {
   refreshedRemotes: string[];
   releaseRemote?: string;
   releaseRevision?: string;
+  releaseRoot?: string;
   reason?: "tracked-upstream-invalid";
   devSource?: GitFetchTarget & { revision?: string };
 }> {
-  const { root, channel, devTarget, name, step: targetStep, workStep, steps } = params;
-  const step = createGitStepFactory(root, targetStep);
-  const work = createGitStepFactory(root, workStep);
+  const { channel, devTarget, name, step: targetStep, workStep, steps } = params;
+  let root = params.root;
+  let step = createGitStepFactory(root, targetStep);
+  let work = createGitStepFactory(root, workStep);
   const refreshedRemotes: string[] = [];
   let devSource: (GitFetchTarget & { revision?: string }) | null = null;
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
@@ -486,10 +509,13 @@ export async function fetchGitUpdateTarget(params: {
       return result(cachedTarget.available);
     }
   }
-  const source = await readGitReleaseSource(step, params.releaseTag);
+  const source = await readGitReleaseSource({ root, channel, step, tag: params.releaseTag });
   if (!source) {
     return result(false);
   }
+  root = source.root;
+  step = createGitStepFactory(root, targetStep);
+  work = createGitStepFactory(root, workStep);
   const { remotes, remote: tagRemote } = source;
   const targetRef = devTarget?.mode === "tracked" ? devTarget.upstreamRef : devTarget?.ref;
   const remoteRef =
@@ -627,6 +653,7 @@ export async function fetchGitUpdateTarget(params: {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
     releaseRemote: tagRemote,
     releaseRevision: source.revision,
+    releaseRoot: root,
   };
 }
 
@@ -759,10 +786,26 @@ export async function readPreferredGitChannelTarget(params: {
     }
     return result;
   };
+  const source = await readGitReleaseSource({
+    ...params,
+    step: createGitStepFactory(params.root, (name, argv, cwd) => ({
+      name,
+      argv,
+      cwd,
+      runCommand: runGit,
+      timeoutMs: params.timeoutMs,
+      stepIndex: 0,
+      totalSteps: 0,
+    })),
+  });
+  if (!source?.remote) {
+    return undefined;
+  }
   let cleanupFailed = false;
   const target = await withGitTargetInspectionRoot(
     {
       ...params,
+      root: source.root,
       runCommand: runGit,
       onWarning: () => {
         cleanupFailed = true;

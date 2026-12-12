@@ -6,11 +6,12 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { gitReleaseSlot, resolveGitReleasePrefix } from "../../infra/git-release-paths.js";
 import { createGitReleaseDirs, publishGitRelease } from "../../infra/git-release.js";
 import { pkgQueryResult } from "../../infra/update-freebsd-pkg-ownership.test-support.js";
+import { resolveGitReleaseCheckout } from "../../infra/update-git-metadata.js";
 import * as globalInstall from "../../infra/update-global.js";
 import * as gitReleaseRunner from "../../infra/update-runner-git-release.js";
 import * as exec from "../../process/exec.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
-import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import { retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
 import { exposeGlobalPackageThroughRelease, updateGitInstall } from "./update-command-git.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);

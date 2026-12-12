@@ -279,9 +279,10 @@ export async function previewUpdateCommand(params: {
       currentVersion,
       targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
-      downgradeRisk: preflight.releaseTag
-        ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
-        : Boolean(gitDowngrade) || target.downgradeRisk,
+      downgradeRisk:
+        target.updateInstallKind === "git"
+          ? gitPinDowngradeRisk(currentVersion, targetVersion)
+          : target.downgradeRisk,
       actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
@@ -310,15 +311,19 @@ export async function previewUpdateCommand(params: {
       if (preview.downgradeRisk === null) {
         defaultRuntime.log(
           theme.warn(
-            "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
+            target.updateInstallKind === "git" && !preflight.releaseTag
+              ? "  Downgrade risk is unknown until a target version is available."
+              : "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
           ),
         );
       } else if (preview.downgradeRisk) {
         defaultRuntime.log(
           theme.warn(
-            gitDowngrade
-              ? "  An explicit Git commit would be required in a real run."
-              : "  Downgrade confirmation would be required in a real run.",
+            opts.sha
+              ? "  The explicitly requested commit is older than the serving release."
+              : gitDowngrade
+                ? "  An explicit Git commit would be required in a real run."
+                : "  Downgrade confirmation would be required in a real run.",
           ),
         );
       }
