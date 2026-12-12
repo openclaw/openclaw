@@ -383,35 +383,36 @@ it("keeps a priced session's total and breakdown while a drifting read is unfini
   expect(store.get(latest).report).toBeNull();
 });
 
+const computingRow = (totalCost: number | null, computing: boolean) => ({
+  sessions: [
+    {
+      key: target.sessionKey,
+      sessionId: target.sessionId,
+      contextWeight: report,
+      computing,
+      usage:
+        totalCost === null
+          ? null
+          : {
+              totalCost,
+              missingCostEntries: 0,
+              input: 10,
+              output: 5,
+              cacheRead: 0,
+              cacheWrite: 0,
+            },
+    },
+  ],
+});
+
 it("refreshes a still-computing total while demanded without another token change", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   onTestFinished(() => vi.useRealTimers());
-  const row = (totalCost: number | null, computing: boolean) => ({
-    sessions: [
-      {
-        key: target.sessionKey,
-        sessionId: target.sessionId,
-        contextWeight: report,
-        computing,
-        usage:
-          totalCost === null
-            ? null
-            : {
-                totalCost,
-                missingCostEntries: 0,
-                input: 10,
-                output: 5,
-                cacheRead: 0,
-                cacheWrite: 0,
-              },
-      },
-    ],
-  });
   const { request, store } = setup();
   request
-    .mockResolvedValueOnce(row(1.5, false))
-    .mockResolvedValueOnce(row(null, true))
-    .mockResolvedValueOnce(row(2.5, false));
+    .mockResolvedValueOnce(computingRow(1.5, false))
+    .mockResolvedValueOnce(computingRow(null, true))
+    .mockResolvedValueOnce(computingRow(2.5, false));
   const owner = {};
   onTestFinished(() => store.unwatch(owner));
   store.watch(owner, target);
@@ -424,6 +425,25 @@ it("refreshes a still-computing total while demanded without another token chang
   expect(store.get(target).cost).toMatchObject({ usd: 2.5, partial: false });
   await vi.advanceTimersByTimeAsync(600_000);
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("lets a token change replace a pending still-computing poll", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => vi.useRealTimers());
+  const { request, store } = setup();
+  request
+    .mockResolvedValueOnce(computingRow(null, true))
+    .mockResolvedValue(computingRow(2.5, false));
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(request).toHaveBeenCalledTimes(1);
+  const moved = { ...target, used: target.used + 10_000 };
+  store.watch(owner, moved);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(store.get(moved).cost).toMatchObject({ usd: 2.5, partial: false });
 });
 
 it.each(["sessionId", "model", "provider"] as const)(
