@@ -38,7 +38,6 @@ import { setUserPreferences } from "../state/user-preferences.test-support.js";
 import { syncGitHubIdentity } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { prepareGitHubPublicationContent } from "./github-publication-content.js";
-import * as publicationExecutor from "./github-publication-executor.js";
 import { readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication } from "./github-publication-store.test-support.js";
 import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
 import * as repositoryPublicationExecutor from "./github-repository-publication-executor.js";
@@ -91,45 +90,30 @@ const creditRejected = {
   nextAction: expect.stringMatching(/credit/i),
 };
 
-type RecordEffect = NonNullable<
-  Parameters<typeof publicationExecutor.executeGitHubPublication>[0]["recordEffect"]
+type RecordEffect = Parameters<
+  Parameters<
+    typeof repositoryPublicationExecutor.executeRepositoryGitHubPublication
+  >[0]["execution"]["recordEffect"]
 >;
 
-function afterEffect(
-  surface: "local" | "repository",
-  observe: (...args: Parameters<RecordEffect>) => void,
-) {
-  const wrap =
-    (
-      record: (...args: Parameters<RecordEffect>) => void | Promise<void>,
-    ): ((...args: Parameters<RecordEffect>) => Promise<void>) =>
-    async (effect, observed) => {
-      await record(effect, observed);
-      observe(effect, observed);
-    };
-  const executeLocal = publicationExecutor.executeGitHubPublication;
+// The local flow checks credit consent once, while it prepares content; a change after a push
+// applies to the next publication. Only the repository executor still observes effects.
+function afterEffect(observe: (...args: RecordEffect) => void) {
   const executeRepository = repositoryPublicationExecutor.executeRepositoryGitHubPublication;
-  const intercepted =
-    surface === "local"
-      ? vi.spyOn(publicationExecutor, "executeGitHubPublication").mockImplementation((params) =>
-          executeLocal({
-            ...params,
-            recordEffect: wrap((effect, observed) => params.recordEffect?.(effect, observed)),
-          }),
-        )
-      : vi
-          .spyOn(repositoryPublicationExecutor, "executeRepositoryGitHubPublication")
-          .mockImplementation((params) =>
-            executeRepository({
-              ...params,
-              execution: {
-                ...params.execution,
-                recordEffect: wrap((effect, observed) =>
-                  params.execution.recordEffect(effect, observed),
-                ),
-              },
-            }),
-          );
+  const intercepted = vi
+    .spyOn(repositoryPublicationExecutor, "executeRepositoryGitHubPublication")
+    .mockImplementation((params) =>
+      executeRepository({
+        ...params,
+        execution: {
+          ...params.execution,
+          recordEffect: async (effect, observed) => {
+            await params.execution.recordEffect(effect, observed);
+            observe(effect, observed);
+          },
+        },
+      }),
+    );
   onTestFinished(() => intercepted.mockRestore());
 }
 
@@ -267,9 +251,10 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    (["local", "repository"] as const).flatMap((surface) =>
-      (["preparation", "push", "pull_request"] as const).map((boundary) => ({ surface, boundary })),
-    ),
+    (["preparation", "push", "pull_request"] as const).map((boundary) => ({
+      surface: "repository" as "local" | "repository",
+      boundary,
+    })),
   )(
     "honors opt-out at $surface $boundary without new credited effects",
     async ({ surface, boundary }) => {
@@ -306,7 +291,7 @@ describe("Gateway GitHub publication attribution", () => {
         return result;
       });
       if (boundary !== "preparation") {
-        afterEffect(surface, (effect, observed) => {
+        afterEffect((effect, observed) => {
           if (effect === boundary && observed === undefined) {
             revokeCredit();
           }
@@ -483,14 +468,14 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    (["local", "repository"] as const)
-      .flatMap((surface) =>
-        ["private", "public", "revoked", "newly-public", "replaced"].map((state) => ({
-          surface,
+    ["private", "public", "revoked", "newly-public", "replaced"]
+      .map((state) => ({ surface: "repository", state }))
+      .concat(
+        ["private", "public", "newly-public-during-history"].map((state) => ({
+          surface: "local",
           state,
         })),
-      )
-      .concat([{ surface: "local", state: "newly-public-during-history" }]),
+      ),
   )("publishes $surface with $state session disclosure", async ({ surface, state }) => {
     const repository =
       surface === "repository" ? await createRepositoryPublicationFixture(checkpoint) : undefined;
@@ -530,11 +515,13 @@ describe("Gateway GitHub publication attribution", () => {
         change();
       }
     };
-    afterEffect(surface, (effect, observed) => {
-      if (effect === "pull_request" && observed === undefined) {
-        onEffect();
-      }
-    });
+    if (repository) {
+      afterEffect((effect, observed) => {
+        if (effect === "pull_request" && observed === undefined) {
+          onEffect();
+        }
+      });
+    }
     const coordinator = repository?.coordinator ?? createGitHubPublicationCoordinator();
     const result = await coordinator.requestForSessionV2({
       agentId: "main",
@@ -575,7 +562,7 @@ describe("Gateway GitHub publication attribution", () => {
     expect(result).toMatchObject({ status: "published" });
     const post = commandCalls.find(({ argv }) => argv.includes("POST"));
     expect(JSON.parse(post?.input ?? "null").body).toBe(
-      `Published by the Gateway after authoritative workspace reconciliation.\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:${result.requestId} -->`,
+      `Published from an OpenClaw session.\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:${result.requestId} -->`,
     );
   });
 });

@@ -120,7 +120,7 @@ function promptImages(buffer: Buffer) {
 }
 
 describe("durable model prompt projection at provider dispatch", () => {
-  it("commits final listener text with its actor carrier without a separate rewrite request", async () => {
+  it.each([false, true])("keeps input and context on reopen (%s)", async (precommitted) => {
     await withOpenClawTestState({ label: "actor-prompt-projection" }, async (state) => {
       const target = {
         agentId: "main",
@@ -165,12 +165,15 @@ describe("durable model prompt projection at provider dispatch", () => {
             withTranscriptWrite: async (write) => write(),
           },
           async () => {
-            const manager = await SessionManager.openAsync(target, state.workspaceDir);
             const contexts = createUserTranscriptContextRegistry();
             const recorder = createUserTurnTranscriptRecorder({
               input: { text: "original", timestamp: 1, idempotencyKey: "actor-projection:user" },
               target: { ...target, sessionEntry: { sessionId, updatedAt: 1 } },
             });
+            if (precommitted) {
+              await recorder.persistApproved();
+            }
+            const manager = await SessionManager.openAsync(target, state.workspaceDir);
             const { session } = await createTestSession({
               sessionManager: manager,
               resourceLoader: await createResourceLoader((api) => {
@@ -230,7 +233,9 @@ describe("durable model prompt projection at provider dispatch", () => {
             });
             expect(rewrite).not.toHaveBeenCalled();
             expect(session.getLastAssistantText()).toBe("done");
-            const expected = "before\n\nlistener after extension text\n\nafter";
+            const expected = precommitted
+              ? "before\n\noriginal\n\nafter"
+              : "before\n\nlistener after extension text\n\nafter";
             expect(requests).toHaveLength(1);
             const firstInput = buildOpenAIResponsesParams(
               testModel,
@@ -238,7 +243,11 @@ describe("durable model prompt projection at provider dispatch", () => {
               undefined,
             ).input;
             expect(JSON.stringify(firstInput[0])).toContain("Synthetic runtime");
-            expect(JSON.stringify(firstInput.at(-1))).toContain("listener after extension text");
+            expect(JSON.stringify(firstInput.at(-1))).toContain(expected.replaceAll("\n", "\\n"));
+            expect(requests[0]).toEqual([
+              expect.objectContaining({ runtimeContext: {} }),
+              expect.objectContaining({ role: "user", content: expect.stringContaining(expected) }),
+            ]);
             expect(JSON.stringify(requests[0])).toContain(expected.replaceAll("\n", "\\n"));
             expect(readModelPromptProjection(recorder.getPersistedMessage?.())).toBe(expected);
             const entries = manager.getEntries();
@@ -249,30 +258,36 @@ describe("durable model prompt projection at provider dispatch", () => {
               type: "message",
               message: { __openclaw: { modelPromptProjection: { version: 1, text: expected } } },
             });
+            const contextParent = expectDefined(
+              precommitted
+                ? entries.find(
+                    (entry) =>
+                      entry.type === "thinking_level_change" && entry.parentId === user?.id,
+                  )
+                : user,
+              "context append parent",
+            );
             expect(entries).toContainEqual(
               expect.objectContaining({
                 type: "custom_message",
                 customType: "openclaw.runtime-context",
-                parentId: user?.id,
+                parentId: contextParent.id,
                 content: "Synthetic runtime",
+                details: expect.objectContaining({
+                  beforeUserIdempotencyKey: "actor-projection:user",
+                }),
               }),
             );
             session.dispose();
             const reopened = await SessionManager.openAsync(target, state.workspaceDir);
             expect(reopened.getEntries()).toEqual(entries);
-            const replay = await createTestSession({ sessionManager: reopened });
-            normalizeSession(replay.session, () => ({
-              sessionVersion: reopened.getHeader()?.version,
-              timezone: "UTC",
-            }));
-            const replayed = await replay.session.agent.convertToLlm(replay.session.messages);
-            const replayInput = buildOpenAIResponsesParams(
-              testModel,
-              { messages: replayed },
-              undefined,
-            ).input;
-            expect(replayInput.slice(0, firstInput.length)).toEqual(firstInput);
-            replay.session.dispose();
+            const replayed = await convert(
+              normalizeMessagesForLlmBoundary(reopened.buildSessionContext().messages, {
+                sessionVersion: reopened.getHeader()?.version,
+                timezone: "UTC",
+              }),
+            );
+            expect(replayed.slice(0, requests[0]?.length)).toEqual(requests[0]);
           },
         );
       } finally {

@@ -21,6 +21,7 @@ import {
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
+  resolveUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
@@ -62,6 +63,8 @@ import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
+import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
+import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
@@ -78,6 +81,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
   render(
     readProviderReview?: () => ChatProviderReviewOwner | undefined,
     readRealtimeTalkConversation?: ChatProps["readRealtimeTalkConversation"],
+    retryTimer?: ChatProps["retryTimer"],
   ) {
     const state = this.state;
     if (!state) {
@@ -206,6 +210,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
+    const canAbortRun =
+      Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state));
     const sessionActionCallbacks = createChatPaneSessionActionCallbacks({
       getSnapshot: () => this.context.gateway.snapshot,
       state,
@@ -287,6 +293,28 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : hasWriteScope
       : hasWriteScope || mutationAccess.composeScope.allowed || suggestionViewer;
     const nativeConversation = !catalog && !suggestionViewer;
+    const dictationSessionKey = state.sessionKey;
+    const dictationSessionId = state.currentSessionId || selectedSession?.sessionId;
+    const dictationScope = resolveUiConversationIdentity(state, dictationSessionKey);
+    const dictationEligible = () =>
+      this.state === state &&
+      this.active &&
+      this.presented &&
+      state.sessionKey === dictationSessionKey &&
+      (state.currentSessionId || selectedChatSessionRow(state)?.sessionId) === dictationSessionId &&
+      !isIncognitoComposerScope(state, dictationScope);
+    const persistence = this.chatState.composerPersistence;
+    const dictationRecovery: ComposerDictationRecoveryTarget | undefined =
+      nativeConversation &&
+      dictationSessionId &&
+      !selectedSession?.incognito &&
+      !selectedSessionArchived &&
+      state.client?.auth?.recoveryScope &&
+      state.client.recoveryScopeReady &&
+      isGatewayMethodAdvertised(gatewaySnapshot, "talk.dictation.recovery") === true &&
+      dictationEligible()
+        ? persistence.dictationRecovery(dictationSessionId, dictationEligible)
+        : undefined;
     // Placement progress explains its gate; other gates need a reason or a banner.
     const disabledReason = nativeConversation
       ? (selectedSession?.sendDisabledReason ??
@@ -386,9 +414,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDiscardSessionPlacementStartup: placementStartup?.initialTurn
         ? this.discardSessionPlacementStartup
         : undefined,
-      canAbort: sessionParticipationBlocked
-        ? false
-        : Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state)),
+      canAbort: !sessionParticipationBlocked && canAbortRun,
+      onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
@@ -501,6 +528,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       connected: state.connected,
       offline: gatewaySnapshot.offlineStable,
       gatewayClient: state.client,
+      dictationRecovery,
       realtimeTalkInputDeviceId: state.settings.realtimeTalkInputDeviceId,
       onOpenTalkSettings: () => this.context.navigate("talk"),
       onOpenDictationSettings: () => this.context.navigate("talk"),
@@ -593,8 +621,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...this.chatState.attachmentInputProps(state),
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
+      retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
       ...this.runRecoveryActions(state, {
         canSend: composerAvailability.canSend && !catalogKey && !suggestionViewer,
+        cancelRetry: retryTimer?.cancel,
+        model: () => {
+          const selected = selectedChatSessionRow(state);
+          return [selected?.modelProvider, selected?.model];
+        },
         isCurrent: () =>
           this.state === state && this.connectionGeneration === selectionConnectionGeneration,
         latestFailedRunId: () =>
@@ -617,7 +651,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        sessionParticipationBlocked || providerPaused
+        !runActive || sessionParticipationBlocked || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,

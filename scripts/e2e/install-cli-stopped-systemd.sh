@@ -41,8 +41,12 @@ if [[ ${1:-} == --vm ]]; then
   registry_env=()
   if [[ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]]; then
     source "$(dirname "$0")/lib/prepublish-plugin-registry.sh"
+    required_packages="$(tar -xOf "$payload/candidate.tgz" package/package.json | jq -c '
+      if (.bundleDependencies // .bundledDependencies // [] | index("@openclaw/ai"))
+      then [] else ["@openclaw/ai"] end
+    ')"
     OPENCLAW_NPM_REGISTRY_DIST_TAGS="" OPENCLAW_NPM_REGISTRY_MERGE_UPSTREAM=1 \
-      openclaw_prepublish_plugin_registry_start_mounted "$payload/registry" registry_pid '["@openclaw/ai"]'
+      openclaw_prepublish_plugin_registry_start_mounted "$payload/registry" registry_pid "$required_packages"
     registry_env=(npm_config_registry="$npm_config_registry")
   fi
   loginctl enable-linger openclaw-e2e

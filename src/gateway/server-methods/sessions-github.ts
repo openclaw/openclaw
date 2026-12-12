@@ -22,7 +22,6 @@ import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { githubAccountAvatarUrl } from "../../shared/github-account-avatar.js";
 import { OpenClawStateLeaseAcquisitionError } from "../../state/openclaw-state-lease-error.js";
-import { createControlUiSessionPrRead } from "../control-ui-session-pr-read.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { performSessionGitHubPreparation } from "../github-pr-workspace-preparation.js";
 import { performSessionGitHubAction } from "../github-publication-actions.js";
@@ -35,7 +34,7 @@ import {
 } from "../github-publication-availability.js";
 import { refreshManagedWorkspaceBase } from "../github-publication-base-refresh.js";
 import { GitHubPublicationKnownFailure } from "../github-publication-failure.js";
-import { performSessionGitHubInspection } from "../github-publication-inspect.js";
+import { performSelectedGitHubPullRequestAction } from "../github-publication-inspect.js";
 import {
   GitHubToolCommentParamsSchema,
   postSessionGitHubProjectItem,
@@ -43,18 +42,19 @@ import {
 } from "../github-publication-issue.js";
 import { readParticipantPublicationAuthority } from "../github-publication-participation.js";
 import { readGitHubPublicationReadiness } from "../github-publication-readiness.js";
-import { isGitHubPublicationSuperseded } from "../github-publication-relevance.js";
+import {
+  GitHubToolRebaseParamsSchema,
+  type GitHubToolRebaseParams,
+} from "../github-publication-rebase.js";
 import {
   prepareGitHubPublicationRequesterV2,
   prepareGitHubPublicationTaskRequester,
 } from "../github-publication-requester.js";
-import type { PublicationSessionIdentity } from "../github-publication-session.types.js";
 import { readSharedGitHubPublication } from "../github-publication-shared-read.js";
 import { prepareGitHubPublicationTaskWorkspace } from "../github-publication-task-workspace.js";
 import { WRITE_SCOPE, authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
 import { isParticipantPublicationMethod } from "../session-method-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
 import { resolveLocalWorkspaceOwner } from "../worker-environments/local-workspace-projection.js";
 import { SessionWorkspaceReservationBusyError } from "../worker-environments/placement-workspace-reservation.kernel.js";
@@ -64,14 +64,16 @@ import {
 } from "./github-personal-authorization.js";
 import { respondError } from "./response.js";
 import { prepareSessionCreateRequestedCwd } from "./session-create-root.js";
-import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler, type Validator } from "./validation.js";
 import { resolveWriteScopedManagedWorktree } from "./worktrees.js";
 
 type SessionGitHubMethod = Extract<keyof GatewayCoreRequestParams, `sessions.github.${string}`>;
 type SessionGitHubMethodParams<Method extends SessionGitHubMethod> =
   | GatewayCoreRequestParams[Method]
-  | (Method extends "sessions.github.action" ? GitHubToolCommentParams : never);
+  | (Method extends "sessions.github.action"
+      ? GitHubToolCommentParams | GitHubToolRebaseParams
+      : never);
 
 const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github.action">> = (
   params,
@@ -81,7 +83,8 @@ const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github
   return (
     valid ||
     (getGatewayToolCallerIdentity() !== undefined &&
-      Value.Check(GitHubToolCommentParamsSchema, params))
+      (Value.Check(GitHubToolCommentParamsSchema, params) ||
+        Value.Check(GitHubToolRebaseParamsSchema, params)))
   );
 };
 const GITHUB_OPTIONS_TIMEOUT_MS = 5_000;
@@ -185,47 +188,6 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
   });
 }
 
-async function isSessionPublicationSuperseded(
-  options: Pick<GatewayRequestHandlerOptions, "client" | "context">,
-  session: PublicationSessionIdentity,
-  snapshot: Parameters<typeof isGitHubPublicationSuperseded>[0],
-  assertCurrent: () => void,
-): Promise<boolean> {
-  const { client, context } = options;
-  const prOwner = context.controlUiSessionPullRequests;
-  if (!client || !prOwner) {
-    return false;
-  }
-  return isGitHubPublicationSuperseded(snapshot, async () => {
-    const readTarget = createControlUiSessionPrRead({
-      client,
-      sessionKey: session.sessionKey,
-      agentId: session.agentId,
-      getRuntimeConfig: context.getRuntimeConfig,
-      getSessionRowProjection: () => getSessionRowProjection(context),
-      isCurrentClient: () => {
-        assertCurrent();
-        return true;
-      },
-    });
-    assertCurrent();
-    const target = await readTarget?.();
-    assertCurrent();
-    if (!target) {
-      return undefined;
-    }
-    const assertReadCurrent = () => {
-      assertCurrent();
-      target.assertCurrent?.();
-    };
-    const published = await prOwner.read(target, assertReadCurrent, "publication");
-    assertReadCurrent();
-    return published.status === "ready" && !published.rateLimited
-      ? { pullRequests: published.pullRequests, assertCurrent: assertReadCurrent }
-      : undefined;
-  });
-}
-
 export const sessionsGitHubHandlers: GatewayRequestHandlers = {
   "sessions.github.action": defineSessionGitHubMethod(
     "sessions.github.action",
@@ -240,8 +202,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         await performSessionGitHubPreparation({ ...options, params });
         return;
       }
-      if (params.action === "inspect_pr") {
-        await performSessionGitHubInspection({ ...options, params });
+      if (params.action === "inspect_pr" || params.action === "rebase") {
+        await performSelectedGitHubPullRequestAction({ ...options, params });
         return;
       }
       if (params.action !== "refresh_base") {
@@ -606,8 +568,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
             coordinator.latestShared(
               session,
               options.params.idempotencyKey,
-              (snapshot) =>
-                isSessionPublicationSuperseded(options, session, snapshot, assertResponseCurrent),
               read.currentSessionRead,
             ),
           ]);

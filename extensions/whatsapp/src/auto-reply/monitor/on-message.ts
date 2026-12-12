@@ -42,7 +42,7 @@ import {
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
-import { cacheInboundMessageMeta, lookupInboundMessageMeta } from "../../quoted-message.js";
+import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";
 import { whatsappInboundLog } from "../loggers.js";
@@ -210,12 +210,13 @@ export function createWebOnMessageHandler(params: {
       if (!editHistory || !msg.event.id) {
         return;
       }
-      const chatJid = msg.platform.chatJid;
-      cacheInboundMessageMeta(admission.accountId, chatJid, msg.event.id, {
-        ...lookupInboundMessageMeta(admission.accountId, chatJid, msg.event.id),
-        participant: msg.platform.senderJid,
+      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, msg.event.id, {
         body: msg.payload.body,
+        participant: msg.platform.senderJid,
       });
+      if (msg.wasMentioned === false) {
+        return;
+      }
     }
 
     // Share one transcript across broadcast agents, after DM or group admission.
@@ -252,8 +253,7 @@ export function createWebOnMessageHandler(params: {
         return;
       }
       try {
-        preflightAudioTranscript =
-          (await transcribeWhatsAppAudioMessage(cfg, msg, route.accountId)) ?? null;
+        preflightAudioTranscript = (await transcribeWhatsAppAudioMessage(cfg, msg, route)) ?? null;
       } catch {
         // Non-fatal: store null so per-agent retries are suppressed.
         preflightAudioTranscript = null;
@@ -415,7 +415,8 @@ export function createWebOnMessageHandler(params: {
           ...msg,
           payload: {
             ...msg.payload,
-            body: mentionText ?? msg.payload.commandBody ?? msg.payload.body,
+            body:
+              mentionText ?? msg.group?.mentionText ?? msg.payload.commandBody ?? msg.payload.body,
           },
         };
         let commandBody = mentionMsg.payload.body;

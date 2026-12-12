@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
+import { isRuntimeContextCarrier } from "../../../../packages/agent-core/src/harness/messages.js";
 import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
@@ -50,7 +51,6 @@ import {
 const runtimeContextDetailsSchema = z.object({
   source: z.literal("openclaw-runtime-context"),
   runtimeContextCarrier: z.literal(true),
-  beforeUserIdempotencyKey: z.string().min(1).optional(),
   fragments: z.array(
     z.object({
       kind: z.enum(["runtime-instruction", "conversation-data", "heartbeat-outcome"]),
@@ -275,20 +275,7 @@ function normalizeBoundaryMessages(
   });
   const override = options?.currentUserTimestampOverride;
   const activeUserMessageIndex = override ? findActiveUserMessageIndex(replay) : -1;
-  const boundContexts: Array<{ message: AgentMessage; index: number; userKey: string }> = [];
-  let rendered = replay.map((message, index) => {
-    if (message.role === "custom" && message.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE) {
-      const details = asOptionalObjectRecord(message.details);
-      const userKey = details?.beforeUserIdempotencyKey;
-      if (
-        details?.source === "openclaw-runtime-context" &&
-        details.runtimeContextCarrier === true &&
-        typeof userKey === "string" &&
-        userKey
-      ) {
-        boundContexts.push({ message, index, userKey });
-      }
-    }
+  const rendered = replay.map((message, index) => {
     if (message.role !== "user" || message.operatorMessage) {
       return message;
     }
@@ -307,34 +294,22 @@ function normalizeBoundaryMessages(
       userTranscriptMessages?.get(index),
     );
   });
-  if (boundContexts.length) {
-    const users = new Map<string, number>();
-    rendered.forEach((message, index) => {
-      if (message.role !== "user" || message.operatorMessage) {
-        return;
-      }
-      const key = asOptionalObjectRecord(
-        userTranscriptMessages?.get(index) ?? message,
-      )?.idempotencyKey;
-      if (typeof key === "string" && key) {
-        users.set(key, index);
-      }
-    });
-    const beforeUsers = new Map<number, AgentMessage[]>();
-    const moved = new Set<number>();
-    for (const context of boundContexts) {
-      const userIndex = users.get(context.userKey);
-      if (userIndex !== undefined && userIndex < context.index) {
-        const before = beforeUsers.get(userIndex) ?? [];
-        before.push(context.message);
-        beforeUsers.set(userIndex, before);
-        moved.add(context.index);
-      }
+  for (let index = 1; index < rendered.length; index++) {
+    const context = rendered[index];
+    const user = rendered[index - 1];
+    if (!isRuntimeContextCarrier(context)) {
+      continue;
     }
-    if (moved.size) {
-      rendered = rendered.flatMap((message, index) =>
-        moved.has(index) ? [] : [...(beforeUsers.get(index) ?? []), message],
-      );
+    const beforeUserKey = asOptionalObjectRecord(context.details)?.beforeUserIdempotencyKey;
+    if (
+      typeof beforeUserKey === "string" &&
+      user?.role === "user" &&
+      (Reflect.get(user, "idempotencyKey") ??
+        asOptionalObjectRecord(userTranscriptMessages?.get(index - 1))?.idempotencyKey) ===
+        beforeUserKey
+    ) {
+      rendered[index - 1] = context;
+      rendered[index] = user;
     }
   }
   return projectRuntimeContextMessages(rendered, options);
@@ -553,10 +528,9 @@ export function installModelPromptProjection(params: {
     }
     return { target, targetProjection, frozen, text, recorder };
   };
-  const carrier = params.carrier;
   const releaseCarrier =
-    carrier && params.recorder?.prepareModelPromptProjection
-      ? bindModelPromptProjectionAppend(carrier, () =>
+    params.carrier && params.recorder?.prepareModelPromptProjection
+      ? bindModelPromptProjectionAppend(params.carrier, () =>
           runWithSessionSourceScope(
             params.assertCurrent,
             async () => {
@@ -572,10 +546,11 @@ export function installModelPromptProjection(params: {
                       assertCurrent,
                     )
                   : undefined;
-              if (prepared?.intent.anchor.idempotencyKey && "source" in carrier.details) {
-                carrier.details = {
-                  ...carrier.details,
-                  beforeUserIdempotencyKey: prepared.intent.anchor.idempotencyKey,
+              const userKey = params.recorder?.getPersistedMessage?.()?.idempotencyKey;
+              if (prepared && userKey && params.carrier && "source" in params.carrier.details) {
+                params.carrier.details = {
+                  ...params.carrier.details,
+                  beforeUserIdempotencyKey: userKey,
                 };
               }
               return prepared;

@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
+import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
+import { resolveContextEngineTranscriptByteLimit } from "../../context-engine/registry.js";
 import type {
   ContextEngine,
   ContextEngineAssembleBudget,
@@ -8,9 +11,16 @@ import type {
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  runWithPreparedMemoryPromptSection,
+  type MemoryPromptSectionParams,
+  type PreparedMemoryPromptSection,
+} from "../../plugins/memory-state.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { mapArrayIfChanged } from "../../shared/map-array-if-changed.js";
 import { resolveEffectiveCompactionReserveTokens } from "../agent-compaction-constants.js";
+import { historyLengthBeforeUser } from "../internal-runtime-context.js";
 import type { Agent, AgentMessage } from "../runtime/index.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { resolveToolResultContextMaxChars } from "../tool-result-limits.js";
@@ -240,8 +250,10 @@ export function installContextEngineLoopHook(params: {
   modelId: string;
   repairAssembledMessages?: (messages: AgentMessage[]) => AgentMessage[];
   getPrePromptMessageCount?: () => number;
+  retryAdmission?: UserTurnTranscriptAdmissionReceipt;
   getCurrentUserIdempotencyKey?: () => string | undefined;
   onAfterTurnCheckpoint?: (messageCount: number) => void;
+  memoryPrompt?: Omit<MemoryPromptSectionParams, "availableTools" | "agentSessionKey">;
   deferredTurn?: { prompt: string; readonly availableTools: Set<string> };
   getRuntimeContext?: (params: {
     messages: AgentMessage[];
@@ -264,6 +276,7 @@ export function installContextEngineLoopHook(params: {
   let lastSourceMessages: AgentMessage[] | null = null;
   // The view the previous request carried, which its measured usage describes.
   let lastSentView: AgentMessage[] | null = null;
+  const memoryCache: { section?: PreparedMemoryPromptSection } = {};
   const projectsActiveTurn = contextEngine.info.activeTurnProjection === "tool-results";
 
   mutableAgent.transformContext = async (messages, signal) => {
@@ -273,6 +286,9 @@ export function installContextEngineLoopHook(params: {
       : messages;
     signal?.throwIfAborted();
     const sourceMessages = Array.isArray(transformed) ? transformed : messages;
+    if (!contextEngine.info.ownsCompaction) {
+      return sourceMessages;
+    }
     const transcriptMessages = sourceMessages;
     const providerMessages = sourceMessages;
     const sourceHistoryChanged =
@@ -290,15 +306,23 @@ export function installContextEngineLoopHook(params: {
     // Seed the loop fence from the attempt's pre-prompt message count when available.
     // This keeps the first real post-tool-call iteration eligible for compaction even
     // if the hook's first observed call happens after tool results were appended.
+    const initialCount = params.getPrePromptMessageCount?.();
     const prePromptMessageCount = Math.max(
       0,
       Math.min(
         transcriptMessages.length,
-        lastSeenLength ?? params.getPrePromptMessageCount?.() ?? transcriptMessages.length,
+        lastSeenLength ?? initialCount ?? transcriptMessages.length,
       ),
     );
 
-    if (transcriptMessages.length <= prePromptMessageCount) {
+    const retryKey = params.retryAdmission?.idempotencyKey;
+    const retryStart = retryKey
+      ? historyLengthBeforeUser(providerMessages, retryKey)
+      : providerMessages.length;
+    const restored = retryKey && retryStart < Math.min(initialCount ?? 0, providerMessages.length);
+    const firstRestoredView = restored && lastSeenLength === null;
+    const hasNewMessages = transcriptMessages.length > prePromptMessageCount;
+    if (!hasNewMessages && !(projectsActiveTurn && firstRestoredView)) {
       lastSeenLength = prePromptMessageCount;
       lastSourceMessages = transcriptMessages;
       lastSentView = lastAssembledView ?? providerMessages;
@@ -345,26 +369,14 @@ export function installContextEngineLoopHook(params: {
       }
       lastSeenLength = transcriptMessages.length;
       lastSourceMessages = transcriptMessages;
-      // An admitted turn is not in the engine's store yet. Assemble accepted
-      // history separately, then retain the host-owned user/tool exchange.
-      let historyLength = providerMessages.length;
-      if (params.deferredTurn) {
-        historyLength = params.getPrePromptMessageCount?.() ?? 0;
-        const currentUserKey = params.getCurrentUserIdempotencyKey?.();
-        const currentUserIndex = currentUserKey
-          ? providerMessages.findLastIndex(
-              (message) =>
-                message.role === "user" &&
-                "idempotencyKey" in message &&
-                message.idempotencyKey === currentUserKey,
-            )
-          : -1;
-        // The engine replaces everything before the fence with its stored history, which
-        // cannot contain the admitted user message; a stale count must not put it there.
-        if (currentUserIndex >= 0) {
-          historyLength = Math.min(historyLength, currentUserIndex);
-        }
-      }
+      const historyLength = params.deferredTurn
+        ? Math.min(
+            initialCount ?? 0,
+            retryKey
+              ? retryStart
+              : historyLengthBeforeUser(providerMessages, params.getCurrentUserIdempotencyKey?.()),
+          )
+        : providerMessages.length;
       const pendingMessages = providerMessages.slice(historyLength);
       // A projecting engine receives the active turn after the history and returns it.
       const projecting = projectsActiveTurn && pendingMessages.length > 0;
@@ -372,7 +384,7 @@ export function installContextEngineLoopHook(params: {
       const response = transcriptMessages.findLast((message) => message.role === "assistant");
       const measuredUsage =
         response?.role === "assistant" ? response.usage?.contextUsage : undefined;
-      const assembled = await contextEngine.assemble({
+      const assemblyInput = {
         ...sessionIdentity,
         // The engine gets a copy of the active turn so the host keeps the originals to check.
         messages: [
@@ -380,6 +392,7 @@ export function installContextEngineLoopHook(params: {
           ...(projecting ? structuredClone(pendingMessages) : []),
         ],
         ...params.deferredTurn,
+        citationsMode: params.memoryPrompt?.citationsMode,
         tokenBudget:
           budget &&
           resolveMidTurnHistoryTokenBudget({
@@ -395,18 +408,44 @@ export function installContextEngineLoopHook(params: {
         runtimeSettings: params.runtimeSettings,
         runtimeContext,
         budget,
-      });
+      };
+      const assemble = () => {
+        signal?.throwIfAborted();
+        return contextEngine.assemble(assemblyInput);
+      };
+      const assembled = await runWithSessionTranscriptReadFence(params.retryAdmission, () =>
+        contextEngine.info.id === "legacy"
+          ? assemble()
+          : runWithPreparedMemoryPromptSection(
+              {
+                ...params.memoryPrompt,
+                agentSessionKey: sessionKey,
+                availableTools: assemblyInput.availableTools ?? new Set(),
+              },
+              assemble,
+              memoryCache,
+            ),
+      );
       signal?.throwIfAborted();
+      if (!contextEngine.info.ownsCompaction) {
+        params.onCompactionRequest?.(false);
+        return providerMessages;
+      }
       if (!assembled || !Array.isArray(assembled.messages)) {
         throw new Error("context engine assembly returned invalid messages");
       }
-      let modelMessages =
-        pendingMessages.length && !projecting
-          ? [...assembled.messages, ...pendingMessages]
-          : assembled.messages;
+      const active = projecting
+        ? readProjectedActiveTurn(assembled.messages, pendingMessages)
+        : pendingMessages;
+      let history = projecting ? assembled.messages.slice(0, -active.length) : assembled.messages;
+      if (restored) {
+        history = history.slice(0, historyLengthBeforeUser(history, retryKey));
+        history = boundContextEngineAssembly(
+          { ...assembled, messages: params.repairAssembledMessages?.(history) ?? history },
+          resolveContextEngineTranscriptByteLimit(contextEngine),
+        ).messages;
+      }
       if (projecting) {
-        const projected = readProjectedActiveTurn(assembled.messages, pendingMessages);
-        modelMessages = [...assembled.messages.slice(0, -projected.length), ...projected];
         // Tool output the previous request already carried changes its cached prefix.
         const sent = new Map(
           (lastSentView ?? []).flatMap((message) =>
@@ -414,7 +453,7 @@ export function installContextEngineLoopHook(params: {
           ),
         );
         if (
-          projected.some(
+          active.some(
             (message) =>
               message.role === "toolResult" &&
               sent.has(message.toolCallId) &&
@@ -424,7 +463,8 @@ export function installContextEngineLoopHook(params: {
           params.onActiveTurnRewrite?.();
         }
       }
-      params.onCompactionRequest?.(assembled.requestCompaction === true);
+      const modelMessages = active.length ? history.concat(active) : history;
+      params.onCompactionRequest?.(hasNewMessages && assembled.requestCompaction === true);
       lastAssembledView = params.repairAssembledMessages?.(modelMessages) ?? modelMessages;
       lastSentView = lastAssembledView;
       return lastAssembledView;
@@ -449,6 +489,7 @@ export function installContextEngineLoopHook(params: {
 
   return () => {
     mutableAgent.transformContext = originalTransformContext;
+    memoryCache.section = undefined;
     // The removed hook stays reachable from retained run callbacks; drop its assembled history.
     lastAssembledView = null;
     lastSourceMessages = null;
