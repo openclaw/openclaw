@@ -481,6 +481,8 @@ describe("keep-warm eligibility", () => {
   ] as const)(
     "skips an ultrafast session on a model %s before sending, so the provider's other sessions still get pings",
     async (_label, supportedServiceTiers) => {
+      // Skip logs are remembered per session across runs, so each row uses its own sessions.
+      const row = supportedServiceTiers ? "restricted" : "all-tiers";
       await withSessionState("keep-warm-ultrafast", async ({ scope, state: fixtureState }) => {
         const recovered = promptCacheKeepWarmState.recovered;
         promptCacheKeepWarmState.recovered = true;
@@ -500,7 +502,7 @@ describe("keep-warm eligibility", () => {
             await seedKeepWarmCandidate({
               storePath: scope.storePath,
               sessionKey: `agent:main:dashboard:${name}`,
-              sessionId: `${name}-sid`,
+              sessionId: `${name}-${row}-sid`,
               promptTokens: 100_000,
               replyTimestamp: replyTs,
               ...(fastMode ? { fastMode } : {}),
@@ -574,7 +576,7 @@ describe("keep-warm eligibility", () => {
           await seedKeepWarmCandidate({
             storePath: scope.storePath,
             sessionKey: "agent:main:dashboard:ultrafast",
-            sessionId: "ultrafast-sid-2",
+            sessionId: `ultrafast-${row}-sid-2`,
             promptTokens: 100_000,
             replyTimestamp: replyTs,
             fastMode: "ultrafast",
