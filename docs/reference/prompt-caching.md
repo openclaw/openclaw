@@ -351,7 +351,9 @@ A session gets prewarms only when all of these hold:
   off to subagents with `sessions_yield` also counts as settled once the yield
   succeeded and every tool call in that batch has its result (a yield that found
   nothing to wait on, deferred or failed does not count), so the cache stays warm while the parent
-  waits for its children. A handoff gets prewarms only, never an idle summary,
+  waits for its children. A yield that found an earlier wake still armed counts
+  once its run finished there; one that left the turn open, or found only paused
+  children, does not. A handoff gets prewarms only, never an idle summary,
   and none when a scheduled job or another session started the turn. When a
   child's completion report starts the turn, the handoff takes the origin of the
   turn that spawned the children still awaited. Ambiguous, missing or retired

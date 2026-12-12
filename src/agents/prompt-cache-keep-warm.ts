@@ -86,6 +86,7 @@ import { createCompactionRequestBudget } from "./sessions/compaction/request-bud
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
+import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
 import type { NormalizedUsage } from "./usage.js";
 
 /**
@@ -285,7 +286,7 @@ async function readPlan(
   }
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
-  const settled = readSettledReply(branch, lastMessageIndex);
+  const settled = readSettledReply(branch, lastMessageIndex, entry.status === "done");
   if (
     !last ||
     !settled ||
@@ -491,10 +492,12 @@ async function readHandoffOrigin(
 /**
  * The reply a ping repeats: a final reply, or a sessions_yield handoff once every call in its
  * batch has a result. The parent's next request, its children's results, extends that batch.
+ * `runDone` says the session's last run finished without yielding.
  */
 function readSettledReply(
   branch: ReturnType<SessionManager["getBranch"]>,
   lastMessageIndex: number,
+  runDone: boolean,
 ): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
   const results = new Set<string>();
   let yielded = false;
@@ -510,7 +513,13 @@ function readSettledReply(
     const { message } = item;
     if (message.role === "toolResult") {
       results.add(message.toolCallId);
-      yielded ||= message.toolName === "sessions_yield" && !message.isError;
+      // A yield that found an earlier wake already armed ends the turn without the marker; a
+      // run that went on to ask the model is not done, or has a later message.
+      yielded ||=
+        message.toolName === "sessions_yield" &&
+        !message.isError &&
+        (handedOff ||
+          (runDone && isResumingAlreadyPendingSessionsYieldResult(message.toolName, message)));
       continue;
     }
     if (message.role !== "assistant") {
@@ -521,7 +530,6 @@ function readSettledReply(
     }
     const calls = message.content.filter((block) => block.type === "toolCall");
     return message.stopReason === "toolUse" &&
-      handedOff &&
       yielded &&
       calls.every((call) => results.has(call.id))
       ? { reply: message, index, handoff: true }

@@ -276,7 +276,14 @@ describe("keep-warm eligibility", () => {
      * The last turn called sessions_yield: `handoff` yielded, `declined` found nothing to wait
      * on, and `running` still has a call unanswered.
      */
-    tail?: "handoff" | "declined" | "running";
+    tail?: "handoff" | "declined" | "running" | "already pending";
+    /**
+     * With an `already pending` tail: the awaited child the yield found, whose earlier wake
+     * resumes the session unless paused.
+     */
+    pendingChild?: "running" | "paused";
+    /** The session's last run finished without yielding. */
+    runDone?: true;
     /** Automation started the last turn: the row's last human interaction is an hour older. */
     automation?: true;
     /** Input provenance of the last turn's user message. */
@@ -301,6 +308,8 @@ describe("keep-warm eligibility", () => {
      * records no spawning run, `reported` has delivered its completion.
      */
     children?: ReadonlyArray<{ delegation: number | null; reported?: true; retired?: true }>;
+    /** The spawning turn yielded: its run moved from the children to their frozen batch wake. */
+    batchYielded?: true;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
@@ -329,6 +338,7 @@ describe("keep-warm eligibility", () => {
       sessionId: params.sessionId,
       updatedAt: params.replyTimestamp,
       lastInteractionAt,
+      ...(params.runDone ? { status: "done" as const, endedAt: params.replyTimestamp + 10 } : {}),
       modelProvider: "openai",
       model: "gpt-5.6",
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
@@ -425,7 +435,21 @@ describe("keep-warm eligibility", () => {
         expectsCompletionMessage: true,
         ...(child.delegation === null
           ? {}
-          : { requesterTurnRunId: delegations[child.delegation]!.runId }),
+          : params.batchYielded
+            ? {
+                requesterSettleWake: {
+                  status: "pending" as const,
+                  attemptCount: 0,
+                  batchRunIds: (params.children ?? []).flatMap((other, otherIndex) =>
+                    other.delegation === child.delegation
+                      ? [`child-${params.sessionId}-${otherIndex}`]
+                      : [],
+                  ),
+                  requesterYieldBatch: true as const,
+                  requesterRunId: delegations[child.delegation]!.runId,
+                },
+              }
+            : { requesterTurnRunId: delegations[child.delegation]!.runId }),
         ...(child.reported
           ? {
               execution: { status: "terminal", endedAt: inputAt - 1_000 },
@@ -465,7 +489,7 @@ describe("keep-warm eligibility", () => {
     const yieldTurn = async (
       timestamp: number,
       answered: readonly string[],
-      yieldStatus: "yielded" | "nothing_pending",
+      yieldStatus: "yielded" | "nothing_pending" | "already_pending",
     ) => {
       await manager.appendMessageAsync({
         role: "assistant",
@@ -490,6 +514,20 @@ describe("keep-warm eligibility", () => {
             toolCallId: id,
             toolName,
             content: [{ type: "text", text: JSON.stringify({ status }) }],
+            ...(status === "already_pending"
+              ? {
+                  details: {
+                    status,
+                    pendingChildren: [
+                      {
+                        childSessionKey: "agent:main:subagent:pending",
+                        state: params.pendingChild ?? "running",
+                        wakeArmed: true,
+                      },
+                    ],
+                  },
+                }
+              : {}),
             isError: false,
             timestamp: timestamp + 1,
           });
@@ -509,7 +547,11 @@ describe("keep-warm eligibility", () => {
       await yieldTurn(
         params.replyTimestamp,
         params.tail === "running" ? ["call-spawn"] : ["call-spawn", "call-yield"],
-        params.tail === "declined" ? "nothing_pending" : "yielded",
+        params.tail === "declined"
+          ? "nothing_pending"
+          : params.tail === "already pending"
+            ? "already_pending"
+            : "yielded",
       );
     } else {
       await manager.appendMessageAsync({
@@ -633,6 +675,44 @@ describe("keep-warm eligibility", () => {
       delegations: [person],
       delegatedAgoMs: 12 * 3_600_000,
       children: [{ delegation: 0 }],
+    },
+    // A report's yield that finds the earlier wake still armed ends the turn with no marker.
+    {
+      name: "a child's report whose yield found the person's yielded delegation still pending",
+      ...report,
+      tail: "already pending",
+      runDone: true,
+      batchYielded: true,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report whose already-pending yield left the turn open",
+      ...report,
+      tail: "already pending",
+      batchYielded: true,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    {
+      name: "a child's report whose already-pending yield found only a paused child",
+      ...report,
+      tail: "already pending",
+      pendingChild: "paused",
+      runDone: true,
+      batchYielded: true,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    {
+      name: "a child's report that waits on a scheduled job's yielded delegation",
+      ...report,
+      tail: "already pending",
+      runDone: true,
+      batchYielded: true,
+      delegations: [scheduledJob],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
     },
     {
       name: "a person's turn waiting on its children after a restart",

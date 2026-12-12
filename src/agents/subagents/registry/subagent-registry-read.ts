@@ -373,10 +373,17 @@ export function listAwaitedSubagentSpawningRunIds(
     ) {
       continue;
     }
-    if (!child.requesterTurnRunId) {
+    // Once the spawning turn yields, its run moves from the child to the frozen batch wake.
+    const wake = child.requesterSettleWake;
+    const runId =
+      child.requesterTurnRunId ??
+      (wake?.requesterYieldBatch === true && wake.batchRunIds?.includes(child.runId)
+        ? wake.requesterRunId
+        : undefined);
+    if (!runId) {
       return undefined;
     }
-    runIds.add(child.requesterTurnRunId);
+    runIds.add(runId);
   }
   return runIds;
 }
