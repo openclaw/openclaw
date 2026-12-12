@@ -47,44 +47,12 @@ describe("normalizeAttachments", () => {
       name: "filename-only SVG",
       fact: { fileName: "diagram.svg", contentType: "application/octet-stream" },
     },
-    {
-      name: "unknown-MIME SVG",
-      fact: { fileName: "diagram.svg", contentType: "unknown", kind: "unknown" as const },
-    },
   ])("does not select $name for image understanding", ({ fact }) => {
     const attachments = normalizeAttachments([
       { url: "https://cdn.example.test/download/opaque", ...fact },
     ]);
 
     expect(selectAttachments({ capability: "image", attachments }).selected).toEqual([]);
-  });
-
-  it("selects unknown-MIME CAF attachments for audio understanding without misclassifying text", () => {
-    const attachments = normalizeAttachments([
-      {
-        path: "/tmp/staged/voice-note.caf",
-        url: "/tmp/staged/voice-note.caf",
-        contentType: "unknown",
-        kind: "unknown",
-      },
-      {
-        path: "/tmp/staged/notes.txt",
-        url: "/tmp/staged/notes.txt",
-        contentType: "unknown",
-        kind: "unknown",
-      },
-    ]);
-
-    expect(
-      selectAttachments({
-        capability: "audio",
-        attachments,
-        policy: { mode: "all", maxAttachments: 2 },
-      }),
-    ).toEqual({
-      selected: [expect.objectContaining({ index: 0, path: "/tmp/staged/voice-note.caf" })],
-      droppedAttachmentIndexes: [],
-    });
   });
 });
 

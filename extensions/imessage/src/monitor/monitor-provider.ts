@@ -10,6 +10,7 @@ import {
   runChannelInboundEvent,
   shouldDebounceTextInbound,
   type ChannelInboundTurnPlan,
+  type ChannelInboundMediaInput,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
@@ -32,7 +33,7 @@ import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
-import { isInboundPathAllowed } from "openclaw/plugin-sdk/media-runtime";
+import { isInboundPathAllowed, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveTextChunkLimit, type GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
@@ -516,9 +517,12 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const mediaCandidates = attachments.filter(
       (entry) => !isIMessagePluginPayloadAttachment(entry),
     );
-    const mediaFacts = mediaCandidates.map(createIMessageAttachmentMediaFact);
-    const rawMediaAttachments = mediaCandidates.map((attachment, index) => {
-      const fact = mediaFacts[index] ?? { kind: "unknown" as const };
+    const mediaFacts = mediaCandidates.map((attachment): ChannelInboundMediaInput => {
+      const contentType = attachment.mime_type?.trim() || undefined;
+      return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
+    });
+    const rawMediaAttachments = mediaCandidates.map((attachment) => {
+      const fact = createIMessageAttachmentMediaFact(attachment);
       const attachmentPath = attachment.original_path?.trim();
       if (!attachmentPath || attachment.missing) {
         return fact;
