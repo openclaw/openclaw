@@ -62,9 +62,9 @@ export function applySessionEntryWritePolicy(
     const nextRunId = normalizedEntry.lifecycleRunId;
     if (
       sourceRunId &&
-      nextRunId &&
-      nextRunId !== canonicalPreviousEntry.lifecycleRunId &&
-      nextRunId !== sourceRunId
+      sourceRunId !== nextRunId &&
+      (normalizedEntry.resumeAfterRestart?.admittedSource ||
+        (nextRunId && nextRunId !== canonicalPreviousEntry.lifecycleRunId))
     ) {
       // Admission has transferred this row to another run. Its shutdown must not recover
       // receipts or requester authority from a predecessor whose marker clear failed.
