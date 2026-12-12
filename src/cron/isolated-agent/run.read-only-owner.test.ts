@@ -19,6 +19,7 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { CronJobCreate } from "../types.js";
 import {
@@ -65,6 +66,18 @@ it.each([
     const { target, mode, expected } = scenario;
     const agentId = "retarget" in scenario ? "worker" : "main";
     const config = await prepareAuthorityConfig({
+      gateway: {
+        roles: {
+          default: "scheduler",
+          definitions: {
+            scheduler: {
+              scopes: ["operator.read", "operator.cron"],
+              agents: "*",
+              sessions: { others: "write" },
+            },
+          },
+        },
+      },
       tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"] },
     });
     if (agentId === "worker") {
@@ -109,6 +122,8 @@ it.each([
     });
     const job = expectDefined((await fixture.read())[0], "persisted job");
     expect(job.scheduledToolPolicy).toMatchObject({ mode: "account", ownerSessionKey: SESSION });
+    expect(job.operatorSource).toBeUndefined();
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     let seen: RunEmbeddedAgentParams | undefined;
     runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
       seen = params;

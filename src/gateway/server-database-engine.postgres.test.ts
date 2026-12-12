@@ -15,6 +15,7 @@ import { resolvePendingFinalDeliveryCompletion } from "../auto-reply/reply/pendi
 import { cliRecoveryEntrypoints } from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import { runStartupConfigPreflight } from "../commands/startup-config-preflight.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
@@ -32,11 +33,13 @@ import {
 import type { QueuedDelivery } from "../infra/outbound/delivery-queue-types.js";
 import { dropPostgresTestSchemas } from "../infra/postgres-sync/schema-cleanup.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { refreshCostUsageCacheForAgent } from "../infra/session-cost-usage-aggregation.js";
 import { resetLogger } from "../logging/logger.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
+import type { SessionsUsageResult } from "../shared/usage-types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
@@ -59,6 +62,7 @@ import {
   readPostgresAnchor,
 } from "./server-database-engine-delivery-crash.test-support.js";
 import { installGatewayDatabaseEngine } from "./server-database-engine.js";
+import { writeUsage } from "./server-methods/usage.test-support.js";
 import { prepareGatewayServerBootstrap } from "./server-startup-bootstrap.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
 import { createWorkerStartupRuntime } from "./server-worker-environment-startup.runtime.test-support.js";
@@ -620,6 +624,57 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       expect(deliveries).toHaveLength(1);
     },
   );
+
+  it("serves recorded session usage over WebSocket on PostgreSQL", async () => {
+    const current = await fixture();
+    await using resources = new AsyncDisposableStack();
+    const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+    const token = "postgres-bootstrap-synthetic-token";
+    const gateway = await startClaimedGateway(claim, () =>
+      startGatewayServer(claim.port, {
+        bind: "loopback",
+        auth: { mode: "token", token },
+        controlUiEnabled: false,
+      }),
+    );
+    resources.defer(() => gateway.close({ reason: "PostgreSQL usage test complete" }));
+    await gateway.startupSettled;
+    const gatewayClient = await connectGatewayClient({
+      url: `ws://127.0.0.1:${claim.port}`,
+      token,
+      scopes: ["operator.admin"],
+    });
+    resources.defer(() => disconnectGatewayClient(gatewayClient));
+    const sessionKey = "agent:main:postgres-usage";
+    const sessionId = "postgres-usage";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      sessionId,
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env }),
+    };
+    const at = Date.now() - 3_600_000;
+    await replaceSessionEntry(scope, { sessionId, updatedAt: at });
+    await writeUsage(scope, current.workspaceDir, 37, at);
+    await refreshCostUsageCacheForAgent({
+      config: getRuntimeConfig(),
+      agentId: "main",
+      waitForRefresh: true,
+    });
+
+    const usage = await gatewayClient.request<SessionsUsageResult>("sessions.usage", {
+      projection: "overview",
+      range: "7d",
+      mode: "specific",
+    });
+    expect(usage.totals.totalTokens).toBe(37);
+    expect(usage.sessions).toEqual([
+      expect.objectContaining({
+        key: sessionKey,
+        usage: expect.objectContaining({ totalTokens: 37 }),
+      }),
+    ]);
+  }, 90_000);
 
   it("hot-reloads the agent roster with PostgreSQL shared state", async () => {
     const current = await fixture();

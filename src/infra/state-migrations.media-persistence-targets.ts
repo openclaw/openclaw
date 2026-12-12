@@ -16,7 +16,6 @@ import {
   isPersistentOpenClawAgentDatabasePath,
 } from "../state/openclaw-agent-db.paths.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
-import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { hasErrnoCode } from "./errno.js";
 import { isPathInside } from "./path-guards.js";
 import { resolveSqliteDatabaseFilePaths, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
@@ -197,11 +196,6 @@ export function discoverAgentDatabaseMigrationTargets(params: {
     // Preserve the original locator: lexical normalization of `link/../file`
     // can select a different file than filesystem symlink traversal does.
     const pathname = candidate.path;
-    // Older reconstruction receipts can name coordination files; preserve them without
-    // treating their SQLite lease as an agent store or granting restoration authority.
-    if (isTransientSqliteBackupPath(pathname)) {
-      continue;
-    }
     if (!isPersistentOpenClawAgentDatabasePath(pathname, params.env)) {
       discard(
         candidate,

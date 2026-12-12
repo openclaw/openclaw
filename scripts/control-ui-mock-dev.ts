@@ -91,6 +91,7 @@ import {
 import {
   buildSessionsHubFixture,
   SESSIONS_HUB_AVATAR_IMAGES,
+  SESSIONS_HUB_ROLES,
 } from "./control-ui-mock-sessions-hub.ts";
 import { skillLibraryMockInitScript } from "./control-ui-mock-skill-library.ts";
 import { skillWorkshopMockInitScript } from "./control-ui-mock-skill-workshop.js";
@@ -1041,12 +1042,18 @@ function buildConfigMocks(
     swarmEnabled?: boolean;
     workboardEnabled?: boolean;
     uiTheme?: string;
+    roleDefinitions?: Record<string, unknown>;
   } = {},
 ) {
   const config = {
     logging: { level: "info", consoleTimestamps: true },
     messages: { queueLimit: 5, responsePrefix: "" },
-    gateway: { port: 18789, bind: "127.0.0.1", publicOrigin: "https://gateway.example" },
+    gateway: {
+      port: 18789,
+      bind: "127.0.0.1",
+      publicOrigin: "https://gateway.example",
+      ...(options.roleDefinitions ? { roles: { definitions: options.roleDefinitions } } : {}),
+    },
     agents: { defaults: { thinkingDefault: "medium" } },
     commands: { native: "auto", nativeSkills: "auto" },
     models: { mode: "merge" },
@@ -2298,6 +2305,7 @@ async function createChatPickerScenario(
     swarmEnabled: fixture === "swarm",
     workboardEnabled: fixture === "workboard" || fixture === "workboard-states",
     uiTheme: process.env.MOCK_UI_THEME,
+    roleDefinitions: fixture === "sessions-hub" ? SESSIONS_HUB_ROLES : undefined,
   });
   const fixtureSessionKey =
     fixture === "approval"
@@ -3517,6 +3525,14 @@ async function createChatPickerScenario(
     const hub = buildSessionsHubFixture(Date.now());
     scenario.sessions = hub.sessions;
     scenario.models = [...modelProviders.models, ...hub.models];
+    scenario.featureMethods = [
+      ...(scenario.featureMethods ?? []),
+      "projects.add",
+      "projects.list",
+      "projects.register",
+      "projects.remove",
+      "projects.rename",
+    ];
     scenario.repeatingSessionEvents = { events: [] };
     scenario.sessionGroups = [...hub.groups];
     scenario.bootstrapPreferences = {
@@ -3565,6 +3581,7 @@ async function createChatPickerScenario(
           label: row.label,
         })),
       },
+      "projects.list": { projects: hub.projects },
     };
   }
   if (fixture === "inbox") {

@@ -1,8 +1,8 @@
 import {
   execRequestAbortSignal,
-  forkExecRequestOwners,
   readExecRequestOwners,
   retainExecRequestProcess,
+  withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
@@ -74,9 +74,10 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
 }
 
 function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
-  const parentOwners = parent.accessLossOwners ?? readExecRequestOwners(parent);
-  const owners = forkExecRequestOwners(parentOwners);
+  const requestOwners = readExecRequestOwners(parent);
+  const owners = parent.accessLossOwners ?? requestOwners;
   const session = createProcessSession({
+    ...withExecRequestOwners({}, requestOwners),
     id: createProcessSessionId(),
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
@@ -97,20 +98,31 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     exited: false,
     truncated: false,
     backgrounded: true,
-    accessLossOwners: owners,
+    accessLossOwners: parent.accessLossOwners,
     cursorKeyMode: "normal",
     pid: survivor.pid,
     processActivity: { resultSettled: false, lastOutputAtMs: Date.now() },
   });
-  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () =>
+  const signal = execRequestAbortSignal(owners);
+  const cancel = () => {
+    session.requestCancelled = true;
+    markCancellationRequested(session);
+    retainExecRequestProcess(
+      owners,
+      session.adopted!.stop().then(() => {}),
+    );
+  };
+  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
+    signal?.removeEventListener("abort", cancel);
+    session.cleanupUncertain = false;
     markExited(
       session,
       null,
       null,
       "completed",
       session.cancellationRequested ? "manual-cancel" : "exit",
-    ),
-  );
+    );
+  });
   if (!adopted) {
     return undefined;
   }
@@ -119,7 +131,6 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     stop: () =>
       (stopping ??= (async () => {
         const outcome = await adopted.stop();
-        session.cleanupUncertain = outcome.status === "uncertain";
         if (outcome.status === "uncertain") {
           session.cleanupUncertain = true;
           appendOutput(
@@ -128,23 +139,12 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
             `\nOpenClaw could not confirm that pid ${survivor.pid} stopped: ${outcome.reason}. It may still be running.\n`,
           );
         }
-        for (const owner of owners ?? []) {
-          owner.cleanupUncertain = outcome.status === "uncertain";
-        }
         return outcome;
       })().finally(() => {
         stopping = undefined;
       })),
   };
   addSession(session);
-  const signal = execRequestAbortSignal(owners);
-  const cancel = () => {
-    session.requestCancelled = true;
-    markCancellationRequested(session);
-    const settlement = session.adopted!.stop().then(() => {});
-    retainExecRequestProcess(parentOwners, settlement);
-    retainExecRequestProcess(owners, settlement);
-  };
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) {
     cancel();

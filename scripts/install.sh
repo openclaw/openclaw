@@ -100,7 +100,8 @@ cleanup_tmpfiles() {
         rm -rf "$f" 2>/dev/null || true
     done
 }
-trap cleanup_tmpfiles EXIT
+installer_cleanup_shell_depth="$BASH_SUBSHELL"
+trap 'if [[ "$BASH_SUBSHELL" == "$installer_cleanup_shell_depth" ]]; then cleanup_tmpfiles; fi' EXIT
 
 abort_install_int() {
     cleanup_tmpfiles
@@ -4213,7 +4214,15 @@ install_with_bun() {
             return 1
         fi
     elif [[ "$mode" == restart ]]; then
-        run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
+        if "$OPENCLAW_BIN" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
+            run_quiet_step "Preparing installed OpenClaw" "$OPENCLAW_BIN" gateway start || return 1
+            run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || return 1
+            run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway restart --preserve-definition || return 1
+        else
+            printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
+        fi
+        mode=verify
+        VERIFY_INSTALL=1
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
         [[ "$gateway_before_install" != running ]] || return 1
@@ -4233,7 +4242,7 @@ install_with_bun() {
         report_unmanaged_gateway_service
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
-    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}" "$verify_package_root"
+    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "$mode" "$verify_package_root"
 }
 
 # Main installation flow

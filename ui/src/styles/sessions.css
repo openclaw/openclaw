@@ -5,6 +5,7 @@
 }
 
 .sessions-hub {
+  container: sessions-hub / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -21,13 +22,14 @@
 }
 
 .sessions-controls__fill {
-  flex: 1 1 auto;
+  margin-inline-start: auto;
 }
 
 .sessions-search {
   position: relative;
-  flex: 0 1 288px;
+  flex: 1 1 180px;
   min-width: 180px;
+  max-width: 288px;
 }
 
 .sessions-search__icon {
@@ -56,7 +58,6 @@
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--text) 6%, var(--bg-content));
   color: var(--text);
-  font: inherit;
   font-size: 14px;
   outline: none;
   text-overflow: ellipsis;
@@ -149,8 +150,6 @@
 }
 
 .sessions-controls .btn--ghost svg {
-  width: 16px;
-  height: 16px;
   color: var(--icon-interactive);
 }
 
@@ -177,24 +176,72 @@
   height: 36px;
   margin-inline-start: 4px;
   padding: 0 12px;
-  gap: 6px;
   border-radius: var(--radius-md);
   box-shadow: none;
   font-size: 14px;
   font-weight: 600;
-  text-decoration: none;
 }
 
 .sessions-controls .sessions-new-session svg,
 .sessions-controls .worktrees-new svg {
-  width: 16px;
-  height: 16px;
   stroke-width: 2.25px;
 }
 
 .sessions-controls__status {
   flex: 1 0 100%;
   order: 12;
+}
+
+.sessions-select__icon {
+  display: none;
+}
+
+@media not all and (max-width: 640px) {
+  @container sessions-hub (max-width: 720px) {
+    openclaw-sessions-page .sessions-search {
+      flex: 0 0 100%;
+      max-width: none;
+    }
+
+    .sessions-state {
+      margin-inline-start: 0;
+    }
+  }
+
+  @container sessions-hub (max-width: 520px) {
+    .sessions-filter-popover__trigger-label,
+    .sessions-select__label,
+    .sessions-selection__label {
+      display: none;
+    }
+
+    .sessions-controls .sessions-select__icon {
+      display: block;
+    }
+
+    .sessions-controls .sessions-filter-popover__trigger,
+    .sessions-controls .sessions-select,
+    .sessions-controls .sessions-selection__archive,
+    .sessions-controls .sessions-selection__delete {
+      padding-inline: 8px;
+    }
+  }
+
+  @container sessions-hub (max-width: 440px) {
+    .sessions-search {
+      min-width: 0;
+    }
+
+    .sessions-controls .sessions-new-session > span,
+    .sessions-controls .btn.primary.projects-register .projects-register__label {
+      display: none;
+    }
+
+    .sessions-controls a.sessions-new-session.btn.primary,
+    .sessions-controls .btn.primary.projects-register {
+      padding-inline: 10px;
+    }
+  }
 }
 
 .sessions-selection__count {
@@ -366,7 +413,7 @@
   text-decoration: none;
 }
 
-a.session-row__main::after {
+:is(a, button).session-row__main::after {
   content: "";
   position: absolute;
   z-index: 0;
@@ -487,7 +534,6 @@ a.session-row__main::after {
 .session-row__error svg {
   width: 16px;
   height: 16px;
-  stroke-width: 2px;
 }
 
 .session-row__unread {
@@ -613,10 +659,8 @@ a.worktree-row__owner:focus-visible {
   border: 0;
   background: none;
   color: var(--muted);
-  font: inherit;
   font-size: 12px;
   line-height: 16px;
-  cursor: default;
 }
 
 .session-subagents-toggle:hover:where(:not(:disabled)) {
@@ -724,6 +768,68 @@ a.worktree-row__owner:focus-visible {
 
 .session-row input.oc-checkbox.oc-checkbox:checked {
   border-color: var(--accent);
+}
+
+.btn.primary.projects-register {
+  height: 36px;
+  padding: 0 12px;
+  box-shadow: none;
+  font-size: 14px;
+  font-weight: 600;
+
+  & > * {
+    display: contents;
+  }
+
+  & svg {
+    stroke-width: 2.25px;
+  }
+
+  & .projects-register__label svg {
+    width: 14px;
+    height: 14px;
+    margin-inline: -1px -2px;
+    stroke-width: 2px;
+    opacity: 0.8;
+  }
+}
+
+.projects-register__label {
+  display: contents;
+}
+
+.projects-group__count {
+  margin-inline-start: 6px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.projects-row__icon {
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-full);
+  color: var(--muted);
+
+  & svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+.projects-row__main {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+}
+
+.projects-row__shared {
+  gap: 5px;
+
+  & svg {
+    width: 13px;
+    height: 13px;
+  }
 }
 
 .sessions-load-more {
@@ -926,7 +1032,6 @@ a.worktree-row__owner:focus-visible {
 .sessions-transcript-search__result {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  text-decoration: none;
   gap: 5px;
   width: 100%;
   padding: var(--space-2) 0;
@@ -976,25 +1081,39 @@ a.worktree-row__owner:focus-visible {
   --oc-popover-padding: 0;
 }
 
+.sessions-filter-popover.oc-popover:not(.oc-sheet) {
+  --oc-overlay-max-height: 100dvh;
+
+  width: var(--oc-overlay-max-width);
+}
+
 .sessions-filter-popover__trigger {
   flex: 0 0 auto;
 }
 
 .sessions-filter-popover__panel {
   display: grid;
-  width: min(320px, calc(100vw - 48px));
   gap: var(--space-3);
   padding: var(--space-3);
 }
 
 .oc-sheet .sessions-filter-popover__panel {
-  width: auto;
   padding: 0;
+}
+
+.sessions-filter-popover__section {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.sessions-filter-popover__section + .sessions-filter-popover__section {
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border);
 }
 
 .sessions-filter-popover__grid {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  grid-template-columns: calc(92px * var(--control-ui-text-scale)) minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2) var(--space-3);
 }
@@ -1019,13 +1138,16 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-filter-popover__options {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px var(--space-3);
+  display: grid;
+  gap: 6px;
 }
 
 .sessions-filter-popover__option {
+  display: grid;
+  justify-items: start;
+}
+
+.sessions-filter-popover__check {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1036,22 +1158,13 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-filter-popover__hint {
-  flex: 1 0 100%;
+  padding-inline-start: calc(16px + 6px);
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
-.sessions-filter-popover__section,
-.sessions-filter-popover__more {
-  display: grid;
-  gap: var(--space-2);
-  padding-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border);
-}
-
-.sessions-filter-popover__heading,
-.sessions-filter-popover__more > .settings-disclosure__summary {
+.sessions-filter-popover__heading {
   color: var(--muted);
   font-size: var(--control-ui-text-xs);
   font-weight: 600;
@@ -1059,15 +1172,27 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-filter-popover__more {
+  display: grid;
+  gap: var(--space-2);
+
   > .settings-disclosure__summary {
     flex-direction: row-reverse;
     justify-content: flex-end;
     gap: 4px;
-    min-height: 0;
-    padding: 0;
+    width: auto;
+    min-height: 20px;
+    margin-inline: -4px;
+    padding: 0 4px;
     border: 0;
     background: none;
+    color: var(--muted);
+    font-size: var(--control-ui-text-sm);
     cursor: default;
+
+    &:hover {
+      background: none;
+      color: var(--text);
+    }
 
     .settings-row__desc {
       color: inherit;
@@ -1083,6 +1208,10 @@ a.worktree-row__owner:focus-visible {
       border-radius: var(--radius-sm);
       box-shadow: var(--focus-ring);
     }
+  }
+
+  .settings-disclosure__chevron {
+    margin-inline-start: -4px;
   }
 
   .settings-disclosure__chevron svg {
@@ -1102,11 +1231,29 @@ a.worktree-row__owner:focus-visible {
   min-width: 0;
 }
 
-.sessions-filter-popover__direction {
+.sessions-filter-popover__sort .sessions-filter-popover__direction.oc-icon-button {
+  --oc-icon-button-size: 30px;
+
   flex: none;
+  border: 1px solid var(--field-border);
+  background: var(--field-bg);
+  color: var(--text);
+  corner-shape: superellipse(1.5);
+}
+
+.sessions-filter-popover__sort .sessions-filter-popover__direction.oc-icon-button:hover {
+  border-color: var(--border-strong);
+  background: var(--field-bg);
+}
+
+.sessions-filter-popover__panel .btn--ghost {
+  height: 28px;
+  padding: 0 var(--space-2);
+  font-size: var(--control-ui-text-sm);
 }
 
 .sessions-filter-popover__new-group {
+  grid-column: 2;
   justify-self: start;
 }
 
@@ -1120,6 +1267,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-filter-popover__footer .btn--ghost {
+  margin-inline: calc(-1 * var(--space-2));
   color: var(--muted-strong);
 }
 
@@ -1128,7 +1276,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 .oc-sheet .sessions-filter-popover__grid {
-  grid-template-columns: 108px minmax(0, 1fr);
+  grid-template-columns: calc(108px * var(--control-ui-text-scale)) minmax(0, 1fr);
 }
 
 .oc-sheet .sessions-filter-popover__select,
@@ -1138,23 +1286,16 @@ a.worktree-row__owner:focus-visible {
   font-size: 16px;
 }
 
+.oc-sheet .sessions-filter-popover__sort .sessions-filter-popover__direction.oc-icon-button {
+  --oc-icon-button-size: 40px;
+}
+
+.oc-sheet .sessions-filter-popover__footer .btn--ghost {
+  margin-inline: 0;
+}
+
 @media (max-width: 640px) {
-  :is(openclaw-sessions-page, openclaw-worktrees-page) .hub-page-header .page-subtitle {
-    display: none;
-  }
-
-  openclaw-sessions-page .content-header.hub-page-header--stacked {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "title"
-      "tabs";
-  }
-
-  openclaw-sessions-page .sessions-hub-header .hub-page-header__actions {
-    display: none;
-  }
-
-  :is(openclaw-sessions-page, openclaw-worktrees-page) {
+  :is(openclaw-sessions-page, openclaw-worktrees-page, openclaw-projects-page) {
     .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs {
       min-width: 0;
       margin-block-start: 0;
@@ -1172,6 +1313,19 @@ a.worktree-row__owner:focus-visible {
     }
   }
 
+  :is(openclaw-sessions-page, openclaw-projects-page) {
+    .content-header.hub-page-header--stacked {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        "title"
+        "tabs";
+    }
+
+    .sessions-hub-header .hub-page-header__actions {
+      display: none;
+    }
+  }
+
   openclaw-sessions-page .session-row input.oc-checkbox.oc-checkbox {
     inline-size: 24px;
     block-size: 24px;
@@ -1185,6 +1339,7 @@ a.worktree-row__owner:focus-visible {
   .sessions-search {
     flex: 1 1 0;
     min-width: 0;
+    max-width: none;
   }
 
   .sessions-search__input {
@@ -1284,5 +1439,20 @@ a.worktree-row__owner:focus-visible {
 
   .session-row__facts {
     font-size: 12.5px;
+  }
+
+  openclaw-projects-page .sessions-search__input {
+    padding-inline-end: 12px;
+  }
+
+  .btn.primary.projects-register {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+
+    & svg {
+      width: 20px;
+      height: 20px;
+    }
   }
 }

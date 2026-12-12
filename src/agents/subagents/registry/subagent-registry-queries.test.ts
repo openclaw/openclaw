@@ -157,8 +157,8 @@ describe("subagent registry query regressions", () => {
             if (row.requesterSessionKey !== parent) {
               continue;
             }
-            rows.push(row);
             if (!visited.has(row.childSessionKey)) {
+              rows.push(row);
               visited.add(row.childSessionKey);
               pending.push(row.childSessionKey);
             }
@@ -419,8 +419,9 @@ describe("subagent registry query regressions", () => {
     );
     let index = buildSubagentRunReadIndexFromRuns({ runs: toRunMap(rows) });
     for (const view of [index, index.atTime(100)]) {
-      expect(descendants(view, "parent")).toEqual(["child", "sibling", "parent"]);
-      expect(view.countPendingDescendantRuns("parent")).toBe(3);
+      expect(descendants(view, "parent")).toEqual(["child", "sibling"]);
+      expect(view.countPendingDescendantRuns("parent")).toBe(2);
+      expect(view.countActiveDescendantRuns("parent")).toBe(2);
     }
     const successor = makeRun("successor", {
       ...rows[0]!,

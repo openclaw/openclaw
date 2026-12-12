@@ -100,6 +100,21 @@ it("releases completed runs while their delivery socket remains open", async () 
   expect(peer.socket.close).not.toHaveBeenCalled();
 });
 
+it("releases broadcast inputs while the transport is still writing the frame", async () => {
+  const peer = createPeer("slow-operator");
+  const { broadcast } = broadcaster([peer]);
+  function send() {
+    const payload = text("A queued update");
+    broadcast("chat", payload);
+    return new WeakRef(payload);
+  }
+  const input = send();
+  expect(peer.callbacks).toHaveLength(1);
+  await expectCollected(input);
+  expect(peer.frames).toEqual([eventFrame("chat", text("A queued update"))]);
+  peer.complete();
+});
+
 it("keeps a shared chat stream when one full observer unsubscribes", async () => {
   useNodeFakeTimers();
   stubWindowGlobals();

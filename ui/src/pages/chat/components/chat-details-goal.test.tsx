@@ -89,10 +89,9 @@ it("reports failed edit-dialog preparation and permits a fresh attempt", async (
   }
 });
 
-it("retains the objective while hidden and keeps recovery available after the goal is removed", () => {
+it("retains the objective while hidden and shows Resume progress while pending", () => {
   vi.useFakeTimers();
   const onAction = vi.fn();
-  const onCheck = vi.fn(async () => true);
   const view = createGoalView({ onGoalAction: onAction });
   try {
     expect(view.container.textContent).toContain(goal.objective);
@@ -103,32 +102,16 @@ it("retains the objective while hidden and keeps recovery available after the go
     expect(vi.getTimerCount()).toBe(0);
     expect(view.container.textContent).toContain(goal.objective);
     expect(view.queryByRole("button", { name: "Pause goal" })).toBeNull();
-    view.update({
-      goal: undefined,
-      presented: true,
-      recovery: { pending: false, action: "clear", goalId: goal.id, onCheck },
-    });
-    expect(view.container.textContent).toContain("No goal");
-    view.getByRole("button", { name: "Check outcome" }).click();
-    expect(onCheck).toHaveBeenCalledOnce();
-    view.update({ recovery: { pending: true, action: "clear", goalId: goal.id, onCheck } });
-    expect(view.getByRole("button", { name: "Check outcome" }).hasAttribute("disabled")).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
+    view.update({ presented: true, pending: { goalId: goal.id, action: "resume" } });
+    expect(view.getByRole("status", { name: "Resuming goal…" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Pause goal" })).toBeNull();
+    view.update({ pending: undefined });
+    expect(view.queryByRole("status", { name: "Resuming goal…" })).toBeNull();
+    expect(view.getByRole("button", { name: "Pause goal" })).toBeTruthy();
   } finally {
     view.unmount();
     vi.useRealTimers();
   }
-});
-
-it("offers review instead of retry when a saved goal request is invalid", () => {
-  const onCheck = vi.fn(async () => true);
-  const view = createGoalView({ recovery: { pending: false, retired: "invalid", onCheck } });
-  expect(view.getByRole("status").textContent).toContain(
-    "Couldn’t restore the saved goal request. Review the current goal before a new edit.",
-  );
-  expect(view.queryByRole("button", { name: "Check outcome" })).toBeNull();
-  view.getByRole("button", { name: "Review current goal" }).click();
-  expect(onCheck).toHaveBeenCalledOnce();
 });
 
 it.each(["session", "goal", "presentation", "retry"] as const)(

@@ -251,9 +251,10 @@ function resolveHarnessRouteRuntimePolicy(
     return undefined;
   }
   return {
-    compatibleIds: first.compatibleIds.filter(
+    compatibleIds: (first.compatibleIds ?? []).filter(
       (id, index, ids) =>
-        ids.indexOf(id) === index && policies.every((policy) => policy?.compatibleIds.includes(id)),
+        ids.indexOf(id) === index &&
+        policies.every((policy) => policy?.compatibleIds?.includes(id)),
     ),
   };
 }
@@ -313,15 +314,26 @@ function isSupportedHarness(entry: {
 export function assertPluginHarnessConversationToolPolicySupport(
   harness: AgentHarnessImplementation,
   restricted: boolean,
+  describeBlock?: () => { tool?: string; subagent: boolean },
 ): void {
   if (
     harness.id !== "openclaw" &&
     restricted &&
     harness.conversationToolPolicySupport !== "exact"
   ) {
+    const block = describeBlock?.();
+    const tool = block?.tool;
+    const allowTool = tool ? ` or allow \`${tool}\`` : "";
+    const named = block?.subagent
+      ? `${harness.label} can't run as a subagent with a restricted tool policy${tool ? `: it cannot block \`${tool}\`` : ""}. Use the embedded runtime${allowTool}.`
+      : tool
+        ? `${harness.label} cannot block \`${tool}\`, which this chat's tool policy denies. Use the embedded runtime${allowTool}.`
+        : undefined;
     throw new AgentHarnessToolPolicyError(
-      `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
+      named ??
+        `${harness.label} cannot enforce this conversation's tool policy. Use the embedded runtime or ask in the main conversation.`,
       harness.label,
+      named,
     );
   }
 }

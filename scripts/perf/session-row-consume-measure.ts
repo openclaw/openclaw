@@ -192,6 +192,7 @@ const relationships = createSessionRowRelationReads({
   rows,
   byParent,
   dirty,
+  pendingLinks: new Set<string>(),
   referenced,
   readEntry: (row) => row.storedEntry,
   acquireEntry: (row) => row,

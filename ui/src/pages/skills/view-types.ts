@@ -101,6 +101,7 @@ export type SkillsProps = {
   onDetailClose: () => void;
   onSkillCardRetry: (skillKey: string) => void;
   onClawHubQueryChange: (query: string) => void;
+  onClawHubQuerySubmit?: () => void;
   /** Opens a ClawHub skill's page. */
   onClawHubDetailOpen: (ref: string) => void;
   onClawHubInstall: (ref: string, version?: string) => void;

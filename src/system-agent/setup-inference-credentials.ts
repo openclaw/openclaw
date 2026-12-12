@@ -24,6 +24,7 @@ import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
+import { WizardCancelledError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   findSetupCredentialChoice,
@@ -695,6 +696,9 @@ export async function stageProviderAuthCandidate(
           pendingPluginInstalls: config.plugins?.installs,
         });
       } catch (error) {
+        if (error instanceof WizardCancelledError) {
+          throw error;
+        }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
         }

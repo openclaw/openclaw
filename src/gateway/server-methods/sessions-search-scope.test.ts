@@ -29,6 +29,7 @@ import { timedMessageEvent } from "../../config/sessions/transcript-message.test
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import * as sessionKeyRouting from "../../routing/session-key.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -207,7 +208,10 @@ test.each(["needle", "会"])(
   "agent recall applies operator privacy before limiting %s",
   async (query) => {
     await withSearchState(async () => {
-      const viewer = ensureProfileForEmail("recall-viewer@example.test").id;
+      const viewers = ["recall-first@example.test", "recall-second@example.test"].map(
+        (email) => ensureProfileForEmail(email).id,
+      );
+      const text = "needle 明天下午开会讨论";
       const cfg: OpenClawConfig = {
         agents: { entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
@@ -221,20 +225,29 @@ test.each(["needle", "会"])(
         },
       };
       setRuntimeConfigSnapshot(cfg);
-      const visible = await seed(
-        "main",
-        "allowed-recall",
-        viewer,
-        `needle 明天下午开会讨论 ${"context ".repeat(30)}`,
-        { archivedAt: 1 },
-      );
-      for (let index = 0; index < 27; index++) {
-        await seed("main", `hidden-recall-${index}`, "foreign", "needle 明天下午开会讨论", {
-          archivedAt: 1,
-        });
+      const visible = ["recall-first", "recall-second"];
+      for (const [index, name] of visible.entries()) {
+        const sessionKey = await seed("main", name, viewers[index]!, undefined, { archivedAt: 1 });
+        await persistSessionTranscriptTurn(
+          { agentId: "main", sessionKey, sessionId: `main-${name}` },
+          {
+            updateMode: "none",
+            messages: [10, 20, 30].map((now) => ({
+              eventId: `${name}-${now}`,
+              message: { role: "user", content: text },
+              now,
+            })),
+          },
+        );
       }
-      const client = identifiedClient(viewer);
-      client.connect.scopes = ["operator.read"];
+      for (let index = 0; index < 27; index++) {
+        await seed("main", `hidden-recall-${index}`, "foreign", text, { archivedAt: 1 });
+      }
+      const clients = viewers.map((viewer) => {
+        const client = identifiedClient(viewer);
+        client.connect.scopes = ["operator.read"];
+        return client;
+      });
       const prepare = vi.spyOn(sessionLists, "prepareProjectedSessionList");
       const originalSearch = transcriptSearch.searchSessionTranscripts;
       let batches = 0;
@@ -248,7 +261,7 @@ test.each(["needle", "会"])(
             filter &&
               ((keys) => {
                 batches++;
-                hits += keys.length;
+                hits += new Set(keys).size;
                 for (const key of keys) {
                   candidateKeys.add(key);
                 }
@@ -269,21 +282,29 @@ test.each(["needle", "会"])(
           );
       const before = exactWork();
       const parseKey = vi.spyOn(sessionKeyRouting, "parseAgentSessionKey");
-      const result = await search(context, client, {
-        query,
-        limit: 1,
-        recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
-      });
-      expect(result.ok, result.error?.message).toBe(true);
-      expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
-      expect(result.payload).not.toHaveProperty("truncated");
+      const responses = await Promise.all(
+        clients.map((client) =>
+          search(context, client, {
+            query,
+            limit: 3,
+            recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
+          }),
+        ),
+      );
+      for (const [index, result] of responses.entries()) {
+        expect(result.ok, result.error?.message).toBe(true);
+        expect(result.payload?.results.map((hit) => hit.messageId)).toEqual(
+          [30, 20, 10].map((now) => `${visible[index]}-${now}`),
+        );
+        expect(result.payload).not.toHaveProperty("truncated");
+      }
       expect(batches).toBeGreaterThan(0);
       // Transcript recall already has the matching keys and needs no list presentation.
       expect(prepare).not.toHaveBeenCalled();
       expect(projection.materializedCount - materialized).toBe(0);
       const after = exactWork();
-      expect(after.rows - before.rows).toBe(hits + 1);
-      expect(after.calls - before.calls).toBe(batches + 1);
+      expect(after.rows - before.rows).toBe(hits + clients.length);
+      expect(after.calls - before.calls).toBe(batches + clients.length);
       const parses = parseKey.mock.calls.filter(([key]) => key && candidateKeys.has(key));
       expect(parses.length).toBeLessThanOrEqual(candidateKeys.size);
     });
@@ -841,6 +862,36 @@ test("scope reports only authorized cold transcripts without restoring them", as
         sessionKeys: ["agent:main:visible", "agent:main:hidden"],
       }),
     ).toMatchObject({ hits: [], archivedTranscriptsExcluded: 2 });
+  });
+});
+
+test("offers a narrower transcript search when the worker runs out of memory", async () => {
+  await withSearchState(async () => {
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const viewer = ensureProfileForEmail("search-reader@example.test").id;
+    const key = await seed("main", "plans", viewer, "travel plans");
+    const client = identifiedClient(viewer);
+    const failure = new WorkerTaskError(
+      "Worker terminated [task=sessionTranscript.task]",
+      "unavailable",
+      {
+        cause: Object.assign(new Error("JS heap out of memory"), {
+          code: "ERR_WORKER_OUT_OF_MEMORY",
+        }),
+      },
+    );
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockRejectedValue(failure);
+    for (const target of [{ sessionKeys: [key] }, { scope: {} }]) {
+      const result = await search(context, client, { query: "plans", ...target });
+      expect.soft(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          message: expect.stringMatching(/memory limit.*more specific keywords/i),
+        },
+      });
+    }
   });
 });
 

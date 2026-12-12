@@ -11,7 +11,10 @@ const WIDGET_SNAPSHOT_MAX_DATA_URL_CHARS = 32 * 1024 * 1024;
 type WidgetSnapshotReply = { type?: unknown; id?: unknown; dataUrl?: unknown; error?: unknown };
 class WidgetSnapshotUnavailableError extends Error {}
 
-function requestWidgetSnapshot(frame: HTMLIFrameElement): Promise<string> {
+function requestWidgetSnapshot(frame: HTMLIFrameElement | undefined): Promise<string> {
+  if (!frame) {
+    return Promise.reject(new WidgetSnapshotUnavailableError("widget has no snapshot frame"));
+  }
   const target = frame.contentWindow;
   if (!target) {
     return Promise.reject(new Error("widget frame is unavailable"));
@@ -66,7 +69,7 @@ function requestWidgetSnapshot(frame: HTMLIFrameElement): Promise<string> {
 
 export async function exportWidget(
   action: "copy" | "download",
-  frame: HTMLIFrameElement,
+  frame: HTMLIFrameElement | undefined,
   title: string | undefined,
   options: { documentHtml?: string } = {},
 ): Promise<"png" | "html" | "rerender-required"> {
@@ -118,7 +121,7 @@ export async function exportWidget(
     if (options.documentHtml !== undefined) {
       blob = new Blob([options.documentHtml], { type: "text/html" });
     } else {
-      const src = frame.getAttribute("src");
+      const src = frame?.getAttribute("src");
       if (!src) {
         throw new Error("widget document URL is unavailable", { cause: error });
       }

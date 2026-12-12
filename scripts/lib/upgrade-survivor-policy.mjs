@@ -61,6 +61,7 @@ const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
   "update-report-recovery",
   "dreaming-cron-doctor",
   "cron-owner-doctor",
+  "cron-requester-admission",
 ]);
 
 export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
@@ -89,6 +90,7 @@ const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
     scenario !== "update-report-recovery" &&
     scenario !== "dreaming-cron-doctor" &&
     scenario !== "cron-owner-doctor" &&
+    scenario !== "cron-requester-admission" &&
     scenario !== "mobile-pairing-reconnect" &&
     scenario !== "watchos-direct-node" &&
     scenario !== "prerelease-plugin-registry" &&
@@ -279,6 +281,9 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
   const version = parsePublishedReleaseVersion(baselineSpec);
   if (scenario === "dreaming-cron-doctor") {
     return baselineSpec === "openclaw@2026.9.6";
+  }
+  if (scenario === "cron-requester-admission") {
+    return baselineSpec === "openclaw@2026.11.5" || baselineSpec === "openclaw@2026.12.7";
   }
   if (scenario === "cron-owner-doctor") {
     return baselineSpec === "openclaw@2026.9.4" || baselineSpec === "openclaw@2026.9.7";

@@ -11,7 +11,7 @@ import type { ModelAuthAvailabilityEvaluation } from "../../model-auth-availabil
 import { findModelInCatalog } from "../../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../model-catalog.types.js";
 import {
-  getPreparedModelCatalogOwnerSnapshot,
+  getPublishedPreparedModelCatalogOwnerSnapshot,
   materializePreparedModelCatalogOwner,
 } from "../../prepared-model-catalog.js";
 import {
@@ -214,12 +214,11 @@ export async function resolveSpawnBillingRoute(params: {
   // and its credential modes carry CLI runtimes' native logins. It never starts discovery.
   let owner: ReturnType<typeof materializePreparedModelCatalogOwner> | undefined;
   try {
-    const prepared = getPreparedModelCatalogOwnerSnapshot({
+    const prepared = getPublishedPreparedModelCatalogOwnerSnapshot({
       config: cfg,
       agentId,
       agentDir,
       workspaceDir: params.workspaceDir,
-      readOnly: true,
     });
     owner = prepared ? materializePreparedModelCatalogOwner(prepared) : undefined;
   } catch (error) {

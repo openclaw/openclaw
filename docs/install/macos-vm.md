@@ -136,8 +136,10 @@ openclaw gateway install
 openclaw gateway status
 ```
 
-If the VM already has [Node 24.22.1+ or 26.12.1+](/install/node), you can install the
-package directly instead. Use the following command on npm 12 or npm 11.16+. On
+If the VM already has [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a
+WAL-reset-safe linked SQLite library, you can install the package directly instead.
+Node 26 is recommended. For security, Node 24.22.1+ on 24.x or Node 26.12.1+ is
+strongly recommended. Use the following command on npm 12 or npm 11.16+. On
 npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 
 ```bash

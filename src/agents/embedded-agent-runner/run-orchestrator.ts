@@ -52,10 +52,13 @@ import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
 } from "../prepared-model-runtime.js";
+import { getPreparedPluginGenerationConfiguredBase } from "../prepared-model-runtime.plugin-generation.js";
+import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
@@ -137,7 +140,11 @@ export function runEmbeddedAgent(
             assertCurrent: prepared.params.preparedRunAdmission?.assertSourceCurrent,
             signal: prepared.params.abortSignal,
           },
-          () => runEmbeddedAgentForSession(prepared),
+          () =>
+            runEmbeddedAgentForSession(
+              prepared,
+              internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+            ),
         );
       }),
   );
@@ -145,6 +152,7 @@ export function runEmbeddedAgent(
 
 async function runEmbeddedAgentForSession(
   prepared: Awaited<ReturnType<typeof prepareEmbeddedRunSession>>,
+  inheritedPluginGeneration: PreparedModelRuntimePluginGeneration | undefined,
 ): Promise<EmbeddedAgentRunResult> {
   const {
     params: paramsBase,
@@ -334,21 +342,37 @@ async function runEmbeddedAgentForSession(
           const acquireRuntime = isolatedReadOnly
             ? acquireReadOnlyPreparedModelRuntime
             : acquireAgentRunPreparedModelRuntime;
-          const preparedModelRuntimeLease = await acquireRuntime(preparedInput, {
-            abortSignal: laneController.abortSignal,
-            // Turns need only configured admission facts; inventory remains a lazy snapshot load.
-            catalogMode: "static",
-            ...(!isolatedReadOnly
-              ? {
-                  retainIdleRunOwner,
-                  ...(refreshed ? { waitForReplacementPublication: true } : {}),
-                  ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
-                }
-              : {}),
-          }).finally(() => {
-            noteLaneTaskProgress();
-            laneController.setLaneTaskDeadline(undefined);
-          });
+          const admitRuntime = (pluginGeneration = params.pluginGeneration) =>
+            acquireRuntime(preparedInput, {
+              abortSignal: laneController.abortSignal,
+              // Turns need only configured admission facts; inventory remains a lazy snapshot load.
+              catalogMode: "static",
+              ...(!isolatedReadOnly
+                ? {
+                    retainIdleRunOwner,
+                    ...(refreshed ? { waitForReplacementPublication: true } : {}),
+                    ...(pluginGeneration ? { pluginGeneration } : {}),
+                  }
+                : {}),
+            });
+          const preparedModelRuntimeLease = await admitRuntime()
+            .catch((error: unknown) => {
+              const configuredGeneration =
+                error instanceof PreparedModelRuntimePublicationSupersededError &&
+                inheritedPluginGeneration &&
+                params.pluginGeneration === inheritedPluginGeneration
+                  ? getPreparedPluginGenerationConfiguredBase(inheritedPluginGeneration)
+                  : undefined;
+              if (!configuredGeneration || configuredGeneration === inheritedPluginGeneration) {
+                throw error;
+              }
+              throwIfAborted();
+              return admitRuntime(configuredGeneration);
+            })
+            .finally(() => {
+              noteLaneTaskProgress();
+              laneController.setLaneTaskDeadline(undefined);
+            });
           preparedRuntimeResource = preparedModelRuntimeLease;
           startupStages.mark("prepared-runtime");
           let preparedSnapshotBorrow:

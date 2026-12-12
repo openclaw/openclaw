@@ -47,11 +47,12 @@ The provider exposes six Runway models split across three modes. The same model 
 | Image-to-video | `gen4.5`, `gen4_turbo`, `veo3.1`, `veo3.1_fast`, `veo3` | 1 local or remote image |
 | Video-to-video | `aleph2`                                                | 1 local or remote video |
 
-OpenClaw sends local images and small video clips inline. When an Aleph clip exceeds
-[Runway's data URI limit](https://docs.dev.runwayml.com/openapi.json), OpenClaw uses a
-[temporary Runway upload](https://docs.dev.runwayml.com/assets/uploads/) instead.
-Runway requires purchased credits for these uploads (checked December 1, 2026).
-Remote video references still use their original URL.
+OpenClaw sends local images and videos inline when they fit
+[Runway's data URI limit](https://docs.dev.runwayml.com/openapi.json).
+For larger inputs, OpenClaw uploads the image or video and sends Runway a
+temporary reference. Runway requires purchased credits for
+[temporary uploads](https://docs.dev.runwayml.com/assets/uploads/) (checked December 12, 2026).
+Remote images and videos keep their original URLs.
 
 For `veo3.1` and `veo3.1_fast`, OpenClaw defaults to 4 seconds and accepts
 4, 6, or 8 seconds. It rounds fractional durations before checking them, so a

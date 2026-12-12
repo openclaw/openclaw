@@ -40,7 +40,7 @@ import {
   MissingAgentHarnessError,
   recordAgentHarnessPreflightOwner,
 } from "./harness/errors.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./harness/execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./harness/execution-environment.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./harness/support.js";
 import type { AgentHarness } from "./harness/types.js";
@@ -751,11 +751,11 @@ describe("runWithModelFallback", () => {
       }
       using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
       const run = vi.fn(async (provider: string, model: string) => {
-        const restricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+        const policies = await prepareAgentHarnessNativeToolPolicies(
           { config: cfg, provider, modelId: model },
           harness,
         );
-        assertPluginHarnessConversationToolPolicySupport(harness, restricted);
+        assertPluginHarnessConversationToolPolicySupport(harness, policies.toolPolicyRestricted);
         return model;
       });
       const pending = runWithModelFallback({

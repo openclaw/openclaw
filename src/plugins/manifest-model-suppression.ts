@@ -19,11 +19,11 @@ import {
 import type { ManifestModelSuppressionResolver } from "./manifest-model-suppression.types.js";
 import { getPluginMetadataSnapshotCache } from "./plugin-cache.js";
 import {
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
   prepareProviderEndpoints,
 } from "./plugin-metadata-provider-facts.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
+import { matchesPluginProviderEndpoint } from "./provider-endpoint-match.js";
 
 type PreparedManifestSuppression = {
   entry: ManifestModelCatalogSuppressionEntry;

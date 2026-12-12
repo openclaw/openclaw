@@ -11,7 +11,11 @@ import {
   resolveAcpDispatchPolicyMessage,
 } from "../../../acp/policy.js";
 import { resolveSessionStorePathForAcp } from "../../../acp/runtime/session-meta.js";
-import { closeAdmittedRunDelegatedAuthority } from "../../../agents/admitted-run-context.js";
+import { createAcpTurnApprovals } from "../../../acp/turn-approvals.js";
+import {
+  closeAdmittedRunDelegatedAuthority,
+  getAdmittedRunDelegatedAuthority,
+} from "../../../agents/admitted-run-context.js";
 import { listAgentIds } from "../../../agents/agent-roster.js";
 import { resolveSpawnedWorkspaceInheritance } from "../../../agents/spawned-context.js";
 import { resolveAcpSpawnRuntimePolicyError } from "../../../agents/subagents/spawn/acp-spawn-policy.js";
@@ -384,9 +388,24 @@ export async function handleAcpSteerAction(
             evidence: readChannelContextAdmissionEvidence(params.rootCtx ?? params.ctx),
             gatewayLocalUserIngress: getGatewayLocalUserIngress(params.rootCtx ?? params.ctx),
           }).admit("acp");
+          const ctx = params.rootCtx ?? params.ctx;
+          const approvals = createAcpTurnApprovals({
+            admittedRunContext,
+            agentId,
+            sessionKey,
+            turnSource: {
+              channel: ctx.OriginatingChannel ?? ctx.Surface ?? ctx.Provider,
+              to: ctx.OriginatingTo ?? ctx.To,
+              accountId: normalizeOptionalString(ctx.AccountId),
+              threadId: ctx.MessageThreadId,
+            },
+            isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
+            chatGrants: parsed.value.sessionToken === undefined,
+          });
           try {
             await steeringManager.runTurn({
               admittedRunContext,
+              approvals,
               cfg: params.cfg,
               sessionKey,
               agentId,

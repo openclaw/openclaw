@@ -27,6 +27,8 @@ RUN_RELEASE_SOAK="false"
 INPUTS_JSON=""
 REPO_DIR="."
 MAX_CANDIDATES=12
+PREVIEW=false
+GH_BIN="${OPENCLAW_GH_BIN:-gh}"
 GITHUB_OUTPUT_FILE="${GITHUB_OUTPUT:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFLIGHT="${SCRIPT_DIR}/../release-preflight.mjs"
@@ -44,7 +46,7 @@ Usage: find-reusable-release-validation.sh --target-sha <sha> --workflow-sha <sh
   --qualification-admission-json <json> --qualification-inputs-json <json> \
   --release-profile <beta|stable|full> --inputs-json <json> \
   [--run-release-soak <true|false>] [--repo <owner/repo>] [--repo-dir <path>] \
-  [--workflow <file>] [--max-candidates <n>] [--github-output <file>]
+  [--workflow <file>] [--max-candidates <n>] [--github-output <file>] [--preview]
 
 Scans recent successful Full Release Validation runs for an exact-target
 validation manifest whose recorded lane-selection inputs match --inputs-json
@@ -54,7 +56,8 @@ Candidate qualification requires independently admitted exact C/Q/P and inputs.
 The admitted producer workflow SHA
 remains independent. A descendant target may reuse product validation only
 when GitHub proves the entire delta is the selected release changelog. Writes reuse=true plus
-evidence_* outputs when found; reuse=false otherwise.
+evidence_* outputs when found; reuse=false otherwise. Preview authenticates prior
+evidence but cannot authenticate a new admission; it prints a forecast only.
 EOF
 }
 
@@ -124,6 +127,10 @@ while [[ $# -gt 0 ]]; do
       MAX_CANDIDATES="${2:-}"
       shift 2
       ;;
+    --preview)
+      PREVIEW=true
+      shift
+      ;;
     --github-output)
       GITHUB_OUTPUT_FILE="${2:-}"
       shift 2
@@ -140,6 +147,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+gh_api() {
+  "$GH_BIN" api "$@" --header "Cache-Control: max-age=0"
+}
+
 write_output() {
   local key="$1"
   local value="$2"
@@ -151,6 +162,10 @@ write_output() {
 }
 
 no_reuse() {
+  if [[ "$PREVIEW" == true ]]; then
+    printf "Evidence reuse preview: start fresh — %s\n" "$1"
+    exit 0
+  fi
   echo "[evidence-reuse] no reuse: $1" >&2
   write_output reuse false
   write_output reuse_reason "$1"
@@ -176,16 +191,23 @@ fi
 if [[ "$TRUSTED_WORKFLOW_SHA" != "$VERIFIER_SOURCE_SHA" ]]; then
   no_reuse "trusted workflow SHA does not match verifier source SHA"
 fi
-if ! jq -e 'type == "object"' <<< "$QUALIFICATION_ADMISSION_JSON" >/dev/null 2>&1 ||
+qualification_args=()
+if [[ "$PREVIEW" == true ]]; then
+  if [[ -n "$GITHUB_OUTPUT_FILE" ]]; then
+    echo "Evidence reuse preview cannot write workflow outputs" >&2
+    exit 2
+  fi
+elif ! jq -e 'type == "object"' <<< "$QUALIFICATION_ADMISSION_JSON" >/dev/null 2>&1 ||
   ! jq -e 'type == "object"' <<< "$QUALIFICATION_INPUTS_JSON" >/dev/null 2>&1; then
   no_reuse "qualification reuse requires authenticated candidate admission and inputs"
+else
+  qualification_args=(--qualification-reuse-json "$(jq -nc \
+    --arg candidateSha "$TARGET_SHA" --arg qualificationSha "$VERIFIER_WORKFLOW_SHA" \
+    --arg workflowRef "$WORKFLOW_REF" \
+    --argjson descriptor "$QUALIFICATION_ADMISSION_JSON" \
+    --argjson inputs "$QUALIFICATION_INPUTS_JSON" \
+    '{candidateSha: $candidateSha, qualificationSha: $qualificationSha, workflowRef: $workflowRef, descriptor: $descriptor, inputs: $inputs}')")
 fi
-qualification_json="$(jq -nc \
-  --arg candidateSha "$TARGET_SHA" --arg qualificationSha "$VERIFIER_WORKFLOW_SHA" \
-  --arg workflowRef "$WORKFLOW_REF" \
-  --argjson descriptor "$QUALIFICATION_ADMISSION_JSON" \
-  --argjson inputs "$QUALIFICATION_INPUTS_JSON" \
-  '{candidateSha: $candidateSha, qualificationSha: $qualificationSha, workflowRef: $workflowRef, descriptor: $descriptor, inputs: $inputs}')"
 expected_release_ref="release-ci/${VERIFIER_WORKFLOW_SHA:0:12}-"
 if [[ ! "$WORKFLOW_REF" =~ ^release-ci/[0-9a-f]{12}-[1-9][0-9]*$ ]] ||
   [[ "$WORKFLOW_REF" != "$expected_release_ref"* ]]; then
@@ -215,7 +237,7 @@ if [[ "$TRUSTED_WORKFLOW_REF" == "main" ]]; then
   fi
   workflow_lineage=""
   if ! workflow_lineage="$(
-    gh api "repos/${REPO}/compare/${TRUSTED_WORKFLOW_SHA}...main"
+    gh_api "repos/${REPO}/compare/${TRUSTED_WORKFLOW_SHA}...main"
   )"; then
     no_reuse "could not verify workflow SHA against trusted main"
   fi
@@ -231,7 +253,7 @@ elif [[ "$TRUSTED_WORKFLOW_REF" =~ ^release-publish/([0-9a-f]{12})-[1-9][0-9]*$ 
   [[ "$TRUSTED_WORKFLOW_REF" == "release-publish/${TRUSTED_WORKFLOW_SHA:0:12}-"* ]]; then
   trusted_tag_json=""
   if ! trusted_tag_json="$(
-    gh api "repos/${REPO}/git/ref/tags/${TRUSTED_WORKFLOW_REF}"
+    gh_api "repos/${REPO}/git/ref/tags/${TRUSTED_WORKFLOW_REF}"
   )"; then
     no_reuse "could not verify protected trusted workflow tag"
   fi
@@ -254,7 +276,7 @@ fi
 
 runs_json=""
 if ! runs_json="$(
-  gh api -X GET "repos/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs" \
+  gh_api -X GET "repos/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs" \
     -F status=success -F event=workflow_dispatch -F per_page="$MAX_CANDIDATES" \
     --jq '[.workflow_runs[] | {id}]'
 )"; then
@@ -286,7 +308,7 @@ for ((index = 0; index < run_count; index += 1)); do
       --trusted-workflow-sha "$TRUSTED_WORKFLOW_SHA" \
       --verifier-source-sha "$VERIFIER_SOURCE_SHA" \
       --verifier-source-file "$VALIDATOR" \
-      --qualification-reuse-json "$qualification_json" \
+      "${qualification_args[@]}" \
       --json
   )"; then
     validator_error="$(
@@ -406,7 +428,7 @@ for ((index = 0; index < run_count; index += 1)); do
       delta_json='{"policy":"exact-target-full-validation-v1","changedPaths":[]}'
     else
       selected_version="$(jq -r '.manifest.candidateBinding.package.version // .validationInputs.targetVersion // ""' <<< "$validation_record")"
-      if ! delta_json="$(gh api "repos/${REPO}/compare/${prior_sha}...${TARGET_SHA}" \
+      if ! delta_json="$(gh_api "repos/${REPO}/compare/${prior_sha}...${TARGET_SHA}" \
         --jq '{status, merge_base_commit: {sha: .merge_base_commit.sha}, files: [.files[] | {filename, status, previous_filename}]}' | \
         RELEASE_BASE_SHA="$prior_sha" RELEASE_SELECTED_VERSION="$selected_version" \
         node --input-type=module -e '
@@ -425,6 +447,16 @@ process.stdout.write(JSON.stringify(classifyReleaseEvidenceComparison(JSON.parse
   evidence_policy="$(jq -r '.policy' <<< "$delta_json")"
   changed_paths="$(jq -c '.changedPaths' <<< "$delta_json")"
 
+  if [[ "$PREVIEW" == true ]]; then
+    if ! jq -e --arg q "$VERIFIER_WORKFLOW_SHA" --arg c "$TARGET_SHA" '
+      .root.workflowSha == $q or ($q == $c and .root.workflowSha == .root.targetSha)
+    ' <<< "$validation_record" >/dev/null; then
+      echo "[evidence-reuse] run ${run_id}: prior qualification tooling differs from the current request; skipping" >&2
+      continue
+    fi
+    printf "Evidence reuse preview: reuse run %s (%s), pending authenticated admission\n" "$run_id" "$evidence_policy"
+    exit 0
+  fi
   run_url="$(jq -r '.root.url' <<< "$validation_record")"
   echo "[evidence-reuse] reusing ${evidence_policy} run ${run_id} (${run_url}) for ${TARGET_SHA}" >&2
   write_output reuse true

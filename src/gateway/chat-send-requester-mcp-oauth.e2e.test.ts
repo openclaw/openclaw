@@ -46,6 +46,10 @@ const SERVER = "accounts";
 const TLS_FINGERPRINT = new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256;
 const cleanups: Array<() => Promise<void>> = [];
 
+function browserDeviceIdentity(person: string) {
+  return loadOrCreateDeviceIdentity({ identityKey: `requester-proof-browser:${person}` });
+}
+
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) {
     await cleanup();
@@ -544,6 +548,7 @@ it.each([
               clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
               mode: GATEWAY_CLIENT_MODES.WEBCHAT,
               origin: "https://control.example.test",
+              deviceIdentity: browserDeviceIdentity(email),
             }
           : {
               clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
@@ -778,6 +783,7 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
       ...clientOptions,
       url: `wss://127.0.0.1:${port}`,
       edgeAuthHeaders: headers("bob"),
+      deviceIdentity: browserDeviceIdentity("bob@example.test"),
     });
     cleanups.push(() => disconnectGatewayClient(bob));
     const sessionKey = (

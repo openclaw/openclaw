@@ -78,6 +78,7 @@ import {
   resolveOllamaApiBase,
   toDynamicOllamaModel,
 } from "./src/provider-models.js";
+import { registerOllamaPullGatewayMethods } from "./src/pull-gateway.js";
 import {
   buildAppGuidedOllamaModel,
   findAvailableOllamaModelName,
@@ -665,6 +666,7 @@ export default definePluginEntry({
       }
     }
     api.registerNodeInvokePolicy(createOllamaNodeInvokePolicy());
+    registerOllamaPullGatewayMethods(api);
     api.registerTool(createLazyOllamaNodeInferenceTool(api));
     const resolveCurrentPluginConfig = (config?: OpenClawConfig): OllamaPluginConfig => {
       const runtimePluginConfig = resolvePluginConfigObject(config, "ollama");

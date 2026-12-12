@@ -12,7 +12,6 @@ import {
   createModelVisibilityPolicy,
   RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
 } from "../../agents/model-visibility-policy.js";
-import { resolveModelCatalogIdentityKey } from "../../agents/openai-model-routes.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { projectProviderModelRouteConfig } from "../../agents/provider-model-route.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
@@ -68,14 +67,7 @@ async function resolveApprovedWorkerModelSelection(params: ResolveApprovedWorker
   ) {
     return undefined;
   }
-  const resolvedKey = resolveModelCatalogIdentityKey({
-    provider: resolved.ref.provider,
-    id: resolved.ref.model,
-  });
-  const known =
-    policy.allowedCatalog.some((entry) => resolvedKey === resolveModelCatalogIdentityKey(entry)) ||
-    policy.retainedKeys.has(resolvedKey);
-  if (!known || !policy.allows(resolved.ref)) {
+  if (!policy.allows(resolved.ref)) {
     return undefined;
   }
   const harnessPolicy = resolveAgentHarnessPolicy({

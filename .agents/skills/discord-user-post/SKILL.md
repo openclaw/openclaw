@@ -10,15 +10,8 @@ existing logged-in session. This workflow represents the user directly.
 
 ## Prepare
 
-1. Draft the complete final message outside Discord.
-2. Confirm the intended server and channel with the user when either is
-   ambiguous.
-3. Open Discord and navigate to the exact destination without entering the
-   message.
-4. Verify the visible server name, channel header, and logged-in account.
-
-Do not infer the target from unrelated Discord content. Stop if Discord is not
-logged in, the account is wrong, or the exact destination cannot be verified.
+1. Draft the complete message outside Discord. Ask the user to resolve any server or channel ambiguity; never infer the target from unrelated content.
+2. Navigate without typing the message. Verify the visible server name and channel header. Stop if either is uncertain or the intended account is not logged in.
 
 ## Confirm and Post
 

@@ -10,6 +10,7 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var cursor: Int?
     private(set) var stashedDraft: String?
     private var stashedDraftRevision: UInt64?
+    private(set) var lastEditRevision: UInt64 = 0
     private var hasSeededTranscript = false
     private var transcriptSnapshot: [String] = []
     private var pendingTranscriptEchoes: [String] = []
@@ -46,12 +47,7 @@ struct ChatInputHistory: Equatable, Sendable {
             }
         }
         // An edit can bring the draft back to the submitted text before recall starts.
-        if let stash = self.stashedDraft,
-           self.stashedDraftRevision == submittedRevision,
-           Self.normalized(stash) == text
-        {
-            self.stashedDraft = ""
-        }
+        if self.stashedDraftRevision == submittedRevision { self.retireStashedDraft(matching: text) }
     }
 
     /// Reconciles canonical user messages with locally captured inputs. Inputs
@@ -114,7 +110,15 @@ struct ChatInputHistory: Equatable, Sendable {
         return draft
     }
 
-    mutating func draftChanged(to draft: String) {
+    @discardableResult
+    mutating func retireStashedDraft(matching input: String) -> Bool {
+        guard let stash = self.stashedDraft, Self.normalized(stash) == Self.normalized(input) else { return false }
+        self.stashedDraft = ""
+        return true
+    }
+
+    mutating func draftChanged(to draft: String, revision: UInt64 = 0) {
+        self.lastEditRevision = revision
         guard let cursor, self.entries.indices.contains(cursor),
               !self.entries[cursor].utf8.elementsEqual(draft.utf8) else { return }
         self.resetNavigation()
@@ -312,7 +316,8 @@ extension OpenClawChatViewModel {
         let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1
         self.clearComposerNotice()
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(to: self.input)
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(
+            to: self.input, revision: self.composerRevisionsBySession[key, default: 0])
         self.scheduleComposerDraftSave()
     }
 

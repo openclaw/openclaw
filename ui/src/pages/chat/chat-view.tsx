@@ -180,7 +180,7 @@ function ChatComposerView(input: ChatViewInput) {
         : undefined,
       goal:
         goal && destinations?.goal
-          ? { ...destinations.goal, value: goal, recovery: input.props.goalRecovery }
+          ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
           : undefined,
       // The pane's chat projection already applies the single Show in chat preference.
       progress:

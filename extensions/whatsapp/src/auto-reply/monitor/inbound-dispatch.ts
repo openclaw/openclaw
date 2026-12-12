@@ -23,6 +23,7 @@ import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  type WhatsAppReplyContext,
   getMentionIdentities,
   getPrimaryIdentityId,
   getSelfIdentity,
@@ -69,13 +70,7 @@ import {
   type resolveAgentRoute,
 } from "./runtime-api.js";
 
-type VisibleReplyTarget = {
-  id?: string;
-  body?: string;
-  sender?: {
-    label?: string | null;
-  } | null;
-};
+type VisibleReplyTarget = Partial<WhatsAppReplyContext>;
 
 type SenderContext = {
   id?: string;
@@ -216,6 +211,7 @@ export async function prepareWhatsAppInboundContext(params: {
             timestamp: entry.timestamp,
             messageId: entry.id,
             media: entry.media,
+            structuredContext: entry.structuredContext,
           })),
           limit: params.groupHistory?.length ?? 1,
         })
@@ -247,6 +243,8 @@ export async function prepareWhatsAppInboundContext(params: {
     params.command?.authorized !== undefined
       ? { authorized: params.command.authorized }
       : undefined;
+  const quotedContact = params.visibleReplyTo?.contact;
+  const currentContext = params.msg.payload.channelStructuredContext;
   const inbound = {
     channelIngress,
     channel: "whatsapp",
@@ -259,7 +257,17 @@ export async function prepareWhatsAppInboundContext(params: {
           }
         : undefined,
       groupSystemPrompt: params.groupSystemPrompt,
-      channelStructuredContext: params.msg.payload.channelStructuredContext,
+      channelStructuredContext: quotedContact
+        ? [
+            ...(currentContext ?? []),
+            {
+              label: "Quoted WhatsApp contact",
+              source: "whatsapp",
+              type: quotedContact.kind,
+              payload: quotedContact,
+            },
+          ]
+        : currentContext,
     },
     media,
     messageId: eventId,

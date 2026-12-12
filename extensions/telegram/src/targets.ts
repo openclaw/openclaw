@@ -150,3 +150,14 @@ export function hasRejectedTelegramTopic(raw: string): boolean {
 export function resolveTelegramTargetChatType(target: string): "direct" | "group" | "unknown" {
   return parseTelegramTarget(target).chatType;
 }
+
+export function replaceTelegramTargetChatId(raw: string, chatId: string): string {
+  const target = parseTelegramTarget(raw);
+  return target.directMessagesTopicId != null
+    ? `${chatId}:direct-topic:${target.directMessagesTopicId}`
+    : target.messageThreadId == null
+      ? chatId
+      : raw.includes(":topic:")
+        ? `${chatId}:topic:${target.messageThreadId}`
+        : `${chatId}:${target.messageThreadId}`;
+}

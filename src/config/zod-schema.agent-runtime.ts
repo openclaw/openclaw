@@ -3,11 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { z } from "zod";
 import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
-import {
-  resolveExactExecModeFromPolicy,
-  type ExecAsk,
-  type ExecSecurity,
-} from "../infra/exec-approvals-core.js";
+import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals-core.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { LEGACY_WEB_SEARCH_PROVIDER_CONFIG_KEYS } from "./web-search-legacy-provider-keys.js";
 import { AgentEntryBaseSchema } from "./zod-schema.agent-entry-base.js";
@@ -323,27 +319,16 @@ const ToolExecBaseShape = {
 } as const;
 
 function addExecPolicyModeConflictIssue(
-  value: { mode?: unknown; security?: ExecSecurity; ask?: ExecAsk },
+  value: { mode?: ExecMode; security?: ExecSecurity; ask?: ExecAsk },
   ctx: z.RefinementCtx,
 ): void {
   if (value.mode === undefined || (value.security === undefined && value.ask === undefined)) {
     return;
   }
-  // The issue path identifies root or agent scope; repair that same object without
-  // inferring missing policy values or using the lossy display-mode projection.
-  const exactMode =
-    value.security !== undefined && value.ask !== undefined
-      ? resolveExactExecModeFromPolicy({ security: value.security, ask: value.ask })
-      : null;
-  const repair = exactMode
-    ? `Replace security/ask with mode="${exactMode}" (the equivalent of security="${value.security}" + ask="${value.ask}").`
-    : value.security !== undefined && value.ask !== undefined
-      ? "This security/ask pair has no exact mode equivalent. To keep this policy, retain both legacy fields and remove mode."
-      : "The legacy policy is incomplete. Choose the intended security and ask values before converting; no mode equivalent can be inferred.";
   ctx.addIssue({
     code: z.ZodIssueCode.custom,
     path: ["mode"],
-    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. ${repair} Doctor migrates supported legacy policies to mode; run "openclaw doctor --fix" only when the saved file still needs migration.`,
+    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "openclaw doctor --fix" only when the saved file still needs migration.`,
   });
 }
 
@@ -468,6 +453,7 @@ export const AgentSandboxSchema = z
   .strictObject({
     mode: z.union([z.literal("off"), z.literal("non-main"), z.literal("all")]).optional(),
     backend: z.string().min(1).optional(),
+    dangerous_network_mode: z.boolean().optional(),
     workspaceAccess: z.union([z.literal("none"), z.literal("ro"), z.literal("rw")]).optional(),
     sessionToolsVisibility: z.union([z.literal("spawned"), z.literal("all")]).optional(),
     scope: z.union([z.literal("session"), z.literal("agent"), z.literal("shared")]).optional(),

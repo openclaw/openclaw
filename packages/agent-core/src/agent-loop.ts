@@ -523,7 +523,10 @@ async function executeToolCalls(
       }
     }
   }
-  const sequential = config.toolExecution === "sequential" || hasSequentialToolCall;
+  const sequential =
+    config.toolExecution === "sequential" ||
+    hasSequentialToolCall ||
+    getInternalSteeringQueueObserver(config.getSteeringMessages)?.hasPendingInput?.() === true;
   if (sequential && scheduling) {
     await scheduling.waitForPrevious();
   }

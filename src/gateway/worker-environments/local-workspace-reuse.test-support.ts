@@ -556,13 +556,15 @@ export async function proveColdPreparationCapacityIsolation(
   const active = [await acquireWorktreeRunLease(owner.worktree.id)];
   const entered = createDeferred();
   const release = createDeferred();
-  vi.spyOn(templates, "cloneLocalWorkspaceTemplate").mockImplementation(async ({ guard }) => {
-    guard.commitGuard();
-    entered.resolve();
-    await release.promise;
-    guard.commitGuard();
-    return false;
-  });
+  vi.spyOn(templates, "prepareLocalWorkspaceProjectionTemplate").mockImplementation(
+    async (selected) => {
+      selected.assertCurrent();
+      entered.resolve();
+      await release.promise;
+      selected.assertCurrent();
+      return undefined;
+    },
+  );
   const service = new ManagedWorktreeService({
     getConfig: () => ({
       worktreeMaxCount: 2,
@@ -592,9 +594,7 @@ export async function proveColdPreparationCapacityIsolation(
         async () => {},
       );
     await contend(WORKTREE_CREATE_LEASE_SCOPE, "capacity");
-    await expect(contend(WORKTREE_MUTATION_LEASE_SCOPE, owner.worktree.id)).rejects.toMatchObject({
-      code: "OPENCLAW_STATE_LEASE_HELD",
-    });
+    await contend(WORKTREE_MUTATION_LEASE_SCOPE, owner.worktree.id);
     const second = await withinTest(
       service.create({
         repoRoot: owner.worktree.repoRoot,

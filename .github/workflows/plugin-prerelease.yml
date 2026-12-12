@@ -819,7 +819,7 @@ jobs:
             sudo -n apt-get install -y --no-install-recommends strace
           fi
           trace_dir=$(mktemp -d "$RUNNER_TEMP/worker-traces.XXXXXX")
-          strace -fqk --seccomp-bpf --trace=none --signal=SIGSEGV -o "$trace_dir/probe" \
+          strace -Dfqk --trace=none --signal=SIGSEGV -o "$trace_dir/probe" \
             sh -c 'trap : SEGV; kill -s SEGV "$$"'
           grep -Eq '^[[:space:]]*> /' "$trace_dir/probe"
           echo "directory=$trace_dir" >> "$GITHUB_OUTPUT"

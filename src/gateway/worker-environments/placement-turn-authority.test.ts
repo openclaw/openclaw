@@ -183,7 +183,7 @@ it("retains worker-parent source predicates through tool execution and rejects a
         agentId: SESSION.agentId,
         sessionKey: SESSION.sessionKey,
         sessionTarget: target,
-        promptCacheContext: { boundaryCount: 0 },
+        promptCacheContext: {},
         assertSourceCurrent: source,
         runtimeInstanceId: active.environmentId,
         placements: store,
@@ -615,7 +615,6 @@ it("retains original requester, transcript, and prompt cache facts while claim a
   };
   const requested = { ...expected };
   const promptCacheContext = {
-    boundaryCount: 2,
     promptCacheKey: "gateway-cache",
     fastMode: true,
     fastModeStartedAtMs: 123,
@@ -645,7 +644,6 @@ it("retains original requester, transcript, and prompt cache facts while claim a
     bundleHash: "synthetic-bundle-hash",
     credentialExpiresAtMs: 1,
   });
-  promptCacheContext.boundaryCount = 99;
   promptCacheContext.promptCacheKey = "replacement-cache";
   promptCacheContext.fastMode = false;
   promptCacheContext.fastModeStartedAtMs = 456;
@@ -669,7 +667,6 @@ it("retains original requester, transcript, and prompt cache facts while claim a
       expect(Object.isFrozen(identity.requesterOrigin)).toBe(true);
     });
     expect(readWorkerTurnPromptCacheContext(connection)).toEqual({
-      boundaryCount: 2,
       promptCacheKey: "gateway-cache",
       fastMode: true,
       fastModeStartedAtMs: 123,
@@ -729,7 +726,7 @@ it.each(["binding replacement", "run admission"] as const)(
           agentId: SESSION.agentId,
           sessionKey: SESSION.sessionKey,
           sessionTarget,
-          promptCacheContext: { boundaryCount: 0 },
+          promptCacheContext: {},
           assertSourceCurrent,
           runtimeInstanceId: active.environmentId,
           placements: store,

@@ -106,6 +106,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   skillsSnapshot: EmbeddedRunAttemptParams["skillsSnapshot"];
   codeModeSkills: readonly CodeModeSkill[];
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
+  getCurrentUserMessages?: OpenClawCodingToolsOptions["getCurrentUserMessages"];
   reviewTranscript?: NonNullable<OpenClawCodingToolsOptions["exec"]>["reviewTranscript"];
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 }) {
@@ -246,6 +247,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const cronCreatorToolAllowlist: CronCreatorToolAllowlistEntry[] = [];
   const cronCreatorToolAllowlistCaptureRef: CronToolsAllowCaptureRef = {};
   const inheritedToolAllowlist: string[] = [];
+  const childToolPolicyCapture: NonNullable<OpenClawCodingToolsOptions["childToolPolicyCapture"]> =
+    {};
   const additionalInheritedToolNamesRef: string[] = [];
   const generationCleanups: Array<(reason: string) => Promise<void>> = [];
   const retiringGenerations = new Set<Promise<void>>();
@@ -393,6 +396,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   ) => {
     webSearchUnconfigured = false;
     messageToolAvailable = true;
+    childToolPolicyCapture.refresh = undefined;
     additionalInheritedToolNamesRef.length = 0;
     let constructedToolsRaw: Awaited<ReturnType<typeof createOpenClawCodingToolsInternalAsync>> =
       [];
@@ -402,6 +406,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
+        getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,
@@ -436,6 +441,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         operationalRunInstance: attempt.admittedRunContext.operationalRunInstance,
         computerTransport,
         pairedNodeComputerUse,
+        boundComputerClose: attempt.replyOperation && !attempt.oneShotCliRun ? true : undefined,
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
         oneShotCliRun: attempt.oneShotCliRun,
@@ -482,6 +488,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         },
         forceMessageTool: attempt.forceMessageTool,
         inheritedToolAllowlistRef: inheritedToolAllowlist,
+        childToolPolicyCapture,
         additionalInheritedToolNamesRef,
         cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -626,6 +633,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       forceDirectMessageTool,
       requireExplicitMessageTarget,
       inheritedToolAllowlist,
+      childToolPolicyCapture,
       additionalInheritedToolNamesRef,
       localModelLeanEnabled,
       localModelLeanPreserveToolNames,

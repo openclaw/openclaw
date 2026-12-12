@@ -73,7 +73,8 @@ describe("google prompt cache", () => {
       },
     ];
     const tools = [{ name: "lookup", description: "Lookup", parameters: Type.Object({}) }];
-    const systemPrompt = "Stable policy\n\nStatic suffix";
+    const systemPrompt =
+      "Stable policy\n\nStatic suffix\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->\nRuntime: session=alpha\n<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->";
     for (let turn = 0; turn < 3; turn++) {
       await wrapped(makeGoogleModel(), { systemPrompt, messages, tools }, {});
       expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/stable-1");
@@ -85,7 +86,7 @@ describe("google prompt cache", () => {
       throw new Error("Expected a JSON cache request body");
     }
     expect(JSON.parse(body).systemInstruction).toEqual({
-      parts: [{ text: "Stable policy\n\nStatic suffix" }],
+      parts: [{ text: "Stable policy\n\nStatic suffix\nRuntime: session=alpha" }],
     });
     expect(messages[1]?.content).toBe(`OpenClaw runtime context:\n${carrier.content}`);
     const restarted = expectDefined(await prepare(structuredClone(entries)), "reloaded wrapper");

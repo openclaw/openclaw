@@ -177,6 +177,7 @@ export function buildGatewaySessionSnapshot(params: {
     contextTokens: sessionRow.contextTokens,
     contextBudgetStatus: sessionRow.contextBudgetStatus ?? null,
     estimatedCostUsd: sessionRow.estimatedCostUsd,
+    promptCacheExpiresAt: sessionRow.promptCacheExpiresAt ?? null,
     responseUsage: sessionRow.responseUsage,
     effectiveResponseUsage: sessionRow.effectiveResponseUsage,
     modelProvider: sessionRow.modelProvider,

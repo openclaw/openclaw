@@ -14,7 +14,6 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
-import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -51,7 +50,7 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
+import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
@@ -130,6 +129,7 @@ export type ReleaseUpdateOptions = {
   sha?: string;
   /** Explicit package target; the current RPC has no package-target field. */
   tag?: string;
+  gitTag?: string;
   /** `--timeout`: one overall budget for preparing and following the run. */
   timeoutMs?: number;
   /** `--accept-capabilities`, including plugin maintenance through the running Gateway. */
@@ -338,7 +338,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch || switchingToPackage);
+  const prepareLocally = Boolean(
+    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage,
+  );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -352,7 +354,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     // A local update.run can identify its own argv; preparation rechecks under its lock.
   }
   const { channel } = opts;
-  if (!opts.yes && !opts.firstDevSwitch) {
+  if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     if (status.installKind === "package" || switchingToPackage) {
       const selected = await resolveTarget({
@@ -410,7 +412,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch) {
+  if (!opts.firstDevSwitch && !opts.gitTag) {
     await saveChannel();
   }
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
@@ -432,6 +434,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         });
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
+      channelWritten ||= Boolean(opts.gitTag && channel);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
@@ -480,7 +483,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     defaultRuntime.writeJson(
       record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
     );
-  } else if (!record || (record.status === "running" && !isPendingActivation(record))) {
+  } else if (
+    !record ||
+    (record.status === "running" && !isPendingActivation(record)) ||
+    (opts.gitTag && record.reason === "timeout")
+  ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
     const overrideWarning = record.steps.find(
@@ -556,19 +563,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   process.exitCode =
-    record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
+    record?.status === "succeeded" ||
+    (record?.status === "skipped" && record.reason !== "downgrade-confirmation-required") ||
+    isPendingActivation(record)
       ? 0
       : 1;
-}
-
-function writeUpdateChannel(channel: UpdateChannel | undefined) {
-  return mutateConfigFileWithRetry({
-    base: "source",
-    afterWrite: { mode: "auto" },
-    mutate: (next) => {
-      next.update = { ...next.update, channel };
-    },
-  });
 }
 
 async function requestLocalGatewayRestart(
@@ -749,7 +748,10 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
     await beforeFirstSwitch();
   }
-  const { runId } = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+  const { runId } = await createUpdateRunAsync({
+    trigger: "cli",
+    before: opts.gitTag ? {} : { version: VERSION },
+  });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
   }
@@ -770,13 +772,21 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
+    gitPin: opts.gitTag
+      ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+      : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }
-  if (opts.tag && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
+  if (
+    (opts.tag || opts.gitTag) &&
+    opts.restart &&
+    outcome.status === "current" &&
+    outcome.pluginsChanged
+  ) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(

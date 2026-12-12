@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { temporaryAuthorizationFailureKind } from "../../../packages/agent-core/src/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { extractLeadingHttpStatus } from "../../shared/assistant-error-format.js";
 import { extractHttpResponseBody } from "../../shared/http-error-response.js";
@@ -82,10 +83,11 @@ export function classifyProviderRuntimeFailureKind(
   if (!message && typeof status !== "number" && !hasStructuredErrorSignal) {
     return "empty_response" as const;
   }
-  if (
-    normalizedSignal.code === "refresh_contention" ||
-    (message && isOAuthRefreshContentionMessage(message))
-  ) {
+  const temporaryAuth = temporaryAuthorizationFailureKind(normalizedSignal.code);
+  if (temporaryAuth) {
+    return temporaryAuth;
+  }
+  if (message && isOAuthRefreshContentionMessage(message)) {
     return "refresh_contention" as const;
   }
   for (const [pattern, kind] of OAUTH_FAILURE_PATTERNS) {

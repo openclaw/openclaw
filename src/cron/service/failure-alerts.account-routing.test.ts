@@ -215,6 +215,33 @@ it("persists primary and both failure account changes with the authorized defini
   });
 });
 
+it("clears the account when resuming muted reports on another channel", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const job = await fixture.cron.add(makeCronJob({ delivery: primaryDelivery }));
+    const muted = await fixture.cron.update(job.id, { delivery: { mode: "none" } });
+    expect(muted.delivery?.accountId).toBe(primaryDelivery.accountId);
+    const delivery = { mode: "announce", channel: "slack", to: "C123" } as const;
+    await fixture.cron.update(job.id, { delivery });
+    expect((await readJob(fixture, job.id))?.delivery).toEqual(delivery);
+  });
+});
+
+it.each([
+  [{ to: "slack:C123" }, undefined],
+  [{ to: "slack:C123", accountId: "slack-ops" }, "slack-ops"],
+  [{ to: "tg:42" }, "telegram-bot"],
+] as const)("routes the account after a muted edit %j", async (patch, accountId) => {
+  await withCronGatewayState(async (fixture) => {
+    const delivery = { ...failureDestination, mode: "none" as const, channel: "last" };
+    const job = await fixture.cron.add(makeCronJob({ delivery }));
+    const muted = await fixture.cron.update(job.id, { delivery: patch });
+    const expected = { ...delivery, to: patch.to, accountId };
+    expect(muted.delivery).toEqual(expected);
+    await fixture.cron.update(job.id, { delivery: { mode: "announce" } });
+    expect((await readJob(fixture, job.id))?.delivery).toEqual({ ...expected, mode: "announce" });
+  });
+});
+
 it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
     fixture.state.deps.cronConfig = {

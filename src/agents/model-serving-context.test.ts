@@ -25,6 +25,19 @@ describe("serving evidence freshness", () => {
     expect(effectiveModelServingContextWindow(model)).toBe(65_536);
   });
 
+  it("keeps an overflow on the regional endpoint that reported it", () => {
+    const china = {
+      id: "qwen3.6-plus",
+      provider: "qwen",
+      api: "openai-completions",
+      baseUrl: "https://coding.dashscope.aliyuncs.com/v1",
+    };
+    const intl = { ...china, baseUrl: "https://coding-intl.dashscope.aliyuncs.com/v1" };
+    recordLiveServingContextLimit({ ...china, tokens: 16_384 }, china.provider);
+    expect(readModelServingContextWindow(china)).toBe(16_384);
+    expect(readModelServingContextWindow(intl)).toBeUndefined();
+  });
+
   it("supersedes overflow with a newer same-route discovery without widening authored limits", () => {
     const route = {
       id: "refreshed-model",

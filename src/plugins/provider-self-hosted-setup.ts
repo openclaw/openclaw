@@ -21,7 +21,7 @@ import type { WizardPrompter } from "../wizard/prompts.js";
 import { listOpenClawPluginManifestMetadata } from "./manifest-metadata-scan.js";
 import { applyAuthProfileConfig } from "./provider-auth-helpers.js";
 import type { ProviderNonInteractiveApiKeyResult } from "./provider-auth-types.js";
-import { isSelfHostedReasoningModelId } from "./provider-self-hosted-discovery.js";
+import { resolveSelfHostedModelReasoning } from "./provider-self-hosted-discovery.js";
 import type { ProviderAuthMethodNonInteractiveContext, ProviderAuthResult } from "./types.js";
 
 export {
@@ -79,7 +79,7 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
     id: params.modelId,
     name: savedModel?.name ?? params.modelId,
     reasoning:
-      params.reasoning ?? savedModel?.reasoning ?? isSelfHostedReasoningModelId(params.modelId),
+      params.reasoning ?? savedModel?.reasoning ?? resolveSelfHostedModelReasoning(params.modelId),
     input: params.input ?? savedModel?.input ?? ["text"],
     cost: savedModel?.cost ?? SELF_HOSTED_DEFAULT_COST,
     contextWindow,

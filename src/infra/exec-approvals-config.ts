@@ -8,7 +8,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { resolveStateDir } from "../config/state-dir.js";
-import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
+import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
 import type {
   ExecApprovalsAgent,
   ExecApprovalsDefaults,
@@ -91,6 +91,14 @@ const persistedExecApprovalsSchema = createExecApprovalsSchema(
 const legacyExecApprovalsSchema = createExecApprovalsSchema(legacyExecAllowlistEntrySchema, true);
 export const LEGACY_EXEC_APPROVALS_DIAGNOSTIC =
   "Legacy exec approval policy requires Doctor repair";
+export const LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR =
+  "Exec approvals no longer accept agents.default. Use agents.main.";
+
+export function getLegacyExecApprovalsAgentError(file: { agents?: unknown }): string | undefined {
+  return isRecord(file.agents) && Object.hasOwn(file.agents, "default")
+    ? LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR
+    : undefined;
+}
 
 export const DEFAULT_SECURITY: ExecSecurity = "full";
 export const DEFAULT_ASK: ExecAsk = "off";
@@ -277,7 +285,17 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
 /** Doctor imports historical documents before ordinary readers accept their canonical shape. */
 export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile, string> {
   const parsed = parseExecApprovals(raw, legacyExecApprovalsSchema);
-  return parsed.ok ? ok(normalizeExecApprovalsInternal(parsed.value)) : parsed;
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const agents = parsed.value.agents;
+  if (agents?.default) {
+    const main = agents[LEGACY_IMPLICIT_AGENT_ID];
+    const legacyDefault = agents.default;
+    agents[LEGACY_IMPLICIT_AGENT_ID] = main ? mergeLegacyAgent(main, legacyDefault) : legacyDefault;
+    delete agents.default;
+  }
+  return ok(normalizeExecApprovalsInternal(parsed.value));
 }
 
 /** Parse only structurally valid persisted approvals without inventing fallback policy. */
@@ -409,12 +427,6 @@ export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApp
   const socketPath = rawSocketPath?.trim();
   const token = rawValue?.trim();
   const agents = { ...file.agents };
-  const legacyDefault = agents.default;
-  if (legacyDefault) {
-    const main = agents[DEFAULT_AGENT_ID];
-    agents[DEFAULT_AGENT_ID] = main ? mergeLegacyAgent(main, legacyDefault) : legacyDefault;
-    delete agents.default;
-  }
   for (const [key, agent] of Object.entries(agents)) {
     const coerced = coerceAllowlistEntries(agent.allowlist);
     const allowlist = normalizeAllowlistMetadata(coerced);

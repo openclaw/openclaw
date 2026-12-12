@@ -124,7 +124,7 @@ export type ChatProps = Omit<
     approvalErrors?: ReadonlyMap<string, string>;
     approvalNodeNames?: ReadonlyMap<string, string>;
     approvalPendingCount?: number;
-    onOpenPendingApprovals?: () => void;
+    onOpenPendingApprovals?: (opener: HTMLButtonElement) => void;
     onApprovalDecision?: (
       approvalId: string,
       decision: ExecApprovalDecision,
@@ -290,6 +290,7 @@ export function createChatViewFrame(
     queuedMessageAction: props.placementStartup?.initialTurn
       ? {
           id: props.placementStartup.initialTurn.id,
+          waitingForPlacement: props.placementStartup.phase !== "sending",
           onAction: props.connected ? props.onRetrySessionPlacementStartup : undefined,
           onDiscard: props.onDiscardSessionPlacementStartup,
         }

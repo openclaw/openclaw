@@ -128,6 +128,29 @@ describe("OpenAI ChatGPT Responses inference streaming", () => {
   });
 
   it.each(["sse", "websocket"] as const)(
+    "ends the %s turn without retrying when the reasoning deadline is reached",
+    async (transport) => {
+      const payload = responseEvent("incomplete", "resp_deadline", {
+        incomplete_details: { reason: "reasoning_deadline_exceeded" },
+        output: [],
+      });
+      const fetchMock = transport === "sse" ? installSse(payload) : installWebSocket(payload);
+      const events = await collectEvents(
+        streamOpenAICodexResponses(model, context, { apiKey, transport }),
+      );
+
+      expect(events.at(-1)).toMatchObject({
+        type: "error",
+        error: {
+          stopReason: "error",
+          errorMessage: "This turn reached its reasoning deadline. Start a new turn to continue.",
+        },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(transport === "sse" ? 1 : 0);
+    },
+  );
+
+  it.each(["sse", "websocket"] as const)(
     "emits an error for content-filtered incomplete %s turns without a status",
     async (transport) => {
       const id = transport === "sse" ? "resp_filtered" : "resp_ws_filtered";

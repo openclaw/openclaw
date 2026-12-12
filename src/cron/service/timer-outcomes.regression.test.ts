@@ -20,6 +20,7 @@ import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   needsCronTimerMaintenance,
+  recomputeSingleJobForMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
 import { update } from "./ops-mutations.js";
@@ -110,6 +111,37 @@ function restartFailure() {
     endedAt: startedAt + 1,
   } as const;
 }
+
+it("preserves a deferred one-shot restart retry through schedule maintenance", () => {
+  const { state, job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt - 1_000).toISOString() },
+    state: { consecutiveErrors: 0 },
+  });
+  apply(restartFailure());
+  const slot = job.state.nextRunAtMs!;
+  expect(slot).toBeGreaterThan(startedAt);
+  const nowMs = slot + 1;
+  const retryAtMs = nowMs + 120_000;
+  job.state.admissionDeferred = {
+    reason: "Waiting after restart",
+    sinceMs: nowMs,
+    attempts: 1,
+    retryAtMs,
+  };
+  job.state.startupCatchupAtMs = undefined;
+  expect(needsCronTimerMaintenance(job, nowMs)).toBe(false);
+  expect(
+    recomputeSingleJobForMaintenance(
+      state,
+      job,
+      { nowMs, recomputeExpired: true, deferredNotifications },
+      { reservations: new Map(), isJobActive: () => false },
+    ),
+  ).toBe(false);
+  expect(job.state.nextRunAtMs).toBe(slot);
+  expect(isRunnableJob({ job, nowMs: retryAtMs - 1 })).toBe(false);
+  expect(isRunnableJob({ job, nowMs: retryAtMs })).toBe(true);
+});
 
 const operatorSource: RestartRecoveryOperatorSource = {
   version: 1,

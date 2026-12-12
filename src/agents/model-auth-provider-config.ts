@@ -56,6 +56,7 @@ export function projectResolvedProfileAuth(params: {
   store: AuthProfileStore;
   mode: ResolvedProviderAuth["mode"];
   authFlow?: string;
+  accountId?: string;
 }): ResolvedProviderAuth {
   const credential = params.store.profiles[params.profileId];
   const ref =
@@ -73,6 +74,7 @@ export function projectResolvedProfileAuth(params: {
     source: `profile:${params.profileId}`,
     mode: params.mode,
     ...(params.authFlow ? { authFlow: params.authFlow } : {}),
+    ...(params.accountId ? { accountId: params.accountId } : {}),
   };
 }
 
