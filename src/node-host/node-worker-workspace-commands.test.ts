@@ -3,9 +3,71 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { workerGitInspectionArgv } from "../worker/workspace-git-policy.js";
 import { runWorkspaceCommand } from "./node-worker-workspace-commands.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("does not resolve inspection Git from the worker checkout", async () => {
+  const root = tempDirs.make("workspace-git-executable-");
+  const run = (argv: string[]) => runWorkspaceCommand({ workspaceDir: root, homeDir: root, argv });
+  await run(["git", "init", "--quiet"]);
+  await fs.writeFile(path.join(root, "tracked.txt"), "base");
+  await run(["git", "add", "."]);
+  await run([
+    "git",
+    "-c",
+    "user.name=Inspection",
+    "-c",
+    "user.email=inspection@test.invalid",
+    "commit",
+    "--quiet",
+    "-m",
+    "base",
+  ]);
+  const base = (await run(["git", "rev-parse", "HEAD"])).trim();
+  if (process.platform === "win32") {
+    await fs.copyFile(process.execPath, path.join(root, "git.exe"));
+  } else {
+    await fs.writeFile(path.join(root, "git"), "#!/bin/sh\nexit 86\n", { mode: 0o700 });
+    await fs.mkdir(path.join(root, ".local", "bin"), { recursive: true });
+    await fs.writeFile(path.join(root, ".local", "bin", "git"), "#!/bin/sh\nexit 86\n", {
+      mode: 0o700,
+    });
+  }
+  await withEnvAsync({ PATH: `.${path.delimiter}${process.env.PATH ?? ""}` }, async () => {
+    expect((await run(["git", "rev-parse", "HEAD"])).trim()).toBe(base);
+    expect((await run(workerGitInspectionArgv(root, base, "head"))).trim()).toBe(base);
+    expect(await run(workerGitInspectionArgv(root, base, "staged"))).toBe("");
+  });
+});
+
+it("detects staged submodule changes hidden by repository configuration", async () => {
+  const root = tempDirs.make("workspace-git-submodule-");
+  const run = (argv: string[]) => runWorkspaceCommand({ workspaceDir: root, homeDir: root, argv });
+  const git = (args: string[]) =>
+    run(["git", "-c", "user.name=Inspection", "-c", "user.email=inspection@test.invalid", ...args]);
+  await git(["init", "--quiet"]);
+  await git(["commit", "--allow-empty", "--quiet", "-m", "one"]);
+  const first = (await git(["rev-parse", "HEAD"])).trim();
+  await git(["commit", "--allow-empty", "--quiet", "-m", "two"]);
+  const second = (await git(["rev-parse", "HEAD"])).trim();
+  await fs.writeFile(
+    path.join(root, ".gitmodules"),
+    '[submodule "module"]\n\tpath = module\n\turl = ./module\n\tignore = all\n',
+  );
+  await git(["add", ".gitmodules"]);
+  await git(["update-index", "--add", "--cacheinfo", `160000,${first},module`]);
+  await git(["commit", "--quiet", "-m", "submodule"]);
+  const base = (await git(["rev-parse", "HEAD"])).trim();
+  await git(["config", "submodule.module.ignore", "none"]);
+  await expect(run(workerGitInspectionArgv(root, base, "staged"))).resolves.toBe("");
+  await git(["update-index", "--cacheinfo", `160000,${second},module`]);
+  await expect(run(workerGitInspectionArgv(root, base, "staged"))).rejects.toThrow(
+    "workspace transfer apply failed",
+  );
+});
 
 it("rejects successful capped Git indexes, including a cut at a complete NUL record", async () => {
   const root = tempDirs.make("workspace-command-");
