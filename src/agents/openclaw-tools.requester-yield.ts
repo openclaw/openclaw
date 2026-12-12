@@ -175,13 +175,17 @@ export function createRequesterYieldCallback(params: {
     if (completionClaimed) {
       // Recheck at commit: a command that exited meanwhile already reported its exit.
       const execs = listYieldAwaitableExecs(requesterChat);
-      if (execs.length > 0) {
-        awaitExecsForYield(execs);
-        // The armed exit wake is this turn's continuation; report it so the runner sees it.
+      if (execs.length > 0 && awaitExecsForYield(execs, params.requesterTurnRunId)) {
         return { execWakeArmed: true };
       }
       if (runtimeClaim === true || registryClaimed) {
         return true;
+      }
+      if (execs.length > 0) {
+        return {
+          error:
+            "Another follow-up is already waiting for each running command. This turn is still active. Use process to check the result.",
+        };
       }
     }
     // This turn owns no claim, but an earlier turn of the same session may still

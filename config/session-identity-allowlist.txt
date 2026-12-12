@@ -426,7 +426,7 @@ src/agents/subagents/announce/subagent-announce-result.ts	1
 src/agents/subagents/announce/subagent-announce.requester-settle-state.ts	4
 src/agents/subagents/announce/subagent-announce.requester-settle-wake.ts	4
 src/agents/subagents/announce/subagent-announce.ts	2
-src/agents/subagents/completion/session-followup-completion.ts	21
+src/agents/subagents/completion/session-followup-completion.ts	19
 src/agents/subagents/completion/subagent-completion-admission.store.ts	17
 src/agents/subagents/completion/subagent-completion-admission.worker.ts	13
 src/agents/subagents/completion/subagent-completion-delivery.ts	6
@@ -727,7 +727,7 @@ src/gateway/agent-turn/agent-delivery-phase.ts	2
 src/gateway/agent-turn/agent-job.ts	4
 src/gateway/agent-turn/agent-request-routing.ts	3
 src/gateway/agent-turn/agent-run-admission-revalidation.ts	1
-src/gateway/agent-turn/agent-run-dispatch.ts	4
+src/gateway/agent-turn/agent-run-dispatch.ts	2
 src/gateway/agent-turn/agent-run-execution-phase.ts	3
 src/gateway/agent-turn/agent-run-final-media.ts	6
 src/gateway/agent-turn/agent-run-subagent.ts	9

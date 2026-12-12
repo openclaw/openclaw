@@ -6,8 +6,6 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
-import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
-import { normalizeAgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.js";
 import type { PreparedAgentCommandRuntimeContext } from "../../agents/command/prepare.js";
 import {
   createCronCreatorAuthorityCapability,
@@ -16,6 +14,7 @@ import {
 import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
 import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
+import { readFollowupReply } from "../../agents/subagents/completion/session-followup-completion.js";
 import type {
   FollowupCompletionOwner,
   FollowupReply,
@@ -437,19 +436,10 @@ export function dispatchAgentRunFromGateway(params: {
         RESOLVED_GATEWAY_STATUS_BY_TERMINAL_CLASSIFICATION[
           classifyAgentRunTerminalOutcome(terminalOutcome)
         ];
-      const terminalReply = normalizeAgentRunTerminalReplySnapshot(result?.meta?.terminalReply);
-      const receipt = normalizeAgentRunTerminalReceipt(result?.meta?.agentMeta?.terminalReceipt);
       await settleFollowup({
         ...terminalOutcome,
         endedAt: terminalOutcome.endedAt ?? Date.now(),
-        yielded: result?.meta?.yielded === true,
-        terminalReply,
-        ...(terminalReply?.disposition === "visible"
-          ? { replyText: result?.meta?.finalAssistantVisibleText ?? terminalReply.text }
-          : {}),
-        ...(receipt?.runId === params.runId && receipt.sourceReplyDelivered
-          ? { sourceReplyDelivered: true as const }
-          : {}),
+        ...readFollowupReply(params.runId, result?.meta),
       });
       const inputProcessingCompleted =
         recordedInputCompletion?.reason === "completed" && responseStatus === "ok";

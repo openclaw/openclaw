@@ -152,6 +152,9 @@ export async function dispatchSessionsSendFollowup(
           targetSessionKey: params.sessionStoreTarget.canonicalKey,
         })
       : undefined;
+  if (request && ownSessionCompletion) {
+    request.selfOrigin = replyContext.requesterOrigin;
+  }
   const assertCurrent = () => request?.custody.assertCurrent();
   const admission = registryTurn
     ? openChildFollowupAdmission(assertCurrent, params.assertDispatchCurrent)
