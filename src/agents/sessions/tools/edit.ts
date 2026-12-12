@@ -9,6 +9,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { decodeUtf8Input } from "../../../infra/utf8-input.js";
+import { bindFileCheckpoint } from "../../file-checkpoint-receipt.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { ToolInputError } from "../../tool-input-error.js";
 import { textResult } from "../../tools/tool-results.js";
@@ -107,7 +108,11 @@ function prepareEditArguments(input: unknown): EditToolInput {
   }
 
   // Keep the strict provider schema while tolerating model-added metadata.
-  return { path: args.path, edits } as EditToolInput;
+  return {
+    path: args.path,
+    edits,
+    ...(args.checkpointFor !== undefined && { checkpointFor: args.checkpointFor }),
+  } as EditToolInput;
 }
 
 function appendMismatchHint(error: Error, currentContent: string): Error {
@@ -135,17 +140,17 @@ export function createEditTool(
     parameters: editSchema,
     outputSchema: EditToolOutputSchema,
     prepareArguments: prepareEditArguments,
-    async execute(_toolCallId, input, signal, _onUpdate, _ctx) {
+    async execute(toolCallId, input, signal, _onUpdate, _ctx) {
       if (!Array.isArray(input.edits) || input.edits.length === 0) {
         throw new ToolInputError(
           "Edit tool input is invalid. edits must contain at least one replacement.",
         );
       }
-      const { path, edits: originalEdits } = input;
+      const { path, edits: originalEdits, checkpointFor } = input;
       const absolutePath = resolvePath(path, cwd);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
 
-      return withFileMutationQueueKeyResolution(
+      const result = await withFileMutationQueueKeyResolution(
         queueKey,
         async () => {
           assertFileToolNotAborted(signal);
@@ -212,6 +217,9 @@ export function createEditTool(
         },
         signal,
       );
+      return result.details?.changed
+        ? bindFileCheckpoint(result, toolCallId, checkpointFor)
+        : result;
     },
   });
 }

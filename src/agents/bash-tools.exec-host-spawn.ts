@@ -72,8 +72,6 @@ export async function prepareHostExecSpawn(params: {
 export function resolveExecLaunchEnv(
   env: NodeJS.ProcessEnv | undefined,
   sandboxed: boolean,
-  grantEnv?: Record<string, string>,
 ): NodeJS.ProcessEnv | undefined {
-  const launchEnv = env && !sandboxed ? omitGatewayCredentialEnv(env) : env;
-  return grantEnv ? { ...launchEnv, ...grantEnv } : launchEnv;
+  return env && !sandboxed ? omitGatewayCredentialEnv(env) : env;
 }

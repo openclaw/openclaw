@@ -86,6 +86,7 @@ const READ_ONLY_GH_PR_SUBCOMMANDS = new Set(["checks", "diff", "list", "status",
 const READ_ONLY_GH_ISSUE_SUBCOMMANDS = new Set(["list", "status", "view"]);
 
 const UNSAFE_RG_FLAGS = new Set(["--hostname-bin", "--pre", "--pre-glob", "--search-zip", "-z"]);
+const RG_SHORT_SEARCH_ZIP = /^-[^ABCEefgjMmrtT-]*z/u;
 const UNSAFE_RG_VALUE_FLAGS = ["--hostname-bin", "--pre", "--pre-glob"] as const;
 const SHELL_EXPANSION_CHARS = new Set(["$", "*", "?", "[", "]", "{", "}", "~"]);
 
@@ -206,10 +207,12 @@ function isReadOnlySedCommand(tokens: readonly string[]): boolean {
 }
 
 function hasUnsafeRipgrepFlag(tokens: readonly string[]): boolean {
-  return tokens.some((token) => {
+  const systemPath = tokens[0]?.startsWith("/");
+  return tokens.some((token, index) => {
     const normalized = normalizeLowercaseStringOrEmpty(token);
     return (
       UNSAFE_RG_FLAGS.has(normalized) ||
+      (systemPath && tokens[1] !== "--" && RG_SHORT_SEARCH_ZIP.test(token) && index > 0) ||
       UNSAFE_RG_VALUE_FLAGS.some((flag) => normalized.startsWith(`${flag}=`))
     );
   });
@@ -272,6 +275,16 @@ function isReadOnlyFindCommand(tokens: readonly string[]): boolean {
   return true;
 }
 
+/** A simple grep/rg invocation uses status 1 for a completed search with no matches. */
+export function isNoMatchSearchExit(command: string, exitCode: number | null | undefined): boolean {
+  if (exitCode !== 1) {
+    return false;
+  }
+  const commands = tokenizeReadOnlyShellCommands(command);
+  const bin = commands?.[0]?.[0]?.split("/").pop();
+  return commands?.length === 1 && (bin === "rg" || bin === "grep");
+}
+
 function isPlainReadOnlyShellCommand(command: string | undefined): boolean {
   if (!command) {
     return false;
@@ -281,7 +294,9 @@ function isPlainReadOnlyShellCommand(command: string | undefined): boolean {
 }
 
 function isReadOnlyShellTokens(tokens: readonly string[]): boolean {
-  const executable = normalizeLowercaseStringOrEmpty(tokens[0]);
+  const executable = normalizeLowercaseStringOrEmpty(
+    tokens[0]?.replace(/^\/(?:usr\/)?bin\/(rg|grep)$/u, "$1"),
+  );
   if (executable === "rg" && hasUnsafeRipgrepFlag(tokens)) {
     return false;
   }

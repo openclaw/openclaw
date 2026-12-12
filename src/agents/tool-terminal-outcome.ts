@@ -9,7 +9,13 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
-import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
+import { readFileCheckpoint } from "./file-checkpoint-receipt.js";
+import { readSearchPoll, type SearchPoll } from "./shell-call-receipt.js";
+import {
+  isToolCallDispatcherName,
+  stripOpenClawMcpToolPrefix,
+  unwrapToolCallForDisplay,
+} from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
   consumeToolReadReceipt,
@@ -42,11 +48,47 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
+type SearchRecord = { poll: SearchPoll; failure?: ToolErrorSummary; handled: boolean };
+
+function launchedAfter(a: SearchPoll, b: SearchPoll) {
+  return a.startedAt > b.startedAt || (a.startedAt === b.startedAt && a.startOrder > b.startOrder);
+}
+
 /** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
+  isCron = false,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
+  const searches = new Map<string, SearchRecord[]>();
+  const recordSearch = (poll: SearchPoll, failure?: ToolErrorSummary) => {
+    const history = searches.get(poll.key) ?? [];
+    let index = 0,
+      hasUnresolvedTimeout = false;
+    for (const record of history) {
+      if (record.poll.process === poll.process || launchedAfter(record.poll, poll)) {
+        break;
+      }
+      if (record.poll.kind !== "failed") {
+        hasUnresolvedTimeout = record.poll.kind !== "completed";
+      }
+      index++;
+    }
+    const existing = history[index];
+    const handled = hasUnresolvedTimeout || poll.kind === "partial" || poll.kind === "timeout";
+    if (existing?.poll.process !== poll.process) {
+      history.splice(index, 0, { poll, failure, handled });
+      searches.set(poll.key, history);
+    } else {
+      existing.handled ||= handled;
+      if (!existing.handled || (existing.poll.kind === "timeout" && poll.kind === "partial")) {
+        existing.poll = poll;
+        existing.failure = failure;
+      }
+      return existing.handled;
+    }
+    return handled;
+  };
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
   // Inspections and their own errors may settle while a publication is still blocked.
@@ -104,6 +146,32 @@ export function createToolTerminalObserver(
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
     const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const name = normalizeToolPolicyName(
+      isDispatch
+        ? dispatchedTool?.source === "openclaw" &&
+          dispatchedTool.sourceName === "core" &&
+          typeof dispatchedTool.name === "string"
+          ? dispatchedTool.name
+          : ""
+        : stripOpenClawMcpToolPrefix(normalizeLowercaseStringOrEmpty(observation.toolName)),
+    );
+    const poll =
+      isCron && executionStarted && name === "process"
+        ? readSearchPoll(observation.result, observation.toolCallId)
+        : undefined;
+    if (poll && observation.outcome === "success") {
+      if (poll.kind === "completed") {
+        recordSearch(poll);
+      } else if (poll.kind === "failed") {
+        recordSearch(poll, {
+          toolName: name,
+          executionStarted: true,
+          mutatingAction: false,
+          error: "Search exited with a nonzero status",
+        });
+      }
+    }
+
     const receipt = isKnowledgeRemember
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
@@ -152,7 +220,16 @@ export function createToolTerminalObserver(
       };
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
-      } else {
+      } else if (
+        !(
+          poll &&
+          !mutatingAction &&
+          !failure.middlewareError &&
+          poll.kind !== "completed" &&
+          recordSearch(poll, failure)
+        ) &&
+        !(poll?.kind === "failed" && lastToolError?.mutatingAction)
+      ) {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
@@ -181,7 +258,47 @@ export function createToolTerminalObserver(
       lastToolError = undefined;
     }
 
-    const unresolved = unresolvedPublications.values().next().value ?? lastToolError;
+    const checkpointFor =
+      isCron &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      (name === "write" || name === "edit" || name === "apply_patch")
+        ? readFileCheckpoint(observation.result, observation.toolCallId)
+        : undefined;
+    let searchError: ToolErrorSummary | undefined;
+    for (const history of searches.values()) {
+      let pending: ToolErrorSummary | undefined;
+      for (const record of history) {
+        const { poll: search, failure } = record;
+        if (!failure) {
+          pending = undefined;
+          continue;
+        }
+        if (search.kind === "failed") {
+          if (!pending) {
+            continue;
+          }
+          record.handled = true;
+          if (lastToolError === failure) {
+            lastToolError = undefined;
+          }
+        }
+        if (
+          search.kind === "partial" &&
+          checkpointFor === search.process &&
+          !failure.checkpointedRead
+        ) {
+          record.failure = { ...failure, checkpointedRead: true };
+        }
+        if (!pending || !record.failure?.checkpointedRead) {
+          pending = record.failure;
+        }
+      }
+      if (pending && (!searchError || !pending.checkpointedRead)) {
+        searchError = pending;
+      }
+    }
+    const unresolved = unresolvedPublications.values().next().value ?? lastToolError ?? searchError;
     return {
       ...(unresolved ? { lastToolError: unresolved } : {}),
       executionStarted,

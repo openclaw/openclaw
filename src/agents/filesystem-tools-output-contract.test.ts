@@ -278,6 +278,7 @@ it("validates edit changed and no-op results", async () => {
   const tool = createEditTool(tmpDir) as unknown as AnyAgentTool;
   const edit = (oldText: string) => ({
     path: filePath,
+    checkpointFor: "contract-search",
     edits: [{ oldText, newText: "after" }],
   });
   await expectResult(tool, edit("before"), { changed: true });
@@ -290,7 +291,7 @@ it("validates edit changed and no-op results", async () => {
 it("validates write created, overwrite, unknown-state, and no-op results", async () => {
   const tool = createWriteTool(tmpDir) as unknown as AnyAgentTool;
   const check = (file: string, content: string, details: Record<string, unknown>, exact = false) =>
-    expectResult(tool, { path: file, content }, details, exact);
+    expectResult(tool, { path: file, content, checkpointFor: "contract-search" }, details, exact);
   await check("write.txt", "one\n", { changed: true, created: true });
   await check("write.txt", "two\n", { changed: true, created: false });
   await check("write.txt", "two\n", { changed: false }, true);
@@ -309,6 +310,7 @@ it("validates apply_patch path summaries", async () => {
   await expectResult(
     tool,
     {
+      checkpointFor: "contract-search",
       input: "*** Begin Patch\n*** Add File: added.txt\n+added\n*** End Patch",
     },
     { summary: { added: ["added.txt"], modified: [], deleted: [] } },

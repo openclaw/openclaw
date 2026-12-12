@@ -443,6 +443,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             runtime,
             { parentToolCallId: toolCallId, modelContent: callResult.result.content },
           );
+          copyInternalToolResultState(callResult, controlResult);
           const failureKind = resolveToolResultFailureKind(callResult.result);
           return failureKind
             ? copyInternalToolResultState(controlResult, {

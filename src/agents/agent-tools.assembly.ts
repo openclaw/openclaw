@@ -330,6 +330,7 @@ export function* assembleOpenClawCodingTools(
                 options?.exec?.notifyOnExitEmptySuccess ?? execConfig.notifyOnExitEmptySuccess,
             },
             processDefaults: {
+              isCronTrigger: options?.trigger === "cron",
               readOnly: Boolean(participationCeiling),
               includeAncestors: !participationCeiling,
               scopeKey,
