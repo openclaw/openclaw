@@ -292,7 +292,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (chipUnread !== Boolean(this.stopChipUnread)) {
       this.stopChipUnread?.();
       this.stopChipUnread = chipUnread
-        ? rosterActivityStore(this.context).subscribe(this.requestSessionDataUpdate)
+        ? rosterActivityStore(this.context).subscribe(this.requestSessionDataUpdate, {
+            rowsOnly: true,
+          })
         : undefined;
     }
     this.lineage.synchronize();

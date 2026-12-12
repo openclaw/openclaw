@@ -28,6 +28,7 @@ type RosterActivitySnapshot = {
 type RosterBinding = {
   connection: SessionConnectionScope;
   query: SessionListScope;
+  rowsOnly: boolean;
   observation?: ReturnType<SessionCapability["observeList"]>;
   snapshot: SessionListSnapshot;
   requested: boolean;
@@ -59,7 +60,7 @@ export function rosterActivityStore(context: RosterContext): RosterActivityStore
 
 class RosterActivityStore {
   private current = emptySnapshot;
-  private readonly listeners = new Set<() => void>();
+  private readonly listeners = new Map<() => void, boolean>();
   private readonly observation: ReturnType<typeof createGatewaySetSyncLifecycle>;
   private binding: RosterBinding | null = null;
   private involvingMe = false;
@@ -100,23 +101,26 @@ class RosterActivityStore {
     return this.current;
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: () => void, { rowsOnly = false } = {}): () => void {
     const notify = () => listener();
-    this.listeners.add(notify);
+    this.listeners.set(notify, rowsOnly);
     if (this.listeners.size === 1) {
       this.observation.attach();
-      this.synchronize();
     }
+    this.synchronize();
     return () => {
-      if (this.listeners.delete(notify) && this.listeners.size === 0) {
+      this.listeners.delete(notify);
+      if (this.listeners.size === 0) {
         this.observation.detach();
+      } else {
+        this.synchronize();
       }
     };
   }
 
   private publish(snapshot: RosterActivitySnapshot) {
     this.current = snapshot;
-    for (const listener of Array.from(this.listeners)) {
+    for (const listener of Array.from(this.listeners.keys())) {
       listener();
     }
   }
@@ -140,11 +144,13 @@ class RosterActivityStore {
       loading: binding.metadataLoading || loading,
       error: binding.metadataError ?? error,
       subscriptionError: this.context.sessions.eventSubscriptionError,
-      cards: agentRosterCards(
-        this.context.agents.state.agentsList ?? undefined,
-        result?.sessions.filter((row) => row.archived !== true) ?? [],
-        (id) => this.context.agentIdentity.get(id),
-      ),
+      cards: binding.rowsOnly
+        ? []
+        : agentRosterCards(
+            this.context.agents.state.agentsList ?? undefined,
+            result?.sessions.filter((row) => row.archived !== true) ?? [],
+            (id) => this.context.agentIdentity.get(id),
+          ),
     });
   }
 
@@ -178,7 +184,8 @@ class RosterActivityStore {
     if (accessLost) {
       return;
     }
-    if (this.binding && !this.isCurrent(this.binding)) {
+    const rowsOnly = [...this.listeners.values()].every(Boolean);
+    if (this.binding && (!this.isCurrent(this.binding) || this.binding.rowsOnly !== rowsOnly)) {
       this.retire();
     }
     const connection = this.context.sessions.captureConnectionScope();
@@ -189,16 +196,21 @@ class RosterActivityStore {
     if (!this.binding) {
       const binding: RosterBinding = {
         connection,
+        rowsOnly,
         query: {
           source: "agent-roster",
           rowMode: "sidebar",
-          includeDerivedTitles: true,
-          includeLastMessage: true,
+          ...(rowsOnly
+            ? { backgroundOnly: true }
+            : {
+                includeDerivedTitles: true,
+                includeLastMessage: true,
+                pageSize: SESSIONS_LIST_TRANSCRIPT_LIMIT,
+              }),
           archivedFilter: "all",
           involvingMe: this.involvingMe,
           excludeDock: true,
           limit: ROSTER_SESSION_LIMIT,
-          pageSize: SESSIONS_LIST_TRANSCRIPT_LIMIT,
         },
         snapshot: { result: null, agentId: null, loading: false, error: null },
         requested: false,
@@ -251,7 +263,7 @@ class RosterActivityStore {
     }
     const initial = !binding.requested;
     binding.requested = true;
-    binding.metadataLoading = true;
+    binding.metadataLoading = !binding.rowsOnly;
     binding.metadataError = null;
     binding.request = Promise.resolve()
       .then(async () => {
@@ -270,6 +282,9 @@ class RosterActivityStore {
             ? this.context.sessions.refreshList(binding.query)
             : binding.observation?.refresh()
         )?.catch(() => undefined);
+        if (binding.rowsOnly) {
+          return membership;
+        }
         try {
           const raw = await this.context.agents.ensureList();
           if (!this.isCurrent(binding)) {
