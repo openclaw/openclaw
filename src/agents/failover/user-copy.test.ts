@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderFormatErrorCopy } from "./assistant-request-failure-copy.js";
+import { renderAuthProfileFailoverCopy } from "./auth-user-copy.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
   renderBillingReplyCopy as billingCopy,
   renderCliTimeoutReplyCopy,
   renderFailoverCodeUserCopy as codeCopy,
-  renderAuthProfileFailoverCopy,
   renderMissingApiKeyReplyCopy as missingKeyCopy,
   renderRateLimitOrOverloadedCopy,
   renderRateLimitReplyCopy,
@@ -97,16 +97,25 @@ describe("failover user copy", () => {
     [
       "402 This request requires more credits, or fewer max_tokens. You requested up to 217003 tokens, but can only afford 134896.",
       "Reduce the maximum output tokens",
+      "en",
     ],
-    ["403 Key limit exceeded", "key has reached its spending limit"],
-    ["402 insufficient credits", "credit balance and usage limits"],
+    ["403 Key limit exceeded", "key has reached its spending limit", "en"],
+    ["402 insufficient credits", "credit balance and usage limits", "en"],
+    [
+      "402 This request requires fewer max_tokens.",
+      "Verringere die maximale Anzahl der Ausgabetokens",
+      "de-DE",
+    ],
+    ["403 Key limit exceeded", "Ausgabenlimit dieses API-Schlüssels", "de-DE"],
   ])(
     "retains distinct billing remedies through fallback and normalization: %s",
-    (error, expected) => {
+    (error, expected, locale) => {
       const text = billingCopy({
+        locale,
         attempts: [{ provider: "openrouter", model: "fixture", reason: "billing", error }],
       });
       expect(text).toContain(expected);
+      expect(billingCopy({ rawError: error, locale })).toBe(text);
       expect(sanitizedCopy(text, { errorContext: true })).toBe(text);
       expect(text).not.toMatch(/ran out|zero balance/);
     },

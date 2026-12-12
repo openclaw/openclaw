@@ -10,6 +10,7 @@ import {
   type ProviderAuthFailure,
 } from "../plugins/provider-auth-failure.js";
 import type { ProviderChannelLoginChoice } from "../plugins/provider-login-options.js";
+import { resolveMessageLocale } from "../shared/message-locale.js";
 import {
   ProviderAuthConfigApplyError,
   ProviderCredentialsSavedError,
@@ -71,6 +72,7 @@ export function formatProviderLoginFailure(
 }
 
 export type ProviderLoginRecoveryEvidence = {
+  locale?: string;
   provider?: string;
   providerAuthFailure?: ProviderAuthFailure;
   oauthReason?: OAuthRefreshFailureReason | null;
@@ -105,16 +107,18 @@ export function buildProviderLoginRecovery(
     return undefined;
   }
   const command = buildOAuthRefreshFailureLoginCommand(evidence.provider, { surface: "chat" });
+  const german = resolveMessageLocale(evidence.locale) === "de";
   return {
-    // Plain text: error surfaces show it verbatim; channels with buttons add the Sign in action.
-    hint: `Your model provider needs a new login. Send ${command} from a private chat or the OpenClaw app.`,
+    hint: german
+      ? `Dein Modellanbieter benötigt eine neue Anmeldung. Sende ${command} in einem privaten Chat oder in der OpenClaw-App.`
+      : `Your model provider needs a new login. Send ${command} from a private chat or the OpenClaw app.`,
     presentation: {
       blocks: [
         {
           type: "buttons",
           buttons: [
             {
-              label: "Sign in",
+              label: german ? "Anmelden" : "Sign in",
               action: { type: "command", command },
             },
           ],

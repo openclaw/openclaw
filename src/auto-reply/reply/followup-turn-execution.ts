@@ -66,6 +66,7 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
     To: queued.originatingTo,
     ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
+    MessageLocale: run.messageLocale,
     ChatType: queued.originatingChatType ?? run.chatType,
     SessionKey: sessionKey,
     RuntimePolicySessionKey: run.runtimePolicySessionKey ?? sessionKey,
@@ -561,6 +562,7 @@ export async function executeFollowupTurn(params: {
       outcome: {
         kind: "rejected",
         payload: buildTerminalAgentRunFailureReplyPayload({
+          locale: turn.queued.run.messageLocale,
           replyExpectation: terminalReplyExpectation,
           visibleReplyDelivered,
         }),

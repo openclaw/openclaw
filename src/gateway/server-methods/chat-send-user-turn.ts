@@ -4,6 +4,7 @@ import {
   isNativeAppUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { prepareReplyMessageLocale } from "../../auto-reply/reply/message-locale.js";
 import { bindRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -262,6 +263,9 @@ export function prepareChatSendUserTurn(params: {
     ...(userTurn.baseInput.transport?.senderTimeZone
       ? { Timestamp: userTurn.baseInput.timestamp }
       : {}),
+    ClientLocale: client?.internal?.syntheticClient ? undefined : client?.connect.locale,
+    MessageLocale: readQueuedChatInputAdmission(session.clientRunId)?.target.message["__openclaw"]
+      ?.messageLocale,
     InputProvenance: request.systemInputProvenance,
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
@@ -359,6 +363,7 @@ export function prepareChatSendUserTurn(params: {
   let inlineImageOmitted = false;
   userTurn.setInputPromise(
     persistedMediaForTranscriptPromise.then(async (result) => {
+      await prepareReplyMessageLocale(ctx, session.cfg ?? params.getConfig?.() ?? {});
       inlineImageOmitted = result.omission === "inline-image-save-failed";
       const media = result.entries.map((entry) => entry.fact);
       const slots = result.entries.flatMap((entry, factIndex) =>
@@ -383,6 +388,7 @@ export function prepareChatSendUserTurn(params: {
       }
       return {
         ...userTurn.baseInput,
+        messageLocale: ctx.MessageLocale,
         ...(transcriptEcho
           ? { text: [userTurn.baseInput.text, transcriptEcho].filter(Boolean).join("\n") }
           : {}),

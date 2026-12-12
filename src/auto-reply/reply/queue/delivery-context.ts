@@ -95,6 +95,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
 
 export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): string {
   return JSON.stringify([
+    run.run.messageLocale ?? "en",
     channelRouteDedupeKey({
       channel: run.originatingChannel,
       to: run.originatingTo,

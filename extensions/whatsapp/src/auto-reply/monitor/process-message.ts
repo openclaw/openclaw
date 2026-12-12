@@ -339,6 +339,7 @@ export async function processMessage(params: {
 
   const prepared = await prepareWhatsAppInboundContext({
     authDir: account.authDir,
+    messageLocale: account.messageLocale,
     bodyForAgent: msgForAgent.payload.body,
     combinedBody,
     command: {

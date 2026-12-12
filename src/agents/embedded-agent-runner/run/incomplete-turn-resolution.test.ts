@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isProviderRefusalNoticeText } from "../../../shared/assistant-error-format.js";
 import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
@@ -67,6 +68,41 @@ describe("incomplete-turn terminal metadata", () => {
       }
     },
   );
+  it("uses the captured language for failed prompts and incomplete tool calls, preserving refusals", () => {
+    const german = (attempt: EmbeddedRunAttemptResult) =>
+      resolveIncompleteTurnPayloadText({
+        payloadCount: 0,
+        aborted: false,
+        externalAbort: false,
+        timedOut: false,
+        hadPotentialSideEffects: true,
+        attempt,
+        terminalFailure: {
+          provider: "openai",
+          runParams: { config: { messages: { locale: "en" } }, messageLocale: "de" },
+          prepared: { payloadsForVisibleCompletion: [] },
+        },
+      });
+    const error = new Error("HTTP 400: invalid request");
+    const prompt = makeEmbeddedRunnerAttempt({
+      terminal: { kind: "failed", source: "prompt", error },
+    });
+    expect(german(prompt)).toContain(
+      "Modellanfrage abgewiesen: invalid request\n\nEinige Aktionen könnten bereits ausgeführt worden sein.",
+    );
+    const lastAssistant = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorCode: "incomplete_tool_call",
+      errorMessage: "PRIVATE_PROVIDER_DETAIL",
+      content: [],
+    });
+    expect(german(makeEmbeddedRunnerAttempt({ lastAssistant }))).toBe(
+      "⚠️ Die Aufgabe konnte nicht abgeschlossen werden. Einige Aktionen können bereits ausgeführt worden sein. Prüfe ihre Ergebnisse, bevor du fortfährst.",
+    );
+    expect(isProviderRefusalNoticeText(german(refusalAttempt("anthropic", false)) ?? "")).toBe(
+      true,
+    );
+  });
 
   it("accepts a completed speech-only answer with provider reasoning", () => {
     const assistant = buildEmbeddedRunnerAssistant({

@@ -4,7 +4,7 @@ import {
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
 } from "openclaw/plugin-sdk/reply-payload";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { messageCopy } from "../../agents/failover/user-message-catalog.js";
 import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { isAskUserPromptPending } from "../../agents/tools/ask-user-tool.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
@@ -568,10 +568,14 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
         !state.suppressDelivery &&
         !state.getObservedReplyDelivery()
-        ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
+        ? {
+            text: messageCopy(ctx.MessageLocale, "GENERIC_EXTERNAL_RUN_FAILURE_TEXT"),
+            isError: true,
+          }
         : undefined;
     }
     return buildTerminalAgentRunFailureReplyPayload({
+      locale: ctx.MessageLocale,
       replyExpectation: state.replyOperationRunState.replyCompletion?.expectation ?? "required",
       visibleReplyDelivered: true,
     });

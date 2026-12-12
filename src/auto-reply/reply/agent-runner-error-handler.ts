@@ -8,15 +8,13 @@ import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/co
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
-import {
-  CONTEXT_OVERFLOW_REPLY_CAUSE,
-  SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
-} from "../../agents/failover/assistant-request-failure-copy.js";
+import { SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
 import { isLikelyContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
+import { messageCopy } from "../../agents/failover/user-message-catalog.js";
 import {
   AgentHarnessToolPolicyError,
   isAgentHarnessPreflightError,
@@ -114,6 +112,7 @@ export async function handleAgentExecutionError(params: {
   modelPatch: { fail: (error: unknown) => Promise<void> };
 }): Promise<ErrorAction> {
   const turn = params.turn;
+  const locale = turn.followupRun.run.messageLocale;
   const err = params.error;
   const settlementTrace = {
     config: params.runtimeConfig,
@@ -362,11 +361,12 @@ export async function handleAgentExecutionError(params: {
         {
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
+          locale,
         },
       ),
     );
   }
-  const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
+  const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig, locale);
   const attempts = isFailoverError(err) ? err.attempts : undefined;
   const failureSummary = resolveReplyFailureSummary({
     error: err,
@@ -374,6 +374,7 @@ export async function handleAgentExecutionError(params: {
     facts: failoverFacts,
     attempts,
     config: params.runtimeConfig,
+    locale,
   });
   const failoverReason = failoverFacts.reason;
   const isBilling = failureSummary?.kind === "billing";
@@ -382,7 +383,7 @@ export async function handleAgentExecutionError(params: {
   const isCompactionFailure = !isBilling && isCompactionFailureError(message);
   const oauthRefreshFailure =
     classifyOAuthRefreshFailureError(err) ?? classifyOAuthRefreshFailure(message);
-  const hasAuthProfileFailoverFailure = buildAuthProfileFailoverFailureText(err) !== null;
+  const hasAuthProfileFailoverFailure = buildAuthProfileFailoverFailureText(err, locale) !== null;
   const providerRequestError =
     !isBilling &&
     !oauthRefreshFailure &&
@@ -401,7 +402,7 @@ export async function handleAgentExecutionError(params: {
   }
   if (findLocalWorkerTaskFailure(err)) {
     // A provider-shaped wrapper does not change the work status of a local worker failure.
-    return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
+    return await settleFailure(buildExternalRunFailureReply({ message, error: err }, { locale }));
   }
   if (isCompactionFailure) {
     takePendingLifecycleTerminal().emit("error", err);
@@ -409,7 +410,7 @@ export async function handleAgentExecutionError(params: {
       `Auto-compaction failed (${message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
     );
     turn.replyOperation?.fail("run_failed", err);
-    return finalFailure(buildContextOverflowRecoveryText());
+    return finalFailure(buildContextOverflowRecoveryText(locale));
   }
   const replayPrevented = findCliTimeoutError(err)?.cliTimeout.observedActivity === true;
   const sharedText = resolveSharedProviderFailureText({
@@ -418,6 +419,7 @@ export async function handleAgentExecutionError(params: {
     sessionCtx: turn.sessionCtx,
     attempts,
     audience: turn.followupRun.providerFailureAudience,
+    locale,
     toolExecutionStarted: params.toolExecutionStarted,
     config: params.runtimeConfig,
   });
@@ -428,13 +430,16 @@ export async function handleAgentExecutionError(params: {
   }
   if (providerRequestError) {
     return await settleFailure(
-      buildExternalRunFailureReply({ message, error: err }, { failoverFacts, failureSummary }),
+      buildExternalRunFailureReply(
+        { message, error: err },
+        { failoverFacts, failureSummary, locale },
+      ),
     );
   }
   defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
   if (isContextOverflow) {
     return await settleFailure({
-      text: `⚠️ ${CONTEXT_OVERFLOW_REPLY_CAUSE}`,
+      text: messageCopy(locale, "CONTEXT_OVERFLOW_ERROR_USER_MESSAGE"),
     });
   }
   if (
@@ -456,6 +461,7 @@ export async function handleAgentExecutionError(params: {
       {
         includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
         includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
+        locale,
         replayPrevented,
         failoverFacts,
         failureSummary,

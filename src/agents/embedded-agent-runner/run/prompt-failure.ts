@@ -351,7 +351,10 @@ function resolveBlockedPromptResult(
 ): PromptFailureOutcome | undefined {
   let text: string;
   let errorKind: "role_ordering" | "image_size";
-  const roleOrderingError = formatRoleOrderingError(errorText);
+  const roleOrderingError = formatRoleOrderingError(
+    errorText,
+    input.runInput.runParams.messageLocale ?? input.runInput.runParams.config?.messages?.locale,
+  );
   if (roleOrderingError) {
     text = roleOrderingError;
     errorKind = "role_ordering";

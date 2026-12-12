@@ -393,7 +393,11 @@ export async function handleReplyAgentRunError(
   if ((visibleReplyDelivered || context.userTurnAccepted) && !replyOperation.abortSignal.aborted) {
     replyOperation.fail("run_failed", error);
     return returnWithQueuedFollowupDrain(
-      buildTerminalAgentRunFailureReplyPayload({ replyExpectation, visibleReplyDelivered }),
+      buildTerminalAgentRunFailureReplyPayload({
+        locale: sessionCtx.MessageLocale,
+        replyExpectation,
+        visibleReplyDelivered,
+      }),
     );
   }
   replyOperation.fail("run_failed", error);

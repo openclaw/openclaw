@@ -36,6 +36,7 @@ export function isNonDirectConversationContext(ctx: ExternalFailureConversationC
 function formatSharedRetryTime(
   resetAt: number | undefined,
   config?: OpenClawConfig,
+  locale?: string,
 ): string | undefined {
   if (
     resetAt === undefined ||
@@ -45,7 +46,7 @@ function formatSharedRetryTime(
     return undefined;
   }
   try {
-    return new Intl.DateTimeFormat(config?.ui?.prefs?.locale, {
+    return new Intl.DateTimeFormat(locale ?? config?.ui?.prefs?.locale, {
       year: "numeric",
       month: "short",
       day: "numeric",
@@ -68,6 +69,7 @@ export function resolveSharedProviderFailureText(params: {
   audience?: ReplyFailureAudience;
   toolExecutionStarted?: boolean;
   config?: OpenClawConfig;
+  locale?: string;
 }): string | undefined {
   const { error, facts, attempts, audience } = params;
   if (
@@ -125,9 +127,10 @@ export function resolveSharedProviderFailureText(params: {
     resetAt ?? (explicitSeconds === undefined ? undefined : now + explicitSeconds * 1000);
   const retryAt =
     reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
-      ? formatSharedRetryTime(providerResetAt, params.config)
+      ? formatSharedRetryTime(providerResetAt, params.config, params.locale)
       : undefined;
   return renderSharedProviderFailureCopy({
+    locale: params.locale,
     reason,
     owner: audience === "owner",
     retryAt,

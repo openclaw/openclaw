@@ -30,6 +30,8 @@ import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
   buildPreflightCompactionFailureText,
+  markPostCompactionModelFailurePayload,
+  renderPostCompactionModelFailurePayload,
   resolveReplyFailureSummary,
 } from "./agent-runner-failure-reply.js";
 
@@ -59,6 +61,17 @@ it("offers private login recovery in a Telegram group after Claude Code reports 
     text: "⚠️ Your model provider needs a new login. Send /login from a private chat or the OpenClaw app.",
     isError: true,
   });
+  expect(knownReply(error, { ...directContext, MessageLocale: "de" })).toMatchObject({
+    text: "⚠️ Dein Modellanbieter benötigt eine neue Anmeldung. Sende /login in einem privaten Chat oder in der OpenClaw-App.",
+  });
+  const shared = buildKnownAgentRunFailureReplyPayload({
+    err: error,
+    sessionCtx: { Provider: "telegram", ChatType: "group", MessageLocale: "de" },
+    resolvedVerboseLevel: "off",
+    audience: "member",
+  });
+  expect(shared?.text).toContain("KI-Dienst");
+  expect(shared?.text).not.toMatch(/\/login|claude|configure/i);
   expect(error).toMatchObject({ reason: "auth", status: 401 });
 });
 
@@ -116,6 +129,21 @@ it("shows a harness's typed sign-in detail when an auth failure has no fallback"
     isGenericRunnerFailure: false,
   });
 });
+
+it.each([
+  ["provider_unavailable", "Bitte versuche es in wenigen Minuten erneut."],
+  ["admin_blocked", "Bitte deine Administration, dieses Konto freizugeben."],
+  ["paste_wrong_attempt", "Öffne in der OpenClaw-App „Modelle“, um die Verbindung zu prüfen."],
+  ["callback_port_busy", "Öffne in der OpenClaw-App „Modelle“, um die Verbindung zu prüfen."],
+] as const)(
+  "localizes the recovery hint but preserves the provider detail for %s",
+  (reason, next) => {
+    const providerDetail = "Example provider needs an account check.";
+    const error = new ProviderAuthFailure(reason, { providerDetail });
+    const reply = buildExternalRunFailureReply({ error, message: error.message }, { locale: "de" });
+    expect(reply.text).toBe(`⚠️ ${providerDetail} ${next}`);
+  },
+);
 
 it("uses typed runtime guidance without exposing the private diagnostic", () => {
   const error = Object.assign(new Error("private runtime diagnostic"), {
@@ -551,3 +579,14 @@ it.each([1_000, 1_051_200_000])(
     ).toEqual({ text: copy, isGenericRunnerFailure: false, summaryAsTitle: true });
   },
 );
+
+it("localizes the post-compaction prefix without changing the underlying failure", () => {
+  const payload = markPostCompactionModelFailurePayload(true, {
+    text: "⚠️ Beispielsfehler",
+    isError: true,
+  });
+  const german = renderPostCompactionModelFailurePayload(payload, "de");
+  expect(german.text).toContain("Die Kontextkomprimierung war erfolgreich");
+  expect(german.text).toContain("Beispielsfehler");
+  expect(german.text).not.toContain("Context compaction succeeded");
+});
