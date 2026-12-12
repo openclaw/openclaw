@@ -201,6 +201,9 @@ describe("Codex app-server attempt context", () => {
       ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
       ["c:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
       ["c:\\work\\AGENTS.md", "C:/work/AGENTS.md", agentsChars],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\?\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
     ] as const) {
       const selected = buildCodexSystemPromptReport({
         ...reportParams,
@@ -213,7 +216,9 @@ describe("Codex app-server attempt context", () => {
         instructionSources: [source],
         nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
       });
-      expect(selected.injectedWorkspaceFiles[0]?.injectedChars, source).toBe(expected);
+      expect
+        .soft(selected.injectedWorkspaceFiles[0]?.injectedChars, `${file} -> ${source}`)
+        .toBe(expected);
       expect(selected.systemPrompt.projectContextChars).toBe(fragment.length);
     }
 

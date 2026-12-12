@@ -1,3 +1,4 @@
+import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   compactCatalogForSkillRead,
@@ -297,8 +298,8 @@ function hasInstructionSource(sources: readonly string[], filePath: string): boo
   if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(filePath)) {
     return sources.includes(filePath);
   }
-  const target = normalizeCodexContextFilePath(filePath);
-  return sources.some((source) => normalizeCodexContextFilePath(source) === target);
+  const target = normalizeWindowsPathForComparison(filePath);
+  return sources.some((source) => normalizeWindowsPathForComparison(source) === target);
 }
 
 function buildCodexBootstrapInjectionStats(
