@@ -431,6 +431,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
                       messageId,
                       peerName,
                       text,
+                      signal: ctx.abortSignal,
                     });
                   })
                     .catch((error: unknown) => store.fail(task.id, error))

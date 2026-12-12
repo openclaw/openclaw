@@ -12,6 +12,7 @@ import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
+import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { referenceIds } from "./merge.js";
 import {
@@ -33,6 +34,8 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  NOTHING_SAVED,
+  UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
 } from "./remember-contract.js";
 import {
@@ -68,7 +71,11 @@ function legacyRememberBatchIntent(
   vaultId: string,
   receipt: Receipt,
   records: NonNullable<Plan["records"]>,
-): string {
+): string | undefined {
+  const attribution = input.attribution;
+  if (typeof attribution !== "string") {
+    return undefined;
+  }
   const items = (receipt.items ?? []).flatMap(({ key, id }) => {
     const item = /^i\d+$/.test(key) ? input.items[Number(key.slice(1))] : undefined,
       record = records.find((r) => r.id === id),
@@ -89,7 +96,7 @@ function legacyRememberBatchIntent(
                 sha256: digest(input.excerpt),
                 end_line: input.excerpt.split(/\r?\n/).length,
               },
-              input.attribution,
+              attribution,
             ),
           },
         ]
@@ -505,12 +512,14 @@ export class StorageIngestion extends StorageLifecycle {
     access: VaultAccess,
     actor: string,
     legacyFlushRequestId?: string,
+    authoredExcerpt?: string | null,
+    workspace?: string,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
       !input.requestId ||
       Buffer.byteLength(input.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
-      !input.attribution.trim() ||
+      (typeof input.attribution === "string" && !input.attribution.trim()) ||
       input.items.some((i) => !i.text.trim())
     ) {
       throw new Error(
@@ -602,16 +611,67 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    const { plan, fingerprint } = await this.run(access, async (vault) => {
-      const data = await vault.scan(),
-        withdrawn = this.store.withDatabase((db) =>
-          withdrawnIds(db, this.retrievalBinding(access)),
+    if (authoredExcerpt === null) {
+      throw new Error(UNVERIFIED_USER_EXCERPT);
+    }
+    const sourceExcerpt =
+      typeof input.attribution === "string" ? (authoredExcerpt ?? input.excerpt) : input.excerpt;
+    if (
+      sourceExcerpt !== input.excerpt &&
+      Buffer.byteLength(sourceExcerpt) > REMEMBER_EXCERPT_MAX_BYTES
+    ) {
+      throw new Error("The source passage exceeds 16 KiB. Cite a shorter passage.");
+    }
+    if (typeof input.attribution === "string" && authoredExcerpt) {
+      const index = input.items.findIndex((item) =>
+        contradictsCitedPassage(item.text, authoredExcerpt),
+      );
+      if (index !== -1) {
+        throw new Error(
+          `${NOTHING_SAVED} Claim ${index + 1} reverses the cited passage. Resubmit the supported claims.`,
         );
-      return {
-        plan: planRemember(data, eligible(data, withdrawn, false), input, withdrawn),
-        fingerprint: data.ontology?.fingerprint,
-      };
-    });
+      }
+    }
+    const { plan, fingerprint, documentEvidence, attribution } = await this.run(
+      access,
+      async (vault) => {
+        let document;
+        let sourceLabel: string;
+        if (typeof input.attribution === "string") {
+          sourceLabel = input.attribution;
+        } else {
+          const { retainRememberDocument } = await import("./attachment-file.js");
+          document = await retainRememberDocument(
+            input.attribution,
+            input.excerpt,
+            path.join(this.config.root, scope),
+            workspace,
+            access.assertCurrent,
+            (chunk) => this.attach(chunk, access),
+          );
+          sourceLabel = document.evidence.attribution;
+        }
+        const data = await vault.scan(),
+          withdrawn = this.store.withDatabase((db) =>
+            withdrawnIds(db, this.retrievalBinding(access)),
+          );
+        return {
+          attribution: sourceLabel,
+          documentEvidence: document?.evidence,
+          plan: planRemember(
+            data,
+            eligible(data, withdrawn, false),
+            {
+              items: input.items,
+              attribution: sourceLabel,
+              excerpt: document ? document.passage : sourceExcerpt,
+            },
+            withdrawn,
+          ),
+          fingerprint: data.ontology?.fingerprint,
+        };
+      },
+    );
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
       const find = (id: string) =>
@@ -639,9 +699,9 @@ export class StorageIngestion extends StorageLifecycle {
           requestId: uploadId,
           filename,
           mediaType,
-          attribution: input.attribution,
+          attribution,
           offset: 0,
-          data: Buffer.from(input.excerpt).toString("base64"),
+          data: Buffer.from(sourceExcerpt).toString("base64"),
           final: true,
         };
         if (inserts.length) {
@@ -659,15 +719,15 @@ export class StorageIngestion extends StorageLifecycle {
       if (!fingerprint) {
         throw new Error("The ontology is unavailable; nothing was remembered.");
       }
-      const bytes = Buffer.from(input.excerpt);
+      const bytes = Buffer.from(sourceExcerpt);
       const excerpt = bytes.toString("utf8");
-      const evidence = {
+      const evidence = documentEvidence ?? {
         ...(recovered?.evidence ?? {
           path: `artifacts/${requestId}/${filename}`,
           sha256: digest(excerpt),
           filename,
           mediaType,
-          attribution: input.attribution,
+          attribution,
           size: bytes.length,
         }),
         start_line: 1,
@@ -681,13 +741,17 @@ export class StorageIngestion extends StorageLifecycle {
           items: inserts.map((n) => ({
             key: `i${n}`,
             kind: "claim" as const,
-            input: claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution),
+            input: claimPayload(input.items[n]!, plan[n]!, evidence, attribution),
           })),
         },
         access,
         actor,
         { intent },
-        { plan, excerpt: recovered ? undefined : { path: evidence.path, text: excerpt } },
+        {
+          plan,
+          excerpt:
+            documentEvidence || recovered ? undefined : { path: evidence.path, text: excerpt },
+        },
       );
       // Remember creates claims. Only this preparation can have allocated the
       // first claim ID in the accepted receipt.
