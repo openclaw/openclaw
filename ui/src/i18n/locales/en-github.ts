@@ -129,13 +129,7 @@ const enGitHub = {
     pushTarget: "Push: {repository} \u00b7 {branch}",
     snapshot: "Original accepted snapshot",
     head: "HEAD",
-    index: "Index tree",
     workspace: "Workspace tree",
-    dispatched: "GitHub {kind} was dispatched; its remote outcome may still be unknown.",
-    observed: "GitHub {kind} was observed. Disconnecting does not undo this effect.",
-    effectLink: "View GitHub effect",
-    effectPush: "push",
-    effectPullRequest: "pull request",
     personalWorkspace:
       "Wait for work to finish and bring it back to the computer running OpenClaw to publish with My GitHub.",
     unidentified: "Sign in with a personal profile to use My GitHub.",

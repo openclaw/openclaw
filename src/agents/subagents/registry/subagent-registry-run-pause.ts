@@ -57,7 +57,11 @@ export function isCompletionHeldByYield(
     : isSubagentPausedByYield(entry) && request.reason !== SUBAGENT_ENDED_REASON_KILLED;
 }
 
-type SubagentYieldClaim = "nothing-pending" | "pending-work" | { messageWaitRegistered: boolean };
+type SubagentYieldClaim =
+  | "nothing-pending"
+  | "task-children-pending"
+  | "pending-work"
+  | { messageWaitRegistered: boolean };
 
 /** Claim a live native task, recording message waits before the yielded terminal. */
 export async function claimSubagentYieldInRuns(params: {
@@ -67,6 +71,7 @@ export async function claimSubagentYieldInRuns(params: {
   waitForMessage: boolean;
   acknowledgment?: string;
   hasPendingWork: () => boolean;
+  hasArmedEarlierChildren: () => boolean;
   runs: Map<string, SubagentRunRecord>;
   context: OpenClawStateWorkerContext;
   assertCurrent: () => void;
@@ -99,7 +104,11 @@ export async function claimSubagentYieldInRuns(params: {
     return "pending-work";
   }
   if (!params.waitForMessage) {
-    return "nothing-pending";
+    // A task turn adopted after a partial settle still owes its requester the final
+    // answer: re-pause while an earlier yield's armed children can resume it.
+    return expected.expectsCompletionMessage === true && params.hasArmedEarlierChildren()
+      ? "task-children-pending"
+      : "nothing-pending";
   }
   const assertCurrent = () => {
     params.assertCurrent();

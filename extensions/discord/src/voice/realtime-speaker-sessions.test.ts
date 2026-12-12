@@ -140,6 +140,25 @@ defineDiscordVoiceTests(
       }
     });
 
+    it("tells native Live that a delegation without speakable text confirmed nothing", async () => {
+      useNativeDelegation();
+      agentCommandMock.mockResolvedValue({ payloads: [] });
+      const { entry, manager, bridgeParams } = await createJoinedAgentProxyFixture();
+      try {
+        beginSpeakerTurn(entry).close();
+        const runner = bridgeParams.runAgentConsult;
+        expect(runner).toBeTypeOf("function");
+        const result = await runner!({
+          prompt: "Clear my reminders",
+          signal: new AbortController().signal,
+        });
+        expect(agentCommandMock).toHaveBeenCalledOnce();
+        expect(result.text).toContain("nothing is confirmed");
+      } finally {
+        await manager.destroy();
+      }
+    });
+
     it.each([{ requireWakeName: true }, { consultPolicy: "always" as const }])(
       "rejects unsupported host turn policy for native Live: %j",
       async (realtime) => {
@@ -472,6 +491,70 @@ defineDiscordVoiceTests(
         expect(agentCommandMock).toHaveBeenCalledOnce();
         expect(lastAgentCommandArgs()).toMatchObject({ runContext: { senderId: "u-owner" } });
       } finally {
+        await manager.destroy();
+      }
+    });
+
+    it("reconnects to tell the last speaker their provider connection failed", async () => {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const { entry, manager } = await createJoinedAgentProxyFixture({
+        config: { voice: { realtime: { requireWakeName: false } } },
+      });
+      try {
+        beginSpeakerTurn(entry).close();
+        const owner = lastRealtimeBridge();
+        clock.mockReturnValue(now + 60_001);
+        const failed = createRealtimeSessionMock();
+        failed.connect.mockRejectedValueOnce(new Error("provider unavailable"));
+        createRealtimeVoiceBridgeSessionMock.mockReturnValueOnce(failed);
+        // The guest's turn retires the idle owner, so no other connection can say the notice.
+        beginSpeakerTurn(entry, { senderIsOwner: false }).close();
+        await vi.waitFor(() => expect(failed.close).toHaveBeenCalled());
+        expect(owner.session.close).toHaveBeenCalled();
+        const notice = lastRealtimeBridge();
+        expect(notice.session).not.toBe(failed);
+        const heardNotice = (session: typeof failed) =>
+          sentUserMessages(session).some((message) =>
+            message.includes("Please try speaking again"),
+          );
+        await vi.waitFor(() => expect(heardNotice(notice.session)).toBe(true));
+        expect(manager.status()).toHaveLength(1);
+
+        // Once the guest speaks on the notice connection, its own failure is announced as well.
+        beginSpeakerTurn(entry, { senderIsOwner: false }).close();
+        notice.bridgeParams.onClose?.("error");
+        await vi.waitFor(() => expect(lastRealtimeBridge().session).not.toBe(notice.session));
+        await vi.waitFor(() => expect(heardNotice(lastRealtimeBridge().session)).toBe(true));
+        expect(manager.status()).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+        await manager.destroy();
+      }
+    });
+
+    it("stays joined without another reconnect when the notice connection also fails", async () => {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const { entry, manager } = await createJoinedAgentProxyFixture({
+        config: { voice: { realtime: { requireWakeName: false } } },
+      });
+      try {
+        beginSpeakerTurn(entry).close();
+        clock.mockReturnValue(now + 60_001);
+        const failed = createRealtimeSessionMock();
+        failed.connect.mockRejectedValueOnce(new Error("provider unavailable"));
+        const noticeFailed = createRealtimeSessionMock();
+        noticeFailed.connect.mockRejectedValueOnce(new Error("provider still unavailable"));
+        createRealtimeVoiceBridgeSessionMock
+          .mockReturnValueOnce(failed)
+          .mockReturnValueOnce(noticeFailed);
+        beginSpeakerTurn(entry, { senderIsOwner: false }).close();
+        await vi.waitFor(() => expect(noticeFailed.close).toHaveBeenCalled());
+        expect(createRealtimeVoiceBridgeSessionMock).toHaveBeenCalledTimes(3);
+        expect(manager.status()).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
         await manager.destroy();
       }
     });

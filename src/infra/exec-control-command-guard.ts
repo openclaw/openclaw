@@ -1,6 +1,3 @@
-import os from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -19,47 +16,17 @@ import {
   CommandExplanationUnsupportedControlCharacterError,
 } from "./command-explainer/tree-sitter-runtime.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
-import {
-  assertFsSafeFilesystemSuccess,
-  runFsSafeFilesystemTask,
-} from "./fs-safe-filesystem-worker.js";
 
 type UnsafeExecControlShellCommandKind =
   | "approve"
   | "channel-login"
-  | "live-state-sqlite"
   | "incomplete-analysis"
   | "parser-failure"
   | "unsupported-control-character";
 
 type ExecControlShellCommandContext = {
-  stateDir?: string;
-  workdir?: string;
   platform?: string | null;
 };
-
-const SQLITE_OPTIONS_WITH_VALUES = new Map<string, number>([
-  ["cmd", 1],
-  ["escape", 1],
-  ["heap", 1],
-  ["init", 1],
-  ["lookaside", 2],
-  ["maxsize", 1],
-  ["mmap", 1],
-  ["newline", 1],
-  ["nonce", 1],
-  ["nullvalue", 1],
-  ["pagecache", 2],
-  ["separator", 1],
-  ["vfs", 1],
-]);
-
-const SQLITE_OPEN_OPTIONS_WITH_VALUES = new Map<string, number>([
-  ["hexkey", 1],
-  ["key", 1],
-  ["maxsize", 1],
-  ["textkey", 1],
-]);
 
 function isExecApprovalShellCommand(raw: string): boolean {
   return /^\/approve(?:@[^\s]+)?\s+([A-Za-z0-9][A-Za-z0-9._:-]*)\s+(allow-once|allow-always|always|deny)\b/i.test(
@@ -129,156 +96,6 @@ function parseOpenClawChannelsLoginShellCommand(raw: string): boolean {
   );
 }
 
-function parseSqliteOpenCommandDatabaseToken(command: string): string | null {
-  const argv = splitShellArgs(command);
-  if (!argv || !/^\.op(?:e(?:n)?)?$/u.test(argv[0] ?? "")) {
-    return null;
-  }
-  for (let index = 1; index < argv.length; index += 1) {
-    const token = expectDefined(argv[index], "sqlite3 .open argv entry");
-    if (token === "--") {
-      return argv[index + 1] ?? null;
-    }
-    if (token === "-" || !token.startsWith("-")) {
-      return token;
-    }
-    const optionName = token.replace(/^-+/u, "").split("=", 1)[0]?.toLowerCase() ?? "";
-    if (!token.includes("=")) {
-      index += SQLITE_OPEN_OPTIONS_WITH_VALUES.get(optionName) ?? 0;
-    }
-  }
-  return null;
-}
-
-function parseSqliteDatabaseTokens(argv: string[]): string[] {
-  if (normalizeCommandBaseName(argv[0]) !== "sqlite3") {
-    return [];
-  }
-  const databaseTokens: string[] = [];
-  const commandTokens: string[] = [];
-  for (let index = 1; index < argv.length; index += 1) {
-    const token = expectDefined(argv[index], "sqlite3 argv entry");
-    if (token === "--") {
-      const databaseToken = argv[index + 1];
-      if (databaseToken) {
-        databaseTokens.push(databaseToken);
-      }
-      commandTokens.push(...argv.slice(index + 2));
-      break;
-    }
-    if (token === "-" || !token.startsWith("-")) {
-      databaseTokens.push(token);
-      commandTokens.push(...argv.slice(index + 1));
-      break;
-    }
-    const optionName = token.replace(/^-+/u, "").split("=", 1)[0]?.toLowerCase() ?? "";
-    if (optionName === "cmd") {
-      const commandToken = token.includes("=")
-        ? token.slice(token.indexOf("=") + 1)
-        : argv[index + 1];
-      if (commandToken) {
-        commandTokens.push(commandToken);
-      }
-    }
-    if (!token.includes("=")) {
-      index += SQLITE_OPTIONS_WITH_VALUES.get(optionName) ?? 0;
-    }
-  }
-  for (const commandToken of commandTokens) {
-    const databaseToken = parseSqliteOpenCommandDatabaseToken(commandToken);
-    if (databaseToken) {
-      databaseTokens.push(databaseToken);
-    }
-  }
-  return databaseTokens;
-}
-
-// Recognized variable-bearing file: URI bodies whose variables the shell
-// expands even inside double quotes. An optional empty or "localhost"
-// authority ("file://$VAR/…") expands to the valid URI "file:///<path>/…".
-// Other file: URIs (absolute, relative, opaque, tilde) keep fileURLToPath
-// semantics.
-const SQLITE_URI_RECOGNIZED_VARIABLE_BODY =
-  /^(?:\/\/(?:localhost)?)?\$(?:\{?OPENCLAW_STATE_DIR\}?|\{?HOME\}?)(?=$|[\\/])/iu;
-const SQLITE_URI_EMPTY_AUTHORITY = /^\/\/(?:localhost)?(?=\$)/iu;
-
-function expandSqliteDatabaseToken(token: string, stateDir: string): string | null {
-  let expanded = token.trim();
-  if (!expanded || expanded === ":memory:") {
-    return null;
-  }
-  const fileUriBody = expanded.toLowerCase().startsWith("file:")
-    ? expanded.slice("file:".length)
-    : null;
-  if (fileUriBody !== null) {
-    let filename: string | undefined;
-    if (SQLITE_URI_RECOGNIZED_VARIABLE_BODY.test(fileUriBody)) {
-      // Strip recognized variable-bearing URI decoration before the expansions below;
-      // fileURLToPath would otherwise prefix the literal variable with "/".
-      filename = fileUriBody.replace(SQLITE_URI_EMPTY_AUTHORITY, "").split(/[?#]/u, 1)[0] ?? "";
-    } else {
-      // Other file: URIs retain fileURLToPath host, percent, and resolution semantics.
-      try {
-        expanded = fileURLToPath(expanded);
-      } catch {
-        filename = fileUriBody.split(/[?#]/u, 1)[0] ?? "";
-      }
-    }
-    if (filename !== undefined) {
-      if (!filename) {
-        return null;
-      }
-      try {
-        expanded = decodeURIComponent(filename);
-      } catch {
-        expanded = filename;
-      }
-    }
-  }
-  const stateVariable = expanded.match(
-    /^\$(?:OPENCLAW_STATE_DIR|\{OPENCLAW_STATE_DIR\})(?=$|[\\/])/u,
-  );
-  if (stateVariable) {
-    expanded = `${stateDir}${expanded.slice(stateVariable[0].length)}`;
-  }
-  const homeVariable = expanded.match(/^\$(?:HOME|\{HOME\})(?=$|[\\/])/u);
-  if (homeVariable) {
-    expanded = `${os.homedir()}${expanded.slice(homeVariable[0].length)}`;
-  }
-  if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-    expanded = path.join(os.homedir(), expanded.slice(2));
-  }
-  return expanded;
-}
-
-async function targetsLiveStateSqliteDatabase(
-  argvCandidates: string[][],
-  context: ExecControlShellCommandContext,
-): Promise<boolean> {
-  const stateDir = context.stateDir?.trim();
-  if (!stateDir) {
-    return false;
-  }
-  // External SQLite clients bypass OpenClaw's runtime/version guard and can join the live WAL.
-  const targets = argvCandidates.flatMap(parseSqliteDatabaseTokens).flatMap((databaseToken) => {
-    const expandedTarget = expandSqliteDatabaseToken(databaseToken, stateDir);
-    if (!expandedTarget) {
-      return [];
-    }
-    return [
-      path.isAbsolute(expandedTarget)
-        ? expandedTarget
-        : path.resolve(context.workdir ?? process.cwd(), expandedTarget),
-    ];
-  });
-  if (targets.length === 0) {
-    return false;
-  }
-  const reply = await runFsSafeFilesystemTask({ type: "exec-state-paths", stateDir, targets });
-  assertFsSafeFilesystemSuccess(reply);
-  return reply.inside;
-}
-
 function isShellBoundaryWhitespace(charCode: number): boolean {
   return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
 }
@@ -337,9 +154,7 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
-  return (await targetsLiveStateSqliteDatabase(argvCandidates, context))
-    ? "live-state-sqlite"
-    : null;
+  return null;
 }
 
 function rejectIncompleteCommandAnalysis(
@@ -391,24 +206,4 @@ export async function rejectUnsafeExecControlShellCommand(
       ].join(" "),
     );
   }
-}
-
-export async function rejectUnsafeExecLiveStateSqliteShellCommand(
-  command: string,
-  context: ExecControlShellCommandContext & { stateDir: string; workdir: string },
-): Promise<void> {
-  const unsafeKind = await detectUnsafeExecControlShellCommand(command, {
-    ...context,
-    platform: process.platform,
-  });
-  rejectIncompleteCommandAnalysis(unsafeKind);
-  if (unsafeKind !== "live-state-sqlite") {
-    return;
-  }
-  throw new Error(
-    [
-      "external sqlite3 cannot open databases under the active OpenClaw state directory.",
-      "Use OpenClaw commands for live state, or inspect a private backup copy outside `OPENCLAW_STATE_DIR`.",
-    ].join(" "),
-  );
 }

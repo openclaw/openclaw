@@ -75,7 +75,9 @@ export function FocusDashboard(props: FocusDashboardProps): SolidJSX.Element {
                         ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
                         : t("chat.sessionRoute.additionalMatches")}
                     </p>
-                    <SessionRouteChoices candidates={data().candidates} focusDocument />
+                    <div class="board-document__choice-list" role="list">
+                      <SessionRouteChoices candidates={data().candidates} focusDocument />
+                    </div>
                     <Show when={data().truncated}>
                       <p>
                         <small>{t("chat.sessionRoute.additionalMatches")}</small>

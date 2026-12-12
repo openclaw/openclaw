@@ -100,7 +100,8 @@ cleanup_tmpfiles() {
         rm -rf "$f" 2>/dev/null || true
     done
 }
-trap cleanup_tmpfiles EXIT
+installer_cleanup_shell_depth="$BASH_SUBSHELL"
+trap 'if [[ "$BASH_SUBSHELL" == "$installer_cleanup_shell_depth" ]]; then cleanup_tmpfiles; fi' EXIT
 
 abort_install_int() {
     cleanup_tmpfiles
@@ -3414,6 +3415,11 @@ try {
   const state = service?.runtime?.state;
   const autoRestarting = state === "activating" && service.runtime.subState === "auto-restart";
   const verifyDisabled = process.platform === "linux" && service?.loaded === false && (state === "active" || state === "failed" || autoRestarting);
+  const systemd = service?.runtime?.systemd;
+  const verify = (state === "active" || autoRestarting) &&
+    ["user", "system"].includes(systemd?.scope) && /^\S+\.service$/.test(systemd?.unit ?? "")
+    ? "verify " + systemd.scope + " " + systemd.unit
+    : "verify";
   const root = service?.layout?.packageRootReal;
   const sameInstall = root === process.argv[2] && !service?.installationDrift;
   const previous = process.argv[1];
@@ -3424,11 +3430,11 @@ try {
     console.log(unloadedLaunchAgentPlan(service, "load", "disabled"));
   } else if (service?.loaded !== true && !verifyDisabled) console.log(service?.loaded === false ? "unloaded" : "unknown");
   else if (service.targetRole === "diagnostic-only") console.log("diagnostic-only");
-  else if (verifyDisabled) console.log("verify");
+  else if (verifyDisabled) console.log(verify);
   else if (before === "stopped" && service.runtime?.status === "stopped" && service.command && require("fs").existsSync(service.layout.entrypointReal ?? "")) console.log("stopped");
   else if (before === "running") console.log("resume" + port);
   else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
-  else if (autoRestarting) console.log("verify");
+  else if (autoRestarting) console.log(verify);
   else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
@@ -3591,11 +3597,20 @@ if (!matches) {
 }' "$2" "$(printf '%q' "$1")" "${3:-}" "$(gateway_verification_profile_arg)"
 }
 
+verify_systemd_gateway() {
+    local claw="$1" scope="$2" unit="$3" rpc_exit
+    "$claw" gateway status --deep --require-rpc && return 0
+    rpc_exit=$?
+    bounded_probe_output "systemctl status" systemctl "--$scope" status --no-pager --lines=0 -- "$unit" >&2 || true
+    bounded_probe_output "Gateway journal" journalctl "--$scope" -u "$unit" -n 30 --no-pager >&2 || true
+    return "$rpc_exit"
+}
+
 verify_installation() {
     if [[ "${VERIFY_INSTALL}" != "1" ]]; then
         return 0
     fi
-    local verify_gateway="${1:-true}" mode="${2:-}" bun_package_root="${3:-}"
+    local verify_gateway="${1:-true}" mode="${2:-}" bun_package_root="${3:-}" scope="" unit=""
     local expected_release="$NPM_GATEWAY_RELEASE"
 
     ui_stage "Verifying installation"
@@ -3614,7 +3629,9 @@ verify_installation() {
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
     elif [[ -n "$expected_release" && "$mode" != disabled ]] || {
-        if [[ -z "$mode" ]]; then read -r mode _ < <(gateway_service_refresh_plan "$claw") || mode=unknown; fi
+        if [[ -z "$mode" ]]; then
+            read -r mode scope unit < <(gateway_service_refresh_plan "$claw") || mode=unknown
+        fi
         [[ "$mode" == restart || "$mode" == resume || "$mode" == verify ]]
     }; then
         if [[ "$mode" == restart ]]; then
@@ -3632,6 +3649,8 @@ verify_installation() {
         local -a probe=("$claw" gateway status --deep --require-rpc)
         if [[ -n "$expected_release" ]]; then
             probe=(verify_gateway_release "$claw" "$expected_release" "$bun_package_root")
+        elif [[ "$mode" == verify && -n "$scope" ]]; then
+            probe=(verify_systemd_gateway "$claw" "$scope" "$unit")
         fi
         run_quiet_step "Checking gateway service" "${probe[@]}" || {
             local user_claw
@@ -4195,7 +4214,15 @@ install_with_bun() {
             return 1
         fi
     elif [[ "$mode" == restart ]]; then
-        run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
+        if "$OPENCLAW_BIN" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
+            run_quiet_step "Preparing installed OpenClaw" "$OPENCLAW_BIN" gateway start || return 1
+            run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || return 1
+            run_quiet_step "Resuming gateway service" "$OPENCLAW_BIN" gateway restart --preserve-definition || return 1
+        else
+            printf "Leaving the saved Gateway service files unchanged. Check them with: %q gateway status --deep\n" "$OPENCLAW_BIN" >&2
+        fi
+        mode=verify
+        VERIFY_INSTALL=1
     elif [[ "$mode" == unknown ]]; then
         ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
         [[ "$gateway_before_install" != running ]] || return 1
@@ -4215,7 +4242,7 @@ install_with_bun() {
         report_unmanaged_gateway_service
     fi
     ui_success "OpenClaw installed with Bun: ${output}"
-    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "${gateway_before_install:+$mode}" "$verify_package_root"
+    [[ "$VERIFY_INSTALL" != 1 ]] || verify_installation "$([[ "$mode" == resume ]] || has_openclaw_config && echo true || echo false)" "$mode" "$verify_package_root"
 }
 
 # Main installation flow

@@ -29,7 +29,6 @@ type PreparationPhase =
   | "diskAdmission"
   | "registration"
   | "registrationInspect"
-  | "registrationMetadata"
   | "commitPrepare"
   | "cloneEstimate"
   | "indexLocate"

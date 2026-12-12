@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSessionsBranchesListParams,
@@ -161,6 +165,10 @@ async function mutatePreparedSessionAtMessage({
   assertSourceCurrent: () => void;
 }): Promise<void> {
   const { params, respond, context, client } = options;
+  const includeAttachmentWarnings = hasGatewayClientCap(
+    client?.connect.caps,
+    GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+  );
   const memory = getSessionActorStorageBinding({
     sessionKey: initial.canonicalKey,
     agentId: initial.agentId,
@@ -612,19 +620,42 @@ async function mutatePreparedSessionAtMessage({
       }
       const committedResult = result;
       const complete = async () => {
-        const editorAttachments =
-          action === "switch"
-            ? []
-            : [
-                ...("editorAttachments" in committedResult
-                  ? (committedResult.editorAttachments ?? [])
-                  : []),
-                ...(await resolveEditorMediaAttachments(
-                  "editorMediaRefs" in committedResult
-                    ? committedResult.editorMediaRefs
-                    : undefined,
-                )),
-              ];
+        const editorPayload = {
+          ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
+          ...("editorText" in committedResult && committedResult.editorText
+            ? { editorText: committedResult.editorText }
+            : {}),
+        };
+        const inline =
+          "editorAttachments" in committedResult ? committedResult.editorAttachments : undefined;
+        const refs =
+          "editorMediaRefs" in committedResult ? committedResult.editorMediaRefs : undefined;
+        let incomplete =
+          "editorAttachmentsIncomplete" in committedResult &&
+          committedResult.editorAttachmentsIncomplete;
+        let attachments = inline ?? [];
+        if (action !== "switch" && (attachments.length || refs?.length)) {
+          const envelopeBytes = Buffer.byteLength(
+            JSON.stringify({
+              type: "res",
+              id: options.req.id,
+              ok: true,
+              payload: {
+                ...editorPayload,
+                editorAttachments: [],
+                ...(includeAttachmentWarnings ? { editorAttachmentsIncomplete: true } : {}),
+              },
+            }),
+          );
+          const editor = await resolveEditorMediaAttachments(refs, attachments, {
+            client: client?.connect.client,
+            isBrowser: Boolean(client?.browserOrigin),
+            acceptsWarnings: includeAttachmentWarnings,
+            envelopeBytes,
+          });
+          attachments = editor.attachments;
+          incomplete ||= editor.incomplete;
+        }
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
@@ -642,11 +673,11 @@ async function mutatePreparedSessionAtMessage({
           action === "switch"
             ? {}
             : {
-                ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
-                ...("editorText" in committedResult && committedResult.editorText
-                  ? { editorText: committedResult.editorText }
+                ...editorPayload,
+                ...(attachments.length > 0 ? { editorAttachments: attachments } : {}),
+                ...(incomplete && includeAttachmentWarnings
+                  ? { editorAttachmentsIncomplete: true }
                   : {}),
-                ...(editorAttachments.length > 0 ? { editorAttachments } : {}),
               },
           undefined,
         );

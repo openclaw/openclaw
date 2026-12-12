@@ -162,6 +162,66 @@ describe("meeting transcript library", () => {
     );
   });
 
+  it("reuses each pending manual reader refresh without blocking later refreshes", async () => {
+    const summary = deferred<typeof meetingPage>();
+    const speech = deferred<typeof meetingPage>();
+    let holdSummary = false;
+    let holdSpeech = false;
+    const request = vi.fn(async (method: string, params: { includeUtterances?: boolean }) => {
+      if (method === "transcripts.list") {
+        return { sessions: [meetingEntry], nextCursor: null };
+      }
+      if (params.includeUtterances ? holdSpeech : holdSummary) {
+        return params.includeUtterances ? speech.promise : summary.promise;
+      }
+      return meetingPage;
+    });
+    const { page } = mount(request, "?selector=meeting&tab=summary");
+    const counts = () => {
+      const reads = request.mock.calls.filter(([method]) => method === "transcripts.get");
+      return {
+        list: request.mock.calls.length - reads.length,
+        summary: reads.filter(([, params]) => !params.includeUtterances).length,
+        speech: reads.filter(([, params]) => params.includeUtterances).length,
+      };
+    };
+    const refresh = () => button(page, "Refresh");
+    const clickRefresh = async () => {
+      await waitForSolid(() => expect(refresh().disabled).toBe(false));
+      refresh().click();
+      flush();
+    };
+    const expectReaderIdle = async () =>
+      waitForSolid(() =>
+        expect(page.querySelector(".transcripts-reader")?.getAttribute("aria-busy")).toBe("false"),
+      );
+
+    await expectReaderIdle();
+    request.mockClear();
+    holdSummary = true;
+    holdSpeech = true;
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 1, summary: 1, speech: 1 });
+    expect(page.querySelector(".transcripts-summary")?.textContent).toContain(
+      "Reader layout discussed.",
+    );
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 2, summary: 1, speech: 1 });
+
+    holdSummary = false;
+    summary.resolve(meetingPage);
+    await expectReaderIdle();
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 3, summary: 2, speech: 1 });
+
+    holdSpeech = false;
+    speech.resolve(meetingPage);
+    selectTab(page, "text");
+    await expectReaderIdle();
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 4, summary: 3, speech: 2 });
+  });
+
   it("pauses background reads when hidden, catches up on return, and stops on archive denial", async () => {
     vi.useFakeTimers();
     let denied = false;

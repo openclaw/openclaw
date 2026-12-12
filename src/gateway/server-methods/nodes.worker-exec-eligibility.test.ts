@@ -12,6 +12,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createNodeRegistryRuntime } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createDevicePlacementAuthority } from "../worker-environments/device-placement-eligibility.js";
 import { selectDevicePlacementCandidates } from "../worker-environments/device-placement-selector.js";
 import {
@@ -85,8 +86,9 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
   const eligible = { ok: true, candidates: [{ deviceId: "node-1", availableSlots: 2 }] };
   const publish = async (capturedExecPolicy = false) => {
     const respond = vi.fn();
-    await nodeHandlers["node.runnerInventory.update"]!({
-      params: {
+    const method = "node.runnerInventory.update";
+    await nodeHandlers[method]!({
+      ...gatewayHandlerRequest(method, {
         protocolFeatures: ["node-worker-supervisor-v6"],
         workerHost: {
           enabled: true,
@@ -94,7 +96,7 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
           ...(capturedExecPolicy ? { capturedExecPolicy: true } : {}),
           promptContext: 1,
         },
-      },
+      }),
       client,
       respond,
       context,
@@ -103,8 +105,9 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
   };
   const inventory = async (runtimeId?: string) => {
     const respond = vi.fn();
-    await environmentsHandlers["environments.list"]!({
-      params: runtimeId ? { runtimeId } : {},
+    const method = "environments.list";
+    await environmentsHandlers[method]!({
+      ...gatewayHandlerRequest(method, runtimeId ? { runtimeId } : {}),
       client: { connect: { scopes: ["operator.write"] } },
       respond,
       context,

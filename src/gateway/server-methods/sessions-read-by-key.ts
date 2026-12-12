@@ -1,13 +1,18 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import {
   ErrorCodes,
   errorShape,
   validateSessionsDescribeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { CHAT_INPUT_RECEIPT_MAX_RUN_IDS } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { NativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/schema/native-subagents.js";
+import { NonEmptyString } from "../../../packages/gateway-protocol/src/schema/primitives.js";
 import { validateNativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/session-result-validators.js";
 import { captureAgentHarnessLifecycleHooks } from "../../agents/harness/registry-lifecycle.js";
+import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
@@ -25,6 +30,12 @@ import { prepareSessionPinRead } from "./session-pin-requester.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
+
+const SessionInputRunIdsSchema = Type.Array(NonEmptyString, {
+  minItems: 1,
+  maxItems: CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
+  uniqueItems: true,
+});
 
 export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
   "sessions.describe": async (options) => {
@@ -237,6 +248,19 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       return;
     }
     const limit = resolveIntegerOption(p.limit, 200, { min: 1 });
+    const inputRunIds = p.inputRunIds;
+    if (inputRunIds !== undefined && !Value.Check(SessionInputRunIdsSchema, inputRunIds)) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          `invalid sessions.get params: inputRunIds must contain 1 to ${CHAT_INPUT_RECEIPT_MAX_RUN_IDS} unique nonempty run IDs`,
+        ),
+      );
+      return;
+    }
+    const empty = { messages: [], ...(inputRunIds ? { inputReceipts: [] } : {}) };
 
     const projection = requireSessionRowProjection(context);
     const requestedAgent = () =>
@@ -267,7 +291,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
           })
         : undefined;
       if (!record?.entry.sessionId || boundaryFilter?.(record.key, record.entry) === false) {
-        respond(true, { messages: [] }, undefined);
+        respond(true, empty, undefined);
         return undefined;
       }
       return record;
@@ -296,6 +320,9 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             { kind: "recent", params: { target, ...limits } },
             signal,
           );
+    const inputReceipts = inputRunIds
+      ? await readSessionPendingInputReceiptsInWorker(target, { runIds: inputRunIds })
+      : undefined;
     await withReadySessionRows(projection, queries, (read) => {
       sessionMutationAuthorization?.assertCurrent();
       const requested = requestedAgent();
@@ -318,12 +345,15 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         current.entry.sessionId !== target.sessionId ||
         boundaryFilter?.(current.key, current.entry) === false
       ) {
-        respond(true, { messages: [] }, undefined);
+        respond(true, empty, undefined);
         return;
       }
       respond(
         true,
-        projectOperatorModelRead({ context, client, agentId: current.agentId }, { messages }),
+        projectOperatorModelRead(
+          { context, client, agentId: current.agentId },
+          { messages, ...(inputReceipts ? { inputReceipts } : {}) },
+        ),
         undefined,
       );
     });

@@ -45,6 +45,7 @@ export function createSessionRowProjectionCatalog(params: {
 }) {
   let modelCatalog = params.modelCatalog;
   let catalogDirty = Boolean(params.getModelCatalog);
+  let invalidationRevision = 0;
   let pending: Promise<void> | undefined;
   let replacement: Promise<void> | undefined;
   // Rows materialized during a replacement may lack the retired policy; the successor re-projects.
@@ -95,6 +96,7 @@ export function createSessionRowProjectionCatalog(params: {
     invalidate() {
       if (params.getModelCatalog) {
         catalogDirty = true;
+        invalidationRevision++;
       }
     },
     refresh() {
@@ -108,18 +110,19 @@ export function createSessionRowProjectionCatalog(params: {
       if (pending) {
         return pending;
       }
+      const readRevision = invalidationRevision;
       const work = (async () => {
         const next = await params.getModelCatalog?.();
         // Replacement can begin while the catalog read yields.
         if (lifecycle.signal.aborted || (replacement && modelCatalog !== undefined)) {
           return;
         }
-        // A concurrent catalog change is adopted by the next publication.
+        // A completed read must not acknowledge a newer publication.
         const changed = presentedDuringReplacement
           ? undefined
           : changedModelAgents(modelCatalog, next);
         modelCatalog = next;
-        catalogDirty = false;
+        catalogDirty = invalidationRevision !== readRevision;
         presentedDuringReplacement = false;
         params.onRefreshed(changed);
       })().finally(() => {

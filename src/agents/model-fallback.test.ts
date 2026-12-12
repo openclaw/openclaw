@@ -41,7 +41,7 @@ import {
   recordAgentHarnessPreflightOwner,
   resolveAgentHarnessPreflightOwner,
 } from "./harness/errors.js";
-import { prepareAgentHarnessNativeToolPolicyRestricted } from "./harness/execution-environment.js";
+import { prepareAgentHarnessNativeToolPolicies } from "./harness/execution-environment.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./harness/support.js";
 import type { AgentHarness } from "./harness/types.js";
@@ -735,11 +735,11 @@ describe("runWithModelFallback", () => {
       fallbacksOverride: [],
       resolveAgentHarnessRuntimeOverride: () => harness.id,
       run: async (provider, modelId) => {
-        const restricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+        const policies = await prepareAgentHarnessNativeToolPolicies(
           { config: cfg, provider, modelId, toolsAllow: ["message"] },
           harness,
         );
-        assertPluginHarnessConversationToolPolicySupport(harness, restricted);
+        assertPluginHarnessConversationToolPolicySupport(harness, policies.toolPolicyRestricted);
       },
     }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(AgentHarnessToolPolicyError);
@@ -771,11 +771,11 @@ describe("runWithModelFallback", () => {
       }
       using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
       const run = vi.fn(async (provider: string, model: string) => {
-        const restricted = await prepareAgentHarnessNativeToolPolicyRestricted(
+        const policies = await prepareAgentHarnessNativeToolPolicies(
           { config: cfg, provider, modelId: model },
           harness,
         );
-        assertPluginHarnessConversationToolPolicySupport(harness, restricted);
+        assertPluginHarnessConversationToolPolicySupport(harness, policies.toolPolicyRestricted);
         return model;
       });
       const pending = runWithModelFallback({

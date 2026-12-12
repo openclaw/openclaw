@@ -25,7 +25,7 @@ if [ "$SCENARIO" = "pnpm-first-hop" ]; then
 fi
 resident_install=0
 WORKER_CELL=0
-if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
   WORKER_CELL=1
 fi
 
@@ -532,6 +532,7 @@ cleanup() {
   openclaw_e2e_stop_process "${mock_openai_pid:-}"
   openclaw_e2e_stop_process "${native_assignment_pid:-}"
   openclaw_e2e_stop_process "${restart_mock_pid:-}"
+  openclaw_e2e_stop_process "${cron_requester_pid:-}"
   openclaw_e2e_stop_process "${restart_registry_pid:-}"
 }
 
@@ -2502,7 +2503,7 @@ start_gateway() {
   fi
   openclaw_e2e_wait_gateway_ready "$gateway_pid" "$GATEWAY_LOG" "$((10#$budget * 4))" "$port" "$readiness_mode" || return "$?"
   ready_epoch="$(node -e "process.stdout.write(String(Date.now()))")" || return "$?"
-  if [ -n "$serving_candidate_identity" ]; then
+  if [ -n "$serving_candidate_identity" ] && [ "$SCENARIO" != "cron-requester-admission" ]; then
     check_gateway_status "$ARTIFACT_ROOT/${CURRENT_PHASE:-gateway-start}-serving" || return "$?"
   fi
   start_seconds=$(((ready_epoch - start_epoch + 999) / 1000))
@@ -2701,8 +2702,9 @@ validate_worker_cell() {
     return 0
   fi
   local baseline_supported=0
-  if [ "$BASELINE_RAW" = "openclaw@2026.9.4" ] ||
-    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.7" ]; }; then
+  if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.4" ]; } ||
+    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_RAW" = "openclaw@2026.9.7" ]; } ||
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_RAW" = "openclaw@2026.11.5" ] || [ "$BASELINE_RAW" = "openclaw@2026.12.7" ]; }; }; then
     baseline_supported=1
   fi
   if [ "$baseline_supported" != "1" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||
@@ -2813,6 +2815,46 @@ if [ "$SCENARIO" = "backup-schedule" ]; then
   phase assert-backup-schedule node scripts/e2e/lib/upgrade-survivor/backup-schedule.mjs assert "$(package_root)"
   run_completed="1"
   echo "Backup schedule survivor passed: published ${baseline_version} updater preserved Git declaration, argv, ledger, and health without enabling storage."
+  exit 0
+fi
+if [ "$SCENARIO" = "cron-requester-admission" ]; then
+  cron_requester_helper=scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs
+  phase cron-requester-published-package node "$cron_requester_helper" published "$(package_root)" "$baseline_version"
+  phase configure-cron-requester node "$cron_requester_helper" configure
+  node "$cron_requester_helper" serve >"$ARTIFACT_ROOT/cron-requester-services.log" 2>&1 &
+  cron_requester_pid="$!"
+  for _ in $(seq 1 80); do
+    [ -s "$ARTIFACT_ROOT/cron-requester-service.json" ] && break
+    kill -0 "$cron_requester_pid" || exit 1
+    sleep 0.25
+  done
+  test -s "$ARTIFACT_ROOT/cron-requester-service.json"
+  phase cron-requester-baseline-doctor openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw doctor --fix --non-interactive >"$BASELINE_DOCTOR_LOG" 2>&1
+  phase cron-requester-baseline-start start_gateway
+  phase cron-requester-published-create node "$cron_requester_helper" seed "$(package_root)"
+  phase cron-requester-baseline-stop stop_gateway
+  if [ "$baseline_version" = "2026.11.5" ]; then
+    cron_requester_intermediate="$(node "$cron_requester_helper" archive 2026.12.7)"
+    phase cron-requester-published-update update_candidate 0 "file:$cron_requester_intermediate" 2026.12.7
+    test "$update_outcome" = success
+    test "$update_repair_required" = 0
+    phase cron-requester-intermediate-package node "$cron_requester_helper" published "$(package_root)" 2026.12.7
+    phase cron-requester-intermediate-start start_gateway
+    phase cron-requester-owner-normalized node "$cron_requester_helper" normalized "$(package_root)"
+    phase cron-requester-intermediate-stop stop_gateway
+  fi
+  phase resolve-cron-requester-candidate resolve_candidate_version
+  phase cron-requester-candidate-package node "$cron_requester_helper" candidate "$(package_root)" "$CANDIDATE_SPEC"
+  phase cron-requester-candidate-update update_candidate
+  phase cron-requester-installed-package assert_worker_cell_update
+  OPENCLAW_SKIP_CRON=0 phase cron-requester-candidate-start start_gateway
+  phase cron-requester-candidate-startup probe_gateway_endpoint /startupz started "$ARTIFACT_ROOT/cron-requester-startup.json"
+  phase cron-requester-runtime-proof openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node "$cron_requester_helper" prove "$(package_root)"
+  phase cron-requester-candidate-stop stop_gateway
+  openclaw_e2e_stop_process "$cron_requester_pid"
+  cron_requester_pid=""
+  run_completed="1"
+  echo "Published $baseline_version automation survived update, denied its unsaved requester, and resumed through authenticated Control UI enable."
   exit 0
 fi
 if [ "$SCENARIO" = "cron-owner-doctor" ]; then

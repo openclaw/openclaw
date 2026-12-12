@@ -12,9 +12,10 @@ import { openCommandStdinFile } from "../process/command-stdin-file.js";
 import { runExec } from "../process/exec.js";
 import type { NodeWorkerCommandIsolation } from "./node-worker-command-filesystem.js";
 import {
+  nodeWorkerGitExecutable,
   runWorkspaceCommand,
   TRANSFER_TIMEOUT_MS,
-  workspaceCommandEnv,
+  workspaceInternalCommandEnv,
 } from "./node-worker-workspace-commands.js";
 
 export async function initializeNodeWorkerGitWorkspace(params: {
@@ -44,15 +45,20 @@ export async function initializeNodeWorkerGitWorkspace(params: {
   if (params.packPath) {
     {
       await using pack = await openCommandStdinFile(params.packPath);
-      await runExec("git", [...gitPrefix, "-C", params.workspaceDir, "index-pack", "--stdin"], {
-        cwd: params.workspaceDir,
-        baseEnv: workspaceCommandEnv(params.manifestHome),
-        stdinFile: pack.stdinFile,
-        signal: params.signal,
-        timeoutMs: TRANSFER_TIMEOUT_MS,
-        maxBuffer: 256 * 1024,
-        logOutput: false,
-      });
+      const baseEnv = workspaceInternalCommandEnv(params.manifestHome);
+      await runExec(
+        nodeWorkerGitExecutable(baseEnv),
+        [...gitPrefix, "-C", params.workspaceDir, "index-pack", "--stdin"],
+        {
+          cwd: params.workspaceDir,
+          baseEnv,
+          stdinFile: pack.stdinFile,
+          signal: params.signal,
+          timeoutMs: TRANSFER_TIMEOUT_MS,
+          maxBuffer: 256 * 1024,
+          logOutput: false,
+        },
+      );
     }
     await fsp.rm(params.packPath, { force: true });
   }

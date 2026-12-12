@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   boundCodeModeError,
   captureCodeModeOutput,
   captureCodeModeValue,
   CodeModeOutputState,
+  isCodeModeTruncationMarker,
   toCodeModeJsonSafe,
 } from "./code-mode-json.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
@@ -15,6 +17,72 @@ function reference(bytes: number, preview: string, id = "result_synthetic") {
 }
 
 describe("Code Mode JSON normalization", () => {
+  it.each([
+    {
+      name: "ASCII",
+      input: "abcXYZ987!".repeat(6_000),
+      hashes: [
+        "9f3f1ed210c4ecc2b77ae91e5e11048c789f4849cb6617874d603817de6c4290",
+        "4780b2a7a9cc1b0315b4af0b833f7d921a99ea7a2b25b2266fad68c2790bab3d",
+      ],
+    },
+    {
+      name: "emoji and supplementary CJK",
+      input: "🦞🌍é𠀀".repeat(4_000),
+      hashes: [
+        "e51cb0b44f12961c0bef69370ce6ad70ca3e1be7592c4c211c078df42c5b43be",
+        "2664702e83fdd0f6df05fc5885d20ac0d09f6920a8677c0813ae39c7ef72ef09",
+      ],
+    },
+    {
+      name: "lone surrogates",
+      input: "\ud800x\udfff🌍".repeat(6_000),
+      hashes: [
+        "22d8ed39b3bb4a620ca171741c85c00693cd34c3cb8e410c56940d81113597eb",
+        "1532b055a4098274ebc02949bde9c323634fe3e32732947c236c20d62d0789e6",
+      ],
+    },
+    {
+      name: "deep JSON",
+      input: Array.from({ length: 128 }).reduce<unknown>(
+        (value) => ({ child: [value] }),
+        "deep".repeat(24_000),
+      ),
+      hashes: [
+        "701b6a9030ee83d82dee3933eb439eef2e48db5e9e5aeba82a36ed89a0960d05",
+        "af621f8c8410a04ed540f302e129360eaa2877d6664c28e05a398c972fa43997",
+      ],
+    },
+  ])("fits $name with the original bytes and one truncation marker", ({ input, hashes }) => {
+    const maxBytes = 65_536;
+    for (const network of [true, false]) {
+      const state = new CodeModeOutputState(maxBytes, { maxChars: 6_000, maxContextChars: 12_000 });
+      const value = typeof input === "string" ? undefined : captureCodeModeValue(input, maxBytes);
+      if (!value) {
+        state.append(captureCodeModeOutput([input], maxBytes));
+      }
+      const add = vi.spyOn(WeakSet.prototype, "add");
+      const reverse = vi.spyOn(Array.prototype, "toReversed");
+      let result;
+      let markers: number;
+      let reversals: number;
+      try {
+        result = state.takeResult({ status: "completed" }, { value }, network);
+      } finally {
+        reversals = reverse.mock.calls.length;
+        const candidates = add.mock.calls;
+        reverse.mockRestore();
+        add.mockRestore();
+        markers = candidates.filter(([candidate]) => isCodeModeTruncationMarker(candidate)).length;
+      }
+      expect(createHash("sha256").update(JSON.stringify(result)).digest("hex")).toBe(
+        hashes[Number(network)],
+      );
+      expect(markers, `network=${network}`).toBe(1);
+      expect(reversals, `network=${network}`).toBe(0);
+    }
+  });
+
   it.each(["output", "error"])("bounds serialization work for oversized %s", (channel) => {
     const text = "x".repeat(64_000);
     const state = new CodeModeOutputState(65_536, {

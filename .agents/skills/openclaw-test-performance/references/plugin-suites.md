@@ -1,8 +1,5 @@
 ## Plugin-Suite Workflow
 
-Use this section when perf work involves bundled plugins, plugin-inspector, SDK
-barrels, package-boundary tests, or extension suites.
-
 1. Map the suite shape first:
    - source tests: `pnpm test extensions/<id>` or `pnpm test:extensions:batch <id>`
    - package boundaries: `pnpm run test:extensions:package-boundary:canary` and
@@ -19,12 +16,7 @@ barrels, package-boundary tests, or extension suites.
      proof as needed.
    - unknown shared plugin behavior: run `test:extensions:batch` groups before
      `pnpm test:extensions`.
-3. Treat plugin-inspector failures as product signals:
-   - JSON must parse.
-   - warnings/errors must be classified, not hidden.
-   - runtime capture should be quiet and config-tolerant.
-   - command output should include wall time, exit code, and peak RSS when
-     available.
+3. Require parseable inspector JSON. Classify warnings and errors. Keep runtime capture quiet and config-tolerant. Include wall time, exit code and available peak RSS.
 4. Follow `$openclaw-testing` for host selection. Trusted source benchmarks
    can run locally with comparable machine/load conditions. Use `$crabbox` when
    clean packaging, Linux/platform behavior, isolation, or an explicit remote

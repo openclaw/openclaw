@@ -246,13 +246,13 @@ session keys, paths, and diagnostics. JSON output preserves the original values.
 Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,
 transcript generations, session-owned runtime state, bindings, boards, and
-other lifecycle artifacts. For ordinary sessions it retains the transcript as
-a verified `.jsonl.deleted.<timestamp>` archive, including when the transcript
-is in cold storage. If a cold archive is missing or corrupt, deletion stops and
-the session remains available for retry. Deletion leaves immutable files in
-`cold/` intact for backups already in progress. After the deletion archive
-expires, `openclaw reset --scope config+creds+sessions` can still list and
-remove the original store's retained cold files. Files still referenced by a
+other lifecycle artifacts. For ordinary transcripts that are not already in a
+cold file, it retains a verified `*.jsonl.deleted.<timestamp>` archive. For
+file-backed cold transcripts, deletion does not read or copy the payload. The
+original files remain in `cold/` for backups already in progress. Ordinary
+archive retention does not remove them;
+`openclaw reset --scope config+creds+sessions` can list and remove the original
+store's retained cold files. Files still referenced by a
 sibling store remain available there. A restored database cannot
 use copied reset records to remove the source store's files. If reset cannot
 read a neighboring database to check ownership, it keeps the cold files and

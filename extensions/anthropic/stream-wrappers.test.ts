@@ -98,7 +98,7 @@ describe("anthropic stream wrappers", () => {
       extraParams: { context1m: true, serviceTier: "auto" },
       options: { apiKey: "sk-ant-api-123" },
     });
-    expect(captured.headers?.["anthropic-beta"]).not.toContain(CONTEXT_1M_BETA);
+    expect(captured.headers?.["anthropic-beta"] ?? "").not.toContain(CONTEXT_1M_BETA);
     expect(captured.payload).toMatchObject({ service_tier: "auto" });
   });
 

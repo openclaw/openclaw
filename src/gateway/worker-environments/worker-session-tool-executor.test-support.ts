@@ -286,7 +286,7 @@ export async function createWorkerSessionToolTestFixture(
         agentId: source.agentId,
         sessionKey: source.sessionKey,
         sessionTarget,
-        promptCacheContext: { boundaryCount: 0 },
+        promptCacheContext: {},
         assertSourceCurrent,
         runtimeInstanceId: source.environmentId,
         placements,

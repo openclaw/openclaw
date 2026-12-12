@@ -14,13 +14,24 @@ type Stage = "allowed" | "ungranted" | "before-dispatch" | "before-retry" | "bef
 
 async function recall(stage: Stage) {
   let f!: Awaited<ReturnType<typeof memoryFixture>>;
-  let outcome: { result: unknown; sent: number; bodies: unknown[]; logged: unknown[] };
+  let outcome: {
+    result: unknown;
+    sent: number;
+    bodies: unknown[];
+    logged: unknown[];
+    revoked: boolean;
+  };
+  let revoked = false;
+  function revoke() {
+    f.revoke();
+    revoked = true;
+  }
   await withRerank(
     stage === "before-retry" ? "texts" : "documents",
     undefined,
     () => {
       if (stage === "before-retry") {
-        f.revoke();
+        revoke();
       }
     },
     async ({ config, registry, requests }) => {
@@ -29,7 +40,7 @@ async function recall(stage: Stage) {
       (f.api as { logger?: unknown }).logger = { info };
       const evaluateV2: DecisionRuntimeV2["evaluateV2"] = async (batch, options) => {
         if (stage === "before-dispatch") {
-          f.revoke();
+          revoke();
         }
         const result = await evaluateDecisionV2InRegistry(
           batch,
@@ -39,7 +50,7 @@ async function recall(stage: Stage) {
           "knowledge",
         );
         if (stage === "before-publish") {
-          f.revoke();
+          revoke();
         }
         return result;
       };
@@ -47,20 +58,27 @@ async function recall(stage: Stage) {
       await f.save("Nova vaccination schedule", "Nova's rabies booster is due in March.");
       await f.save("Garage door opener", "Remote codes.");
       const gateHook = f.hookList.before_prompt_build!.at(-1);
-      const result = await gateHook(
-        { prompt: "Is Nova due for her shots?", messages: [] },
-        {
-          agentId: "main",
-          trigger: "user",
-          sessionKey: f.context.authority.sessionKey,
-          sessionId: f.sessionId,
-          sandboxed: false,
-          memoryAudience: stage === "ungranted" ? f.conversation : f.context.authority.audience,
-          assertMemoryAudienceCurrent: f.context.assertCurrent,
-        },
-      );
+      let result: unknown;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        result = await gateHook(
+          { prompt: "Is Nova due for her shots?", messages: [] },
+          {
+            agentId: "main",
+            trigger: "user",
+            sessionKey: f.context.authority.sessionKey,
+            sessionId: f.sessionId,
+            sandboxed: false,
+            memoryAudience: stage === "ungranted" ? f.conversation : f.context.authority.audience,
+            assertMemoryAudienceCurrent: f.context.assertCurrent,
+          },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
       outcome = {
         result,
+        revoked,
         sent: requests.length,
         bodies: requests.map((r) => r.body),
         logged: info.mock.calls.map((c) => JSON.parse(String(c[0]).replace(/^[^{]*/u, ""))),
@@ -72,7 +90,7 @@ async function recall(stage: Stage) {
 
 it("an owner-private turn sends only the matched excerpt and injects it", async () => {
   const { result, sent, bodies, logged } = await recall("allowed");
-  expect(sent).toBe(1);
+  expect(sent, JSON.stringify(logged)).toBe(1);
   expect(bodies[0]).toEqual({
     model: "bge-reranker-v2-m3",
     query: "Is Nova due for her shots?",
@@ -89,7 +107,9 @@ it.each([
   ["a grant revoked after scoring, before publication", "before-publish", 1],
 ] as const)("%s publishes nothing", async (_label, stage, sent) => {
   const outcome = await recall(stage);
-  expect(outcome.sent).toBe(sent);
+  const diagnostics = JSON.stringify(outcome.logged);
+  expect(outcome.revoked, diagnostics).toBe(stage !== "ungranted");
+  expect(outcome.sent, diagnostics).toBe(sent);
   expect(outcome.result).toBe(undefined);
   expect(JSON.stringify(outcome.bodies)).not.toContain("Garage");
 });

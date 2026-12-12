@@ -242,7 +242,6 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     if (cached) {
       return cached;
     }
-    const descendants: string[] = [];
     const pending = [root];
     const visited = new Set(pending);
     for (const requester of pending) {
@@ -254,14 +253,14 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
           continue;
         }
         // Status updates retain membership; child keys resolve rows from the retained index.
-        descendants.push(childSessionKey);
         if (!visited.has(childSessionKey)) {
           visited.add(childSessionKey);
           pending.push(childSessionKey);
         }
       }
     }
-    descendantsBySessionKey.set(root, Object.freeze(descendants));
+    const descendants = Object.freeze(pending.slice(1));
+    descendantsBySessionKey.set(root, descendants);
     return descendants;
   }
   return {

@@ -28,7 +28,7 @@ import {
   SsrFBlockedError,
   type LookupFn,
 } from "../../infra/net/ssrf.js";
-import { logWarn } from "../../logger.js";
+import { logDebug, logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
@@ -56,6 +56,11 @@ import {
   scheduleToolProgress,
   textResult,
 } from "./common.js";
+import {
+  detectThinHtmlContent,
+  formatThinContentWarning,
+  isJsPlaceholderText,
+} from "./web-fetch-thin-content.js";
 import {
   extractBasicHtmlContent,
   htmlToMarkdown,
@@ -618,6 +623,7 @@ export function createWebFetchTool(options?: {
           const start = Date.now();
           async function fetchProviderPayload(
             urlToFetch: string,
+            accept?: (providerText: string) => boolean,
           ): Promise<Record<string, unknown> | null> {
             // Providers follow redirects outside the guard, where a host policy cannot see each hop.
             if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
@@ -641,6 +647,12 @@ export function createWebFetchTool(options?: {
               throw error;
             }
             throwIfFetchAborted(signal);
+            if (accept) {
+              const providerText = isRecord(rawPayload) ? rawPayload.text : undefined;
+              if (!accept(typeof providerText === "string" ? providerText : "")) {
+                return null;
+              }
+            }
             const reportedFinalUrl = URL.parse(
               normalizeProviderFinalUrl(isRecord(rawPayload) ? rawPayload.finalUrl : undefined) ??
                 "",
@@ -776,6 +788,7 @@ export function createWebFetchTool(options?: {
             let title: string | undefined;
             let extractor = "raw";
             let text = body;
+            let thinContentWarning: string | undefined;
             if (normalizedContentType === "text/markdown") {
               extractor = "cf-markdown";
               if (extractMode === "text") {
@@ -820,6 +833,32 @@ export function createWebFetchTool(options?: {
                   );
                 }
                 extracted = { ...basic, extractor: "raw-html" };
+              } else {
+                const thinReason = detectThinHtmlContent({ html: body, text: extracted.text });
+                if (thinReason) {
+                  const extractedChars = extracted.text.trim().length;
+                  let payload: Record<string, unknown> | null = null;
+                  if (!headers) {
+                    try {
+                      payload = await fetchProviderPayload(
+                        finalUrl,
+                        (providerText) =>
+                          providerText.trim().length > extractedChars &&
+                          !isJsPlaceholderText(providerText),
+                      );
+                    } catch {
+                      throwIfFetchAborted(signal);
+                    }
+                  }
+                  logDebug(
+                    `[web-fetch] thin page content (${thinReason}, ${extractedChars} chars); ` +
+                      (payload ? "using provider result" : "keeping direct result"),
+                  );
+                  if (payload) {
+                    return payload;
+                  }
+                  thinContentWarning = formatThinContentWarning(thinReason);
+                }
               }
               ({ text, title, extractor } = extracted);
             } else if (
@@ -852,7 +891,9 @@ export function createWebFetchTool(options?: {
                 title,
                 extractor,
                 text,
-                warning: responseTruncatedWarning,
+                warning:
+                  [responseTruncatedWarning, thinContentWarning].filter(Boolean).join(" ") ||
+                  undefined,
                 truncated: bodyResult.truncated,
               },
               requestedUrl: url,

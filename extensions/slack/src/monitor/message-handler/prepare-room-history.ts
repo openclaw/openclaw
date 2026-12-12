@@ -16,6 +16,7 @@ import {
   resolveSlackThreadHistory,
   type SlackThreadStarter,
 } from "../thread.js";
+import { resolveSlackUserMentions } from "./prepare-content.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
@@ -126,9 +127,13 @@ export async function resolveSlackRoomHistory(params: {
         messageId: message.ts,
       });
       params.assertCurrent();
+      const { render } = await resolveSlackUserMentions([message.text], (id) =>
+        params.ctx.resolveUserName(id, params.eventScope, "cache-only"),
+      );
+      params.assertCurrent();
       entries.push({
         sender,
-        body: message.text,
+        body: render(message.text),
         timestamp: resolveSlackTimestampMs(message.ts),
         messageId: message.ts,
         ...(media.length > 0 ? { media } : {}),
@@ -186,7 +191,7 @@ export function createSlackHistoryMediaResolver(params: {
       attachments,
       client: eventScope?.client ?? ctx.app.client,
       token: ctx.botToken,
-      maxBytes: Math.min(ctx.mediaMaxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
+      maxBytes: Math.min(ctx.mediaLimit.maxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
       readIdleTimeoutMs: SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
       totalTimeoutMs: SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
       assertCurrent,

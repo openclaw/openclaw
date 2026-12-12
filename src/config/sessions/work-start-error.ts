@@ -14,6 +14,12 @@ export class SessionWorkStartChangedError extends Error {
   override name = "SessionWorkStartChangedError";
 }
 
+export class SessionReplayAdmissionConflictError extends SessionWorkStartChangedError {
+  constructor() {
+    super("Persisted user turn changed before replay admission. Retry the turn.");
+  }
+}
+
 export function createSessionWorkStartChangedError(
   sessionKey: string,
 ): SessionWorkStartChangedError {

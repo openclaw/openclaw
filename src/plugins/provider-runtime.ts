@@ -254,6 +254,11 @@ export function providerOwnsDynamicModelPreparation(params: ProviderRuntimeLooku
   return resolveProviderRuntimePlugin(params)?.prepareDynamicModel !== undefined;
 }
 
+export function providerOwnsCustomTransport(params: ProviderRuntimeLookup): boolean {
+  const plugin = resolveProviderRuntimePlugin(params);
+  return plugin?.createStreamFn !== undefined && plugin.transportIgnoresBaseUrl === true;
+}
+
 export function shouldPreferProviderRuntimeResolvedModel(
   params: ProviderRuntimeLookup & {
     context: ProviderPreferRuntimeResolvedModelContext;

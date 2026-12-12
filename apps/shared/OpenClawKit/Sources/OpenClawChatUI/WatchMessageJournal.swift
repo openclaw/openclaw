@@ -44,8 +44,11 @@ public actor OpenClawWatchMessageJournal {
     private var pendingSettlements: [Data: PendingSettlement] = [:]
     private static let logger = Logger(subsystem: "ai.openclaw", category: "WatchMessageJournal")
 
-    init(queue: DatabaseQueue) {
+    private let isAdmissionPaused: @Sendable (String) -> Bool
+
+    init(queue: DatabaseQueue, isAdmissionPaused: @escaping @Sendable (String) -> Bool) {
         self.queue = queue
+        self.isAdmissionPaused = isAdmissionPaused
     }
 
     public func route(gatewayStableID: String) async throws -> OpenClawWatchMessageRoute? {
@@ -108,6 +111,7 @@ public actor OpenClawWatchMessageJournal {
                 }
                 return existing
             }
+            guard !self.isAdmissionPaused(command.context.gatewayStableID) else { throw Self.gatewayRemovalPending }
             try Self.requireContext(db, context: command.context, matchRoutingContract: true)
             let unexpired = try Int.fetchOne(
                 db, sql: "SELECT COUNT(*) FROM watch_message_journal WHERE route_generation IS NOT NULL") ?? 0
@@ -361,7 +365,9 @@ public actor OpenClawWatchMessageJournal {
             guard entry.owner == exactOwner, entry.phase == .needsReview,
                   entry.command == nil, entry.expiresAtMs == nil
             else { return .superseded }
-            try db.execute(sql: "DELETE FROM watch_message_journal WHERE command_id = ?", arguments: [id])
+            try db.execute(
+                sql: "DELETE FROM watch_message_journal WHERE command_id = ? OR kind = ?",
+                arguments: [id, "legacyReservation:\(id)"])
             return .applied
         }
     }

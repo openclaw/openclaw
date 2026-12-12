@@ -2,6 +2,21 @@
 
 Keep existing insertion anchors when extending these patches: pnpm 12 can apply a zero-context, zero-length insertion one line early. After regeneration and installation, verify installed files against the patch's target blob hashes before testing.
 
+`@discord/embedded-app-sdk@2.5.0` has an approved patch for its vendored Zod 3
+runtime in both ESM and CJS. The upstream release backport is `0c38cbb44b5e`.
+Configured array and set upper bounds reject before traversing elements; valid
+inputs, lower bounds, and the separate installed Zod dependency are unchanged.
+Remove the patch and exact-version guard once an upstream SDK passes
+`test/scripts/discord-sdk-zod.test.ts`, including the browser bundle, without it.
+
+The patch SHA-256 is
+`016b529034315344702f9c7ac79ce5538b0934cf55381229946597b54343fdfd`.
+
+| Target | Patched SHA-256 |
+| --- | --- |
+| `output/lib/zod/lib/index.mjs` | `c520fe1f39ce21e24425fdfc49ab7905e23a2be049450eb549649ef87faabe75` |
+| `output/lib/zod/lib/index.cjs` | `a7ad12c2c2f0cf5b5435d7b4232f4c78adc19812ec9c4ddada333518e06cd92a` |
+
 `acorn@8.19.0` has an approved optional-member token-context patch. Keywords
 and contextual names (`of` and generator `yield`) after `?.` end a property
 access, just as after `.`, so a following slash remains division. Both published

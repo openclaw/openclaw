@@ -503,6 +503,18 @@
       "file": "fragment-skill_workshop_activity.postgres.sql"
     },
     {
+      "id": "session_inbox",
+      "tables": [
+        "session_inbox"
+      ],
+      "indexes": [
+        "idx_session_inbox_open"
+      ],
+      "dependencies": [],
+      "activation": "version-additive",
+      "file": "fragment-session_inbox.postgres.sql"
+    },
+    {
       "id": "worker_environment_ssh_fallback_ports",
       "tables": [
         "worker_environment_ssh_fallback_ports"

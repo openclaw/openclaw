@@ -213,14 +213,7 @@
   transition: opacity 120ms ease-out;
 }
 
-.chat-group-footer:has(.msg-meta[open], .chat-send-status) {
-  --chat-footer-disclosure-opacity: 1;
-  --chat-footer-disclosure-pointer-events: auto;
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* Delivery recovery stays visible even when identity metadata is collapsed. */
+.chat-group-footer:has(.msg-meta[open], .chat-send-status),
 .chat-group-footer.chat-group-footer--send-status {
   --chat-footer-detail-position: static;
   --chat-footer-disclosure-opacity: 1;
@@ -246,7 +239,6 @@
 }
 
 .chat-group-footer--persistent-identity:has(.msg-meta[open]) {
-  --chat-footer-detail-position: static;
   --chat-footer-open-detail-opacity: 1;
   --chat-footer-open-detail-pointer-events: auto;
 }
@@ -421,7 +413,7 @@
   overflow-wrap: anywhere;
 }
 
-.chat-group-footer--send-status .chat-group-footer__meta {
+.chat-group-footer__meta:has(.chat-send-status) {
   flex-wrap: wrap;
 }
 

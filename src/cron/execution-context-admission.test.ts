@@ -244,9 +244,6 @@ describe("admitScheduledOccurrence", () => {
       const profile = ensureProfileForEmail("scheduled-requester@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const stored = job({ ...LINKED_JOB, ownerProfileId: profile.id });
-      // An admin role is the owner on every entry its agents allow; a role that does not allow the
-      // job's agent refuses the occurrence; a member role and an untiered install keep the answer
-      // they had before admission decided it.
       for (const [assigned, roles, expected] of [
         [
           "admin",
@@ -258,7 +255,7 @@ describe("admitScheduledOccurrence", () => {
         [
           "member",
           {},
-          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
+          { status: "fail", error: expect.stringContaining("original Gateway access") },
         ],
       ] as const) {
         setUserProfileRole(profile.id, assigned);
@@ -456,6 +453,19 @@ describe("admitScheduledOccurrence", () => {
       reason: "removed",
       parentSessionKey: PARENT_KEY,
     });
+    expect(() =>
+      prepareCronRunAdmission({
+        cfg: {},
+        agentId: "main",
+        runId: RUN.runId,
+        sessionKey: RUN.runSessionKey,
+        jobId: "job-1",
+        deliveryAttemptFence: null,
+        scheduledExecution: minted,
+      }),
+    ).toThrow(
+      "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+    );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
 
@@ -515,6 +525,27 @@ describe("admitScheduledOccurrence", () => {
     });
     occurrence.release();
   });
+
+  it.each([undefined, "recorded-requester"])(
+    "keeps invocation-bound authority without serialized source (%s)",
+    async (profileId) => {
+      const occurrence = await admit(
+        job(profileId ? { createdActor: { type: "human", source: "profile", id: profileId } } : {}),
+      );
+      try {
+        for (const scopes of [["operator.admin"], ["operator.cron"]]) {
+          const grant = decideTurnGrant(scopes);
+          const operatorAuthority = { ...RESTORED_OPERATOR, scopes, grant };
+          expect((await occurrence.mint({ ...RUN, operatorAuthority })).result).toMatchObject({
+            status: "ready",
+            facts: { authority: { owner: grant.owner } },
+          });
+        }
+      } finally {
+        occurrence.release();
+      }
+    },
+  );
 
   it("gives main-session jobs an in-session context on the main session", async () => {
     const { minted } = await mint(

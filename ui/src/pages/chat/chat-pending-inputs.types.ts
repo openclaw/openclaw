@@ -3,7 +3,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
 export type ChatPendingInputAction =
   | { kind: "steer"; runId: string }
-  | { kind: "dismiss" | "copy"; inputId: string };
+  | { kind: "dismiss" | "copy" | "steer-queued"; inputId: string };
 
 export type PendingInputRequest = {
   before?: number;

@@ -102,9 +102,14 @@ async function openPanel(element: ParentNode, trigger: HTMLButtonElement) {
 }
 
 describe("model auth attention", () => {
-  it.each([undefined, "expired"] as const)(
-    "does not require sign-in for routine OAuth expiry (%s)",
-    (reasonCode) => {
+  it.each([
+    [undefined, undefined, true],
+    ["expired", undefined, false],
+    ["expired", Date.now() + 3_600_000, false],
+    ["expired", 1, true],
+  ] as const)(
+    "requires sign-in for nonrenewable OAuth expiry but not a pending refresh (%s)",
+    (reasonCode, refreshExpiresAt, requiresSignIn) => {
       const items = authItems("main", {
         ts: 1,
         providers: [
@@ -113,12 +118,25 @@ describe("model auth attention", () => {
             displayName: "OpenAI",
             status: "expired",
             profiles: [
-              { profileId: "openai:account", type: "oauth", status: "expired", reasonCode },
+              {
+                profileId: "openai:account",
+                type: "oauth",
+                status: "expired",
+                reasonCode,
+                refreshExpiresAt,
+              },
             ],
           },
         ],
       });
-      expect(items).toEqual([]);
+      if (requiresSignIn) {
+        expect(items[0]).toMatchObject({
+          kind: "modelAuthExpired",
+          inlineAction: { label: "Sign in", routeId: "model-providers" },
+        });
+      } else {
+        expect(items).toEqual([]);
+      }
     },
   );
   it.each([

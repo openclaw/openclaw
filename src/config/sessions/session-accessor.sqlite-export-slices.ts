@@ -1,17 +1,15 @@
-import { sql } from "kysely";
-import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../../state/openclaw-agent-db-readonly-open.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import {
   TRANSCRIPT_PAYLOAD_SLICE_BYTES,
-  transcriptEventReadBytesSql,
+  POSTGRES_TRANSCRIPT_SLICE_ROWS,
+  iterateTranscriptPayloadRows,
 } from "./session-transcript-read-bytes.js";
 import { readTranscriptPayload } from "./transcript-payload.js";
 
@@ -153,9 +151,6 @@ function hotExportSnapshot<Snapshot>(sessionId: string, snapshot: Snapshot | "co
   return snapshot;
 }
 
-// PostgreSQL materializes a result before iteration. SQLite streams rows until the byte budget.
-const POSTGRES_TRANSCRIPT_SLICE_ROWS = 256;
-
 /** Captures decoded payload text after `afterSeq` up to the slice budget. */
 function readTranscriptPayloadSlice(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -167,36 +162,13 @@ function readTranscriptPayloadSlice(
     const slice: TranscriptPayloadSlice = { payloads: [] };
     let bytes = 0;
     const postgres = isPostgresSqlConnection(database.db);
-    const db = getSessionKysely(database.db);
-    const range = db
-      .selectFrom("transcript_events")
-      .where("session_id", "=", sessionId)
-      .where("seq", "<=", throughSeq)
-      .$if(afterSeq !== undefined, (query) => query.where("seq", ">", afterSeq!))
-      .orderBy("seq", "asc");
-    const payloadBytes = transcriptEventReadBytesSql();
-    let rows = range
-      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-      .select(payloadBytes.as("payload_bytes"));
-    if (postgres) {
-      // Size the page before fetching payloads. The row that crosses the budget still belongs to it.
-      const candidates = range
-        .select("seq")
-        .select(
-          /* kysely-allow-raw: the window frame excludes the current row from the slice budget. */
-          sql<number>`coalesce(sum(${payloadBytes}) over (order by seq rows between unbounded preceding and 1 preceding), 0)`.as(
-            "bytes_before",
-          ),
-        )
-        .limit(POSTGRES_TRANSCRIPT_SLICE_ROWS)
-        .as("candidates");
-      const lastSeq = db
-        .selectFrom(candidates)
-        .select((eb) => eb.fn.max("seq").as("last_seq"))
-        .where("bytes_before", "<", TRANSCRIPT_PAYLOAD_SLICE_BYTES);
-      rows = rows.where("seq", "<=", lastSeq);
-    }
-    for (const row of iterateSqliteQuerySync(database.db, rows)) {
+    const rows = iterateTranscriptPayloadRows(
+      database.db,
+      sessionId,
+      (page) => page.select(["event_json", "event_zstd", "event_utf8_bytes"]),
+      { afterSeq, throughSeq },
+    );
+    for (const row of rows) {
       slice.payloads.push(readTranscriptPayload(row));
       bytes += row.payload_bytes;
       if (

@@ -970,7 +970,7 @@ describe("gateway server cron", () => {
         fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error(error));
       } else if (outcome === "unreached") {
         sendCronAnnouncePayloadStrictMock.mockImplementationOnce(async (params) => {
-          params.onDeliveryAttempt?.(false);
+          params.onDeliveryState?.("not-delivered");
           return { status: "suppressed", reason: "adapter_returned_no_send" };
         });
       }

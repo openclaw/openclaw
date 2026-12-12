@@ -12,7 +12,6 @@ enum OpenClawProMetric {
 
 enum OpenClawRadius {
     static let xs: CGFloat = 8
-    static let md: CGFloat = 12
 }
 
 enum OpenClawTextValue: ExpressibleByStringLiteral {

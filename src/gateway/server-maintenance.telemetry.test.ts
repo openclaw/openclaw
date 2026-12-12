@@ -54,6 +54,12 @@ vi.mock("../agents/worktrees/service.js", () => ({
   },
 }));
 
+// mock-isolation: The archive lifecycle suite covers real session stores.
+vi.mock("../config/sessions/targets-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/targets-runtime.js")>()),
+  resolveAllAgentSessionStoreTargetsAsync: async () => [],
+}));
+
 // mock-isolation: Telemetry timers own no tool-usage work; retention has its database-boundary proof.
 vi.mock("../config/sessions/tool-usage.js", () => ({
   pruneRegisteredAgentToolUsage: async () => {},

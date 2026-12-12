@@ -168,6 +168,23 @@ describe("node auto-update controller", () => {
     await host.advance(HOUR, { discover: 3, prepare: 0, restart: 0 });
   });
 
+  it("checks when woken between checks and ignores wakes during a check", async () => {
+    const installed = { tag: "latest", version: "2026.9.17" };
+    mocks.discover.mockResolvedValue(installed);
+    const host = start();
+    await host.advance(0, { discover: 1 });
+    const discovery = hold(installed);
+    mocks.discover.mockImplementationOnce(() => discovery.promise);
+    host.controller.wake();
+    await host.advance(0, { discover: 2 });
+    host.controller.wake();
+    discovery.resolve(installed);
+    await host.advance(0, { discover: 2 });
+    mocks.discover.mockResolvedValue({ tag: "latest", version: candidate.version });
+    host.controller.wake();
+    await host.advance(0, { discover: 3, prepare: 1, accepted: 1 });
+  });
+
   it.each([
     ["unmanaged process", false, "package", {}],
     ["source checkout", true, "git", {}],

@@ -66,6 +66,35 @@ describe("Browser panel streaming", () => {
   }
   type LiveStream = Awaited<ReturnType<typeof live>>;
 
+  it("streams over the remote-access loader's socket when one carries the page", async () => {
+    const root = document.documentElement;
+    root.setAttribute("data-openclaw-id-enabled", "true");
+    root.setAttribute("data-openclaw-control-ui-base-path", "");
+    const carried: TestScreencastSocket[] = [];
+    const createWebSocket = vi.fn((url: string) => {
+      const socket = new TestScreencastSocket(url);
+      carried.push(socket);
+      return socket as unknown as WebSocket;
+    });
+    vi.stubGlobal("__openclawTransport", { createWebSocket });
+    try {
+      const { controller } = setup();
+      const pending = controller.refreshAll();
+      await flush();
+      expect(sockets).toHaveLength(0);
+      expect(createWebSocket).toHaveBeenCalledOnce();
+      expect(createWebSocket.mock.calls[0]?.[0]).toMatch(/\/browser\/screencast\?token=token$/);
+      carried[0]!.receive(ready);
+      carried[0]!.receive(screencastFrame());
+      await pending;
+      await flush();
+      expectFrame(controller, 0);
+    } finally {
+      root.removeAttribute("data-openclaw-id-enabled");
+      root.removeAttribute("data-openclaw-control-ui-base-path");
+    }
+  });
+
   it("consumes a remote click or Escape while a native passkey request blocks the tab", async () => {
     const { controller, socket, calls } = await live();
     await receive(
