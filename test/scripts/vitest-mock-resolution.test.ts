@@ -198,14 +198,33 @@ it("reports a failed in-flight registration to cleanup joining with an empty que
   ]);
 });
 
-it("retains a relative mock failure after an unrelated import completes", async () => {
+it.each(["unmock", "replacement"])("recovers via a root-relative %s", async (action) => {
   using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
   resolver.mockRejectedValueOnce(new Error("relative mock failed"));
   vi.doMock("../helpers/promise.ts", () => ({}));
   try {
     expect((await import("node:os")).type()).toBe(osType());
     await expect(import("../helpers/promise.ts")).rejects.toThrow("relative mock failed");
+    if (action === "unmock") {
+      vi.doUnmock("/test/helpers/promise.ts");
+      const actual = await import("../helpers/promise.ts");
+      expect(actual.createDeferred().promise).toBeInstanceOf(Promise);
+    } else {
+      vi.doMock("/test/helpers/promise.ts", () => ({ createDeferred: () => "replaced" }));
+      expect((await import("../helpers/promise.ts")).createDeferred()).toBe("replaced");
+    }
+    await __vitest_mocker__.resolveMocks();
   } finally {
     vi.doUnmock("../helpers/promise.ts");
   }
+});
+
+it("clears a failed JavaScript request when Vite resolves it to the unmocked TypeScript file", async () => {
+  const mocker = __vitest_mocker__;
+  using resolver = vi.spyOn(mocker, "resolveId");
+  resolver.mockRejectedValueOnce(new Error("alias failed"));
+  vi.doMock("../helpers/promise.js", () => ({}));
+  await expect(mocker.resolveMocks()).rejects.toThrow("alias failed");
+  vi.doUnmock("/test/helpers/promise.ts");
+  await mocker.resolveMocks();
 });
