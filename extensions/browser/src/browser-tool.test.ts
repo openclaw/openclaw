@@ -2278,6 +2278,16 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
   const next = expectDefined(getBrowserStateRuntime().loginRequests?.get("raw"), "second sign-in");
   await finishBrowserLogin(sessionKey, next.id, true);
   expect(getBrowserStateRuntime().loginRequests?.get("raw")).toBeNull();
+  actions.browserPageText.mockImplementationOnce(async () => {
+    getBrowserRequestScope()?.toolTab?.select("raw");
+    return { text: "cancelled page", targetId: "raw" };
+  });
+  const cancelled = await read();
+  expect(cancelled.details).toMatchObject({
+    status: "login_cancelled",
+    message: expect.stringContaining("another tab"),
+  });
+  expect(JSON.stringify(cancelled)).not.toContain("cancelled page");
 });
 
 type Policy = NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["browser"];

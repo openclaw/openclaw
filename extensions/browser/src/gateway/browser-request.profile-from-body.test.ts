@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBrowserNodeSessionTabRoute } from "../browser-node-proxy.js";
+import * as browserState from "../browser-runtime-state.js";
 import { resolveBrowserConfig, resolveProfile } from "../browser/config.js";
 import type { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import {
@@ -457,6 +459,42 @@ describe("session tab scope", () => {
       closeTab: async () => {},
     });
     vi.restoreAllMocks();
+  });
+
+  it("shows the paired panel its sign-in tab before the first session reference", async () => {
+    const targetId = "reserved";
+    const tab = { targetId, tabId: "t1" };
+    const client = {
+      ...makeClient(new AbortController().signal),
+      internal: { authenticatedControlUi: true },
+    };
+    const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
+    const login = {
+      id: "request",
+      sessionKey,
+      agentId: "main",
+      tab: { target: "host" as const, profile: profile.name, targetId },
+      expectedTarget: await capture("main", sessionKey),
+    };
+    vi.spyOn(browserState, "browserLoginForSession").mockImplementation((key) =>
+      key === sessionKey ? login : undefined,
+    );
+    hostResponse({
+      running: true,
+      tabs: [tab, { targetId: "other" }, { targetId: "alias", tabId: targetId }],
+    });
+    const list = async (key: string) => {
+      const { respond } = await runRequest(
+        "/tabs",
+        { target: "host", tabScope: { sessionKey: key } },
+        undefined,
+        [],
+        { client },
+      );
+      return reply(respond);
+    };
+    expect(await list(otherSessionKey)).toEqual([true, { running: true, tabs: [] }]);
+    expect(await list(sessionKey)).toEqual([true, { running: true, tabs: [tab] }]);
   });
 
   it.each(["host", "node"] as const)(
