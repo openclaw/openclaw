@@ -61,6 +61,7 @@ export function runServiceChildGroupAnchor(): void {
   const reservations = new Map<number, ProcessSignalReservation>();
   let stopAttempt: ReturnType<typeof createDeferredCore<StopOutcome>> | undefined;
   let cleanupFailed = false;
+  let unconfirmedStop: Extract<StopOutcome, { status: "uncertain" }> | undefined;
   let parentLineageClosed = false;
   let state: AnchorState = "starting";
   let sequence = 0;
@@ -266,6 +267,7 @@ export function runServiceChildGroupAnchor(): void {
 
   const reportUnconfirmedStop = async (reason: string) => {
     const outcome: StopOutcome = { status: "uncertain", reason };
+    unconfirmedStop = outcome;
     stopAttempt?.resolve(outcome);
     await send({ type: "stop-result", outcome });
   };
@@ -294,6 +296,7 @@ export function runServiceChildGroupAnchor(): void {
       }
     }
     cleanupFailed = false;
+    unconfirmedStop = undefined;
     if (start.retainOwnerOnRootExit) {
       stopAttempt = createDeferredCore<StopOutcome>();
     }
@@ -721,6 +724,10 @@ export function runServiceChildGroupAnchor(): void {
           }
         },
       );
+      return;
+    }
+    if (message.signal === "SIGTERM" && state === "closing" && !cleanupFailed && unconfirmedStop) {
+      void send({ type: "stop-result", outcome: unconfirmedStop });
       return;
     }
     void requestCleanup("cancel", message.signal);

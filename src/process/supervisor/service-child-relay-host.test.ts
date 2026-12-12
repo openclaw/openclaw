@@ -1200,6 +1200,9 @@ it.each([
           : "cleanup identity lost",
     );
   }
+  await expect(adapter.waitForStop!()).resolves.toMatchObject({
+    status: mode === "retired" ? "stopped" : "uncertain",
+  });
   replacementAlive = true;
   adapter.kill("SIGTERM");
   adapter.kill("SIGKILL");

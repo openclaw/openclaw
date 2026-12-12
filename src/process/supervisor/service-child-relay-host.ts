@@ -167,24 +167,33 @@ export async function createServiceChildRelayAdapter(
       >
     | undefined;
   const settleStop = (outcome: StopOutcome) => {
+    if (stopAttempt && stopUncertain && outcome.status === "stopped") {
+      stopAttempt = createDeferredCore<StopOutcome>();
+    }
     stopUncertain = outcome.status === "uncertain";
     stopAttempt?.resolve(outcome);
     for (const { completion } of targetStops?.values() ?? []) {
       completion.resolve(outcome);
     }
   };
-  void cleanup.promise.then(
-    () =>
-      settleStop(
-        handOff.receipt
-          ? { status: "uncertain", reason: "Command ownership was released" }
-          : { status: "stopped" },
-      ),
-    (error: unknown) => settleStop({ status: "uncertain", reason: String(error) }),
-  );
-  const survivors = createDeferredCore<ReleasedProcess[] | undefined>();
-  void cleanup.promise.then(() => survivors.resolve(undefined), survivors.reject);
-  void survivors.promise.catch(() => {});
+  const survivors = stopAttempt ? createDeferredCore<ReleasedProcess[] | undefined>() : undefined;
+  if (survivors) {
+    void cleanup.promise.then(
+      () => {
+        settleStop(
+          handOff.receipt
+            ? { status: "uncertain", reason: "Command ownership was released" }
+            : { status: "stopped" },
+        );
+        survivors.resolve(undefined);
+      },
+      (error: unknown) => {
+        settleStop({ status: "uncertain", reason: String(error) });
+        survivors.reject(error);
+      },
+    );
+    void survivors.promise.catch(() => {});
+  }
   let commandPid: number | undefined;
   let anchorPid: number | undefined = useLinuxSubreaper ? child.pid : undefined;
   let outboundSequence = 0;
@@ -615,7 +624,7 @@ export async function createServiceChildRelayAdapter(
       settleWait();
     } else if (message.type === "survivors" && start.retainOwnerOnRootExit && state === "active") {
       retainedOwner = true;
-      survivors.resolve(message.survivors);
+      survivors!.resolve(message.survivors);
     } else if (message.type === "released" && preparation.releaseOnRootExit && state === "active") {
       if (start.retainOwnerOnRootExit && !handOff.requested) {
         loseIdentity("retained process owner released without a hand-off request");
@@ -892,7 +901,7 @@ export async function createServiceChildRelayAdapter(
     waitForExtinction: () => cleanup.promise.then(() => handOff.receipt),
     ...(start.retainOwnerOnRootExit
       ? {
-          waitForSurvivors: () => survivors.promise,
+          waitForSurvivors: () => survivors!.promise,
           waitForStop: () => stopAttempt!.promise,
           stopTarget: (target: ReleasedProcess) => {
             if (requestedSignal) {
@@ -938,13 +947,17 @@ export async function createServiceChildRelayAdapter(
         }
       : {}),
     ...(preparation.releaseOnRootExit && {
-      release: async () => {
-        const outcomes = await Promise.all(
-          [...(targetStops?.values() ?? [])].map(({ completion }) => completion.promise),
+      release: () => {
+        if (!targetStops?.size) {
+          return handOff.request(state === "active" && !requestedSignal, cleanup.outcome);
+        }
+        return Promise.all(
+          [...targetStops.values()].map(({ completion }) => completion.promise),
+        ).then((outcomes) =>
+          outcomes.some((outcome) => outcome.status === "uncertain")
+            ? undefined
+            : handOff.request(state === "active" && !requestedSignal, cleanup.outcome),
         );
-        return outcomes.some((outcome) => outcome.status === "uncertain")
-          ? undefined
-          : handOff.request(state === "active" && !requestedSignal, cleanup.outcome);
       },
     }),
     confirmExtinction: () =>
