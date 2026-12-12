@@ -1,10 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import type {
-  SidebarSessionMutationResult,
-  SidebarSessionMutationScope,
-} from "../../components/app-sidebar-session-types.ts";
+import type { SidebarSessionMutationScope } from "../../components/app-sidebar-session-types.ts";
 import type { SessionManagementAction } from "../../components/session-menu-actions.ts";
 import type { ChatPaneConnectionScope } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -25,7 +22,7 @@ export type ContinueInTerminalDialogState = {
 
 export type HeaderMenuAction =
   | Exclude<SessionManagementAction, { kind: "fork" }>
-  | { kind: "fork"; title?: string }
+  | { kind: "fork"; title?: string; background?: true }
   | { kind: "continue-in-terminal" }
   | { kind: "move-to-project" }
   | { kind: "stop-cloud-worker" }
@@ -68,9 +65,6 @@ type ChatHeaderSessionActionOwner = {
     row: GatewaySessionRow,
     readCommand: ReadContinueInTerminalCommand,
   ): void;
-  openHeaderSessionGroup(
-    moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
-  ): Promise<void>;
   publishHeaderError(error: unknown, owner?: string): void;
   presented: boolean;
   paneId: string;

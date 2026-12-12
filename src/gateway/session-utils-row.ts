@@ -389,6 +389,7 @@ export function materializeSessionRow(
     ...definedSessionRowFields(projectSessionRowProfiles(input)),
     ...definedSessionRowField("createdAt", entry?.createdAt),
     ...definedSessionRowField("forkSource", entry?.forkSource),
+    ...definedSessionRowField("movedRunId", entry?.movedRunId),
     ...definedSessionRowField("previousSessionId", entry?.previousSessionId),
     kind: resolveGatewaySessionKind(key, entry),
     ...definedSessionRowField("label", generatedPublicationLabel ? undefined : entry?.label),

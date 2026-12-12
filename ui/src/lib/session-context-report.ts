@@ -4,6 +4,7 @@ import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { promptCacheHitRate } from "../../../src/shared/prompt-cache-hit-rate.js";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
 import { isRetryableGatewayReadError } from "./gateway-errors.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
@@ -19,6 +20,7 @@ type SessionContextReportTarget = {
   sessionId?: string;
   model?: string;
   provider?: string;
+  movedFrom?: { sessionKey: string; sessionId: string; runId: string };
   used: number;
 };
 /** Lifetime spend for the bound session instance; the session row only carries the latest run. */
@@ -49,6 +51,7 @@ type Entry = {
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
   retry: ReturnType<typeof createGatewayRetryOwner>;
+  stopEarlier?: () => void;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
 const stores = new WeakMap<ApplicationGateway, ReturnType<typeof createSessionContextReports>>();
@@ -59,6 +62,9 @@ const keyFor = (target: SessionContextReportTarget) =>
     target.sessionId,
     target.model,
     target.provider,
+    target.movedFrom?.sessionKey,
+    target.movedFrom?.sessionId,
+    target.movedFrom?.runId,
   ]);
 
 function createSessionContextReports(gateway: ApplicationGateway) {
@@ -89,6 +95,11 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const demanded = (key: string) =>
     [...watchers.values()].some((watcher) => watcher.key === key && watcher.presented);
   const cancel = (entry: Entry) => {
+    if (entry.stopEarlier) {
+      entry.stopEarlier();
+      delete entry.stopEarlier;
+      entry.resolved = false;
+    }
     entry.request?.controller.abort();
     delete entry.request;
     entry.snapshot = { ...entry.snapshot, loading: false };
@@ -105,37 +116,76 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     entry.retry.cancel();
     const controller = new AbortController();
     const requestScope = scope;
-    const current = () =>
+    const target = entry.target;
+    const ownsRequest = () =>
       entry.request?.controller === controller &&
       entries.get(key) === entry &&
       demanded(key) &&
       connection.isCurrent(receipt) &&
       canRead() &&
       gatewayPresentationScope(gateway).key === requestScope;
-    const target = entry.target;
+    const current = () => entry.target === target && ownsRequest();
     // Usage accepts the stored key and agent separately; raw and literal rows can coexist.
     const sessionKey = target.sessionKey.trim();
     // One whole-history read serves the context breakdown and the session's total cost.
-    const promise = requestSessionUsage(
-      receipt.client,
-      {
-        range: "all",
-        timeZone: "utc",
-        scope: "instance",
-        agentId: target.agentId,
-      },
-      { key: sessionKey, includeContextWeight: true, signal: controller.signal },
-    )
-      .then((response): SessionContextReportOutcome => {
-        if (!current() || entry.target.used !== target.used) {
-          return "retired";
-        }
-        entry.retry.reset();
+    const read = (readKey: string, throughMovedRunId?: string) =>
+      requestSessionUsage(
+        receipt.client,
+        {
+          range: "all",
+          timeZone: "utc",
+          scope: "instance",
+          agentId: target.agentId,
+        },
+        {
+          key: readKey,
+          throughMovedRunId,
+          includeContextWeight: !throughMovedRunId,
+          signal: controller.signal,
+        },
+      );
+    const promise = read(sessionKey)
+      .then(async (response): Promise<SessionContextReportOutcome> => {
         const row = response.sessions.find((item) =>
           areUiSessionKeysEquivalent(item.key, sessionKey),
         );
         const sameInstance = !target.sessionId || row?.sessionId === target.sessionId;
-        const usage = sameInstance ? row?.usage : undefined;
+        const own = sameInstance ? row?.usage : undefined;
+        const source = target.movedFrom;
+        const moved =
+          sameInstance && source && current()
+            ? await retryControlUiImport(
+                () => import("./sessions/moved-usage.runtime.ts"),
+                controller.signal,
+              ).then(({ readMovedUsage }) =>
+                readMovedUsage(
+                  receipt.client,
+                  target,
+                  source,
+                  own,
+                  read,
+                  controller.signal,
+                  (matches) => {
+                    entry.stopEarlier?.();
+                    entry.stopEarlier = gateway.subscribeEvents((event) => {
+                      if (matches(event)) {
+                        invalidate(key, entry);
+                      }
+                    });
+                  },
+                ),
+              )
+            : undefined;
+        if (!current()) {
+          return "retired";
+        }
+        if (!moved?.watching) {
+          entry.stopEarlier?.();
+          delete entry.stopEarlier;
+        }
+        entry.retry.reset();
+        const usage = moved?.usage ?? own;
+        const countersIncomplete = Boolean(response.partial || row?.computing || moved?.partial);
         const report = row?.contextWeight;
         const matches =
           report &&
@@ -148,10 +198,10 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           cost: usage
             ? {
                 usd: usage.totalCost,
-                partial: Boolean(response.partial || row?.computing || usage.missingCostEntries),
+                partial: countersIncomplete || Boolean(usage.missingCostEntries),
                 unpriced: usage.totalCost === 0 && usage.missingCostEntries > 0,
                 // Unlike cost, a ratio of incomplete counters is no bound: withhold it.
-                cacheHitRate: response.partial || row?.computing ? null : promptCacheHitRate(usage),
+                cacheHitRate: countersIncomplete ? null : promptCacheHitRate(usage),
                 input: usage.input,
                 output: usage.output,
               }
@@ -164,7 +214,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         return "ready";
       })
       .catch((error: unknown): SessionContextReportOutcome => {
-        if (!current()) {
+        if (!ownsRequest()) {
           return "retired";
         }
         const transient = isRetryableGatewayReadError(error, "sessions.usage");
@@ -198,7 +248,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           return;
         }
         delete entry.request;
-        if (!entry.resolved && entry.target.used !== target.used && demanded(key)) {
+        if (!entry.resolved && entry.target !== target && demanded(key)) {
           void load(key, entry);
         } else {
           changes.publish();
@@ -254,14 +304,24 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     }
   }
 
+  function invalidate(key: string, entry: Entry) {
+    entry.target = { ...entry.target };
+    entry.resolved = false;
+    loadIfNeeded(key, entry);
+  }
+
+  function loadIfNeeded(key: string, entry: Entry) {
+    if (!visible()) {
+      cancel(entry);
+      entry.retry.pause();
+    } else if (demanded(key) && !entry.retry.resume() && !entry.resolved) {
+      void load(key, entry);
+    }
+  }
+
   function visibilityChanged() {
     for (const [key, entry] of entries) {
-      if (!visible()) {
-        cancel(entry);
-        entry.retry.pause();
-      } else if (demanded(key) && !entry.retry.resume() && !entry.resolved) {
-        void load(key, entry);
-      }
+      loadIfNeeded(key, entry);
     }
     changes.publish();
   }
@@ -289,18 +349,31 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         };
         entries.set(key, entry);
       }
-      const usageChanged = presented && entry.target.used !== target.used;
-      if (usageChanged) {
+      if (presented && entry.target.used !== target.used) {
         entry.target = { ...target };
         entry.resolved = false;
       }
       releaseUnused();
-      if (presented && visible()) {
-        if (!entry.retry.resume() && (usageChanged || !entry.resolved)) {
-          void load(key, entry);
-        }
+      if (presented) {
+        loadIfNeeded(key, entry);
       }
       changes.publish();
+    },
+    invalidateMovedUsage(
+      source: NonNullable<SessionContextReportTarget["movedFrom"]>,
+      agentId: string,
+    ) {
+      for (const [key, entry] of entries) {
+        const { movedFrom, agentId: agent } = entry.target;
+        if (
+          movedFrom?.runId === source.runId &&
+          movedFrom.sessionId === source.sessionId &&
+          movedFrom.sessionKey === source.sessionKey &&
+          (!agent || agent === agentId)
+        ) {
+          invalidate(key, entry);
+        }
+      }
     },
     unwatch(owner: object) {
       if (!watchers.delete(owner)) {

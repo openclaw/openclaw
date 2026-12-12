@@ -972,6 +972,17 @@
   max-width: var(--chat-message-max-width, 100%);
 }
 
+.chat-activity-group--movable {
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  align-items: center;
+  column-gap: 12px;
+}
+
+.chat-activity-group--movable > .chat-activity-group__body {
+  grid-column: 1 / -1;
+}
+
 /* Author display rules must preserve the live disclosure's hidden state. */
 .chat-activity-group[hidden] {
   display: none;

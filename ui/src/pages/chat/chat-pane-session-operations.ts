@@ -1,22 +1,13 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { serializeSidebarEntry } from "../../app-navigation.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
 import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "../../components/app-sidebar-session-types.ts";
-import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
+import type { SessionGroupActionHost } from "../../components/session-organizer-catalog.ts";
 import type * as SessionOperations from "../../components/session-organizer-operations.runtime.ts";
-import { t } from "../../i18n/index.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionRenameValue } from "../../lib/session-rename.ts";
-import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
-import {
-  areUiSessionKeysEquivalent,
-  isSubagentSessionKey,
-} from "../../lib/sessions/session-key.ts";
-import { showToast } from "../../lib/toast.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
 import type {
   HeaderMenuAction,
@@ -57,11 +48,11 @@ export async function runHeaderSessionOperation(
   row: GatewaySessionRow,
   scope: SidebarSessionMutationScope,
   callbacks: {
-    isCurrent(scope: SidebarSessionMutationScope): boolean;
-    publishError(error: unknown): void;
-    selectSession(key: string): void;
-    label(row: GatewaySessionRow): string;
-    rows(): readonly GatewaySessionRow[];
+    host: SessionGroupActionHost;
+    session: SessionOperations.SessionActionRow;
+    resolveCurrentSession: (
+      notify?: boolean,
+    ) => (SessionOperations.SessionActionRow & Pick<GatewaySessionRow, "unread">) | null;
     state(): ChatPageHost | undefined;
     draftSignal: AbortSignal;
     beginRename(state: ChatPageHost): {
@@ -71,48 +62,7 @@ export async function runHeaderSessionOperation(
     } | null;
   },
 ): Promise<SidebarSessionMutationResult | void> {
-  if (!callbacks.isCurrent(scope)) {
-    return;
-  }
-  const toActionSession = (actionRow: GatewaySessionRow) => {
-    const label = callbacks.label(actionRow);
-    const rows = callbacks.rows();
-    return {
-      key: actionRow.key,
-      sessionId: actionRow.sessionId,
-      sharingRole: actionRow.sharingRole,
-      label,
-      pinned: actionRow.pinned === true,
-      unread: actionRow.unread === true,
-      archived: actionRow.archived === true,
-      category: actionRow.category,
-      sidebarRoot: actionRow.sidebarRoot,
-      isChild:
-        !isSubagentSessionKey(actionRow.key) &&
-        Boolean(resolveSidebarSessionParentKey(actionRow, new Set())),
-      active: true,
-      hasActiveRun: actionRow.hasActiveRun ?? actionRow.status === "running",
-      gatewayHasActiveRun: actionRow.hasActiveRun,
-      hasActiveSubagentRun: actionRow.hasActiveSubagentRun,
-      hasArchiveDescendants: hasSessionArchiveDescendants(actionRow, rows),
-      hasAutomation: actionRow.hasAutomation === true,
-    };
-  };
-  const session = toActionSession(row);
-  // Refresh metadata only on the selected instance. Replacements retain the
-  // captured ID so the Gateway rejects them; no-ID rows still need roster presence.
-  const resolveCurrentSession = (notify = false) => {
-    const currentRow = scope.sessions.state.result?.sessions.find(
-      (candidate) =>
-        areUiSessionKeysEquivalent(candidate.key, row.key) &&
-        (!session.sessionId || candidate.sessionId === session.sessionId),
-    );
-    const resolvedRow = currentRow ?? (session.sessionId ? row : null);
-    if (!resolvedRow && notify) {
-      showToast({ severity: undefined, message: t("common.refresh") });
-    }
-    return resolvedRow ? toActionSession(resolvedRow) : null;
-  };
+  const { host, session, resolveCurrentSession, draftSignal } = callbacks;
   const {
     archiveSessionWithUndo,
     assignSessionCategory,
@@ -127,40 +77,9 @@ export async function runHeaderSessionOperation(
   } = await retryControlUiImport(
     () => import("../../components/session-organizer-operations.runtime.ts"),
   );
-  if (!callbacks.isCurrent(scope)) {
+  if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
   }
-  const host: SessionOperations.SessionActionHost & { knownSessionGroups(): string[] } = {
-    sessionData: {
-      isSessionMutationScopeCurrent: (candidate) => callbacks.isCurrent(candidate),
-      publishSessionMutationError: (candidate, error) => {
-        if (callbacks.isCurrent(candidate)) {
-          callbacks.publishError(error);
-        }
-      },
-      refreshSidebarSessions: async (agentId) => {
-        const outcome = await scope.sessions.reconcileMutation(agentId);
-        if (outcome.status === "failed" && callbacks.isCurrent(scope)) {
-          callbacks.publishError(outcome.error);
-        }
-      },
-    },
-    pruneSidebarSessionEntry: (key) => {
-      const entry = serializeSidebarEntry({ type: "session", key });
-      const sidebarEntries = scope.context.navigation.snapshot.sidebarEntries.filter(
-        (candidate) => candidate !== entry,
-      );
-      scope.context.navigation.update({ sidebarEntries });
-    },
-    selectSession: (key) => callbacks.selectSession(key),
-    sidebarSessionStatusFilter: () => "active",
-    knownSessionGroups: () =>
-      collectKnownSessionGroups(
-        scope.sessions.state.groups,
-        scope.sessions.state.result?.sessions ?? [],
-      ),
-  };
-  const draftSignal = callbacks.draftSignal;
   const assignCategory = (category: string | null) =>
     assignSessionCategory(host, session, category, scope, {
       resolveSession: resolveCurrentSession,
@@ -260,7 +179,11 @@ export async function runHeaderSessionOperation(
       await assignSessionOwner(host, session, action.owner, scope);
       break;
     case "fork":
-      return createChildSession(host, session, scope, { fork: true, title: action.title });
+      return createChildSession(host, session, scope, {
+        fork: true,
+        title: action.background ? session.label : action.title,
+        background: action.background,
+      });
     case "move-to-top-level":
       await promoteSession(host, session, scope);
       break;

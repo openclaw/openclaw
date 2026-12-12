@@ -25,6 +25,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createPersistCronSessionEntry } from "../../cron/isolated-agent/run-session-state.js";
 import { prepareCronSession } from "../../cron/isolated-agent/session.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
@@ -356,6 +357,65 @@ it("filters current-instance turns by displayed day before sampling the timeline
       expect(points.at(-1)?.cumulativeTokens ?? 0).toBe(tokens);
       expect(points.at(-1)?.cumulativeCost ?? 0).toBe(cost);
     }
+  });
+});
+
+it("limits a workflow copy to the original's usage through settlement", async () => {
+  await withUsageState(async (state) => {
+    const key = "agent:main:dashboard:source";
+    const scope = sessionScope(state, "main", key);
+    const sessionId = "source";
+    const runId = "inventory";
+    const endedAt = Math.floor(Date.now() / 60_000) * 60_000 - 30_000;
+    const forkSource = { sessionKey: "agent:main:dashboard:earlier", sessionId: "earlier" };
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: endedAt - 1, forkSource });
+    expect(loadSessionEntryReadOnly(scope)?.backgroundTurn).toBeUndefined();
+    const entry = await patchSessionEntryCore(scope, () => ({ backgroundTurn: { runId } }));
+    const query = { key, range: "all", groupBy: "instance" };
+    const moved = { ...query, throughMovedRunId: runId };
+    await writeUsage({ ...scope, sessionId }, state.workspaceDir, 20, endedAt, 2);
+    await warmTarget(scope, sessionId);
+    registerAgentRunContext(runId, { sessionKey: key, projectSessionActive: true });
+    try {
+      const live = await readUsage(moved);
+      expect(live.sessions).toMatchObject([{ computing: true, usage: { totalCost: 2 } }]);
+      expect(live.partial).toBeDefined();
+    } finally {
+      clearAgentRunContext(runId);
+    }
+    for (const [id, ts] of [
+      [runId, endedAt],
+      ["later", endedAt + 1],
+    ] as const) {
+      if (id === "later") {
+        await writeUsage({ ...scope, sessionId }, state.workspaceDir, 40, ts, 4);
+      }
+      await applySessionEntryOperation(scope, {
+        kind: "lifecycle",
+        lifecycle: {
+          canonicalKey: key,
+          currentLifecycleGeneration: "test",
+          exactCronRun: false,
+          lifecycleRevision: entry?.lifecycleRevision,
+          event: { runId: id, sessionId, ts, data: { phase: "end", endedAt: ts } },
+        },
+      });
+    }
+    expect(loadSessionEntryReadOnly(scope)).toMatchObject({
+      sessionId,
+      forkSource,
+      backgroundTurn: { runId, endedAt },
+    });
+    await warmTarget(scope, sessionId);
+    expect((await readUsage(query)).totals).toMatchObject({ input: 60, totalCost: 6 });
+    const settled = await readUsage(moved);
+    expect(settled.partial).toBeUndefined();
+    expect(settled.sessions[0]?.computing).toBeFalsy();
+    expect(settled.totals).toMatchObject({
+      input: 20,
+      totalCost: 2,
+    });
+    expect((await readUsage({ ...query, throughMovedRunId: "later" })).sessions).toEqual([]);
   });
 });
 

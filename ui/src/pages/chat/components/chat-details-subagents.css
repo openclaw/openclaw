@@ -5,39 +5,6 @@
   font-size: var(--control-ui-text-sm);
 }
 
-.chat-details-subagents__list {
-  display: grid;
-  gap: var(--details-row-list-gap, 4px);
-}
-
-/* Keep long names inside the desktop column rather than widening its grid track. */
-.chat-details-subagents:not(.chat-details-subagents--mobile) .chat-details-subagents__list {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.chat-details-subagents:not(.chat-details-subagents--mobile)
-  .chat-details-subagents__list
-  > [role="listitem"] {
-  min-width: 0;
-}
-
-.chat-details-subagents__row {
-  display: flex;
-  align-items: center;
-  gap: var(--details-row-gap, 8px);
-  width: 100%;
-  min-width: 0;
-  min-height: var(--details-row-height, 28px);
-  padding: var(--details-row-padding-block, 4px) var(--details-row-padding, 0px);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-  cursor: var(--cursor-action);
-}
-
 /* Avatar ink and badges set their own colors, so only the label recedes. */
 .chat-details-subagents__row--finished {
   color: var(--muted);
@@ -45,11 +12,6 @@
 
 .chat-details-subagents__row:is(:hover, :focus-visible) {
   background: var(--surface-hover);
-}
-
-.chat-details-subagents__row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .chat-details-subagents__badge {
@@ -63,16 +25,6 @@
   border-radius: 50%;
   background: var(--details-subagent-surface);
   box-shadow: 0 0 0 1px var(--details-subagent-surface);
-}
-
-.chat-details-subagents__spinner {
-  --spinner-art: var(--spinner-mask-small);
-  color: var(--accent);
-  display: block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  animation: btn-spinner-spin 1.5s linear infinite;
 }
 
 .chat-details-subagents__check {
@@ -97,25 +49,8 @@
   box-shadow: 0 0 0 1.5px var(--details-subagent-surface);
 }
 
-.chat-details-subagents:not(.chat-details-subagents--mobile)
-  .chat-details-subagents__badge
-  > .chat-details-subagents__spinner {
-  corner-shape: round;
-}
-
 .chat-details-subagents:not(.chat-details-subagents--mobile) .chat-details-subagents__check {
   stroke-width: 2.5;
-}
-
-.chat-details-subagents__name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.chat-details-subagents__name[data-scrollable="true"] {
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
 
 .chat-details-subagents__status {
@@ -195,16 +130,8 @@
 }
 
 .chat-details-subagents--mobile
-  .chat-details-subagents__list
-  > [role="listitem"]
-  + [role="listitem"] {
-  position: relative;
-}
-
-.chat-details-subagents--mobile
-  .chat-details-subagents__list
-  > [role="listitem"]
-  + [role="listitem"]::before {
+  .chat-details-subagents__item
+  + .chat-details-subagents__item::before {
   position: absolute;
   inset: 0 12px auto 40px;
   height: 1px;
@@ -227,10 +154,4 @@
 
 .chat-details-subagents--mobile .chat-details-subagents__status {
   font-size: var(--control-ui-text-sm);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-details-subagents__spinner {
-    animation: none;
-  }
 }

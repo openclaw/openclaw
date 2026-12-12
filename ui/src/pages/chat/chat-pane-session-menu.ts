@@ -1,10 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import type {
-  SidebarSessionMutationResult,
-  SidebarSessionMutationScope,
-} from "../../components/app-sidebar-session-types.ts";
+import type { SidebarSessionMutationScope } from "../../components/app-sidebar-session-types.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
 import {
   captureSessionMutationScope,
@@ -29,12 +26,17 @@ import { readSystemInfo } from "../../lib/system-info.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
-import type { ReadContinueInTerminalCommand } from "./chat-pane-session-menu-contract.ts";
+import type {
+  HeaderSessionOperation,
+  ReadContinueInTerminalCommand,
+} from "./chat-pane-session-menu-contract.ts";
 import { chatSessionPresentationTitle } from "./chat-pane-session-presentation.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
 
 registerChatSessionEnglish();
+
+const loadHeaderActions = () => import("./chat-pane-session-menu-actions.ts");
 
 export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   resolveHeaderSessionTitle(row: GatewaySessionRow | undefined): string {
@@ -99,30 +101,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       return true;
     }
     event.preventDefault();
-    const scope = this.captureHeaderSessionActionScope(true);
-    if (!scope) {
-      this.publishHeaderError(t("sessionsView.actionRequiresConnection"));
-      return true;
-    }
-    const owner = this.headerOutcomeOwner;
-    const draftSignal = this.headerSessionDraftAbortController.signal;
-    const capturedRow = { ...row };
-    void (async () => {
-      try {
-        const { runHeaderSessionMutation } = await retryControlUiImport(
-          () => import("./chat-pane-session-menu-actions.ts"),
-        );
-        await runHeaderSessionMutation(this, { kind: "toggle-archived" }, capturedRow, {
-          scope,
-          owner,
-          draftSignal,
-        });
-      } catch (error) {
-        if (this.isHeaderSessionActionCurrent(scope, owner)) {
-          this.publishHeaderError(error, owner);
-        }
-      }
-    })();
+    void this.runSessionShortcut(row, { kind: "toggle-archived" });
     return true;
   };
 
@@ -140,23 +119,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       this.connectionGeneration === generation
     ) {
       this.headerPresentation.platform = platform;
-    }
-  }
-
-  async openHeaderSessionGroup(
-    moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
-  ): Promise<void> {
-    const signal = this.headerSessionDraftAbortController.signal;
-    const owner = this.headerOutcomeOwner;
-    try {
-      const { openHeaderSessionGroup } = await retryControlUiImport(
-        () => import("./chat-pane-session-menu-actions.ts"),
-      );
-      if (this.ownsHeaderOutcome(owner)) {
-        await openHeaderSessionGroup(this, moveToGroup, signal);
-      }
-    } catch (error) {
-      this.publishHeaderError(error, owner);
     }
   }
 
@@ -206,46 +168,49 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     return result.command;
   }
 
-  async forkConversation(title?: string): Promise<ChatCommandDispatchResult> {
+  protected readonly moveToBackground = () => void this.forkConversation(undefined, true);
+
+  async forkConversation(title?: string, background?: true): Promise<ChatCommandDispatchResult> {
     const state = this.state;
     const row = state && selectedChatSessionRow(state);
     if (!state || !row || state.sessionsLoading || row.modelSelectionLocked === true) {
       this.publishHeaderError(t("common.refresh"));
       return "failed";
     }
-    const scope = this.captureHeaderSessionActionScope();
+    return this.runSessionShortcut(row, { kind: "fork", title, background });
+  }
+
+  private async runSessionShortcut(
+    row: GatewaySessionRow,
+    action: Extract<HeaderSessionOperation, { kind: "fork" | "toggle-archived" }>,
+  ): Promise<ChatCommandDispatchResult> {
+    const scope = this.captureHeaderSessionActionScope(action.kind === "toggle-archived");
     if (!scope) {
       this.publishHeaderError(t("sessionsView.actionRequiresConnection"));
       return "failed";
     }
     const owner = this.headerOutcomeOwner;
-    const sessionId = state.currentSessionId;
-    const agentId = resolveChatAgentId(state);
-    const isCurrent = () =>
-      !scope.signal.aborted &&
-      this.state === state &&
-      this.isHeaderSessionActionCurrent(scope, owner) &&
-      state.currentSessionId === sessionId &&
-      areUiSessionKeysEquivalent(state.sessionKey, row.key) &&
-      resolveChatAgentId(state) === agentId;
-    const { runHeaderSessionMutation } = await retryControlUiImport(
-      () => import("./chat-pane-session-menu-actions.ts"),
-    );
-    if (!isCurrent()) {
-      return "cancelled";
+    const state = this.state;
+    const admission = {
+      scope,
+      owner,
+      draftSignal: this.headerSessionDraftAbortController.signal,
+      fork:
+        action.kind === "fork" && state
+          ? { state, sessionId: state.currentSessionId, agentId: resolveChatAgentId(state) }
+          : undefined,
+    };
+    const captured = { ...row };
+    try {
+      const { runHeaderSessionMutation } = await retryControlUiImport(loadHeaderActions);
+      const result = await runHeaderSessionMutation(this, action, captured, admission);
+      return result === "completed" ? "completed" : result === "stale" ? "cancelled" : "failed";
+    } catch (error) {
+      if (this.isHeaderSessionActionCurrent(scope, owner)) {
+        this.publishHeaderError(error, owner);
+      }
+      return "failed";
     }
-    const result = await runHeaderSessionMutation(
-      this,
-      { kind: "fork", title },
-      { ...row },
-      {
-        scope,
-        owner,
-        draftSignal: this.headerSessionDraftAbortController.signal,
-        isCurrent,
-      },
-    );
-    return result === "completed" ? "completed" : result === "stale" ? "cancelled" : "failed";
   }
 
   captureHeaderSessionActionScope(
@@ -341,7 +306,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const owner = this.headerOutcomeOwner;
     const platform = this.loadHeaderPlatform(client, this.connectionGeneration);
     try {
-      const { loadHeaderWorkspaceData } = await import("./chat-pane-session-menu-actions.ts");
+      const { loadHeaderWorkspaceData } = await loadHeaderActions();
       await loadHeaderWorkspaceData(this, row, agentWorkspace, workspaceGit, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);
@@ -393,9 +358,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {
     const owner = this.headerOutcomeOwner;
     try {
-      const { revealHeaderWorkspace } = await retryControlUiImport(
-        () => import("./chat-pane-session-menu-actions.ts"),
-      );
+      const { revealHeaderWorkspace } = await retryControlUiImport(loadHeaderActions);
       await revealHeaderWorkspace(this, row, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);

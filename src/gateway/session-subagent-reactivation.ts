@@ -12,6 +12,7 @@ import {
 import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
+  isSameSubagentTask,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -56,7 +57,13 @@ export async function reactivateCompletedSubagentSession(params: {
     return false;
   }
   const existing = paused ?? (await getLatestSubagentRunByChildSessionKey(params.sessionKey));
-  if (!existing || typeof existing.execution.endedAt !== "number") {
+  if (
+    !existing ||
+    typeof existing.execution.endedAt !== "number" ||
+    (!params.continuesPausedTask &&
+      admittedEntry?.backgroundTurn &&
+      isSameSubagentTask(existing, admittedEntry.backgroundTurn))
+  ) {
     return false;
   }
   if (params.gatewayContextResolver && !params.gatewayContextResolver()) {

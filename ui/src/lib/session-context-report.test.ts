@@ -42,7 +42,7 @@ function setup(...reads: Promise<ReturnType<typeof response>>[]) {
   for (const read of reads) {
     request.mockReturnValueOnce(read);
   }
-  const { gateway, publish } = createApplicationGateway();
+  const { gateway, publish, publishEvent } = createApplicationGateway();
   const client = createTestGatewayClient(request);
   publish({
     ...gateway.snapshot,
@@ -50,7 +50,13 @@ function setup(...reads: Promise<ReturnType<typeof response>>[]) {
     client,
     hello: gatewayHelloForMethods([]),
   });
-  return { gateway, publish, request, store: sessionContextReportsForGateway(gateway) };
+  return {
+    gateway,
+    publish,
+    publishEvent,
+    request,
+    store: sessionContextReportsForGateway(gateway),
+  };
 }
 
 it.each([true, false])(
@@ -342,7 +348,7 @@ it("recovers once for two consumers and preserves server backoff while demand is
 });
 
 it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced usage", async () => {
-  const { request, store } = setup();
+  const { request, store, publishEvent } = setup();
   const owner = {};
   onTestFinished(() => store.unwatch(owner));
   const usage = (totalCost: number, missingCostEntries = 0) => ({
@@ -352,6 +358,7 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     output: 200,
     cacheRead: 3_000,
     cacheWrite: 0,
+    cacheUnmeasuredInput: 0,
   });
   const read = async (row: Record<string, unknown>, partial?: object) => {
     request.mockResolvedValueOnce({
@@ -397,4 +404,105 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   expect(await read({ usage: usage(0, 3) })).toMatchObject({ unpriced: true });
   // A rotated instance's total belongs to that instance, not this chat.
   expect(await read({ sessionId: "previous", usage: usage(12) })).toBeNull();
+  // A copy that took a moved skill adds the original's spend; incomplete original counters give no ratio.
+  const original = { sessionKey: "agent:main:original", sessionId: "original-instance" };
+  const moved = { ...target, movedFrom: { ...original, runId: "inventory" } };
+  store.watch(owner, moved);
+  await store.refresh(moved);
+  const earlier = { sessionKey: "agent:main:earlier", sessionId: "earlier-instance" };
+  const payload = { ...earlier, runId: "stock-check" };
+  let settleDuringRead = false;
+  const earlierRow = {
+    key: earlier.sessionKey,
+    sessionId: earlier.sessionId,
+    usage: usage(0.5),
+    movedRunId: "shelf-audit",
+    forkSource: original,
+    computing: false,
+  };
+  const readMoved = async (originalRow: Record<string, unknown>, repeated = false) => {
+    const rows = [
+      { key: target.sessionKey, sessionId: target.sessionId, usage: usage(1) },
+      {
+        key: original.sessionKey,
+        sessionId: original.sessionId,
+        ...originalRow,
+        movedRunId: repeated ? "stock-check" : undefined,
+        forkSource: earlier,
+      },
+      earlierRow,
+    ];
+    request.mockImplementation((method, params) => {
+      const query = asNullableObjectRecord(params);
+      const row = rows.find((item) => item.key === query?.key);
+      if (method === "sessions.describe") {
+        return { session: row };
+      }
+      if (row?.key === original.sessionKey && query?.throughMovedRunId !== "inventory") {
+        return { sessions: [{ ...row, usage: { ...usage(6), input: 9000, cacheRead: 0 } }] };
+      }
+      if (row?.key === earlier.sessionKey && query?.throughMovedRunId !== "stock-check") {
+        return { sessions: [{ ...row, usage: usage(9) }] };
+      }
+      if (row === earlierRow && settleDuringRead) {
+        settleDuringRead = false;
+        publishEvent({
+          type: "event",
+          event: "sessions.changed",
+          payload: { ...payload, phase: "end" },
+        });
+        return { sessions: [{ ...row, computing: true, usage: usage(0.5) }] };
+      }
+      return { sessions: row ? [row] : [] };
+    });
+    await store.refresh(moved);
+    return store.get(moved).cost;
+  };
+  expect(await readMoved({ usage: usage(2) })).toMatchObject({ usd: 3, cacheHitRate: 0.75 });
+  expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({
+    usd: 3.5,
+    input: 3000,
+    output: 600,
+    partial: false,
+    cacheHitRate: 0.75,
+  });
+  earlierRow.computing = true;
+  expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ usd: 3.5, partial: true });
+  earlierRow.usage = usage(1);
+  publishEvent({
+    type: "event",
+    event: "session.message",
+    payload: { ...payload, runId: "other" },
+  });
+  expect(store.get(moved).loading).toBe(false);
+  publishEvent({ type: "event", event: "session.message", payload });
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 4, partial: true }));
+  earlierRow.computing = false;
+  publishEvent({ type: "event", event: "sessions.changed", payload: { ...payload, phase: "end" } });
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 4, partial: false }));
+  settleDuringRead = true;
+  earlierRow.usage = usage(2);
+  await readMoved({ usage: usage(2) }, true);
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 5, partial: false }));
+  expect(await readMoved({ usage: usage(9), sessionId: "rotated" }, true)).toMatchObject({
+    usd: 1,
+    partial: true,
+    cacheHitRate: null,
+  });
+  expect(await readMoved({ usage: usage(2), computing: true })).toMatchObject({
+    partial: true,
+    cacheHitRate: null,
+  });
+  request.mockImplementation((_method, params) => {
+    if (asNullableObjectRecord(params)?.key === target.sessionKey) {
+      return { sessions: [{ ...response().sessions[0], usage: usage(1) }] };
+    }
+    throw new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message: "Missing source" });
+  });
+  expect(await store.refresh(moved)).toBe("ready");
+  expect(store.get(moved)).toMatchObject({
+    report,
+    failed: false,
+    cost: { usd: 1, partial: true, cacheHitRate: null },
+  });
 });

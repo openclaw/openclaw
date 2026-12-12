@@ -140,6 +140,7 @@ export function resolveSkillManifestMetadata(
   const osRaw = resolveOpenClawManifestOs(metadataObj);
   return {
     always: typeof metadataObj.always === "boolean" ? metadataObj.always : undefined,
+    kind: metadataObj.kind === "workflow" ? "workflow" : undefined,
     emoji: readStringValue(metadataObj.emoji),
     homepage: readStringValue(metadataObj.homepage),
     skillKey: readNonEmptyStringPreservingWhitespace(metadataObj.skillKey),

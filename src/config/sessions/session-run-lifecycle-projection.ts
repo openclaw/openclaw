@@ -434,13 +434,23 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
-    Pick<SessionEntry, "providerReview" | "resumeAfterRestart"> =
+    Pick<SessionEntry, "providerReview" | "resumeAfterRestart" | "backgroundTurn"> =
     derivePersistedSessionLifecyclePatch({
       entry,
       event: params.event,
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
+  const moved = entry.backgroundTurn;
+  if (
+    terminal &&
+    moved &&
+    moved.endedAt === undefined &&
+    patch.endedAt !== undefined &&
+    (moved.runId === eventRunId || moved.runId === eventClientRunId)
+  ) {
+    patch.backgroundTurn = { ...moved, endedAt: patch.endedAt };
+  }
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }

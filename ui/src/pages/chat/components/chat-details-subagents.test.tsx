@@ -1,8 +1,12 @@
 /* @vitest-environment jsdom */
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
+import { createApplicationGatewaySnapshot } from "../../../test-helpers/application-context-fixtures.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { sessionMutationGatewayHello } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { readSubagentStop } from "../chat-abort-request.ts";
 import { ChatDetailsSubagents, type ChatDetailsSubagentsProps } from "./chat-details-subagents.tsx";
 
 type Row = ChatDetailsSubagentsProps["rows"][number];
@@ -83,6 +87,55 @@ it.each([
     expect([openCollection, openChild].map((fn) => fn.mock.calls.length)).toEqual([2, 2]);
   },
 );
+
+it.each([false, true])("releases pending Stop after the Gateway answers (ok=%s)", async (ok) => {
+  const refresh = vi.fn();
+  const request = vi.fn(async () => {
+    if (!ok) {
+      throw new Error("Stop refused");
+    }
+    return { status: "no-active-run" };
+  });
+  const gateway = createApplicationGatewaySnapshot({
+    phase: "connected",
+    client: createTestGatewayClient(request),
+    hello: sessionMutationGatewayHello(),
+  });
+  const view = mountSolid(() => (
+    <ChatDetailsSubagents
+      rows={[
+        { key: "child", label: "Review", status: "running" },
+        { key: "waiting", label: "Waiting", status: "waiting" },
+      ]}
+      mobile={false}
+      collapsed={false}
+      workingLabel="Working"
+      onOpenSubagent={vi.fn()}
+      onOpenSubagents={vi.fn()}
+      stopForSubagent={(key) => {
+        const { stop } = readSubagentStop(gateway, {
+          key,
+          kind: "direct",
+          hasActiveRun: true,
+          activeRunIds: key === "child" ? ["run"] : [],
+        });
+        return (
+          stop &&
+          (async () => {
+            await stop(refresh);
+          })
+        );
+      }}
+    />
+  ));
+  const button = view.getByRole("button", { name: /Stop/ }) as HTMLButtonElement;
+  button.click();
+  flush();
+  expect(button.disabled).toBe(true);
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", { key: "child", runId: "run" });
+  expect(refresh).toHaveBeenCalledTimes(ok ? 1 : 0);
+});
 
 it("omits empty content and removes collapsed activity when the last waiting child settles", () => {
   const { view, setRows, setCollapsed } = mountSubagents([]);

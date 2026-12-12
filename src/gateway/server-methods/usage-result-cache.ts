@@ -36,6 +36,7 @@ export type SessionsUsageSnapshot = Pick<
   "updatedAt" | "sessions" | "cacheStatus" | "partial"
 > & {
   sources: UsageSessionSelection[];
+  throughMs?: number;
   /** Overview projections keep folded usage packed; rows reference it by agent and key. */
   overviewUsage?: UsageOverviewUsage;
   /** Unfiltered overviews summed in SQL; `sessions` then holds only the page candidates. */
@@ -69,6 +70,7 @@ type SessionsUsageCacheKeyParams = {
   dayBucket?: UsageDailyBucket;
   groupingMode: UsageGroupingMode;
   specificKey: string | null;
+  throughMovedRunId?: string;
   includeContextWeight: boolean;
   /** Overview rows fold quarter summaries; detail rows carry per-quarter arrays. */
   projection: "overview" | "detail";
@@ -87,6 +89,7 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     usageDayBucketCacheKey(params.dayBucket),
     params.groupingMode,
     params.specificKey,
+    params.throughMovedRunId,
     params.includeContextWeight,
     params.creatorKey,
     params.projection,

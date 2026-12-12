@@ -31,6 +31,11 @@ import {
   resolveRequesterProjectByGitUrl,
 } from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
+import {
+  findBackgroundableTurn,
+  registerBackgroundTurn,
+  type BackgroundTurn,
+} from "../session-background-turn.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
 import { resolveSessionCreateCatalogSelectionError } from "../session-create-model-selection.js";
@@ -267,6 +272,29 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
+    let backgroundTurn: BackgroundTurn | undefined;
+    if (p.backgroundActiveTurn) {
+      if (
+        !parentSessionKey ||
+        p.fork !== true ||
+        p.forkFrom !== "last-completed" ||
+        hasInitialTurn
+      ) {
+        return respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "backgroundActiveTurn requires parentSessionKey, fork=true, forkFrom=last-completed and no initial turn",
+        );
+      }
+      backgroundTurn = findBackgroundableTurn(cfg, parentSessionKey);
+      if (!backgroundTurn) {
+        return respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "Only a running step-by-step skill can move to the background.",
+        );
+      }
+    }
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
       attachments,
@@ -579,6 +607,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       worktree: p.worktree,
       fork: p.fork,
       forkFrom: p.forkFrom,
+      movedRunId: backgroundTurn?.runId,
       ...resolveSessionCreateSpawnContext({
         client,
         creation: sessionCreation,
@@ -665,6 +694,15 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           signal,
         });
         await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
+        if (backgroundTurn) {
+          await registerBackgroundTurn({
+            turn: backgroundTurn,
+            cfg,
+            foregroundSessionKey: session.key,
+            foregroundAgentId: session.agentId,
+            resolveGatewayContext: context.resolveGatewayContext,
+          });
+        }
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;

@@ -1,8 +1,34 @@
+import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
 const enChatToolLabels = {
   chat: {
+    view: {
+      workingDetails: "Agent is working. View details",
+      runInBackground: "Run in background",
+    },
+    progressLabels: {
+      shelling: "Shelling",
+      scuttling: "Scuttling",
+      clawing: "Clawing",
+      pinching: "Pinching",
+      molting: "Molting",
+      bubbling: "Bubbling",
+      tiding: "Tiding",
+      reefing: "Reefing",
+      cracking: "Cracking",
+      sifting: "Sifting",
+      brining: "Brining",
+      nautiling: "Nautiling",
+      krilling: "Krilling",
+      barnacling: "Barnacling",
+      lobstering: "Lobstering",
+      tidepooling: "Tidepooling",
+      pearling: "Pearling",
+      snapping: "Snapping",
+      surfacing: "Surfacing",
+    },
     toolCards: {
       subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
       subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",
@@ -300,12 +326,8 @@ const enChatToolLabels = {
 } satisfies TranslationMap;
 
 export const registerChatToolLabelsEnglish = Object.assign(
-  () => {
-    const { activity, review, verbs, ...labels } = enChatToolLabels.chat.toolCards;
-    Object.assign(en.chat.toolCards, labels);
-    Object.assign(en.chat.toolCards.activity, activity);
-    Object.assign(en.chat.toolCards.review, review);
-    Object.assign(en.chat.toolCards.verbs, verbs);
+  () => mergeCatalog(en, enChatToolLabels),
+  {
+    catalog: enChatToolLabels,
   },
-  { catalog: enChatToolLabels },
 );
