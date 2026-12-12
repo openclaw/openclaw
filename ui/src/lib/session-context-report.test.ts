@@ -42,7 +42,7 @@ function setup(...reads: Promise<ReturnType<typeof response>>[]) {
   for (const read of reads) {
     request.mockReturnValueOnce(read);
   }
-  const { gateway, publish } = createApplicationGateway();
+  const { gateway, publish, publishEvent } = createApplicationGateway();
   const client = createTestGatewayClient(request);
   publish({
     ...gateway.snapshot,
@@ -50,7 +50,13 @@ function setup(...reads: Promise<ReturnType<typeof response>>[]) {
     client,
     hello: gatewayHelloForMethods([]),
   });
-  return { gateway, publish, request, store: sessionContextReportsForGateway(gateway) };
+  return {
+    gateway,
+    publish,
+    publishEvent,
+    request,
+    store: sessionContextReportsForGateway(gateway),
+  };
 }
 
 it.each([true, false])(
@@ -342,7 +348,7 @@ it("recovers once for two consumers and preserves server backoff while demand is
 });
 
 it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced usage", async () => {
-  const { request, store } = setup();
+  const { request, store, publishEvent } = setup();
   const owner = {};
   onTestFinished(() => store.unwatch(owner));
   const usage = (totalCost: number, missingCostEntries = 0) => ({
@@ -404,6 +410,14 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
   store.watch(owner, moved);
   await store.refresh(moved);
   const earlier = { sessionKey: "agent:main:earlier", sessionId: "earlier-instance" };
+  const earlierRow = {
+    key: earlier.sessionKey,
+    sessionId: earlier.sessionId,
+    usage: usage(0.5),
+    movedRunId: "shelf-audit",
+    forkSource: original,
+    computing: false,
+  };
   const readMoved = async (originalRow: Record<string, unknown>, repeated = false) => {
     const rows = [
       { key: target.sessionKey, sessionId: target.sessionId, usage: usage(1) },
@@ -414,13 +428,7 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
         movedRunId: repeated ? "stock-check" : undefined,
         forkSource: earlier,
       },
-      {
-        key: earlier.sessionKey,
-        sessionId: earlier.sessionId,
-        usage: usage(0.5),
-        movedRunId: "shelf-audit",
-        forkSource: original,
-      },
+      earlierRow,
     ];
     request.mockImplementation((method, params) => {
       const query = asNullableObjectRecord(params);
@@ -447,6 +455,21 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     partial: false,
     cacheHitRate: 0.75,
   });
+  earlierRow.computing = true;
+  expect(await readMoved({ usage: usage(2) }, true)).toMatchObject({ usd: 3.5, partial: true });
+  earlierRow.usage = usage(1);
+  const payload = { ...earlier, runId: "stock-check" };
+  publishEvent({
+    type: "event",
+    event: "session.message",
+    payload: { ...payload, runId: "other" },
+  });
+  expect(store.get(moved).loading).toBe(false);
+  publishEvent({ type: "event", event: "session.message", payload });
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 4, partial: true }));
+  earlierRow.computing = false;
+  publishEvent({ type: "event", event: "sessions.changed", payload: { ...payload, phase: "end" } });
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 4, partial: false }));
   expect(await readMoved({ usage: usage(9), sessionId: "rotated" }, true)).toMatchObject({
     usd: 1,
     partial: true,

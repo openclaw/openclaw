@@ -1,10 +1,13 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
 } from "../../../../src/infra/session-cost-usage-totals.js";
 import type { SessionUsageEntry, SessionsUsageResult } from "../../../../src/shared/usage-types.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ApplicationGateway } from "../../app/gateway.ts";
 import { areUiSessionKeysEquivalent } from "./session-key.ts";
+import { parseSessionChangedEvent } from "./session-row-reconcile.ts";
 import type { SessionRequestClient } from "./session-types.ts";
 
 export async function readMovedUsage(
@@ -16,6 +19,7 @@ export async function readMovedUsage(
   signal: AbortSignal,
 ) {
   const seen = new Set([target.sessionId]);
+  const earlier = new Map<string, typeof source>();
   const usage = createEmptyCostUsageTotals();
   let partial = !own;
   let measured = Boolean(own);
@@ -64,11 +68,49 @@ export async function readMovedUsage(
       break;
     }
     partial ||= Boolean(response?.partial || row?.computing || !row?.usage);
+    if (next !== source && (row?.computing || session.activeRunIds?.includes(throughMovedRunId))) {
+      earlier.set(sessionId, next);
+    }
     next =
       session.movedRunId && session.forkSource
         ? { ...session.forkSource, runId: session.movedRunId }
         : undefined;
     partial ||= Boolean(session.movedRunId && !next);
   }
-  return { usage: measured ? usage : undefined, partial };
+  function observeEarlier(gateway: ApplicationGateway, invalidate: () => void) {
+    return gateway.subscribeEvents(({ event, payload }) => {
+      if (event !== "session.message" && event !== "sessions.changed") {
+        return;
+      }
+      const parsed = parseSessionChangedEvent(payload);
+      if (!parsed) {
+        return;
+      }
+      const [row, envelope] = parsed;
+      const run = row.sessionId && earlier.get(row.sessionId);
+      if (
+        !run ||
+        !areUiSessionKeysEquivalent(row.key, run.sessionKey) ||
+        (target.agentId && row.agentId && row.agentId !== target.agentId)
+      ) {
+        return;
+      }
+      const terminal = envelope.phase === "end" || envelope.phase === "error";
+      const message = event === "session.message" || envelope.phase === "message";
+      const role = asOptionalRecord(envelope.message)?.role;
+      if (
+        (terminal || (message && (!role || role === "assistant"))) &&
+        (row.runId === run.runId ||
+          row.clientRunId === run.runId ||
+          (!row.runId && message && row.activeRunIds?.includes(run.runId)))
+      ) {
+        invalidate();
+      }
+    });
+  }
+  return {
+    usage: measured ? usage : undefined,
+    partial,
+    observeEarlier: earlier.size ? observeEarlier : undefined,
+  };
 }

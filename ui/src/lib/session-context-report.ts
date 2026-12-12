@@ -51,6 +51,7 @@ type Entry = {
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
   retry: ReturnType<typeof createGatewayRetryOwner>;
+  stopEarlier?: () => void;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
 const stores = new WeakMap<ApplicationGateway, ReturnType<typeof createSessionContextReports>>();
@@ -94,6 +95,11 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const demanded = (key: string) =>
     [...watchers.values()].some((watcher) => watcher.key === key && watcher.presented);
   const cancel = (entry: Entry) => {
+    if (entry.stopEarlier) {
+      entry.stopEarlier();
+      delete entry.stopEarlier;
+      entry.resolved = false;
+    }
     entry.request?.controller.abort();
     delete entry.request;
     entry.snapshot = { ...entry.snapshot, loading: false };
@@ -158,6 +164,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         if (!current()) {
           return "retired";
         }
+        entry.stopEarlier?.();
+        entry.stopEarlier = moved?.observeEarlier?.(gateway, () => invalidate(key, entry));
         entry.retry.reset();
         const usage = moved?.usage ?? own;
         const countersIncomplete = Boolean(response.partial || row?.computing || moved?.partial);
@@ -279,6 +287,12 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     }
   }
 
+  function invalidate(key: string, entry: Entry) {
+    entry.target = { ...entry.target };
+    entry.resolved = false;
+    loadIfNeeded(key, entry);
+  }
+
   function loadIfNeeded(key: string, entry: Entry) {
     if (!visible()) {
       cancel(entry);
@@ -340,9 +354,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           movedFrom.sessionKey === source.sessionKey &&
           (!agent || agent === agentId)
         ) {
-          entry.target = { ...entry.target };
-          entry.resolved = false;
-          loadIfNeeded(key, entry);
+          invalidate(key, entry);
         }
       }
     },
