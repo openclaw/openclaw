@@ -1,4 +1,3 @@
-import { answerTokenBudgetPolicy } from "@openclaw/ai/internal/openai";
 import type {
   AgentHarnessIsolatedCompletionParamsV2,
   AgentHarnessIsolatedCompletionResult,
@@ -25,17 +24,6 @@ export async function runHostPreparedIsolatedCompletion(
     timeout.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
   }, timeoutMs).unref();
   const requestStartedAt = params.onRequestComplete ? performance.now() : undefined;
-  const options = {
-    maxTokens: params.streamParams?.maxTokens,
-    temperature: params.streamParams?.temperature,
-    reasoning: params.thinkLevel,
-    responseFormat: params.outputSchema,
-    // Title callers must select strict parsing before transport recovery loses tag provenance.
-    strictReasoningTags: params.outputTextPolicy === "strict-visible",
-    signal,
-  };
-  // Only a private answer budget may gain thinking room in the transport, never a caller ceiling.
-  answerTokenBudgetPolicy.copy(params.streamParams, options);
   try {
     const assistant = await completeWithPreparedSimpleCompletionModel({
       assertCurrent: params.assertCurrent,
@@ -47,7 +35,15 @@ export async function runHostPreparedIsolatedCompletion(
         messages: [{ role: "user", content: params.prompt, timestamp: Date.now() }],
         tools: [],
       },
-      options,
+      options: {
+        maxTokens: params.streamParams?.maxTokens,
+        temperature: params.streamParams?.temperature,
+        reasoning: params.thinkLevel,
+        responseFormat: params.outputSchema,
+        // Title callers must select strict parsing before transport recovery loses tag provenance.
+        strictReasoningTags: params.outputTextPolicy === "strict-visible",
+        signal,
+      },
     });
     params.onResult?.({ assistant });
     signal.throwIfAborted();

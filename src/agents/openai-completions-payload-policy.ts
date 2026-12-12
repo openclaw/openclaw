@@ -1,4 +1,3 @@
-import { answerTokenBudgetPolicy } from "@openclaw/ai/internal/openai";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -61,10 +60,6 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     resolveAliasedParamValue(sources, ["extra_body", "extraBody"]),
     "extra_body",
   );
-  // A configured output cap is a ceiling, so the transport must not widen the answer budget.
-  const configuresOutputCap =
-    extraBody !== undefined &&
-    (Object.hasOwn(extraBody, "max_tokens") || Object.hasOwn(extraBody, "max_completion_tokens"));
   return (model, context, options) => {
     const stripStore = shouldStripOpenAICompletionsStore(model);
     if (
@@ -73,9 +68,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     ) {
       return streamFn(model, context, options);
     }
-    const requestOptions =
-      configuresOutputCap && options ? answerTokenBudgetPolicy.withoutPrivate(options) : options;
-    return streamWithPayloadPatch(streamFn, model, context, requestOptions, (payload) => {
+    return streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
       if (configuredChatTemplateKwargs) {
         const existing = payload.chat_template_kwargs;
         payload.chat_template_kwargs =

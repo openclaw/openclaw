@@ -5,11 +5,7 @@ import {
 } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { convertMessages } from "../openai-completions-messages.js";
-import {
-  answerTokenBudgetPolicy,
-  measuredRequestPressure,
-  type OpenAICompletionsOptions,
-} from "../provider-options.js";
+import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   PROVIDER_MODEL_INPUT,
@@ -198,51 +194,6 @@ export function buildOpenAICompletionsParams(
   return buildOpenAICompletionsRequest(model, context, options, { mode: "managed" });
 }
 
-// Headroom for servers that keep thinking because off has no wire control (minimal budget).
-const UNSENT_OFF_THINKING_TOKENS = 1_024;
-const THINKING_CONTROL_FIELDS = [
-  "reasoning_effort",
-  "reasoning",
-  "thinking",
-  "enable_thinking",
-  "chat_template_kwargs",
-] as const;
-
-const unsentOffHeadroom = new WeakMap<
-  object,
-  { field: "max_tokens" | "max_completion_tokens"; answerCap: number; cap: number }
->();
-
-/**
- * Configured payload hooks run after the builder and may add the off control it could not
- * emit; then the private answer budget no longer needs thinking room. A cap a hook changed
- * stays as written. The hook-owned payload is never modified, so a frozen original or
- * replacement is safe; the narrower cap goes out on a shallow copy.
- */
-export function releaseUnsentOffThinkingHeadroom<T extends Record<string, unknown>>(
-  request: Record<string, unknown>,
-  payload: T,
-): T {
-  const entry = unsentOffHeadroom.get(request);
-  if (!entry || payload[entry.field] !== entry.cap || !sendsThinkingOff(payload)) {
-    return payload;
-  }
-  return { ...payload, [entry.field]: entry.answerCap };
-}
-
-/** Hook-added fields only count when they actually switch thinking off. */
-function sendsThinkingOff(payload: Record<string, unknown>): boolean {
-  const off = (value: unknown, key: string, disabled: unknown) =>
-    typeof value === "object" && value !== null && Reflect.get(value, key) === disabled;
-  return (
-    payload.reasoning_effort === "none" ||
-    payload.enable_thinking === false ||
-    off(payload.chat_template_kwargs, "enable_thinking", false) ||
-    off(payload.thinking, "type", "disabled") ||
-    off(payload.reasoning, "enabled", false)
-  );
-}
-
 type CompletionsRequest = Record<string, unknown> & {
   model: string;
   messages: unknown[];
@@ -296,8 +247,6 @@ export function buildOpenAICompletionsRequest(
     | { mode: "direct"; compat: ResolvedOpenAICompletionsCompat; cacheRetention: CacheRetention },
 ): CompletionsRequest {
   let contextOutputCap: number | undefined;
-  let contextOutputRoom: number | undefined;
-  let contextWindowTokens: number | undefined;
   const resolvedPolicy =
     policy.mode === "direct" ? policy : { ...policy, compat: getCompat(model) };
   const compat = resolvedPolicy.compat;
@@ -485,7 +434,6 @@ export function buildOpenAICompletionsRequest(
     const effectiveContextTokens =
       asPositiveFiniteNumber((model as { contextTokens?: number }).contextTokens) ??
       asPositiveFiniteNumber(model.contextWindow);
-    contextWindowTokens = effectiveContextTokens;
     let clampedMaxTokens = effectiveMaxTokens;
     const modelOutputLimit = asPositiveFiniteNumber(model.maxTokens);
     const modelMaxTokens =
@@ -520,7 +468,6 @@ export function buildOpenAICompletionsRequest(
       const estimatedInputTokens =
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
       const remainingBudget = Math.max(0, effectiveContextTokens - estimatedInputTokens - 1);
-      contextOutputRoom = remainingBudget;
       if (clampedMaxTokens > remainingBudget) {
         // Tool arguments need useful headroom even when the provider accepts a smaller cap.
         const minimumOutputTokens =
@@ -610,34 +557,6 @@ export function buildOpenAICompletionsRequest(
     ) {
       params.reasoning_effort = nativeEffort;
     }
-  }
-  const maxTokensField =
-    compat.maxTokensField === "max_tokens" ? "max_tokens" : "max_completion_tokens";
-  const answerCap = params[maxTokensField];
-  if (
-    model.reasoning &&
-    thinkingEnabled === false &&
-    typeof answerCap === "number" &&
-    answerTokenBudgetPolicy.isPrivate(options) &&
-    !THINKING_CONTROL_FIELDS.some((field) => params[field] !== undefined)
-  ) {
-    // Only private answer budgets may grow; explicit caller limits stay absolute.
-    const room =
-      contextOutputRoom ??
-      (contextWindowTokens === undefined
-        ? Number.POSITIVE_INFINITY
-        : contextWindowTokens - estimateOpenAICompletionsInputTokens(params) - 1);
-    // Off never reaches this server, so it thinks at its own default inside the answer cap.
-    const cap = Math.max(
-      answerCap,
-      Math.min(
-        answerCap + UNSENT_OFF_THINKING_TOKENS,
-        asPositiveFiniteNumber(model.maxTokens) ?? Number.POSITIVE_INFINITY,
-        room,
-      ),
-    );
-    params[maxTokensField] = cap;
-    unsentOffHeadroom.set(params, { field: maxTokensField, answerCap, cap });
   }
   if (direct) {
     if (compat.openRouterRouting) {

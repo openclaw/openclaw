@@ -61,10 +61,9 @@ describe("isolated completion token budgets", () => {
       );
       expect(completion).toHaveBeenNthCalledWith(
         5,
-        // The private answer budget carries its marker; explicit limits above never do.
         expect.objectContaining({
           thinkLevel: "off",
-          streamParams: expect.objectContaining({ maxTokens: 300 }),
+          streamParams: { maxTokens: route === "cli" ? 300 : 1_324 },
         }),
       );
     },
