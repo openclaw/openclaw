@@ -2,7 +2,6 @@ import { isParentOwnedBackgroundAcpSession } from "@openclaw/acp-core/session-in
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
-import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
@@ -27,7 +26,6 @@ import {
   resolveReplyDeliveryAccountId,
   resolveReplyToMode,
 } from "./reply-threading.js";
-import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
 import type { ResponsePrefixContext } from "./response-prefix-template.js";
 
 function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState["ctx"]) {
@@ -41,8 +39,15 @@ function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState
 }
 
 export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyState) {
-  const { cfg, ctx, markInboundDedupeReplayUnsafe, replyRoute, sessionStoreEntry, turnLedger } =
-    state;
+  const {
+    cfg,
+    ctx,
+    groupId,
+    markInboundDedupeReplayUnsafe,
+    replyRoute,
+    sessionStoreEntry,
+    turnLedger,
+  } = state;
   const assertPreparationCurrent = () => {
     state.getPreDispatchAbortSignal()?.throwIfAborted();
     state.params.replyOptions?.operatorAuthority?.assertCurrent();
@@ -171,11 +176,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     }
     if (!normalizeReplyMediaPaths) {
       const { createReplyMediaPathNormalizer } = await loadReplyMediaPathsRuntime();
-      const requester = resolveInboundReplyToolAuthorityOverlay({
-        ctx,
-        senderIsOwner: false,
-        disableTools: false,
-      });
       normalizeReplyMediaPaths = createReplyMediaPathNormalizer({
         cfg,
         agentId: state.sessionAgentId,
@@ -183,7 +183,13 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
         workspaceDir: state.workspaceDir,
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,
-        requesterOrigin: captureRequesterOrigin({ ...requester, sessionKey: ctx.SessionKey }),
+        groupId,
+        groupChannel: ctx.GroupChannel,
+        groupSpace: ctx.GroupSpace,
+        requesterSenderId: ctx.SenderId,
+        requesterSenderName: ctx.SenderName,
+        requesterSenderUsername: ctx.SenderUsername,
+        requesterSenderE164: ctx.SenderE164,
       });
     }
     return await normalizeReplyMediaPaths(payload);

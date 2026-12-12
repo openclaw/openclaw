@@ -4,7 +4,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { resolveAgentIdentity, resolveResponsePrefix } from "../../agents/identity.js";
-import { resolveManagedMediaRoot } from "../../agents/sandbox-paths.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import {
   copyReplyPayloadMetadata,
@@ -555,19 +554,17 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
     const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
+    if (mediaUrls?.length && workspaceRoots.length > 0) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          // The Gateway sees only the session key, so a turn's room policy is applied here.
-          const staged =
-            localPath &&
-            (workspaceRoots.some((root) =>
+          if (
+            !localPath ||
+            !workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            ) ||
-              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
-          if (!staged) {
+            )
+          ) {
             return mediaUrl;
           }
           return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
