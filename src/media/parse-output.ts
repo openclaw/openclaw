@@ -269,7 +269,7 @@ function splitMediaDirectiveParts(payload: string): string[] {
     const previous = parts.at(-1);
     const previousCandidate = previous ? normalizeMediaSource(cleanCandidate(previous)) : "";
     if (
-      MEDIA_SOURCE_ROOT_RE.test(previousCandidate) &&
+      looksLikeLocalFilePath(previousCandidate) &&
       !beginsIndependentMediaSource(candidate) &&
       (!HAS_FILE_EXT.test(previousCandidate) || !isValidMedia(candidate))
     ) {
