@@ -62,7 +62,9 @@ type PairingOptions = {
 };
 
 async function mutatePairing(params: PairingOptions, mutation: PairingMutation) {
-  const channel = safeChannelKey(params.channel);
+  const channelId = params.channel;
+  const pairingAdapter = params.pairingAdapter;
+  const channel = safeChannelKey(channelId);
   const assertCurrent = params.assertCurrent;
   const context = captureOpenClawStateWorkerContext({ env: params.env ?? process.env });
   for (let attempt = 0; ; attempt++) {
@@ -74,12 +76,11 @@ async function mutatePairing(params: PairingOptions, mutation: PairingMutation) 
         const prepare = () => {
           adapter =
             attempt === 0
-              ? resolvePairingAdapter(params.channel, params.pairingAdapter)
-              : resolveChannelPluginRegistration(params.channel, { loadedOnly: true })?.plugin
-                  .pairing;
+              ? resolvePairingAdapter(channelId, pairingAdapter)
+              : resolveChannelPluginRegistration(channelId, { loadedOnly: true })?.plugin.pairing;
           if (attempt !== 0 && !adapter) {
             throw new Error(
-              `Channel ${params.channel} pairing is unavailable after plugin replacement; check the channel plugin and retry approval.`,
+              `Channel ${channelId} pairing is unavailable after plugin replacement; check the channel plugin and retry approval.`,
             );
           }
           preparedMutation = {
@@ -176,7 +177,7 @@ async function mutatePairing(params: PairingOptions, mutation: PairingMutation) 
     } catch (error) {
       if (
         attempt !== 0 ||
-        params.pairingAdapter ||
+        pairingAdapter ||
         error !== preparationFailure ||
         !isPluginReloadingError(error)
       ) {
