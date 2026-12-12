@@ -11,6 +11,7 @@ import {
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
+  ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
   readSessionActivitySummary,
   type SessionActivitySummary,
 } from "../config/sessions/activity-summary.js";
@@ -355,7 +356,13 @@ export function createSessionActivitySummaries(deps: {
       if (text.endsWith(OMISSION_NOTICE)) {
         text = text.slice(0, -OMISSION_NOTICE.length).trimEnd();
       }
-      const work = notes.length > 0;
+      const previousRecap =
+        notes.length === 0 &&
+        previous &&
+        (previous.formatRevision ?? 1) < ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION
+          ? text
+          : undefined;
+      const work = notes.length > 0 || Boolean(previousRecap);
       // The owner's authority gates model work before "updating" or a timer; execution's
       // fallback runner still picks the allowed model from this run's chain.
       const admission = work ? await recapAuthority.prepare(state.entry) : {};
@@ -411,6 +418,7 @@ export function createSessionActivitySummaries(deps: {
               config: deps.getConfig(),
               systemPrompt: ACTIVITY_RECAP_SYSTEM_PROMPT,
               prompt: JSON.stringify({
+                previousRecap,
                 messages: notes,
                 omittedContent: omitted,
               }),

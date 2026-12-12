@@ -1,5 +1,8 @@
 import { assert, expect, it, vi } from "vitest";
-import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  trackSqliteStatementExecutions,
+  observeSqliteReadSql,
+} from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   type SessionActivitySummary,
@@ -14,6 +17,7 @@ import {
 import { seedSessionActorTranscriptContext } from "../config/sessions/session-actor-transcript-replica.js";
 import { withActor } from "../config/sessions/session-actor-worker.test-support.js";
 import type { PreparedSessionTranscriptHydration } from "../config/sessions/session-history-read.types.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { readActivitySummaryBatchFromReplica } from "./session-activity-summary-replica.js";
@@ -168,6 +172,19 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
         expect(readReplica(previous(1))?.notes).toEqual(notes);
       } finally {
         reads.restore();
+      }
+      const pages = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+      try {
+        const prior = {
+          ...previous(events.length - 1),
+          formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
+        };
+        const appended = readActivitySummaryBatch({ scope: f.scope, previous: prior });
+        expect(appended?.notes).toEqual([]);
+        expect(appended).toEqual(readReplica(prior));
+        expect(pages.queries.filter((sql) => sql.includes('as "oversized"'))).toHaveLength(1);
+      } finally {
+        pages.restore();
       }
     } finally {
       replica.close();

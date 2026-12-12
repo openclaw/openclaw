@@ -14,6 +14,7 @@ import {
   persistSessionTranscriptTurn,
   readSessionTranscriptWatermark,
   SessionTranscriptProjectionUnavailableError,
+  upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -578,6 +579,52 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       expect(complete).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("restyles saved legacy prose without exposing tool-only history, even after a failed upgrade", async () => {
+    const target = { agentId: "main", key: "agent:main:recap-upgrade" };
+    const session = scope(target);
+    await upsertSessionEntryCore(session, { sessionId: session.sessionId, updatedAt: 1 });
+    await persistSessionTranscriptTurn(session, {
+      messages: [
+        { eventId: "tool", message: { role: "toolResult", content: "Hidden tool output" } },
+      ],
+      touchSessionEntry: false,
+    });
+    const legacy = {
+      version: 1 as const,
+      text: "The inspection was completed.",
+      updatedAt: 1,
+      sessionId: session.sessionId,
+      lifecycleRevision: loadSessionEntryReadOnly(session)?.lifecycleRevision,
+      ...readSessionTranscriptWatermark(session),
+      leafEntryId: "tool",
+      coveredMessages: 1,
+      totalMessages: 1,
+      omittedContent: false,
+    };
+    await patchSummary(target, legacy);
+    expect(view(target)).toMatchObject({ state: "stale", text: legacy.text });
+    complete.mockRejectedValueOnce(new Error("temporary failure"));
+    const failed = publication(
+      target,
+      (summary) => summary?.state === "unavailable" || summary?.state === "current",
+    );
+    await ensureRecap(target);
+    expect(await failed).toMatchObject({ state: "unavailable", text: legacy.text });
+    expect(loadSessionEntryReadOnly(session)?.activitySummary).toEqual(legacy);
+    await service.dispose();
+    service = createService();
+    const refreshed = publication(target);
+    await ensureRecap(target);
+    expect(await refreshed).toMatchObject({ state: "current", text: result.text });
+    expect(JSON.parse(complete.mock.calls[1]![0].prompt)).toEqual({
+      messages: [],
+      previousRecap: legacy.text,
+      omittedContent: false,
+    });
+    await ensureRecap(target);
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
 
   it("retains the previous recap on restyle failure without rebilling repeated requests", async () => {
     const target = await addSession(1);

@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
-import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "../../../../../src/gateway/session-activity-summary-prompt.js";
 import { createMockServerTestHarness, expectOk, getJson, postJson } from "./server.test-harness.js";
 
 const { startMockServer } = createMockServerTestHarness();
+const ACTIVITY_RECAP_SYSTEM_PROMPT =
+  "Write a factual Activity recap in one to three short sentences, at most 450 characters. Use plain text and third person.";
 
 it.each([
   { provider: "openai", scenario: "thread-memory" },

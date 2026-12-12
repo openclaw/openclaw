@@ -27,7 +27,7 @@ export function selectActivitySummaryBatch(params: {
   watermark: Batch["watermark"];
   isOnActivePath: (entryId: string) => boolean;
   hasOversizedMessages: () => boolean;
-  messages: () => Iterable<{ position: number; event: unknown }>;
+  messages: (start: number, end: number) => Iterable<unknown>;
 }): Batch {
   const { snapshot, watermark } = params;
   let previous = params.previous;
@@ -50,42 +50,46 @@ export function selectActivitySummaryBatch(params: {
   }
 
   let omitted = false;
-  for (const { position, event } of params.messages()) {
-    if (notes.length === 0 && previous && !refreshText && position < previous.coveredMessages) {
-      break;
+  const collect = (start: number, end: number) => {
+    for (const event of params.messages(start, end)) {
+      if (event === undefined) {
+        omitted = true;
+        continue;
+      }
+      const message = isRecord(event) ? event.message : undefined;
+      if (
+        !isRecord(message) ||
+        message.display === false ||
+        (message.role !== "user" && message.role !== "assistant")
+      ) {
+        continue;
+      }
+      if (message.role === "assistant" && isSilentAssistantTranscriptMessage(message)) {
+        continue;
+      }
+      const text =
+        message.role === "assistant"
+          ? (extractAssistantPhaseText(message) ??
+            extractAssistantTextForPhase(message, { phase: "commentary" }))
+          : extractTextFromChatContent(message.content);
+      const cleaned = (text ?? "").replace(/\s+/gu, " ").trim();
+      if (!cleaned) {
+        continue;
+      }
+      const excerpt =
+        cleaned.length <= 800
+          ? cleaned
+          : `${sliceUtf16Safe(cleaned, 0, 395)} … ${sliceUtf16Safe(cleaned, -400)}`;
+      notes.push(`${message.role}: ${excerpt}`);
+      if (notes.length === RECAP_MESSAGE_LIMIT) {
+        break;
+      }
     }
-    if (event === undefined) {
-      omitted = true;
-      continue;
-    }
-    const message = isRecord(event) ? event.message : undefined;
-    if (
-      !isRecord(message) ||
-      message.display === false ||
-      (message.role !== "user" && message.role !== "assistant")
-    ) {
-      continue;
-    }
-    if (message.role === "assistant" && isSilentAssistantTranscriptMessage(message)) {
-      continue;
-    }
-    const text =
-      message.role === "assistant"
-        ? (extractAssistantPhaseText(message) ??
-          extractAssistantTextForPhase(message, { phase: "commentary" }))
-        : extractTextFromChatContent(message.content);
-    const cleaned = (text ?? "").replace(/\s+/gu, " ").trim();
-    if (!cleaned) {
-      continue;
-    }
-    const excerpt =
-      cleaned.length <= 800
-        ? cleaned
-        : `${sliceUtf16Safe(cleaned, 0, 395)} … ${sliceUtf16Safe(cleaned, -400)}`;
-    notes.push(`${message.role}: ${excerpt}`);
-    if (notes.length === RECAP_MESSAGE_LIMIT) {
-      break;
-    }
+  };
+  const covered = previous && !refreshText ? previous.coveredMessages : 0;
+  collect(covered, totalMessages);
+  if (covered > 0 && notes.length > 0 && notes.length < RECAP_MESSAGE_LIMIT) {
+    collect(0, covered);
   }
   return {
     previous,

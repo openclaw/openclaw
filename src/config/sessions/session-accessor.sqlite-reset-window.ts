@@ -590,28 +590,26 @@ export function* iterateRecentVisibleMessagesByRole(
   projection: CurrentTranscriptProjection,
   roles: readonly string[],
   maxBytes: number,
+  startInclusive: number,
   endExclusive: number,
 ) {
   const { database, resolved } = projection;
   const validity = transcriptPredicateSql(database.db, "navigation_valid", "event");
   const role = transcriptPredicateSql(database.db, "message_role", "event");
   const pageSize = 64;
-  for (let end = endExclusive; end > 0; end -= pageSize) {
-    const start = Math.max(0, end - pageSize);
+  for (let end = endExclusive; end > startInclusive; end -= pageSize) {
+    const start = Math.max(startInclusive, end - pageSize);
     for (const range of selectVisibleMessageRanges(projection, start, end).toReversed()) {
       const rows = selectMessageRows(database, resolved.sessionId, range)
         .where((eb) => eb.or([eb(role, "in", roles), eb(validity, "=", 0)]))
         .clearOrderBy()
         .orderBy("active.message_position", "desc");
-      const query = selectBoundedMessagePayload(database, rows, maxBytes)
-        .select(validity.as("navigation_valid"))
-        .$narrowType<{ message_position: number }>();
+      const query = selectBoundedMessagePayload(database, rows, maxBytes).select(
+        validity.as("navigation_valid"),
+      );
       for (const row of iterateSqliteQuerySync(database.db, query)) {
         assertTranscriptNavigationValid(row.navigation_valid);
-        yield {
-          position: range.logicalPosition(row.message_position),
-          event: row.oversized ? undefined : parseActiveTranscriptMessageRow(row, projection).event,
-        };
+        yield row.oversized ? undefined : parseActiveTranscriptMessageRow(row, projection).event;
       }
     }
   }

@@ -37,12 +37,13 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
             ACTIVITY_SUMMARY_MAX_BYTES,
             ACTIVITY_SUMMARY_ROLES,
           ),
-        messages: () =>
+        messages: (start, end) =>
           iterateRecentVisibleMessagesByRole(
             projection,
             ACTIVITY_SUMMARY_ROLES,
             ACTIVITY_SUMMARY_MAX_BYTES,
-            total,
+            start,
+            end,
           ),
       });
     },

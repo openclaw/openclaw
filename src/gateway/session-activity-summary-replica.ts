@@ -47,10 +47,10 @@ export function readActivitySummaryBatchFromReplica(
         ({ event }) => isRecord(event) && event.type !== "session" && event.id === entryId,
       ),
     hasOversizedMessages: () => messages.some(isOversized),
-    *messages() {
-      for (let position = messages.length - 1; position >= 0; position--) {
+    *messages(start, end) {
+      for (let position = end - 1; position >= start; position--) {
         const row = messages[position]!;
-        yield { position, event: isOversized(row) ? undefined : row.event };
+        yield isOversized(row) ? undefined : row.event;
       }
     },
   });
