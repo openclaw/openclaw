@@ -204,7 +204,7 @@ export async function handleChatSendWithStorage(
   const { commitInitialInput } = admission;
   let commitFreshInput = admission.localInputAdmission || commitInitialInput;
   let inputAdmissionAttempted = false;
-  let committedInput: { sessionId: string; lifecycleRevision?: string } | undefined;
+  let committedInput: Parameters<typeof handleChatSendSetupError>[0]["committedInput"];
   let releaseBeforeDispatch: void | (() => void) = undefined;
   let dashboardAuthority: Awaited<ReturnType<typeof createChatSendDashboardAuthority>> | undefined;
   let setupFailure: unknown;
@@ -272,6 +272,7 @@ export async function handleChatSendWithStorage(
     const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
       admission.withInputCommitPublication(run, (source, committedEntry) => {
         committedInput = {
+          recorder: userTurnRecorder,
           sessionId: committedEntry.sessionId,
           lifecycleRevision: committedEntry.lifecycleRevision,
         };

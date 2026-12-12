@@ -201,9 +201,47 @@ type ChatSendJobAdmission = Pick<
 > &
   Partial<Pick<AdmittedChatSend, "initialSessionEntry" | "recordFailureNotice">>;
 
+function captureChatFailureGuard(
+  admission: ChatSendJobAdmission,
+  runId: string,
+  context: GatewayRequestContext,
+) {
+  const isSourceCurrent = captureChatAbortRegistrationGuard([
+    { runId, entry: admission.activeRunAbort.entry },
+  ]);
+  const assertCommitAllowed = () => {
+    if (!isSourceCurrent()) {
+      throw new Error("Chat input was replaced before its failure could be persisted");
+    }
+  };
+  const recordInputFailure = async (
+    recorder: Partial<Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt">>,
+  ) => {
+    const input = recorder.getAdmissionReceipt?.();
+    if (!input) {
+      return;
+    }
+    try {
+      await recordFailedSessionInput(
+        input,
+        runId,
+        admission.lifecycleGeneration,
+        assertCommitAllowed,
+      );
+    } catch (error) {
+      context.logGateway.warn(`Failed to record chat input failure: ${formatForLog(error)}`);
+    }
+  };
+  return { isSourceCurrent, assertCommitAllowed, recordInputFailure };
+}
+
 export async function handleChatSendSetupError(params: {
   cacheResult?: boolean;
-  committedInput?: { sessionId: string; lifecycleRevision?: string };
+  committedInput?: {
+    sessionId: string;
+    lifecycleRevision?: string;
+    recorder: Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt">;
+  };
   admission: ChatSendJobAdmission;
   context: GatewayRequestContext;
   error: unknown;
@@ -239,14 +277,18 @@ export async function handleChatSendSetupError(params: {
     getAgentRunContext(clientRunId)?.projectSessionLifecycle !== false
   ) {
     const endedAt = Date.now();
+    const { recorder, ...writer } = params.committedInput;
+    const guard = captureChatFailureGuard(params.admission, clientRunId, params.context);
+    await guard.recordInputFailure(recorder);
     try {
       await persistGatewaySessionLifecycleEvent({
         sessionKey,
         agentId,
-        expectedWriter: { runId: clientRunId, ...params.committedInput },
+        expectedWriter: { runId: clientRunId, ...writer },
+        assertCommitAllowed: guard.assertCommitAllowed,
         event: {
           runId: clientRunId,
-          sessionId: params.committedInput.sessionId,
+          sessionId: writer.sessionId,
           lifecycleGeneration,
           ts: endedAt,
           data: {
@@ -342,9 +384,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
   } = params;
   const { activeRunAbort, cleanupAdmittedRun, lifecycleGeneration } = admission;
   const { agentId, clientRunId, now, sessionKey } = session;
-  const isSourceCurrent = captureChatAbortRegistrationGuard([
-    { runId: clientRunId, entry: activeRunAbort.entry },
-  ]);
+  const { isSourceCurrent, assertCommitAllowed, recordInputFailure } = captureChatFailureGuard(
+    admission,
+    clientRunId,
+    context,
+  );
   const captureJobSession = () =>
     captureAgentJobSession({
       ...getRpcSourceIdentity(activeRunAbort.entry),
@@ -553,18 +597,8 @@ export function createChatSendDispatchErrorLifecycle(params: {
   };
 
   const persistLifecycleError = async (dispatchError: PendingDispatchLifecycleError) => {
-    const assertCommitAllowed = () => {
-      if (!isSourceCurrent()) {
-        throw new Error("Chat input was replaced before its failure could be persisted");
-      }
-    };
-    const input = userTurnRecorder.getAdmissionReceipt?.();
-    if (input && !dispatchError.terminationFields.aborted) {
-      try {
-        await recordFailedSessionInput(input, clientRunId, lifecycleGeneration, assertCommitAllowed);
-      } catch (error) {
-        context.logGateway.warn(`Failed to record chat input failure: ${formatForLog(error)}`);
-      }
+    if (!dispatchError.terminationFields.aborted) {
+      await recordInputFailure(userTurnRecorder);
     }
     try {
       let failureNoticeRecorded = false;
@@ -647,7 +681,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
     notice?: string;
     recordFailureNotice?: false;
   }) => {
-    if (suppressLifecycle || params.isAgentRunStarted()) {
+    if (suppressLifecycle) {
+      return;
+    }
+    if (params.isAgentRunStarted()) {
+      await recordInputFailure(userTurnRecorder);
       return;
     }
     await persistLifecycleError({

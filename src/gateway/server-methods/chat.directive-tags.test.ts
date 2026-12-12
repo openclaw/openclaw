@@ -911,6 +911,18 @@ async function sendNewChatRequest(
   return { ...fixture, payload };
 }
 
+async function expectFailedChatReplay(request: { idempotencyKey: string; message: string }) {
+  const dispatches = dispatchInboundMessageMock.mock.calls.length;
+  const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    false,
+    expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
+    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({ cached: true }),
+  );
+  expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
+}
+
 async function createSqliteChatRequest(prefix: string) {
   await createSqliteTranscriptFixture(prefix);
   return createChatRequestFixture();
@@ -3278,11 +3290,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
       const { context, send } = createChatRequestFixture();
 
-      await send({
-        idempotencyKey: runId,
-        message: "please keep working",
-        waitFor: "none",
-      });
+      const request = { idempotencyKey: runId, message: "please keep working" };
+      await send({ ...request, waitFor: "none" });
       // Admission already owns a dedupe entry; observe the first terminal write, not key presence.
       await waitForAssertion(() => {
         expect(["ok", "error"]).toContain(
@@ -3341,6 +3350,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(JSON.stringify(assistantEntries[0])).toContain("/api/chat/media/outgoing/");
         expect(JSON.stringify(assistantEntries[0]?.content)).not.toContain(mediaUrl);
         expect(fs.existsSync(mockState.transcriptPath)).toBe(false);
+      }
+      if (outcome === "failed") {
+        await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+        await expectFailedChatReplay(request);
       }
       if (presentation === "error") {
         expectUserUpdateIdentity(findUserUpdate());
@@ -4745,14 +4758,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     };
     await sendNewChatRequest({ ...request, expectBroadcast: false });
     mockState.dispatchError = null;
-    const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
-    expect(respond).toHaveBeenCalledExactlyOnceWith(
-      false,
-      expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
-      expect.objectContaining({ code: "UNAVAILABLE" }),
-      expect.objectContaining({ cached: true }),
-    );
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
+    await expectFailedChatReplay(request);
 
     expect(readPersistedUserMessages()).toEqual([
       expect.objectContaining({
