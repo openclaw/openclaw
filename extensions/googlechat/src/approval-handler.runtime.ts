@@ -10,10 +10,12 @@ import {
   formatChannelApprovalResolvedLabel,
   type ExecApprovalDecision,
 } from "openclaw/plugin-sdk/approval-runtime";
+import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
-import { sendGoogleChatMessage, updateGoogleChatMessage } from "./api.js";
+import { GoogleChatApiError, sendGoogleChatMessage, updateGoogleChatMessage } from "./api.js";
 import {
   buildGoogleChatApprovalActionParameters,
   googleChatApprovalControls,
@@ -35,6 +37,8 @@ import type { GoogleChatCardV2 } from "./types.js";
 
 const log = createSubsystemLogger("googlechat/approvals");
 const GOOGLECHAT_APPROVAL_CARD_ID = "openclaw-approval";
+// Chat limits cardsV2 to 32 KB, including escaped text and card structure.
+const MAX_APPROVAL_CARD_BYTES = 30_000;
 
 type GoogleChatApprovalHandlerContext = {
   account?: ResolvedGoogleChatAccount;
@@ -56,6 +60,7 @@ type GoogleChatPendingEntry = {
   messageName: string;
   threadName?: string;
   actionTokens: GoogleChatApprovalActionToken[];
+  detailMessageNames?: string[];
 };
 
 function resolveHandlerAccount(
@@ -81,9 +86,17 @@ function resolveHandlerAccount(
 function buildPendingSections(view: PendingApprovalView) {
   if (view.approvalKind === "exec") {
     return [
-      { header: "Command", widgets: [buildTextWidget(view.commandText)] },
+      {
+        header: "Command",
+        widgets: [{ textParagraph: { text: escapeGoogleChatText(view.commandText) } }],
+      },
       ...(view.commandPreview && view.commandPreview !== view.commandText
-        ? [{ header: "Preview", widgets: [buildTextWidget(view.commandPreview)] }]
+        ? [
+            {
+              header: "Preview",
+              widgets: [{ textParagraph: { text: escapeGoogleChatText(view.commandPreview) } }],
+            },
+          ]
         : []),
     ];
   }
@@ -163,11 +176,61 @@ function buildPendingPayload(params: {
       ],
     },
   };
+  const detailCards: GoogleChatCardV2[][] = [];
+  if (
+    view.approvalKind === "exec" &&
+    Buffer.byteLength(JSON.stringify([card])) > MAX_APPROVAL_CARD_BYTES
+  ) {
+    const parts = [
+      { label: "Command", text: view.commandText },
+      ...(view.commandPreview && view.commandPreview !== view.commandText
+        ? [{ label: "Preview", text: view.commandPreview }]
+        : []),
+    ].flatMap(({ label, text }) =>
+      chunkTextForOutbound(text, 1800, { preserveWhitespace: true }).map((part) => ({
+        label,
+        part,
+      })),
+    );
+    for (const [index, { label, part }] of parts.entries()) {
+      detailCards.push([
+        {
+          cardId: GOOGLECHAT_APPROVAL_CARD_ID,
+          card: {
+            header: {
+              title: `Exec Approval Detail ${index + 1}/${parts.length}`,
+              subtitle: view.approvalId,
+            },
+            sections: [
+              { header: label, widgets: [{ textParagraph: { text: escapeGoogleChatText(part) } }] },
+            ],
+          },
+        },
+      ]);
+    }
+    card.card.sections = [
+      {
+        widgets: [
+          buildTextWidget(
+            `Review all ${parts.length} preceding detail messages for approval ${view.approvalId} before deciding.`,
+          ),
+        ],
+      },
+      buildMetadataSection(view),
+      { widgets: [{ buttonList: { buttons } }] },
+    ];
+  }
+  for (const cards of [...detailCards, [card]]) {
+    if (Buffer.byteLength(JSON.stringify(cards)) > MAX_APPROVAL_CARD_BYTES) {
+      throw new Error("Google Chat approval card exceeds the provider size limit");
+    }
+  }
   return {
     approvalId: view.approvalId,
     approvalKind: view.approvalKind,
     expiresAtMs: view.expiresAtMs,
     cardsV2: [card],
+    detailCards,
     actionTokens,
     allowedDecisions: view.actions.map((action) => action.decision),
   };
@@ -254,7 +317,14 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           plannedTarget.target.threadId != null ? String(plannedTarget.target.threadId) : undefined,
       },
     }),
-    deliverPending: async ({ cfg, accountId, context, preparedTarget, pendingPayload }) => {
+    deliverPending: async ({
+      cfg,
+      accountId,
+      context,
+      preparedTarget,
+      pendingPayload,
+      onDeliveryUncertain,
+    }) => {
       const account = resolveHandlerAccount({ cfg, accountId, context });
       if (!account) {
         return null;
@@ -272,18 +342,46 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         expiresAtMs: pendingPayload.expiresAtMs,
       });
       let sent: Awaited<ReturnType<typeof sendGoogleChatMessage>>;
-      try {
-        sent = await sendGoogleChatMessage({
-          account,
-          space: spaceName,
-          cardsV2: pendingPayload.cardsV2,
-          thread: preparedTarget.threadName,
+      const detailMessageNames: string[] = [];
+      let thread = preparedTarget.threadName;
+      // Chat permits one write per second per space. Retry only explicit quota
+      // rejections: a transport error could already have created the message.
+      const sendCard = (cardsV2: GoogleChatCardV2[]) =>
+        retryAsync(() => sendGoogleChatMessage({ account, space: spaceName, cardsV2, thread }), {
+          attempts: 4,
+          minDelayMs: 1000,
+          maxDelayMs: 8000,
+          jitter: 0.2,
+          shouldRetry: (error) => error instanceof GoogleChatApiError && error.status === 429,
         });
+      try {
+        for (const cardsV2 of pendingPayload.detailCards) {
+          const detail = await sendCard(cardsV2);
+          if (!detail?.messageName) {
+            onDeliveryUncertain?.();
+            unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
+            return null;
+          }
+          detailMessageNames.push(detail.messageName);
+          thread ??= detail.threadName;
+        }
+        sent = await sendCard(pendingPayload.cardsV2);
       } catch (error) {
+        if (
+          !(
+            error instanceof GoogleChatApiError &&
+            error.status >= 400 &&
+            error.status < 500 &&
+            error.status !== 408
+          )
+        ) {
+          onDeliveryUncertain?.();
+        }
         unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
         throw error;
       }
       if (!sent?.messageName) {
+        onDeliveryUncertain?.();
         unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
         return null;
       }
@@ -291,7 +389,8 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         accountId: account.accountId,
         spaceName,
         messageName: sent.messageName,
-        ...(preparedTarget.threadName ? { threadName: preparedTarget.threadName } : {}),
+        ...(thread ? { threadName: thread } : {}),
+        ...(detailMessageNames.length ? { detailMessageNames } : {}),
         actionTokens: pendingPayload.actionTokens,
       };
     },

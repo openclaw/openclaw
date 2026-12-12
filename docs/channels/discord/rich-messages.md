@@ -115,6 +115,8 @@ OpenClaw uses Discord components v2 for exec approvals and cross-context markers
   <Accordion title="Approvals in Discord">
     Discord supports button-based approval handling in DMs and can optionally post approval prompts in the originating channel.
 
+    Command approvals show the complete command. If it exceeds Discord's message limit, OpenClaw sends numbered details with the same approval ID before sending the decision card. Review every part before choosing **Allow**.
+
     Config path:
 
     - `channels.discord.execApprovals.enabled`

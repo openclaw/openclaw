@@ -173,6 +173,7 @@ plugin-owned storage without seeing the complete form payload.
 Slack can act as a native approval client with interactive buttons and interactions, instead of falling back to the Web UI or terminal.
 
 - Exec and plugin approvals can render as Slack-native Block Kit prompts.
+- Command approvals show the complete command in literal text sections. Long commands continue across sections in the same message.
 - `channels.slack.execApprovals.*` remains the native exec approval client enablement and DM/channel routing config.
 - Exec approval DMs use `channels.slack.execApprovals.approvers` or `commands.ownerAllowFrom`.
 - Plugin approvals use Slack-native buttons when Slack is enabled as a native approval client for the originating session, when `approvals.plugin` routes to the originating Slack session or a Slack target, or when an explicit nonempty `approvals.plugin.slack` reviewer list applies to the request.

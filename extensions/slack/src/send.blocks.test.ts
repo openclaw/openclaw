@@ -57,6 +57,34 @@ describe("sendMessageSlack NO_REPLY literal", () => {
     expect(client.chat.postMessage).toHaveBeenCalled();
     expect(result.messageId).toBe("171234.567");
   });
+
+  it("preserves supplied approval controls with literal accessibility text", async () => {
+    const text = "Command\n```<!date^0^shown|hidden>``` &lt;";
+    const blocks = [
+      { type: "section" as const, text: { type: "plain_text" as const, text, emoji: false } },
+      {
+        type: "actions" as const,
+        elements: [
+          {
+            type: "button" as const,
+            text: { type: "plain_text" as const, text: "Allow Once" },
+            action_id: "openclaw:approval_button",
+            value: "bound-approval",
+          },
+        ],
+      },
+    ];
+    await send(text, { blocks, literalText: true, authoredTextPlacement: "blocks" });
+    expect(postedMessage()).toMatchObject({
+      text: "Command\n```&lt;!date^0^shown|hidden&gt;``` &amp;lt;\n\nAllow Once",
+      blocks,
+      mrkdwn: false,
+      parse: "none",
+      link_names: false,
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+  });
 });
 
 describe("sendMessageSlack chunking", () => {
