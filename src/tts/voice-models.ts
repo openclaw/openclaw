@@ -115,13 +115,22 @@ export function resolveVoiceProviderCandidates(params: {
     config: params.voiceModelConfig,
     providers: params.providers,
   });
-  const primaryRefs = refs.filter((ref) => ref.provider === primary);
-  if (primaryRefs.length === 0) {
+  // The caller's selected provider owns the first attempt, even when the voice-model
+  // list begins with a different provider. Emit its first matching ref up front so an
+  // earlier ref from another provider cannot silently override an explicit selection.
+  const primaryRefIndex = refs.findIndex((ref) => ref.provider === primary);
+  if (primaryRefIndex < 0) {
     addCandidate({ provider: primary });
+  } else {
+    const primaryRef = refs[primaryRefIndex];
+    addCandidate({ provider: primaryRef.provider, voiceModel: primaryRef });
   }
-  // Walk refs in configured order: a later model from the primary provider must not
-  // jump ahead of an earlier fallback from another provider.
-  for (const voiceModel of refs) {
+  // Walk the remaining refs in configured order: a later model from the primary provider
+  // must not jump ahead of an earlier fallback from another provider (issue #219264).
+  for (const [index, voiceModel] of refs.entries()) {
+    if (index === primaryRefIndex) {
+      continue;
+    }
     addCandidate({ provider: voiceModel.provider, voiceModel });
   }
   for (const provider of params.providers) {
