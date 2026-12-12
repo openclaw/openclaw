@@ -1047,4 +1047,50 @@ suite.define(() => {
     await page.locator(composerSelector).waitFor();
     await expect.poll(() => favicon.getAttribute("href")).toBe(originalFavicon);
   });
+
+  it("keeps the keyboard focus ring of a pending question inside the composer clip", async () => {
+    const { gateway, page } = await openQuestionPage();
+    const request = questionRecord("focus-ring-clip");
+    const panel = await showQuestion(page, gateway, request);
+    const group = panel.locator(".chat-question-panel");
+    await group.waitFor();
+
+    // Keyboard focus must reach the panel through the composer context well, the
+    // scroll container that clips any outline painted outside the panel box.
+    await page.locator(composerSelector).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect
+      .poll(() => group.evaluate((element) => element.contains(document.activeElement)))
+      .toBe(true);
+    await group.focus();
+    await expectFocused(group);
+    expect(await group.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+
+    const geometry = await group.evaluate((element) => {
+      const clip = element.closest<HTMLElement>(".chat-footer__context")!;
+      const style = getComputedStyle(element);
+      const clipStyle = getComputedStyle(clip);
+      return {
+        panel: element.getBoundingClientRect().toJSON(),
+        clip: clip.getBoundingClientRect().toJSON(),
+        clipsOverflow: /auto|scroll|hidden|clip/.test(clipStyle.overflow + clipStyle.overflowY),
+        outlineOffset: Number.parseFloat(style.outlineOffset),
+        outlineWidth: Number.parseFloat(style.outlineWidth),
+      };
+    });
+
+    // The well must actually clip, and the panel must sit flush against its edges,
+    // so any outward ring reach would be cut off.
+    expect(geometry.clipsOverflow).toBe(true);
+    expect(geometry.outlineWidth).toBeGreaterThan(0);
+    expect(geometry.panel.left).toBeCloseTo(geometry.clip.left, 0);
+    expect(geometry.panel.right).toBeCloseTo(geometry.clip.right, 0);
+
+    // The ring must paint all four edges inside the clip. A positive offset pushes
+    // the side and bottom segments past the well edge and breaks these bounds.
+    const reach = geometry.outlineWidth + geometry.outlineOffset;
+    expect(geometry.panel.left - reach).toBeGreaterThanOrEqual(geometry.clip.left - 0.5);
+    expect(geometry.panel.right + reach).toBeLessThanOrEqual(geometry.clip.right + 0.5);
+    expect(geometry.panel.bottom + reach).toBeLessThanOrEqual(geometry.clip.bottom + 0.5);
+  });
 });
