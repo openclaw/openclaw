@@ -564,7 +564,11 @@ export function createApplicationGateway(
         if (startupPending && snapshot.phase === "starting") {
           return;
         }
-        if (lastErrorCode === ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID) {
+        if (
+          lastErrorCode === ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID ||
+          (lastErrorCode === ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED &&
+            nextConnection.bootstrapToken)
+        ) {
           connection = { ...connection, bootstrapToken: "", bootstrapProfile: undefined };
         }
         const { restartPending, suspensionPhase, transient } = availability.observeClose(error);
