@@ -27,14 +27,15 @@ Success returns the comment URL; check the thread before retrying an unconfirmed
 
 ## Add a pull request assignee
 
-With full operator write access, inspect the open pull request first, then call
+Inspect the open pull request first, then call
 `github_publish` with `action: "add_assignee"`, the same `pullRequestUrl`,
 its observed `expectedHeadCommit`, and one GitHub login in `assignee`. The
 Gateway uses its configured GitHub identity. Existing assignees are preserved,
 and an already assigned login does not trigger another write. A successful
 result confirms the login on the pull request. If GitHub does not confirm the
 assignment, check the PR and the managed identity’s repository permissions
-before retrying.
+before retrying. Session write access is enough for your own pull request, the
+same rule as `edit`; full operator write access can assign on any pull request.
 
 ## Session GitHub App reader
 
@@ -98,7 +99,7 @@ Use **Settings → Profile → GitHub accounts** to see **My GitHub**, the **Sha
 
 OpenClaw displays a one-time user code with a **Copy code** button beside it; clicking the code selects it in full for manual copying. Open the fixed `https://github.com/login/device` link, paste the code, and approve `repo`, `workflow`, `read:org`, and `gist`. The latter two are part of GitHub CLI's minimum classic-token contract. The Gateway owns the device code, token exchange, account verification, private managed `gh` profile, and rotating refresh token. Setup and refresh do not return credentials in browser responses or place them in config, logs, command arguments, transcripts, or the model runtime environment. OpenClaw-owned local exec receives an access token only through its private process-launch environment, as described below.
 
-OAuth access tokens expire after about eight hours. The Gateway refreshes them before expiry, verifies the durable GitHub account ID, and atomically replaces the credential inside the same private profile. New local exec launches use the refreshed credential; an already-running local exec keeps its launch token until it exits. Restart a long-running shell after its access token expires. An expired or rejected refresh token is shown as **Reconnect required**. Refresh never blocks Gateway startup.
+OAuth access tokens expire after about eight hours. The Gateway refreshes them before expiry, verifies the durable GitHub account ID, and atomically replaces the credential inside the same private profile. Settings shows **Reconnect required** when the refresh token expires or GitHub rejects it. Refresh never blocks Gateway startup.
 
 Managed profiles and personal publication use `github.com` and its public account-verification endpoint. Enterprise repository settings preserve that issuer binding. Enterprise repository reads and shared publication require a native credential bound to the selected Enterprise host; the separate discovery service credential also retains its declared host binding.
 
@@ -132,7 +133,11 @@ Omitting `agents.entries.<id>.tools.github` inherits the system identity. An age
 
 Managed identity selects the `gh` CLI/API account and optional Git author/committer metadata. OpenClaw prepares a non-secret overlay containing the private `GH_CONFIG_DIR`, ambient token scrubs, and configured author fields. For local execution, it does not install a credential helper, rewrite SSH remotes, add HTTP authorization headers, or otherwise override an existing repository's Git network credentials. Commands still use the existing `gh` on `PATH`, including any operator-managed protection or caching wrapper.
 
-For OpenClaw-owned `exec` with `host=gateway`, including Pi `exec` and Codex `gateway_exec`, the local launch owner reads and validates the selected profile immediately before each process launch. It pins `GH_HOST` to that profile's host and places the access token only in the matching private child credential family: `GH_TOKEN` for `github.com` and `*.ghe.com`, or `GH_ENTERPRISE_TOKEN` for GitHub Enterprise Server. The other family and both `GITHUB_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are cleared; `GH_HOST` is a default, not a restriction on explicit CLI host selection. Approval payloads and shared run environments remain non-secret. A missing, tokenless, wrong-host, or insecure profile refuses the local execution before the command starts instead of permitting native-keyring fallback. This also applies to commands that might invoke `gh` indirectly. Reconnect or change the GitHub Identity selection before retrying. A launched command retains its selected credential even if the profile later disappears; the next exec launch reads the profile again.
+For OpenClaw-owned `exec` with `host=gateway`, including Pi `exec` and Codex `gateway_exec`, the local launch owner reads and validates the selected profile immediately before each process launch. It pins `GH_HOST` to that profile's host and places the access token only in the matching private child credential family: `GH_TOKEN` for `github.com` and `*.ghe.com`, or `GH_ENTERPRISE_TOKEN` for GitHub Enterprise Server. The other family and both `GITHUB_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` are cleared; `GH_HOST` is a default, not a restriction on explicit CLI host selection. Approval payloads and shared run environments remain non-secret. A missing, tokenless, wrong-host, or insecure profile refuses the local execution before the command starts instead of permitting native-keyring fallback. This also applies to commands that might invoke `gh` indirectly. Reconnect or change the GitHub Identity selection before retrying.
+
+On Linux and macOS, `gh` and `git` invoked through `PATH` in a running Gateway-host command automatically pick up the refreshed credential. If the profile becomes unavailable, those invocations keep using the launch token and print recovery instructions. `$GH_TOKEN` and `$GH_ENTERPRISE_TOKEN` in the running shell keep their launch values. If your script sends the token directly, obtain it privately with `gh auth token` for each request.
+
+Nested `bash -c` and `bash -lc` commands keep this behavior, even when the profile changes `PATH`. An absolute path to `gh`, or a nested interactive, `zsh` or `sh` shell whose startup files put another `gh` first, uses the launch token. Run those commands through `bash -c`, or start the command again after the token expires. Windows, sandbox, and cloud worker commands keep their launch token for the life of the process.
 
 On headless Linux, managed local commands disable implicit D-Bus session startup when no session-bus address or discoverable bus file is available. Existing bus addresses, desktop sessions, and runtime-directory bus files are preserved. This changes only the launched command environment, not the Gateway environment or native-identity commands.
 
@@ -141,7 +146,7 @@ On headless Linux, managed local commands disable implicit D-Bus session startup
 On packaged Windows Gateways, the credential reader reuses the known native dependency redirect
 from Gateway startup. Exec environment overrides do not change the reader's redirect roots.
 
-Choosing a different identity or inheritance target selects another profile for new runs. An admitted run keeps its prior profile selection, and already-launched local exec processes keep their launch token until they exit. Retired profile files are cleaned on the next Gateway restart, so changing this setting is not immediate credential revocation.
+Choosing a different identity or inheritance target selects another profile for new runs. An admitted run keeps its prior profile selection, and already-launched commands continue using that identity. Retired profile files are cleaned on the next Gateway restart, so changing this setting is not immediate credential revocation.
 
 If cleanup cannot read a directory's identity, it leaves that directory untouched, logs a warning with the path and reason, and continues checking the remaining profiles. Missing directories are skipped without a warning.
 
@@ -185,8 +190,8 @@ own write eligibility, current authority and head state before making changes.
 
 This action makes no GitHub or workspace writes, creates no publication receipt,
 and does not bind or prepare the PR in the conversation. Its result is data,
-not authority for another action. The separate `inspect` action below keeps its
-existing full-operator and session-publication requirements.
+not authority for another action. The separate `inspect` action below follows
+the same ownership rule as `edit`.
 
 Do not use `inspect_pr` as a credential preflight for the managed publisher.
 A PR authored by that publisher is not necessarily authored by an account linked
@@ -297,9 +302,18 @@ an explicit refresh with `prepare_pr` integrates that head and preserves subsequ
 guest work. Resolve returned `conflictPaths`, then repeat with
 `conflictsResolved: true` and `expectedHeadCommit` set to the returned `headCommit`.
 If a file has both staged and unstaged changes, commit its staged changes first;
-refresh refuses that case so its index-only version is not lost. The returned review base is the common ancestor of the accepted PR
+refresh refuses that case so its index-only version is not lost. The same applies
+when you complete a conflicted integration, except for files the integration
+itself changed: completing restages those from their working files. The returned review base is the common ancestor of the accepted PR
 head and its base, so an older PR head does not make newer base work appear to be
 deleted.
+
+The Gateway fetches PR and base commits with the publisher's credentials and
+merges them in the host repository with object-level Git. It does not run
+repository hooks, fsmonitor, or the workspace's Git configuration, and it reads
+the sandbox's Git only to refuse unsafe work. The merged files are then applied to
+the host workspace and the sandbox; credentials never enter the sandbox.
+Empty directories are not tracked by Git and do not count as unpublished work.
 
 Content acquisition errors identify the failed Git stage and retain a bounded,
 redacted native reason. A fetch timeout, failed object inventory, and objects
@@ -365,8 +379,9 @@ head and publisher eligibility; a changed target or authority refuses the action
 
 Full-write operators can inspect, close or merge the bound original PR through
 the same existing actions and head preconditions, without linking the guest's
-GitHub identity to their own account. Existing child-session selection and guest
-restrictions remain in force. Preparation does not grant merge or close access,
+GitHub identity to their own account. The guest can inspect and close it too,
+under the same ownership checks as `edit`. Existing child-session selection and
+guest restrictions remain in force. Preparation does not grant merge access,
 and an administrator joining does not elevate later guest turns.
 Keep the updated Gateway when continuing an imported workspace; older versions
 do not understand this association.
@@ -456,15 +471,15 @@ reconcile the original attachment before requesting another transfer.
 If upload authority changes after the request begins, the denial also warns that
 an attachment may already exist.
 
-A person with full operator write access can request landing in the same conversation, including a guest-created sandboxed session. The agent uses `github_publish` with `action: "inspect"` to read the session's completed shared publication and its current GitHub state. After review and required checks, `action: "ready"` marks its draft ready and `action: "merge"` merges it. To close the PR without merging, use `action: "close"` after inspection. All three writes require the inspected `expectedHeadCommit` and, for a publication receipt, its `requestId`; merge also requires an explicit `mergeMethod` (`merge`, `squash`, or `rebase`). GitHub still enforces repository permissions and merge requirements. These operations do not enable auto-merge or delete the branch, workspace, or conversation.
+In the same conversation, including a guest-created sandboxed session, the agent uses `github_publish` with `action: "inspect"` to read the session's completed shared publication and its current GitHub state. After review and required checks, `action: "ready"` marks its draft ready and `action: "merge"` merges it. To close the PR without merging, use `action: "close"` after inspection. Session write access is enough to inspect, mark ready and close your own PR. Merge requires full operator write access, because it lands code on the base branch through the shared publisher. All three writes require the inspected `expectedHeadCommit` and, for a publication receipt, its `requestId`; merge also requires an explicit `mergeMethod` (`merge`, `squash`, or `rebase`). GitHub still enforces repository permissions and merge requirements. These operations do not enable auto-merge or delete the branch, workspace, or conversation.
 
-To land a PR that this conversation did not publish, such as one from another session or opened outside OpenClaw, pass its `pullRequestUrl` on each `inspect`, `ready`, `merge`, or `close` call, without `requestId` or `publishingSessionKey`. The same full operator write requirement applies, and the conversation's workspace and any bound PR stay unchanged. The action runs through the shared publisher, so full operator write on the Gateway is the trust boundary: grant it only to people who may merge the repositories that account can merge.
+To act on a PR that this conversation did not publish, such as one from another session or opened outside OpenClaw, pass its `pullRequestUrl` on each `inspect`, `ready`, `merge`, or `close` call, without `requestId` or `publishingSessionKey`. With session write access, the PR must be your own: authored by a linked GitHub account, verified as your contribution, or on a branch a linked account can write. The conversation's workspace and any bound PR stay unchanged. Merge runs through the shared publisher, so full operator write on the Gateway is the trust boundary: grant it only to people who may merge the repositories that account can merge.
 
 Squash landing uses the current PR title read by the merge action as the commit subject, including for a one-commit PR whose original subject differs. Contributor trailers remain in the commit body. Merge and rebase methods retain GitHub's existing commit-message behavior.
 
 For delegated work, the agent must explicitly select the child's `publishingSessionKey`. An authorized person's managed parent conversation receives these PR actions even when its own workspace is ineligible for publication; publishing from that parent remains unavailable. The Gateway verifies that the publishing session belongs to this conversation and binds the operation to its recorded PR. A changed publication or GitHub head requires another inspection and review. If an action's response is interrupted, inspect the same publication before retrying; already-ready, already-merged, or already-closed requests return their observed state without another write. Closing preserves the branch, workspace, and conversation history; it does not reopen a closed PR. Failed checks or unavailable credentials leave the saved work intact.
 
-The tool schema and instructions stay stable across turns, including privileged inspection, merging, closing and child selection. For agent tool calls, those actions require the initiating person's current full operator write authority at execution; internal System scopes alone do not grant it. Guest turns retain their own publication, current-PR metadata editing and readiness, including after admin participation in the conversation. Each action rechecks the initiating person's current authority at the Gateway. Admin participation does not elevate the session or later guest requests, and publication never grants merge authority. The Gateway keeps the publisher credentials and executes only the requested operation; the agent remains responsible for review, testing, and sequencing the landing request.
+The tool schema and instructions stay stable across turns, including merging and child selection. For agent tool calls, merge requires the initiating person's current full operator write authority at execution; internal System scopes alone do not grant it. Guest turns retain their own publication, current-PR metadata editing, readiness, inspection, assignment and closing, including after admin participation in the conversation. Each action rechecks the initiating person's current authority at the Gateway. Admin participation does not elevate the session or later guest requests, and publication never grants merge authority. The Gateway keeps the publisher credentials and executes only the requested operation; the agent remains responsible for review, testing, and sequencing the landing request.
 
 The Gateway prepares the shared identity for worker launch in the background when a session requests it, and refreshes observed sessions after GitHub configuration, credential, or workspace changes. Idle session rows do not trigger credential discovery. Worker turns consume the last prepared result without waiting; removing a workspace binding retires its old fact. Worker launch still validates current identity authority before attaching any credential.
 

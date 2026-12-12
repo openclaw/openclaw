@@ -129,7 +129,7 @@ function initializeWith(
 it("completes an unavailable catalog without requests or diagnostics for a limited connection", async () => {
   const request = vi.fn();
   const context = connectedContext(clientFor(request));
-  context.gateway.snapshot.hello!.auth!.scopes = ["operator.sessions.read"];
+  context.gateway.snapshot.hello!.auth!.scopes = ["operator.approvals"];
   const runtime = runtimeFor(context);
   runtime.start();
   await runtime.refresh();

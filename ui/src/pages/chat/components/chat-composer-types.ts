@@ -15,7 +15,7 @@ import type {
   ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
-  ChatGoalRecovery,
+  ChatGoalPending,
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
@@ -143,6 +143,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   /** Optional route that resolves the disabled reason, shown beside it. */
   disabledReasonAction?: { label: string; href: string; onNavigate: () => void };
   disabledReasonBusy?: boolean;
+  disabledReasonExpandable?: boolean;
   disabledBanner?: ChatComposerDisabledBanner;
   runError?: ChatRunError | null;
   sending: boolean;
@@ -243,6 +244,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onDismissRealtimeTalkInputNotice?: () => void;
   onUseSystemDefaultMicrophone?: () => Promise<void>;
   onAbort?: () => void;
+  onCancelScheduledRetry?: () => void;
   onQueueRemove: (id: string) => void;
   onQueueCopy?: (id: string) => void;
   onQueueRetry?: (id: string) => void;
@@ -255,7 +257,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   displayQueue?: ChatQueueDisplayItem[];
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
-  goalRecovery?: ChatGoalRecovery;
+  goalPending?: ChatGoalPending;
   goalResumeBusy?: boolean;
   onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;

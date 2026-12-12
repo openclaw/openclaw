@@ -59,6 +59,20 @@ export type ResponsesThinkingBlock = ThinkingContent & {
   [OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY]?: OpenAIResponsesReasoningReplayMetadata;
 };
 
+// The wire can report newer reasons than the installed SDK declares.
+function diagnosticIncompleteReason(reason: string | undefined) {
+  switch (reason) {
+    case "max_output_tokens":
+    case "max_messages":
+    case "content_filter":
+    case "reasoning_deadline_exceeded":
+    case "steered":
+      return reason;
+    default:
+      return "unknown";
+  }
+}
+
 function splitToolCallId(id: string): [string, string | undefined] {
   const separator = id.indexOf("|");
   return separator === -1 ? [id, undefined] : [id.slice(0, separator), id.slice(separator + 1)];
@@ -451,15 +465,7 @@ export function createResponsesTerminalController(params: {
         stopReason: terminal.stopReason,
         ...(incompleteToolCallId ? { incompleteToolCallId } : {}),
         ...(terminalEventType === "response.incomplete"
-          ? {
-              incompleteReason:
-                incompleteReason === "max_output_tokens" ||
-                incompleteReason === "max_messages" ||
-                incompleteReason === "content_filter" ||
-                incompleteReason === "steered"
-                  ? incompleteReason
-                  : "unknown",
-            }
+          ? { incompleteReason: diagnosticIncompleteReason(incompleteReason) }
           : {}),
         endTurn:
           typeof response.end_turn === "boolean"

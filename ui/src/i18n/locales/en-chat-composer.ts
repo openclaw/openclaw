@@ -242,6 +242,8 @@ const catalog = {
         pausedByStop: "Queue paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
+        sending: "Sending…",
+        waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
       },

@@ -4,10 +4,10 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { prependUniqueNativeMessages } from "../../lib/chat/history-message-identity.ts";
 import {
+  type AutomationProjection,
   hasAutomationActivity,
   loadAutomationProjection,
 } from "./chat-automation-projection-loader.ts";
-import { hasVisibleOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   commitCurrentChatHistorySnapshot,
   reopenChatHistoryBoundary,
@@ -15,7 +15,11 @@ import {
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { requiresChatHistoryReload, reloadChatHistoryWindow } from "./chat-history.ts";
+import { projectChatReasoning } from "./chat-reasoning.ts";
+import { isHandoffBoundaryItem } from "./chat-sessions-yield.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { buildChatItems } from "./chat-thread-build.ts";
 import {
   getChatSessionProjection,
   publishChatSessionProjectionMessages,
@@ -122,4 +126,51 @@ export async function applyOlderHistoryPage({
     visible,
     stage: nextPagination.hasMore && readerIntent,
   };
+}
+
+function hasVisibleOlderHistoryPage(
+  state: ChatPageHost,
+  paneId: string,
+  messages: unknown[],
+  projectAutomations?: AutomationProjection,
+): boolean {
+  if (messages.length === 0) {
+    return false;
+  }
+  const { showReasoning, reasoning } = projectChatReasoning({
+    showThinking: state.settings.chatShowThinking,
+    selectedSession: selectedChatSessionRow(state),
+    reasoning: state.chatReasoning,
+    runId: state.chatRunId,
+  });
+  return buildChatItems(
+    {
+      paneId,
+      sessionKey: state.sessionKey,
+      messages,
+      projectAutomations,
+      toolMessages: [],
+      streamSegments: [],
+      stream: null,
+      streamStartedAt: null,
+      showToolCalls: state.settings.chatShowToolCalls,
+      persistCommentary: state.settings.chatPersistCommentary !== false,
+      showReasoning,
+      reasoning,
+    },
+    undefined,
+    "history",
+  ).some((item) => !isHandoffBoundaryItem(item));
+}
+
+export async function catalogPageVisibility(
+  state: ChatPageHost,
+  paneId: string,
+  messages: unknown[],
+  isCurrent: () => boolean,
+): Promise<boolean | undefined> {
+  const projector = messages.some(hasAutomationActivity)
+    ? await loadAutomationProjection()
+    : undefined;
+  return isCurrent() ? hasVisibleOlderHistoryPage(state, paneId, messages, projector) : undefined;
 }

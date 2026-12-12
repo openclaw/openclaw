@@ -42,6 +42,7 @@ type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,
   | "agentHarnessId"
   | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
   | "authProfileOverride"
   | "model"
   | "modelOverride"
@@ -308,7 +309,10 @@ async function generateDashboardSessionTitle(params: {
   }
   const sessionRuntime = resolveSessionRuntimeOverrideForProvider({
     provider: sessionPrimary.primaryProvider,
-    entry: params.entry,
+    entry:
+      params.entry?.agentRuntimeOverrideSource === "user" || params.entry?.modelSelectionLocked
+        ? params.entry
+        : { ...params.entry, agentRuntimeOverride: undefined },
     cfg: params.cfg,
   });
   const agentPrimary = runsChatsOnly(params.cfg, params.agentId, sessionPrimary, sessionRuntime)
