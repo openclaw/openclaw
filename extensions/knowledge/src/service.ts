@@ -802,7 +802,12 @@ export function createKnowledgeService(
       if (context.source !== "session-action") {
         throw operatorOnly();
       }
-      return assessSource(api.runtime.llm, input.source, input.skills, input.tools);
+      const { agentId, client } = context.action;
+      if (!agentId || !stores.agents().includes(agentId) || !client?.allowsAgent?.(agentId)) {
+        throw new Error("Scribe setup is unavailable for this agent.");
+      }
+      client.assertCurrent?.();
+      return assessSource(api.runtime.llm, agentId, input.source, input.skills, input.tools);
     },
   };
 }

@@ -743,3 +743,32 @@ describe("operator model policy on plugin completions", () => {
     },
   );
 });
+
+it("binds an authorized session action to its selected agent without enabling overrides", async () => {
+  const llm = createRuntimeLlm({
+    getConfig: () => cfg,
+    authority: { allowComplete: true, allowAgentIdOverride: false },
+  });
+  const target = {
+    pluginId: "knowledge",
+    agentId: "work",
+    sessionKey: "agent:work:main",
+    assertCurrent: vi.fn(),
+  };
+  const run = (agentId: string) =>
+    withPluginRuntimeGatewayRequestScope(
+      {
+        isWebchatConnect: () => true,
+        client: {
+          ...createOperatorClient(operatorSource),
+          internal: { operatorRunAuthority: operator() },
+        },
+        pluginId: "knowledge",
+        sessionActionModelTarget: target,
+      },
+      () => llm.complete({ agentId, messages: [] }),
+    );
+  expect((await run("work")).agentId).toBe("work");
+  expect(target.assertCurrent).toHaveBeenCalled();
+  await expect(run("other")).rejects.toThrow(/cannot override/);
+});

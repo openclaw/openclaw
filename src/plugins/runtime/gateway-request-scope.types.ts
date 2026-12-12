@@ -23,6 +23,12 @@ export type GatewayRequestAuthorityV1 = Readonly<{
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {
+  sessionActionModelTarget?: {
+    pluginId: string;
+    agentId: string;
+    sessionKey: string;
+    assertCurrent: () => void;
+  };
   /** Delivery facts for one host-private tools.invoke request; not session authority. */
   sessionSendCompletionOwner?: {
     pluginId: string;

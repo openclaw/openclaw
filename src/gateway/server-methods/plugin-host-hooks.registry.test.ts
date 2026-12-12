@@ -10,6 +10,7 @@ import {
   disposePluginRegistryInstances,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import * as profiles from "../../state/user-profile-list.js";
 import {
@@ -50,6 +51,9 @@ describe("plugin host hook registry ownership", () => {
               requiredScopes: [requiredScope],
               // The roster changes while the action awaits; the started action stays admitted.
               handler: async ({ client }) => {
+                const target = getPluginRuntimeGatewayRequestScope()?.sessionActionModelTarget;
+                expect(target?.agentId).toBe(scope === WRITE_SCOPE ? "main" : undefined);
+                target?.assertCurrent();
                 const before = client?.isSharedGateway?.();
                 client?.assertCurrent?.();
                 await Promise.resolve();
@@ -97,7 +101,10 @@ describe("plugin host hook registry ownership", () => {
             id: "local-registry",
             type: "req",
             method,
-            params: method === "plugins.sessionAction" ? { pluginId, actionId: "describe" } : {},
+            params:
+              method === "plugins.sessionAction"
+                ? { pluginId, actionId: "describe", agentId: "main", sessionKey: "agent:main:main" }
+                : {},
           },
           methodRegistry,
           client: { connect: { role: "operator", scopes: [scope] } } as GatewayClient,
@@ -105,7 +112,7 @@ describe("plugin host hook registry ownership", () => {
           hasCurrentClientAuthority: () => granted,
           respond,
           context: {
-            getRuntimeConfig: () => ({}),
+            getRuntimeConfig: () => ({ agents: { entries: { main: {} } } }),
             getGatewayMethodRegistry: () => methodRegistry,
           } as GatewayRequestContext,
         });

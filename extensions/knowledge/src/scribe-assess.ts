@@ -34,11 +34,13 @@ const prompt = (source: string, skills: readonly Skill[], tools: readonly Tool[]
 
 export async function assessSource(
   llm: OpenClawPluginApi["runtime"]["llm"],
+  agentId: string,
   source: string,
   skills: readonly Skill[],
   tools: readonly Tool[],
 ) {
   const result = await llm.complete({
+    agentId,
     purpose: "knowledge.scribe-assess",
     systemPrompt: "Answer only with the one JSON value the schema describes.",
     messages: [{ role: "user", content: prompt(source, skills, tools) }],

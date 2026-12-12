@@ -150,16 +150,16 @@ function createVariantDeclarations(params: {
     declarations.push(declaration);
     return true;
   };
-  const prefix = `__OpenClaw_${callableName}_`;
-  const inputName = `${prefix}Input`;
+  const prefix = `__OpenClaw_${callableName}`;
+  const inputName = `${prefix}.Input`;
   // Input keeps its original independent allowance and appears only once.
-  if (!append(`type ${inputName} = ${input};`, input.length)) {
+  if (!append(`declare namespace ${prefix} {\ntype Input = ${input};`, input.length)) {
     return undefined;
   }
   const names: string[] = [];
   const objects: ObjectDeclaration[] = [];
   for (const [index, schema] of variants.variants.entries()) {
-    const name = `${prefix}Output${index}`;
+    const name = `Output${index}`;
     // Preserve root shape constraints; unsupported types stay unknown.
     let output = toolSchemaDeclaration({ ...outputSchema, anyOf: [schema] });
     const object = output === "unknown" ? undefined : readObjectDeclaration(name, schema);
@@ -188,8 +188,8 @@ function createVariantDeclarations(params: {
     }
     names.push(name);
   }
-  const mappingName = `${prefix}OutputByInput`;
-  if (!append(`type ${mappingName} = {`)) {
+  const mappingName = `${prefix}.OutputByInput`;
+  if (!append("type OutputByInput = {")) {
     return undefined;
   }
   for (const [value, index] of variants.mapping) {
@@ -202,16 +202,16 @@ function createVariantDeclarations(params: {
   }
   // Both overloads share the complete union; constrain the inferred key so the
   // conditional also needs only one fallback.
-  const fallback = `${prefix}Output`;
+  const fallback = `${prefix}.Output`;
   // The action map already names its result types. Index it instead of listing every
   // alias twice; unmapped branches still belong to the complete fallback union.
   const mapped = new Set(variants.mapping.values());
   const union = names.join(" | ");
   const indexed = [
-    `${mappingName}[keyof ${mappingName}]`,
+    "OutputByInput[keyof OutputByInput]",
     ...names.filter((_name, index) => !mapped.has(index)),
   ].join(" | ");
-  if (!append(`type ${fallback} = ${indexed.length < union.length ? indexed : union};`)) {
+  if (!append(`type Output = ${indexed.length < union.length ? indexed : union};\n}`)) {
     return undefined;
   }
   if (

@@ -352,7 +352,7 @@ const DECLARATION_PREFIX = "knowledge:scribe:";
 function unavailableScribes(
   jobs: Map<string, ScribeJob[]>,
   scribes: readonly ScribeDefinition[],
-  isRetiredDraft?: (id: string) => boolean,
+  retired: Set<string>,
 ): ScribeDefinition[] {
   const known = new Set(scribes.map((scribe) => scribeDeclarationKey(scribe.id)));
   return [...jobs]
@@ -370,7 +370,7 @@ function unavailableScribes(
         icon: "box",
         tone: "teal",
         modes: [],
-        unavailable: { plugin, retired: isRetiredDraft?.(id) },
+        unavailable: { plugin, retired: retired.has(id) },
       };
     });
 }
@@ -484,12 +484,19 @@ export async function loadScribes(
   agentId: string,
   feature?: Page["feature"],
   supplied: readonly ScribeDefinition[] = [],
-  isRetiredDraft?: (id: string) => boolean,
+  isRetiredDraft?: (id: string, jobs: readonly ScribeJob[]) => boolean,
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
-  const scribes = [...SCRIBES, ...supplied];
+  const retired = new Set<string>();
+  for (const [key, keyed] of jobs) {
+    const id = key.slice(DECLARATION_PREFIX.length);
+    if (isRetiredDraft?.(id, keyed)) {
+      retired.add(id);
+    }
+  }
+  const scribes = [...SCRIBES, ...supplied.filter(({ id }) => !retired.has(id))];
   return Promise.all(
-    [...scribes, ...unavailableScribes(jobs, scribes, isRetiredDraft)].map(async (scribe) => {
+    [...scribes, ...unavailableScribes(jobs, scribes, retired)].map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
       const messages = session ? await readMessages(host, session, agentId) : [];

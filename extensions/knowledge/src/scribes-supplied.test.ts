@@ -545,6 +545,10 @@ it("fits a large source into the assessment contract and grants only the reviewe
   await flush();
   const input = preflight.mock.calls[0]![1];
   expect(Check(contract.operations.scribe_assess.input, input)).toBe(true);
+  expect(preflight).toHaveBeenCalledWith("scribe_assess", input, {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+  });
   expect(calls.filter(([method]) => method === "skills.files.get")).toHaveLength(8);
   buttonNamed(page.querySelector("dialog")!, "Start").click();
   await flush();
@@ -672,7 +676,10 @@ it("discards a source assessment if the agent changed before approval", async ()
   });
   buttonNamed(rows(await w.render(), "Learn from notes")[0]!, "Set up…").click();
   await flush();
-  expect(w.preflight).toHaveBeenCalledWith("scribe_assess", expect.anything());
+  expect(w.preflight).toHaveBeenCalledWith("scribe_assess", expect.anything(), {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+  });
   w.ui.viewedAgent = () => "beta";
   answer.resolve({ worth: true, reason: "Useful", recipe: "Read notes." });
   await flush();
@@ -704,3 +711,34 @@ it.each(["p-field-dnotes", "s-notes"])("pauses a replaced reader for %s", async 
   await w.render();
   expect(writes(w.calls)).toEqual([["cron.update", { id: "job-d", patch: { enabled: false } }]]);
 });
+
+it.each([{ slug: "other" }, { registry: "https://other.example" }])(
+  "pauses a same-name ClawHub replacement %j",
+  async (change) => {
+    const job = {
+      ...fieldNotesJob,
+      declarationKey: "knowledge:scribe:knowledge:s-notes",
+      payload: {
+        ...fieldNotesJob.payload,
+        scribeReaders: {
+          skills: ["notes"],
+          clawhub: { slug: clawhub.slug, registry: clawhub.registry },
+        },
+      },
+    };
+    const w = fixture({
+      jobs: [job],
+      skills: [
+        {
+          name: "notes",
+          source: "openclaw-workspace",
+          filePath: "/workspace/skills/notes/SKILL.md",
+          clawhub: { ...clawhub, ...change },
+          ...usable,
+        },
+      ],
+    });
+    await w.render();
+    expect(writes(w.calls)).toEqual([["cron.update", { id: job.id, patch: { enabled: false } }]]);
+  },
+);

@@ -379,11 +379,15 @@ async function setUpDraft(
     if (ui.viewedAgent() !== agentId || !control.isConnected) {
       return;
     }
-    const answer = await ui.base.invoke("scribe_assess", {
-      source: drafted.source,
-      skills,
-      tools: [...drafted.tools],
-    });
+    const answer = await ui.base.invoke(
+      "scribe_assess",
+      {
+        source: drafted.source,
+        skills,
+        tools: [...drafted.tools],
+      },
+      { agentId, sessionKey: `agent:${agentId}:main` },
+    );
     if (ui.viewedAgent() !== agentId || !control.isConnected) {
       return;
     }

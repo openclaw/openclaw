@@ -8,6 +8,7 @@ import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
+import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 import type {
   LlmCompleteCaller,
@@ -59,7 +60,17 @@ export function bindLlmOperatorAuthority(
       // has no foreground tool caller; its live host borrow owns this binding.
       const borrowed = readPluginSessionWorkAuthority();
       const caller = getGatewayToolCallerIdentity();
-      const target = borrowed?.target ?? caller;
+      const scope = getPluginRuntimeGatewayRequestScope();
+      const action = scope?.sessionActionModelTarget;
+      const selected =
+        !borrowed &&
+        !caller &&
+        action &&
+        action.agentId === params.agentId &&
+        action.pluginId === (hostCaller?.id ?? scope?.pluginId)
+          ? action
+          : undefined;
+      const target = borrowed?.target ?? caller ?? selected;
       const agentBinding = target
         ? {
             kind: borrowed ? ("recovery" as const) : ("foreground" as const),
@@ -99,6 +110,7 @@ export function bindLlmOperatorAuthority(
       const assertCurrent = () => {
         withOperatorAuthorization(() => {
           borrowed?.assertCurrent();
+          selected?.assertCurrent();
           capturedOperator.assertInvocationCurrent?.();
         });
       };
