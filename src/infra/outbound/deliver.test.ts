@@ -15,6 +15,7 @@ import type {
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/state-dir.js";
+import { MediaFetchError } from "../../media/fetch.js";
 import * as mediaCapabilityModule from "../../media/read-capability.js";
 import type { PluginHookHandlerMap } from "../../plugins/hook-types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -3025,6 +3026,48 @@ describe("deliverOutboundPayloads", () => {
       expect.objectContaining({ messageId: "mx-2", success: true }),
       expect.any(Object),
     );
+  });
+
+  it("delivers the caption once when the attachment cannot load before dispatch", async () => {
+    const sendText = installTextOutbound(
+      { channel: "matrix", messageId: "fallback" },
+      { sendMedia: vi.fn().mockRejectedValue(new MediaFetchError("http_error", "HTTP 404")) },
+    );
+    const text = "Answer\n⚠️ missing.pdf: Delivery failed. Try sending this file again.";
+    await deliverMatrix({
+      payloads: [{ text: "Answer", mediaUrl: "https://example.org/missing.pdf?private=1" }],
+      replyToId: "question",
+      replyToMode: "first",
+    });
+    expect(sendText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text, replyToId: "question" }),
+    );
+    expect(mocks.commitConfirmedVisibleMessage.mock.calls[0]?.[0].payload).toMatchObject({
+      text,
+      mediaUrls: undefined,
+    });
+  });
+
+  it.each(["dispatch", "receipt"])("never repeats a caption after %s", async (stage) => {
+    const sendText = installTextOutbound(
+      { channel: "matrix", messageId: "duplicate" },
+      {
+        sendMedia: async (ctx) => {
+          if (stage === "dispatch") {
+            await ctx.onPlatformSendDispatch?.();
+          } else {
+            await ctx.onDeliveryResult?.({ channel: "matrix", messageId: "caption" });
+          }
+          throw new MediaFetchError("http_error", "HTTP 404");
+        },
+      },
+    );
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "Answer", mediaUrl: "https://example.org/missing.pdf" }],
+      }),
+    ).rejects.toThrow("HTTP 404");
+    expect(sendText).not.toHaveBeenCalled();
   });
 
   it.each(["caption", "   "])("handles a missing media sender with fallback %j", async (text) => {

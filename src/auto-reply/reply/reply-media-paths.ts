@@ -30,6 +30,7 @@ import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { MediaFetchError } from "../../media/fetch.js";
 import { ImageOptimizationLimitError } from "../../media/image-optimization-error.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
@@ -657,6 +658,28 @@ export function applyPreparedReplyMedia(
     replyMediaSourceUrls,
     ...(mediaFailures.length > 0 ? { assistantMediaFailures } : {}),
   });
+}
+
+export function applyReplyMediaLoadFailure(
+  payload: ReplyPayload,
+  sources: readonly string[],
+  error: unknown,
+): ReplyPayload {
+  if (
+    !(error instanceof MediaFetchError) &&
+    !(error instanceof LocalMediaAccessError) &&
+    !(error instanceof SaveMediaSourceError) &&
+    !(error instanceof ImageOptimizationLimitError)
+  ) {
+    throw error;
+  }
+  return applyPreparedReplyMedia(
+    payload,
+    sources.map((source, index) => ({
+      source,
+      outcome: { failure: createReplyMediaFailure(source, index, error) },
+    })),
+  );
 }
 
 export function createReplyMediaPathNormalizer(

@@ -75,6 +75,7 @@ export async function deliverOutboundPayloadsCore(
   const reportedResults = new Map<number, string>();
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
+    dispatched?: boolean;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
   } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
@@ -233,7 +234,12 @@ export async function deliverOutboundPayloadsCore(
       onDirectAdapterHandoff: params.onDirectAdapterHandoff,
       withDirectAdapterHandoff: params.withDirectAdapterHandoff,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-      onPlatformSendDispatch: params.onPlatformSendDispatch,
+      onPlatformSendDispatch: mediaSources.length
+        ? () => {
+            payloadEvidence.dispatched = true;
+            return params.onPlatformSendDispatch?.() ?? Promise.resolve();
+          }
+        : params.onPlatformSendDispatch,
       onDeliveryResult: reportIdentifiedDeliveryResult,
     });
   const baseHandler = await createHandler([]);
@@ -289,6 +295,7 @@ export async function deliverOutboundPayloadsCore(
     sendHandler: ChannelHandler,
     text: string,
     overrides: OutboundMessageSendOverrides,
+    consumeReplyTo = applyReplyToConsumption,
   ) => {
     const units = planOutboundTextMessageUnits({
       text,
@@ -299,7 +306,7 @@ export async function deliverOutboundPayloadsCore(
       textLimit,
       chunkMode,
       formatting: params.formatting,
-      consumeReplyTo: applyReplyToConsumption,
+      consumeReplyTo,
     });
     for (const unit of units) {
       throwIfAborted(abortSignal);
@@ -476,6 +483,29 @@ export async function deliverOutboundPayloadsCore(
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       let mediaMessageIds: { first?: string; last?: string } | undefined;
+      const sendCaptionOnLoadFailure = async (error: unknown, sources: readonly string[]) => {
+        if (
+          !sources.length ||
+          !payloadSummary.text.trim() ||
+          payloadEvidence.dispatched ||
+          payloadEvidence.suppressionReason ||
+          results.length !== beforeCount
+        ) {
+          throw error;
+        }
+        const { applyReplyMediaLoadFailure } =
+          await import("../../auto-reply/reply/reply-media-paths.js");
+        deliveredPayload = applyReplyMediaLoadFailure(deliveredPayload, sources, error);
+        effectivePayload = deliveredPayload;
+        deliveredSummary = buildPayloadSummary(deliveredPayload);
+        effectiveDeliveryKind = deliveryKindForPayload(deliveredPayload, deliveredSummary);
+        await sendTextChunks(
+          baseHandler,
+          deliveredSummary.text,
+          { ...sendOverrides, audioAsVoice: undefined },
+          createReplyToDeliveryPolicy({ reply }).applyReplyToConsumption,
+        );
+      };
       if (
         deliveryHandler.sendPayload &&
         ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
@@ -483,11 +513,12 @@ export async function deliverOutboundPayloadsCore(
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
           }))
       ) {
-        const delivery = await deliveryHandler.sendPayload(
-          effectivePayload,
-          withPreparedTarget(applyReplyToConsumption(sendOverrides)),
-        );
-        await recordIdentifiedDeliveryResult(delivery);
+        const delivery = await deliveryHandler
+          .sendPayload(effectivePayload, withPreparedTarget(applyReplyToConsumption(sendOverrides)))
+          .catch((error: unknown) => sendCaptionOnLoadFailure(error, payloadSummary.mediaUrls));
+        if (delivery) {
+          await recordIdentifiedDeliveryResult(delivery);
+        }
         adoptSuccessfulResultsSince(beforeCount);
         if (results.length <= beforeCount) {
           finishDeliveryDiagnostics(0);
@@ -544,10 +575,14 @@ export async function deliverOutboundPayloadsCore(
             unit.caption ?? "",
             unit.mediaUrl,
             withPreparedTarget(unit.overrides),
-          );
+          ).catch((error: unknown) => sendCaptionOnLoadFailure(error, [unit.mediaUrl]));
+          if (!delivery) {
+            mediaMessageIds = undefined;
+            continue;
+          }
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
-          if (recorded) {
+          if (recorded && mediaMessageIds) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
           }
@@ -587,7 +622,7 @@ export async function deliverOutboundPayloadsCore(
         : deliveredResults.at(-1)?.messageId;
       recordMessageSentEvent({
         success: deliveredResults.length > 0,
-        content: payloadSummary.hookContent ?? payloadSummary.text,
+        content: deliveredSummary.hookContent ?? deliveredSummary.text,
         messageId: lastMessageId,
       });
       await maybePinDeliveredMessage({
