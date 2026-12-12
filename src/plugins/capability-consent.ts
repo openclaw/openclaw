@@ -13,7 +13,6 @@ import {
 } from "./capability-artifact.js";
 import {
   buildPluginCapabilityConsentReview,
-  computeDeclaredSurfaceHash,
   diffDeclaredSurfaceWidening,
   resolveAcceptedSurfaceCurrent,
   resolvePluginInstallRecordIntegrity,
@@ -22,6 +21,7 @@ import {
 } from "./capability-summary.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "./config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "./control-plane-workspace.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import type {
   PluginInstallArtifactConsentHandler,
   PluginInstallArtifactConsentRequest,

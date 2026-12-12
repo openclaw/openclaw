@@ -24,7 +24,7 @@ export type ToolSurface = {
   /** Absent until the series' first request pins its tools; a listing can precede it. */
   tools?: ToolDefinition[];
   publicationListing?: PublicationListing;
-  /** Last observed personal MCP definition scope for direct listings; never execution authority. */
+  /** Last observed personal MCP definition scope; never execution authority. */
   requesterMcpListingKey?: string;
 };
 
@@ -75,7 +75,8 @@ export function resolveSessionToolPolicyDigest(
   participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
 ) {
-  const scribe = toolBindings?.knowledge_scribe;
+  const binding = toolBindings?.knowledge_scribe;
+  const scribe = isKnowledgeScribeScope(binding) ? binding : null;
   return sha256Hex(
     stableStringify([
       config?.tools,
@@ -86,7 +87,7 @@ export function resolveSessionToolPolicyDigest(
       readGitHubPublicationToolSelection(config ?? {}),
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
-      isKnowledgeScribeScope(scribe) ? scribe : null,
+      scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
       // Hard participation ceilings must not revive the creator's pinned tools or
       // leave the next creator turn pinned to a participant's narrower inventory.
       ...(participationCeiling

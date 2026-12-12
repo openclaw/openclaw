@@ -1,8 +1,7 @@
-import fs from "node:fs/promises";
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
-import { preparedRepositoryArtifactPath } from "./prepared-repository-checkpoint.js";
+import { removePreparedRepositoryArtifacts } from "./prepared-repository-checkpoint.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
 import { prepareWorkerProviderProject } from "./provider-project-preparation.js";
@@ -17,6 +16,7 @@ export function createPreparedWorkerRefresh(
   > & {
     signal: AbortSignal;
     confirmLease: (record: WorkerEnvironmentRecord, signal: AbortSignal) => Promise<void>;
+    yieldInspection: (environmentId: string, providerId: string) => void;
     withLock: <T>(id: string, run: () => Promise<T>) => Promise<T>;
   },
 ) {
@@ -33,8 +33,13 @@ export function createPreparedWorkerRefresh(
       | { idle: true; sessionId?: never; expectedGeneration?: never }
       | { idle?: never; sessionId: string; expectedGeneration: number }
     ),
-  ) =>
-    options.withLock(request.environmentId, async () => {
+  ) => {
+    if (!request.idle) {
+      // The durable claim owns this reserve now. Release a repeat observation's
+      // queue slot before joining the environment owner, retaining its last fact.
+      options.yieldInspection(request.environmentId, request.intent.providerId);
+    }
+    return options.withLock(request.environmentId, async () => {
       const signal = request.signal
         ? AbortSignal.any([options.signal, request.signal])
         : options.signal;
@@ -129,10 +134,7 @@ export function createPreparedWorkerRefresh(
           record = refreshing;
           idleRefreshing = true;
           // Only the unclaimed baseline is retired; accepted sessions own independent copies.
-          await fs.rm(preparedRepositoryArtifactPath(record.environmentId), {
-            recursive: true,
-            force: true,
-          });
+          await removePreparedRepositoryArtifacts(record.environmentId);
         }
         await provider.refreshPreparedProject(
           {
@@ -206,4 +208,5 @@ export function createPreparedWorkerRefresh(
         operation.close();
       }
     });
+  };
 }

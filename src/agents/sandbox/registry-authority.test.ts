@@ -16,6 +16,7 @@ import {
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
 } from "../../gateway/worker-environments/local-workspace-projection.js";
+import { readLocalWorkspacePath } from "../../gateway/worker-environments/local-workspace-read.js";
 import { withLocalWorkspaceStore } from "../../gateway/worker-environments/local-workspace-store.js";
 import { localWorkspaceProjectionFixture } from "../../gateway/worker-environments/local-workspace-store.test-support.js";
 import * as nativeSqlite from "../../infra/node-sqlite.js";
@@ -24,8 +25,13 @@ import * as workerStore from "../../infra/sqlite-worker-store.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { WorktreeRemovalContentionError } from "../worktrees/errors.js";
 import * as registryRead from "../worktrees/registry-read.js";
-import { insertRegistryWorktree, updateRegistryWorktree } from "../worktrees/registry.js";
+import {
+  deleteRegistryWorktree,
+  insertRegistryWorktree,
+  updateRegistryWorktree,
+} from "../worktrees/registry.js";
 import { getRegistryWorktree } from "../worktrees/registry.test-support.js";
+import { resolveSessionWorktree } from "../worktrees/session-lifecycle.js";
 import type { ManagedWorktreeRecord } from "../worktrees/types.js";
 import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
@@ -112,6 +118,275 @@ it.each(["unrelated publication", "selected identity", "selected removal"])(
     }
   },
 );
+
+it.each(["unrelated publication", "unrelated removal", "selected identity", "selected removal"])(
+  "scopes session worktree resolution while reading across %s",
+  async (change) => {
+    const { sessionKey, worktree, session } = await managedWorkspace();
+    await fs.mkdir(worktree.path, { recursive: true });
+    const unrelatedId = randomUUID();
+    if (change === "unrelated removal") {
+      await insertRegistryWorktree(process.env, {
+        ...worktree,
+        id: unrelatedId,
+        name: "unrelated-remove",
+        path: path.join(state.root, "unrelated-remove"),
+        ownerId: "agent:main:unrelated-remove",
+      });
+    }
+    const read = registryRead.readRegistryWorktree;
+    using readSpy = vi
+      .spyOn(registryRead, "readRegistryWorktree")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await read(...args);
+        if (change === "unrelated publication") {
+          await insertRegistryWorktree(process.env, {
+            ...worktree,
+            id: randomUUID(),
+            name: "unrelated",
+            path: path.join(state.root, "unrelated"),
+            ownerId: "agent:main:unrelated",
+          });
+        } else if (change === "unrelated removal") {
+          await updateRegistryWorktree(process.env, unrelatedId, { removedAt: 2 });
+          await deleteRegistryWorktree(process.env, unrelatedId);
+        } else {
+          await updateRegistryWorktree(
+            process.env,
+            worktree.id,
+            change === "selected removal"
+              ? { removedAt: 2 }
+              : {
+                  repositoryIdentity: {
+                    repoRoot: path.join(state.root, "replacement"),
+                    repoFingerprint: "replacement",
+                  },
+                },
+          );
+        }
+        return selected;
+      });
+    const resolving = resolveSessionWorktree({
+      binding: session.worktree,
+      label: "guarded",
+      sessionKey,
+      assertCurrent: () => {},
+    });
+    if (change === "unrelated publication" || change === "unrelated removal") {
+      const prepared = await resolving;
+      expect(prepared?.worktree.id).toBe(worktree.id);
+      expect(() => prepared!.assertCurrent()).not.toThrow();
+      await updateRegistryWorktree(process.env, worktree.id, { removedAt: 2 });
+      expect(() => prepared!.assertCurrent()).toThrow(WorktreeRemovalContentionError);
+    } else {
+      await expect(resolving).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
+    }
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("preserves missing-worktree and owner-mismatch checks in resolveSessionWorktree", async () => {
+  const { sessionKey, worktree, session } = await managedWorkspace();
+  await fs.mkdir(worktree.path, { recursive: true });
+  await expect(
+    resolveSessionWorktree({
+      binding: session.worktree,
+      label: "guarded",
+      sessionKey: "agent:main:other-owner",
+      assertCurrent: () => {},
+    }),
+  ).rejects.toThrow("Session worktree owner changed");
+
+  const missingId = randomUUID();
+  const missingBinding = {
+    id: missingId,
+    branch: "openclaw/missing",
+    repoRoot: worktree.repoRoot,
+  };
+  const read = registryRead.readRegistryWorktree;
+  {
+    using readSpy = vi
+      .spyOn(registryRead, "readRegistryWorktree")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await read(...args);
+        await insertRegistryWorktree(process.env, {
+          ...worktree,
+          id: randomUUID(),
+          name: "unrelated-missing",
+          path: path.join(state.root, "unrelated-missing"),
+          ownerId: "agent:main:unrelated-missing",
+        });
+        return selected;
+      });
+    await expect(
+      resolveSessionWorktree({
+        binding: missingBinding,
+        label: "missing",
+        sessionKey,
+        assertCurrent: () => {},
+      }),
+    ).rejects.toThrow("worktree was removed");
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  }
+  {
+    using readSpy = vi
+      .spyOn(registryRead, "readRegistryWorktree")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await read(...args);
+        await insertRegistryWorktree(process.env, {
+          ...worktree,
+          id: missingId,
+          name: "appeared",
+          branch: missingBinding.branch,
+          path: path.join(state.root, "appeared"),
+          ownerId: sessionKey,
+        });
+        return selected;
+      });
+    await expect(
+      resolveSessionWorktree({
+        binding: missingBinding,
+        label: "missing",
+        sessionKey,
+        assertCurrent: () => {},
+      }),
+    ).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  }
+});
+
+it.each(["unrelated publication", "unrelated removal", "selected identity", "selected removal"])(
+  "scopes local workspace path reads while reading across %s",
+  async (change) => {
+    const { row, worktree } = await managedWorkspace();
+    row.projection_path = await localWorkspaceProjectionPath({ worktree, env: process.env });
+    row.baseline_ref = "refs/openclaw/baseline/read-guard";
+    await fs.mkdir(row.projection_path, { recursive: true });
+    await withLocalWorkspaceStore({ worktreeId: worktree.id }, (store) => store.create(row));
+    const unrelatedId = randomUUID();
+    if (change === "unrelated removal") {
+      await insertRegistryWorktree(process.env, {
+        ...worktree,
+        id: unrelatedId,
+        name: "unrelated-read-remove",
+        path: path.join(state.root, "unrelated-read-remove"),
+        ownerId: "agent:main:unrelated-read-remove",
+      });
+    }
+    const readByPath = registryRead.readLiveRegistryWorktreeByPath;
+    using readSpy = vi
+      .spyOn(registryRead, "readLiveRegistryWorktreeByPath")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await readByPath(...args);
+        if (change === "unrelated publication") {
+          await insertRegistryWorktree(process.env, {
+            ...worktree,
+            id: randomUUID(),
+            name: "unrelated-read",
+            path: path.join(state.root, "unrelated-read"),
+            ownerId: "agent:main:unrelated-read",
+          });
+        } else if (change === "unrelated removal") {
+          await updateRegistryWorktree(process.env, unrelatedId, { removedAt: 2 });
+          await deleteRegistryWorktree(process.env, unrelatedId);
+        } else {
+          await updateRegistryWorktree(
+            process.env,
+            worktree.id,
+            change === "selected removal"
+              ? { removedAt: 2 }
+              : {
+                  repositoryIdentity: {
+                    repoRoot: path.join(state.root, "replacement"),
+                    repoFingerprint: "replacement",
+                  },
+                },
+          );
+        }
+        return selected;
+      });
+    const reading = readLocalWorkspacePath({
+      cwd: worktree.path,
+      worktreeId: worktree.id,
+      assertCurrent: () => {},
+    });
+    if (change === "unrelated publication" || change === "unrelated removal") {
+      const backing = await reading;
+      expect(backing.root).toBe(row.projection_path);
+      expect(backing.worktreeId).toBe(worktree.id);
+      expect(() => backing.assertCurrent()).not.toThrow();
+      await updateRegistryWorktree(process.env, worktree.id, { removedAt: 2 });
+      expect(() => backing.assertCurrent()).toThrow(WorktreeRemovalContentionError);
+    } else {
+      await expect(reading).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
+    }
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("preserves missing-worktree and owner-mismatch checks in readLocalWorkspacePath", async () => {
+  const { worktree } = await managedWorkspace();
+  await expect(
+    readLocalWorkspacePath({
+      cwd: worktree.path,
+      worktreeId: randomUUID(),
+      assertCurrent: () => {},
+    }),
+  ).rejects.toThrow("Local sandbox workspace owner changed");
+
+  const missingId = randomUUID();
+  const missingPath = path.join(state.root, "missing-local-read");
+  const backing = await readLocalWorkspacePath({ cwd: missingPath, worktreeId: missingId });
+  expect(backing.root).toBe(missingPath);
+  expect(backing.worktreeId).toBeUndefined();
+  expect(() => backing.assertCurrent()).not.toThrow();
+  const readByPath = registryRead.readLiveRegistryWorktreeByPath;
+  {
+    using readSpy = vi
+      .spyOn(registryRead, "readLiveRegistryWorktreeByPath")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await readByPath(...args);
+        await insertRegistryWorktree(process.env, {
+          ...worktree,
+          id: randomUUID(),
+          name: "unrelated-missing-read",
+          path: path.join(state.root, "unrelated-missing-read"),
+          ownerId: "agent:main:unrelated-missing-read",
+        });
+        return selected;
+      });
+    await expect(
+      readLocalWorkspacePath({ cwd: missingPath, worktreeId: missingId }),
+    ).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  }
+  for (const id of [missingId, randomUUID()]) {
+    const missing = await readLocalWorkspacePath({ cwd: missingPath, worktreeId: missingId });
+    using readSpy = vi
+      .spyOn(registryRead, "readLiveRegistryWorktreeByPath")
+      .mockImplementationOnce(async (...args) => {
+        const selected = await readByPath(...args);
+        await insertRegistryWorktree(process.env, {
+          ...worktree,
+          id,
+          name: "appeared-read",
+          path: missingPath,
+          ownerId: "agent:main:appeared-read",
+        });
+        return selected;
+      });
+    await expect(
+      readLocalWorkspacePath({
+        cwd: missingPath,
+        worktreeId: missingId,
+        assertCurrent: () => {},
+      }),
+    ).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(() => missing.assertCurrent()).toThrow(WorktreeRemovalContentionError);
+    await deleteRegistryWorktree(process.env, id);
+  }
+});
 
 it.each([
   ["retired worktree", "Worktree owner or binding changed"],

@@ -171,21 +171,6 @@ export function toolNames(tools: string): string[] {
     .map(toolName);
 }
 
-/** `request` without the named tools (Gemini nests them under `functionDeclarations`). */
-export function withoutTools(request: WireRequest, names: readonly string[]): WireRequest {
-  const keep = (tool: Record<string, unknown>) => !names.includes(toolName(tool));
-  const tools = (JSON.parse(request.tools) as Array<Record<string, unknown>>).filter(keep);
-  for (const tool of tools) {
-    // A fresh parse, so changing it in place is safe; the key keeps its position.
-    if (Array.isArray(tool.functionDeclarations)) {
-      tool.functionDeclarations = (
-        tool.functionDeclarations as Array<Record<string, unknown>>
-      ).filter(keep);
-    }
-  }
-  return { ...request, tools: JSON.stringify(tools) };
-}
-
 /**
  * Tool calls of a reply; `thinking` is sent as a signed thinking block where the transport has one.
  * A tool the request does not list is deferred by Tool Search, so the call goes through

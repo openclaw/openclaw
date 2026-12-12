@@ -68,7 +68,7 @@ import {
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
 } from "./scheduled-tool-policy.js";
-import { authorizeCronScriptTools } from "./script-activation.js";
+import { assertCronScriptToolScopes, authorizeCronScriptTools } from "./script-activation.js";
 import {
   DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS,
   DEFAULT_CRON_SCRIPT_TOOL_BUDGET,
@@ -491,7 +491,11 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       label: string;
     },
   ): Promise<
-    | { kind: "completed"; result: Extract<CodeModeHeadlessResult, { status: "completed" }> }
+    | {
+        kind: "completed";
+        result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
+        sessionKey: string;
+      }
     | { kind: "error"; code: CronTriggerFailureCode; error: string }
   > {
     const evaluationScope = createHeadlessDeadlineScope(
@@ -513,6 +517,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         params.deliveryAttemptFence,
       );
       const { job } = params;
+      if (operator && !job.requiresOperatorSource) {
+        assertCronScriptToolScopes(operator.authority, job.payload.toolsAllow);
+      }
       const activation = job.requiresOperatorSource
         ? authorizeCronScriptTools(operator?.authority, job.payload.toolsAllow)
         : undefined;
@@ -543,15 +550,28 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
+      const scheduledExecution = await params.occurrence.mint({
+        cfg: runtime.context.config,
+        agentId: runtime.context.agentId,
+        runId,
+        runSessionKey: runtime.context.sessionKey,
+        toolsAllow: request.toolsAllow,
+        operatorAuthority: operator?.authority,
+      });
+      // The runtime can honor its agent's sandbox, but it has no per-requester placement.
+      if (
+        scheduledExecution.result.status === "ready" &&
+        scheduledExecution.result.facts.resources.sandbox.basis.some(
+          (basis) => basis !== "agent-config",
+        )
+      ) {
+        scheduledExecution.release();
+        throw new TypeError(
+          operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
+        );
+      }
       admission = prepareCronRunAdmission({
-        scheduledExecution: await params.occurrence.mint({
-          cfg: runtime.context.config,
-          agentId: runtime.context.agentId,
-          runId,
-          runSessionKey: runtime.context.sessionKey,
-          toolsAllow: request.toolsAllow,
-          operatorAuthority: operator?.authority,
-        }),
+        scheduledExecution,
         operatorAuthority: operator?.authority,
         cfg: runtime.context.config,
         runId,
@@ -586,7 +606,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         approvalSignals: [evaluationScope.signal],
       });
       assertActive();
-      const triggerState = await observePrAutoFix(params, caller, evaluationScope, assertActive);
+      const { script, state: triggerState } = await observePrAutoFix(
+        params,
+        caller,
+        evaluationScope,
+        assertActive,
+      );
       // Reload during setup is best effort; the next invocation refreshes its cache.
       const senderBit = readScheduledScriptSenderBit(admitted);
       const toolAuthority = activation
@@ -605,7 +630,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         ),
       );
       assertActive();
-      if (cronScriptReferencesMcp(params.script)) {
+      if (cronScriptReferencesMcp(script)) {
         const reservedToolNames = tools.map((tool) => tool.name);
         mcp = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
           runtime.acquireMcpTools?.(admitted, reservedToolNames, toolAuthority),
@@ -640,7 +665,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         }
         const result = await runHeadless({
           ctx,
-          code: params.script,
+          code: script,
           wallClockMs: remainingWallClockMs,
           maxToolCalls: params.maxToolCalls,
           extraNamespaces: [triggerStateNamespace(triggerState, params.streamBatch)],
@@ -654,7 +679,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           );
         }
         assertActive();
-        return { kind: "completed" as const, result };
+        return { kind: "completed" as const, result, sessionKey: runtime.context.sessionKey };
       });
     } catch (error) {
       // A refused or unavailable operator source is not a script failure; the caller owns it.
@@ -726,7 +751,9 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
         maxToolCalls: toolBudget,
         label: "cron script payload",
       });
-      return outcome.kind === "completed" ? parseScriptPayloadResult(outcome.result) : outcome;
+      return outcome.kind === "completed"
+        ? parseScriptPayloadResult(outcome.result, outcome.sessionKey)
+        : outcome;
     },
   };
 }

@@ -31,8 +31,8 @@ only those senders, and pairing-store approvals do not widen `open` access.
 Pairing codes:
 
 - 8 characters, uppercase, no ambiguous chars (`0O1I`).
-- **Expire after 1 hour**. The bot only sends the pairing message when a new request is created (roughly once per hour per sender).
-- Pending DM pairing requests are capped at **3 per channel account**; additional requests are ignored until one expires or is approved.
+- **Expire after 1 hour**. The bot sends a pairing code only when it creates a new request. Repeat DMs from a sender with a pending request get no reply.
+- Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, the standard pairing reply asks new senders to try again later, without a code. OpenClaw logs a warning with the `queue-full` reason. Requests can resume after one expires, is approved, or is dismissed.
 
 ### Approve from the Control UI
 
@@ -74,11 +74,15 @@ openclaw pairing approve telegram <CODE>
 Add `--notify` to tell the requester on the same channel. Multi-account channels
 take `--account <id>`.
 
-Unlike the Control UI's explicit checkbox, the CLI automatically bootstraps
-`commands.ownerAllowFrom` when no command owner is configured, using an entry
-such as `telegram:123456789`. This gives first-time setups an explicit owner for
-privileged commands and exec approval prompts. After an owner exists, later
-pairing approvals only grant DM access; they do not add more owners.
+CLI approval grants DM access only, matching the Control UI default. Add
+`--owner` to also make the approved sender the first command owner when
+`commands.ownerAllowFrom` has no owner configured. This grants owner-only
+commands and exec approval prompts, using an entry such as
+`telegram:123456789`. Without `--owner`, an owner-less setup prints a reminder
+that the sender is not a command owner. After an owner exists, pairing approvals
+never replace or add owners, even with `--owner`. In that case, `--owner`
+prints the exact configuration command for the operator to run if they want
+to add the approved sender as an owner.
 
 Manually allowlisted senders are not automatically command owners. If an
 authorized sender has no owner access, owner-only commands reply with the exact
@@ -215,6 +219,11 @@ If you use the `device-pair` plugin, you can do first-time device pairing entire
 5. The official mobile app connects automatically. If `/pair pending` shows a
    request, review its role and scopes before approving it.
 
+A verified channel command owner can create setup codes. On Gateway-backed
+surfaces, `/pair` and `/pair qr` require `operator.admin`. Callers with
+`operator.pairing` keep their existing access to pending requests, permitted
+manual approvals, and setup-code cleanup.
+
 The setup code is a base64-encoded JSON payload that contains:
 
 - `url`: the Gateway WebSocket URL (`ws://...` or `wss://...`)
@@ -229,8 +238,8 @@ That bootstrap token carries the built-in pairing bootstrap profile:
   native-mobile `operator` access
 - the handed-off `node` token stays `scopes: []`
 - the default handed-off `operator` token includes `operator.admin`,
-  `operator.approvals`, `operator.read`, `operator.talk.secrets`, and
-  `operator.write`
+  `operator.approvals`, `operator.questions`, `operator.read`,
+  `operator.talk.secrets`, and `operator.write`
 - Control UI **Limited access** and `openclaw qr --limited` omit
   `operator.admin` while keeping the other operator scopes
 - plaintext LAN `ws://` setup automatically uses the same limited profile;

@@ -52,6 +52,19 @@ export function deferBoundaryMaintenanceOnce(runId: string | undefined): boolean
   return true;
 }
 
-export function clearBoundaryMaintenanceDeferral(runId: string): void {
+const DECLINED_KEY = Symbol.for("openclaw.engineCompactionDeclined");
+const declinedRuns = resolveGlobalSingleton(DECLINED_KEY, () => new Set<string>());
+
+/** An engine-requested compaction that compacted nothing is not requested again this run. */
+export function declineEngineCompaction(runId: string): void {
+  declinedRuns.add(runId);
+}
+
+export function isEngineCompactionDeclined(runId: string | undefined): boolean {
+  return runId !== undefined && declinedRuns.has(runId);
+}
+
+export function clearBoundaryMaintenance(runId: string): void {
   deferredRuns.delete(runId);
+  declinedRuns.delete(runId);
 }

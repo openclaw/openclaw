@@ -1,4 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry, SessionSystemPromptReport } from "../../config/sessions/types.js";
@@ -68,7 +69,7 @@ export function captureCliMcpStartup(
   };
 }
 
-/** Only the committed continuation of the original paused child inherits its startup observation. */
+/** Only a committed continuation of the original child task inherits its startup observation. */
 export function adoptCliMcpStartup(
   previous: SubagentRunRecord,
   next: SubagentRunRecord,
@@ -92,11 +93,12 @@ export function readCliMcpReplay(
   backend: string,
 ) {
   const report = entry?.systemPromptReport;
+  const modelProvider = normalizeOptionalString(entry?.modelProvider) ?? backend;
   if (
     !handoff.sourceSessionId ||
     report?.source !== "run" ||
     !matchesSessionTranscriptRef(report, handoff.targetSessionKey, handoff.targetSessionId) ||
-    report.provider !== backend
+    normalizeOptionalString(report.provider) !== modelProvider
   ) {
     return undefined;
   }

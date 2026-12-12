@@ -537,11 +537,7 @@ function convertOpenClawToolToSdkTool(
 
   return {
     description: sourceTool.description,
-    // Copilot has no on-demand promotion; on-demand tools keep their direct contract here.
-    defer:
-      sourceTool.catalogMode === "direct-only" || sourceTool.catalogMode === "on-demand"
-        ? "never"
-        : undefined,
+    defer: sourceTool.catalogMode === "direct-only" ? "never" : undefined,
     handler: (args, invocation) =>
       scheduleToolExecution(sourceTool.executionMode, () => executeOnce(args, invocation)),
     name: sourceTool.name,

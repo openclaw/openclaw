@@ -17,6 +17,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   CronAgentExecutionPhaseUpdate,
+  CronJobExecutionResult,
   CronRunOutcome,
   CronRunTelemetry,
   CronStoredJob,
@@ -37,6 +38,8 @@ import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js"
 export type SessionEventOutcome = {
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
+  /** This input was committed earlier; not a model-completion or external-delivery receipt. */
+  previouslyCommitted?: true;
   delivered: boolean;
   /** The settled answer was committed by the existing conversation-result writer. */
   conversationResultCommitted?: true;
@@ -80,6 +83,7 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   /** A queued manual wake must still meet its creating RPC's grant at the fresh start. */
   requiredQueuedStartScope?: "operator.write";
+  capturedEmptyDefaultMain?: true;
   /** Host-captured producer authority, never a structural plugin input. */
   assertCurrent?: () => void;
   /** Captured internal-only completion policy for a retained producer. */
@@ -121,12 +125,12 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
-  /** The exec producer already owns retry and terminal disposition in its owed row. */
-  execResultStored?: true;
+  execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Host-owned original reply anchor paired with an interrupted request's saved route. */
   restartReplyToId?: string;
+  memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
   /** Authorized fresh work may create an absent session; captured completions may not. */
@@ -202,6 +206,7 @@ export type ScheduledSessionAutomation = {
     isFallback?: boolean;
   }) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onReplyCommitted?: (result: CronJobExecutionResult) => void;
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
@@ -210,6 +215,7 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   /** Live completion originated in a scheduled run; never confers its authority. */
   scheduledOrigin?: true;

@@ -36,6 +36,7 @@ TRIGGER: job.trigger {script, once?} on an every/cron schedule. The script is he
 exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}. aggregated is stdout and stderr together; there is no stdout or output field. status "completed" includes non-zero exits (aggregated then ends with "(Command exited with code N)"); status "failed" (command not found, timeout, signal) carries message. Throw to record a failure; a returned {error} counts as success.
 Example, every 5 minutes, tell the user when a site stops returning 200:
 ${TRIGGER_EXAMPLE}
+Saving checks the script for errors that fail every run. A trigger on an every schedule runs its first check right after the save (a cron schedule waits for its first time): read the job's runs, then report "saved; first check ran <ok|failed: reason>", "first check pending" or "first check at <time>". A failed first check comes back to this conversation to fix.
 SCRIPT PAYLOAD: payload {kind:"script",script,timeoutSeconds?,toolBudget?}, sessionTarget main|isolated. Same exec result; return {notify?, wake?, state?, nextCheck?}; notify is the delivered result. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*.`
     : `TRIGGERS DISABLED (cron.triggers.enabled=false): triggers, script payloads, stream schedules, and event sources are unavailable. For a conditional watcher, say it is unsupported; never model-poll or silently substitute an unconditional job. Plain time-based schedules remain available.`;
   const watcherSchedules = params.triggersEnabled
@@ -56,7 +57,7 @@ SCHEDULE: for local times use the requested zone or this turn's sender_time_zone
 
 TARGET: "current" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). "isolated" = fresh session. "main" = heartbeat lane with payload {kind:"systemEvent",text}. "session:<key>" = a turn inside that conversation; to resume this conversation later, add an at job with sessionTarget "session:<your session key from Runtime>" and an agentTurn message with instructions for your next turn. For a standalone recurring duty, prefer a dedicated "session:<name>". Pacing {min?,max?} + next_check in:"15m" inside the run sets a dynamic cadence.
 
-DELIVERY: omitted = announce the final result to ${resultRoute}. channel/to/accountId/threadId pick another destination; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
+DELIVERY: omitted = announce the final result to ${resultRoute}. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
 
 AUTHORING: keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.
 

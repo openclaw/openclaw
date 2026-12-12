@@ -80,6 +80,15 @@ edited or the job is recreated. Agent-created script payloads, condition trigger
 whose creator captured Codex app authority store the creating turn's tools instead: scripts
 reach MCP only through servers their list names, and app authority is bound to that list.
 
+When authoring a finite `payload.toolsAllow` for Codex Gateway shell access, use
+the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`).
+Codex exposes those OpenClaw tools as `gateway_exec` and `gateway_process`
+within the conversation. Host-attested aliases can resolve to their canonical
+capabilities during capture; a tool's name alone does not establish that authority.
+The captured Gateway target and approval restrictions still apply to scheduled
+execution. Naming `exec` cannot widen the creator's tool access or turn a
+Gateway-pinned grant into an unrestricted shell grant.
+
 Earlier releases saved a copy of the creating turn's tool list on agent-created agent turns.
 That copy could miss tools the creator had, such as the native shell. Those jobs now run with
 their owner conversation's tools, like a `*` job; the stored copy is left as it is. Jobs whose
@@ -192,6 +201,17 @@ to rearm that same job. It does not create a new job or change its task, target,
 or permissions. If you pause the job after that run finishes, resuming the same
 schedule restores the pending check at its original time. Without a next-check
 proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
+
+For a saved job with authenticated channel-requester provenance, each new
+occurrence applies the linked person's current role and identity scopes. When
+the job records a human owner, the channel identity must still belong to that
+person; removing or reassigning the link ends that job's channel authority. This
+also applies to older scripts and conditions without a Gateway source. An
+explicitly configured command owner keeps its owner grant; ordinary unlinked
+channel jobs keep their existing account-scoped behavior. A job whose creator is
+a channel sender with no recorded owner runs in the sandbox that sender would get
+if they sent a message now: none for a command owner, their linked profile's role,
+or `gateway.roles.default` when they are not linked.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -353,8 +373,9 @@ report every custom model catalog's default history limit. If the
 revision changes, discard the pages and start again. An OpenClaw Code Mode call without
 `offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
-from that read. If the prompt says scratch was shortened, reread the complete
-content before replacing it. On a revision conflict, read again and reconcile
+from that read. If the prompt says scratch was shortened, read the complete
+content with the `automations` tool's `scratch_get` action before replacing it.
+On a revision conflict, read again and reconcile
 the content instead of overwriting another edit.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence.
@@ -393,6 +414,8 @@ not suppress a run. Disable the job when it should stop regardless of scratch.
 
 Command payloads run scripts inside the Gateway scheduler without starting a model-backed turn. They execute on the Gateway host, capture stdout/stderr, record the run in the job's run history, and reuse the same `announce`, `webhook`, and `none` delivery modes as agent-turn jobs.
 
+When a command retains its authenticated requester, each new run checks that requester's current access. OpenClaw refuses the run if their role requires a sandbox. Use an `agentTurn` automation for work that needs a restricted environment.
+
 <Note>
 When an agent-turn automation's exec needs approval, the card is delivered to connected approval surfaces and the run waits for the decision; answering **Always allow** mints a scoped standing grant so later occurrences run without prompting. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations) for lifetime, listing, and revocation.
 
@@ -417,9 +440,19 @@ Delivered text is derived from process output: non-empty stdout wins; if stdout 
 
 When the run deadline stops a command, run history retains its captured output and command timeout reason after bounded process cleanup. Completion delivery does not start after that deadline.
 
+If a Linux Gateway crashes during a command, its native process owner stops the command and its descendants. For ordinary jobs using a spawn broker or a build that lacks the native owner, cleanup covers the command’s original process group. The next Gateway records the interrupted run without replaying it.
+
+On Linux, the command starts as the leader of its own process group. After an ordinary command exits successfully and its output pipes close, the Gateway stops children that remain in that group. A service started in a new session with `setsid` can keep running.
+
+Scheduled backups on Linux require a native process owner that can confirm every descendant has stopped. If only process-group cleanup is available, the backup fails before its command starts. [Install and start the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative), then retry the backup there. Once a backup starts, maintenance waits for confirmed cleanup, including when the backup is canceled during startup.
+
 ### Script payloads
 
 Script payloads run headlessly in the same code-mode executor as trigger scripts, without starting a conversational agent turn. They are available by default; setting `cron.triggers.enabled: false` disables creation and execution of script payloads together with condition-trigger scripts and stream schedules. Script jobs support only `main` and `isolated` session targets.
+
+Scripts and condition checks created through an authenticated Gateway connection, including the CLI, retain their requester. They require `operator.write` to authorize or start arbitrary tools. A script limited to `sessions_list`, `sessions_history`, and `sessions_search` can use `operator.sessions.read` instead; a script with no tools needs no additional tool scope. Each start uses the saved requester's current access. Older person-owned jobs without a saved connection use that person's current role. Changing timing or display settings does not authorize new tools. If an existing job is refused, ask a Gateway administrator to grant its requester write access or narrow the job's tools.
+
+OpenClaw refuses a script or condition check when its requester's role or parent chat requires a restricted environment. Use an `agentTurn` automation for work that needs those restrictions. Agent-configured sandboxes remain supported for other scripts.
 
 Scripts get only self-scoped `automations` actions (status, list, get, remove, runs, and next_check), with no add, update, run, or wake. To resume a conversation later, schedule an `agentTurn` instead.
 
@@ -439,9 +472,9 @@ Script payloads can call configured MCP server tools as `MCP.<server>.<tool>({ .
 
 The script may return an object with these optional fields:
 
-- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text becomes a system event.
+- `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text is posted as a chat notice. It does not become input to another requester's turn.
 - `result`: A recorded dashboard outcome with the same shape as `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It does not send a message on its own; `notify` controls delivery.
-- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value assigns the notice to an eligible scheduled automation; a missing target is reported.
+- `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value waits for an eligible scheduled automation, then starts a separate follow-up under the script's recorded requester. A missing target or unavailable requester is reported.
 - `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
 

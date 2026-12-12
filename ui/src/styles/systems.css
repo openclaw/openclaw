@@ -67,8 +67,7 @@ openclaw-systems-page {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.systems-icon-button:disabled,
-.systems-backups__check:disabled {
+.systems-icon-button:disabled {
   opacity: 0.45;
 }
 .systems-icon-button svg {
@@ -85,15 +84,19 @@ openclaw-systems-page {
 .systems-overview__telemetry:not(.systems-overview__telemetry--collapsed) {
   min-height: var(--strip-height, 130px);
 }
+/* With stats off only notices keep the overview, which must not stay behind as an
+   empty focus stop. */
 .systems-overview--compact {
-  min-height: 114px;
+  min-height: 0;
+}
+.systems-overview--compact:not(:has(> .systems-callout)) {
+  display: none;
 }
 .systems-overview .systems-vitals {
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
 }
-.systems-overview .systems-vitals > *,
-.systems-overview .systems-backups--summary {
+.systems-overview .systems-vitals > * {
   min-width: 0;
   min-height: 100px;
   margin: 0;
@@ -102,13 +105,10 @@ openclaw-systems-page {
   background: var(--bg-hover);
 }
 .systems-volume-summary,
-.systems-overview .systems-backups--summary,
 .systems-overview .systems-no-telemetry {
   padding: 8px 10px;
 }
-/* Disk and Backups head their cards like the load and memory tiles. */
-.systems-volume-summary > span,
-.systems-backups--summary h2 {
+.systems-volume-summary > span {
   font-weight: 400;
   line-height: 20px;
   white-space: normal;
@@ -217,79 +217,9 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   color: var(--muted);
   font-size: 11px;
 }
-.systems-backups {
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.systems-backups ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.systems-backups__targets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  gap: 10px 24px;
-}
-.systems-backup,
-.systems-storage-location {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.systems-backup__heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.systems-backup strong,
-.systems-storage-location strong,
 .systems-session-link__title {
   color: var(--text);
   font-weight: 500;
-}
-.systems-backup__state {
-  color: var(--ok);
-}
-.systems-backup__error {
-  margin: 4px 0 0;
-}
-.systems-backup__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 12px;
-  color: var(--muted);
-}
-.systems-backup__destination {
-  display: block;
-  color: var(--muted);
-}
-.systems-backups__hint {
-  color: var(--muted);
-  margin: 4px 0;
-}
-.systems-storage-location {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0 12px;
-  padding: 5px 0;
-}
-.systems-storage-location p {
-  grid-column: 1 / -1;
-}
-.systems-callout button,
-.systems-backups__check {
-  padding: 3px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text);
-}
-.systems-backups__check {
-  font-size: 11px;
 }
 .systems-body {
   gap: 12px;
@@ -370,14 +300,16 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   background: var(--bg-elevated);
   overflow-wrap: anywhere;
 }
-.systems-backup[data-status="failed"] .systems-backup__state,
-.systems-backup__error,
-.systems-callout--error,
-.systems-backups__summary[data-status="failed"] {
+.systems-callout--error {
   color: var(--danger);
 }
 .systems-callout button {
   margin-left: 10px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
 }
 .systems-callout p {
   margin: 5px 0;
@@ -693,9 +625,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
     width: min(300px, 90%);
     box-shadow: var(--shadow-lg);
   }
-  .systems-backups {
-    padding: 8px 10px;
-  }
   .systems-overview .systems-vitals {
     grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -724,18 +653,6 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
     --systems-inset: 0px;
 
     padding: 8px 8px 16px;
-  }
-
-  /* With stats off the viewer takes the space: Backups goes with the stats and only
-     notices keep the overview, which must not stay behind as an empty focus stop. */
-  .systems-overview--compact {
-    min-height: 0;
-  }
-  .systems-overview--compact > .systems-backups {
-    display: none;
-  }
-  .systems-overview--compact:not(:has(> .systems-callout)) {
-    display: none;
   }
 
   .systems-desktop {
@@ -823,19 +740,4 @@ openclaw-sparkline.systems-vital .sparkline-tile__head {
   color: var(--accent);
   line-height: 20px;
   text-decoration: underline;
-}
-.systems-backups--summary {
-  display: grid;
-  grid-template: 20px 20px / minmax(0, 1fr) auto;
-  gap: 4px 12px;
-}
-.systems-backups--summary h2,
-.systems-backups--summary p {
-  margin: 0;
-}
-.systems-backups--summary p {
-  grid-column: 1 / -1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }

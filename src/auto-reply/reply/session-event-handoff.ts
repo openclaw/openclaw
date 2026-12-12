@@ -14,6 +14,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
@@ -125,6 +126,7 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
+  let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
   // Placeholder text; the operation's recorded cause is more actionable when present.
@@ -320,6 +322,7 @@ export function enqueueSessionEventForHost(
           adopted,
           started,
           conversationResultCommitted,
+          previouslyCommitted,
           delivery,
           abandoned,
         }),
@@ -334,6 +337,7 @@ export function enqueueSessionEventForHost(
             failure: error ?? failure,
             genericFailure,
             terminalOutcome,
+            previouslyCommitted,
           });
         },
         enqueue: enqueueSessionEventForHost,
@@ -361,6 +365,7 @@ export function enqueueSessionEventForHost(
       resolve({
         status,
         executionStarted: started,
+        previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
@@ -449,11 +454,54 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    // A host readmission retains the original execution obligation, not a new producer retry.
+    if (
+      options.source === "plugin" &&
+      options.sourceTurnId &&
+      !options.occurrences &&
+      target.sessionId
+    ) {
+      const { findTranscriptEvent } =
+        await import("../../config/sessions/session-transcript-match.js");
+      const prior = await findTranscriptEvent(
+        { agentId, sessionKey, storePath, sessionId: target.sessionId, env },
+        { kind: "idempotency", key: occurrenceId },
+        signal,
+      );
+      assertEffectCurrent();
+      if (prior) {
+        const event = prior.event;
+        const message = isRecord(event) && event.type === "message" ? event.message : undefined;
+        if (
+          !isRecord(message) ||
+          message.role !== "user" ||
+          !isRecord(message.provenance) ||
+          message.provenance.kind !== "internal_system" ||
+          message.provenance.sourceTool !== "plugin"
+        ) {
+          throw new Error("Plugin event identity belongs to a different transcript input");
+        }
+        // Acknowledge only this input. The original turn/recovery owner still owns its result.
+        accept();
+        previouslyCommitted = true;
+        finish();
+        return;
+      }
+    }
     const promptText = options.scheduledAutomation?.preparePrompt
       ? await options.scheduledAutomation.preparePrompt(cfg)
       : input.claim.eventText;
+    const automationJob = options.scheduledAutomation?.job;
+    const creator = automationJob && {
+      automationCreator: await resolveCronCreatorActor(
+        cfg,
+        automationJob,
+        automationJob.createdActor,
+      ),
+    };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
+      ...creator,
       cfg,
       agentId,
       sessionKey,
@@ -521,6 +569,10 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          execSourceRunId:
+            options.source === "exec" && options.execResultStored !== undefined
+              ? options.sourceRunId
+              : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
@@ -637,6 +689,21 @@ export function enqueueSessionEventForHost(
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            if (
+              conversationResultCommitted &&
+              delivery.channelRoute &&
+              !sourceDeliveryOutcome?.satisfiesSourceDelivery
+            ) {
+              options.scheduledAutomation?.onReplyCommitted?.({
+                ...automationResult,
+                status: "ok",
+                executionStarted: started,
+                sessionId: preparedBinding?.sessionId ?? target?.sessionId,
+                sessionKey,
+                summary: delivery.summary,
+                ...(nextCheckMs !== undefined ? { nextCheck: { delayMs: nextCheckMs } } : {}),
+              });
+            }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
           },
         },

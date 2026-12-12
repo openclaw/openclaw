@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { ErrorDetails } from "../components/config-error.tsx";
 import { Icon, type IconName } from "../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { formatUiExternalText } from "./format-error.ts";
@@ -28,8 +27,7 @@ export function ToastNotice(props: {
   toast: ToastOptions;
   class?: string;
   action?: JSX.Element;
-  detailAction?: JSX.Element;
-  detailLabel?: string;
+  bodyContent?: JSX.Element;
   dismissLabel?: string;
   lane?: ToastLane;
   active?: boolean;
@@ -105,7 +103,7 @@ export function ToastNotice(props: {
             "app-toast--progress": toast().severity === "progress",
             "app-toast--avatar": Boolean(toast().avatar),
             "app-toast--action": Boolean(props.action) || hasAction(),
-            "app-toast--single-row": !copy().description && toast().detail == null && singleRow(),
+            "app-toast--single-row": !copy().description && !props.bodyContent && singleRow(),
           },
         ]}
         data-active={props.active === false ? "false" : "true"}
@@ -238,15 +236,7 @@ export function ToastNotice(props: {
             {copy().description ? (
               <span class="app-toast__description">{formatUiExternalText(copy().description)}</span>
             ) : undefined}
-            <Show when={toast()} keyed>
-              {(options) => (
-                <ErrorDetails
-                  error={options.detail}
-                  action={props.detailAction}
-                  label={props.detailLabel}
-                />
-              )}
-            </Show>
+            {props.bodyContent}
           </div>
           {props.action}
           {!props.action && hasAction() ? (

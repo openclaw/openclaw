@@ -404,9 +404,26 @@ export async function proveWorkerOwnedArchive(owner: LocalWorkspaceOwner) {
   ]);
   const mergePath = path.resolve(owner.worktree.path, mergeHead);
   await fs.writeFile(mergePath, `${snapshot}\n`);
+  const withStore = workspaceStore.withLocalWorkspaceStore;
+  const manifestActions: string[] = [];
+  const observeManifest = vi
+    .spyOn(workspaceStore, "withLocalWorkspaceStore")
+    .mockImplementation((params, run) =>
+      withStore(params, (store) =>
+        run({
+          ...store,
+          manifest: async (row, action) => {
+            manifestActions.push(action.kind);
+            return await store.manifest(row, action);
+          },
+        }),
+      ),
+    );
   await expect(service.remove({ id: owner.worktree.id, reason: "idle-gc" })).rejects.toThrow(
     "Workspace integration is pending",
   );
+  observeManifest.mockRestore();
+  expect(manifestActions).toEqual([]);
   expect(
     await requireGit(owner.worktree.repoRoot, [
       "for-each-ref",
@@ -439,9 +456,7 @@ export async function proveWorkerOwnedArchive(owner: LocalWorkspaceOwner) {
     }
     try {
       await expect(
-        withLocalWorkspaceProjection(owner, async (state) =>
-          (await state.prepareArchive())(snapshot),
-        ),
+        withLocalWorkspaceProjection(owner, async (state) => state.archiveSnapshot(snapshot)),
       ).rejects.toThrow(
         change === "symlink"
           ? "Local sandbox workspace directory changed"

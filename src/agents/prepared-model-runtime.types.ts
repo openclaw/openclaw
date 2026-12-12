@@ -237,6 +237,7 @@ export type PreparedModelRuntimeRefreshOptions = {
   agentIds?: ReadonlySet<string>;
   /** Auth-only config publications rebuild credentials without replacing plugin capabilities. */
   preservePluginGenerations?: boolean;
+  retainNativeInventory?: boolean;
 };
 
 export type PreparedModelRuntimeBuildStats = Readonly<{

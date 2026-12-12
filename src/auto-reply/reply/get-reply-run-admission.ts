@@ -139,6 +139,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: perMessageQueueOptions,
@@ -197,10 +198,17 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
   }
   const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
-  const threadHistoryBody = normalizeOptionalString(ctx.ThreadHistoryBody);
+  const reusedThreadHistory = ctx.ThreadHistoryBodyForReusedSession;
+  const useTranscriptFilteredHistory =
+    !isNewSession &&
+    reusedThreadHistory !== undefined &&
+    reusedThreadHistory.sessionKey === sessionKey;
+  const threadHistoryBody = normalizeOptionalString(
+    useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
+  );
   const threadContextNote = threadHistoryBody
     ? `[Thread history - for context]\n${threadHistoryBody}`
-    : !isNewSession && threadStarterBody
+    : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
       ? `[Thread starter - for context]\n${threadStarterBody}`
       : undefined;
   // A yielded tool's result continues the session's own work, so it drains passive notices

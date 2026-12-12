@@ -34,7 +34,7 @@ vi.mock("../../media/read-capability.js", () => ({
 vi.mock("../../sessions/confirmed-visible-message.js", () => ({
   commitConfirmedVisibleMessage: mocks.commit,
   pluginActionSendRecorded: () => false,
-  runPluginActionHistoryScope: (run: () => Promise<unknown>) => run(),
+  runPluginActionHistoryScope: (_producer: unknown, run: () => Promise<unknown>) => run(),
 }));
 
 type Send = Parameters<typeof executeSendAction>[0];

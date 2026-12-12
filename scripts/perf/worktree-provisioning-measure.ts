@@ -145,10 +145,7 @@ adapter(
 for (const [relative, exports] of [
   ["../../infra/file-descriptor.ts", "writeFileWindowFully"],
   ["./registry-read.ts", "getRegistryWorktreeProvisionedChunk"],
-  [
-    "./capacity.runtime.ts",
-    "estimateCheckoutObjectBytes estimateCheckoutTransitionBytes measureDirectoryTreeBytes",
-  ],
+  ["./capacity.runtime.ts", "estimateCheckoutObjectBytes estimateCheckoutTransitionBytes"],
   [
     "./eviction.runtime.ts",
     "classifyWorktreeEvictions prepareWorktreeEvictionRepositories purgeWorktreeCheckout readWorktreeSourceDependencies",

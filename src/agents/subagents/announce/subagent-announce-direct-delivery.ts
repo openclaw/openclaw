@@ -35,6 +35,7 @@ import {
   resolveCompletionInputReplyExpectation,
 } from "../../reply-completion.js";
 import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
+import { readFollowupSuccessor } from "../completion/session-followup-completion.js";
 import {
   deliverCompletionDirect,
   runAnnounceAgentCall,
@@ -104,6 +105,7 @@ async function sendSubagentAnnounceDirectlyBound(
     params.targetRequesterSessionKey,
     params.requesterAgentId,
   );
+  const requesterToolCaller = readRetainedRequesterToolCaller();
   try {
     // A partial completion origin must retain the target from the requester's
     // recorded delivery context or the generated reply becomes undeliverable.
@@ -126,8 +128,12 @@ async function sendSubagentAnnounceDirectlyBound(
     }
     const requesterSessionId = requesterEntry?.sessionId;
     const requesterLifecycleRevision = requesterEntry?.lifecycleRevision;
+    const retainedReplyMode = readFollowupSuccessor(
+      params.directIdempotencyKey,
+      canonicalRequesterSessionKey,
+    )?.owner.request.getSourceReplyDeliveryMode?.();
     const deliveryTarget =
-      !parentOnly && !params.requesterIsSubagent
+      !parentOnly && !retainedReplyMode && !params.requesterIsSubagent
         ? resolveExternalBestEffortDeliveryTarget(effectiveDirectOrigin ?? {})
         : { deliver: false };
     const normalizedSessionOnlyOriginChannel = !params.requesterIsSubagent
@@ -208,6 +214,12 @@ async function sendSubagentAnnounceDirectlyBound(
       return deliverCompletionDirect({
         cfg,
         requesterSessionKey: canonicalRequesterSessionKey,
+        runtimePolicySessionKey:
+          requesterToolCaller?.sessionKey === canonicalRequesterSessionKey
+            ? requesterToolCaller.runtimePolicySessionKey
+            : undefined,
+        sourceSessionKey: params.sourceSessionKey,
+        sourceAgentId: params.sourceAgentId,
         requesterSessionId,
         requesterAgentId: params.requesterAgentId,
         directIdempotencyKey: params.directIdempotencyKey,
@@ -356,6 +368,7 @@ async function sendSubagentAnnounceDirectlyBound(
               inputProvenance: { kind: "inter_session" },
             },
           });
+    const directReplyMode = retainedReplyMode ?? completionSourceReplyDeliveryMode;
     // A private completion gets its own serialized turn. Steering into a public
     // turn would inherit that turn's delivery policy and expose child output.
     let directAgentParams: Record<string, unknown> = {
@@ -376,9 +389,7 @@ async function sendSubagentAnnounceDirectlyBound(
         sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
         sourceTool: params.sourceTool ?? "subagent_announce",
       },
-      ...(completionSourceReplyDeliveryMode
-        ? { sourceReplyDeliveryMode: completionSourceReplyDeliveryMode }
-        : {}),
+      ...(directReplyMode ? { sourceReplyDeliveryMode: directReplyMode } : {}),
       idempotencyKey: params.directIdempotencyKey,
     };
     // Completions bind the current requester chat, including a nested fallback.
@@ -387,16 +398,23 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
-    if (boundRequesterSessionId) {
-      directAgentParams = bindInProcessSessionRun(directAgentParams, {
-        sessionKey: canonicalRequesterSessionKey,
-        sessionId: boundRequesterSessionId,
-        lifecycleRevision: requesterLifecycleRevision ?? null,
-        runId: params.directIdempotencyKey,
-      });
+    const requesterRun = boundRequesterSessionId
+      ? {
+          sessionKey: canonicalRequesterSessionKey,
+          sessionId: boundRequesterSessionId,
+          lifecycleRevision: requesterLifecycleRevision ?? null,
+          runId: params.directIdempotencyKey,
+        }
+      : undefined;
+    if (requesterRun) {
+      directAgentParams = bindInProcessSessionRun(directAgentParams, requesterRun);
     }
     const classifyResponse = createDirectAnnounceResponseClassifier({
       params,
+      boundReview:
+        params.requesterIsSubagent && trustedCompletionEvent?.status === "ok"
+          ? requesterRun
+          : undefined,
       parentOnly,
       requesterSessionBound,
       replyExpectation,
@@ -418,7 +436,7 @@ async function sendSubagentAnnounceDirectlyBound(
         throw new SourceOwnerChangedError();
       }
       directAnnounceResponse = await runAnnounceAgentCall({
-        agentToolCaller: readRetainedRequesterToolCaller(),
+        agentToolCaller: requesterToolCaller,
         agentParams: directAgentParams,
         subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,
@@ -460,6 +478,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   ? {
                       settleBatch: {
                         sourceSessionKeys: params.settleWakeSourceSessionKeys,
+                        requesterCwd: params.requesterCwd,
                         isCurrent: isCompletionDeliveryAllowed,
                         receiptAdmission: params.sourceReceiptAdmission,
                       },

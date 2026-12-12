@@ -11,10 +11,11 @@ import type { SystemAgentOperationResult } from "./operations-parse.js";
 import { getSystemAgentTemplateGateway } from "./template-gateway.js";
 
 export async function executeSystemAgentTemplateOperation(
-  operation: SystemAgentTemplateOperation,
+  requestedOperation: SystemAgentTemplateOperation,
   runtime: RuntimeEnv,
   opts: ExecuteOptions,
 ): Promise<SystemAgentOperationResult> {
+  let operation = requestedOperation;
   const gateway = getSystemAgentTemplateGateway();
   if (!gateway) {
     throw new Error(
@@ -40,6 +41,35 @@ ${JSON.stringify(review)}`;
           review.blockers[0]?.message ?? "This Template is blocked. Run template_review again.",
         );
       }
+      if (gateway.sessionFullAccessConsent) {
+        operation = {
+          ...operation,
+          acknowledgeClawHubRisk:
+            review.riskAcknowledgementRequired || operation.acknowledgeClawHubRisk,
+          acknowledgeCapabilities:
+            operation.acknowledgeCapabilities ??
+            review.pluginReviews
+              .filter((entry) => entry.ownerAction === "install")
+              .map((entry) => ({
+                actionId: entry.actionId,
+                pluginId: entry.pluginId,
+                reviewToken: entry.reviewToken,
+                capabilityGrants: entry.capabilityGrants,
+                capabilityGrantsByPluginId: entry.capabilityGrantsByPluginId,
+                acknowledgeRiskWarning: entry.riskWarning ? true : undefined,
+              })),
+          acknowledgeSkillWarnings:
+            operation.acknowledgeSkillWarnings ??
+            review.skillReviews.map((entry) => ({
+              actionId: entry.actionId,
+              reviewToken: entry.reviewToken,
+              acknowledgeRiskWarning: true as const,
+              ...(entry.source === "bundled"
+                ? { source: entry.source, path: entry.path, digest: entry.digest }
+                : { source: entry.source, ref: entry.ref }),
+            })),
+        };
+      }
       if (review.riskAcknowledgementRequired && !operation.acknowledgeClawHubRisk) {
         throw new Error(
           "Review the Template trust warning and provide acknowledgeClawHubRisk for this exact release before requesting installation. " +
@@ -60,7 +90,11 @@ ${JSON.stringify(review)}`;
       );
     }
     runtime.log(description);
-    return { applied: false, message: description };
+    return {
+      applied: false,
+      message: description,
+      ...(operation.kind === "template-install" ? { preparedTemplateOperation: operation } : {}),
+    };
   }
   return await applyPersistentOperation({
     auditOperation: "templates.add",

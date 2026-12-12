@@ -149,6 +149,9 @@ function composerPaneHtml(id: string, widthPx: number) {
                           </div>
                         </span>
                         <span class="chat-desktop-primary-action">
+                          <button class="chat-send-btn chat-send-btn--send" aria-label="Send">${iconSvg()}</button>
+                        </span>
+                        <span class="chat-mobile-primary-action">
                           <button class="chat-send-btn chat-send-btn--send" aria-label="Send mobile">${iconSvg()}</button>
                         </span>
                       </div>

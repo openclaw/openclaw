@@ -218,8 +218,6 @@ describe("session input lifecycle", () => {
           sendResult = toolResults(request).at(-1);
           replyText(response, "Requester done.");
         },
-        // A separately run peer turn returns its reply to the requester as a later turn.
-        ...(mode === "followup" ? [reply("Requester read the peer reply.")] : []),
       );
       const peerRun = await peer.send(peerTask);
       await peer.request(0);
@@ -228,6 +226,7 @@ describe("session input lifecycle", () => {
       expect(sendResult, JSON.stringify(sendResult)).toMatchObject({
         status: "accepted",
         targetDisposition: mode === "followup" ? "queued" : "steered",
+        delivery: { status: "skipped" },
       });
       held?.release();
       expect(await peer.wait(peerRun.runId)).toMatchObject({
@@ -245,16 +244,15 @@ describe("session input lifecycle", () => {
         });
         expect(peer.executedRuns()).toEqual([peerRun.runId, noteRun]);
         expect(deliveries(peer, note)).toEqual([0, 1]);
-        // The settled peer reply reaches the requester exactly once.
-        const replyRun = await requester.finalReply("Requester read the peer reply.");
-        expect(await requester.wait(replyRun)).toMatchObject({ status: "ok" });
-        expect(deliveries(requester, "Peer handled the note.")).toEqual([0, 0, 1]);
       } else {
         await work!.seen;
         expect(peer.executedRuns()).toEqual([peerRun.runId]);
         expect(deliveries(peer, note).filter((count) => count > 0)).toEqual([1]);
       }
       expect((await peer.history()).pendingInputs).toMatchObject({ total: 0 });
+      // Peer replies stay in the peer session instead of starting a new requester turn.
+      expect(requester.executedRuns()).toEqual([requesterRun.runId]);
+      expect(roleTexts(await requester.history(), "user")).toEqual([requesterTask]);
     },
   );
 
