@@ -12,20 +12,31 @@ import path from "node:path";
 
 const POLICY_INCLUDE = 'source "${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}./install-policy.sh"';
 
+const REINSTALL_INCLUDE =
+  'GIT_REINSTALL_SOURCE="$(<"${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}../src/update/git-reinstall.ts")"';
+
 // The source can come from a sealed archive. Never evaluate candidate shell code
 // or load its generator while assembling a privileged install-smoke payload.
 /**
  * @param {string} source
- * @param {() => string} readPolicy
+ * @param {(file: string) => string} readSource
  */
-export function assembleStandaloneInstaller(source, readPolicy) {
+export function assembleStandaloneInstaller(source, readSource) {
   if (!source.includes(POLICY_INCLUDE)) {
     return source;
   }
   if (source.indexOf(POLICY_INCLUDE) !== source.lastIndexOf(POLICY_INCLUDE)) {
     throw new Error("Installer must include shared policy exactly once");
   }
-  return source.replace(POLICY_INCLUDE, () => readPolicy().trimEnd());
+  return source
+    .replace(REINSTALL_INCLUDE, () =>
+      [
+        "IFS= read -r -d '' GIT_REINSTALL_SOURCE <<'OPENCLAW_REINSTALL' || true",
+        readSource("src/update/git-reinstall.ts").trimEnd(),
+        "OPENCLAW_REINSTALL",
+      ].join("\n"),
+    )
+    .replace(POLICY_INCLUDE, () => readSource("scripts/install-policy.sh").trimEnd());
 }
 
 export function readStandaloneInstaller(root, name) {
@@ -34,7 +45,7 @@ export function readStandaloneInstaller(root, name) {
   }
   const sourceRoot = realpathSync(root);
   const readSource = (basename) => {
-    const file = path.join(sourceRoot, "scripts", basename);
+    const file = path.join(sourceRoot, basename);
     // Candidate checkouts are quiescent here; never follow their file or parent
     // symlinks into host-owned data while constructing a container payload.
     if (realpathSync(file) !== file) {
@@ -50,7 +61,7 @@ export function readStandaloneInstaller(root, name) {
       closeSync(fd);
     }
   };
-  return assembleStandaloneInstaller(readSource(name), () => readSource("install-policy.sh"));
+  return assembleStandaloneInstaller(readSource(`scripts/${name}`), readSource);
 }
 
 export function writeStandaloneInstallers(root, outputDir) {

@@ -3358,6 +3358,9 @@ esac
       source "${SCRIPT_PATH}"
       checkout="$HOME/checkout"
       mkdir -p "$checkout/dist"
+      git init -q "$checkout"
+      ln -s "$PWD/src" "$checkout/src"
+      git -C "$checkout" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm base
       gateway_status_before="$HOME/before.json"
       echo '${JSON.stringify({ service })}' > "$gateway_status_before"
       gateway_before_install=""
@@ -3386,9 +3389,15 @@ PROBE
       ln -s "$PWD/service state" state-alias
       release="$prefix/releases/previous/lib/node_modules/openclaw"
       git init -q source
-      mkdir -p source/src/daemon
+      mkdir -p source/src/daemon source/src/update
+      ln -s "$project/src/infra" source/src/infra
+      for owner in store launcher installation-identity; do
+        ln -s "$project/src/update/$owner.ts" source/src/update/
+      done
+      ln -s "$project/src/daemon/runtime-paths.ts" source/src/daemon/runtime-paths.ts
       ln -s "$project/node_modules" source/node_modules
       ln -s "$project/tsconfig.json" source/tsconfig.json
+      ln -s "$project/packages" source/packages
       ln -s "$project/src/config" source/src/config
       ln -s "$project/src/cli" source/src/cli
       ln -s "$project/src/daemon/runtime-binary.ts" source/src/daemon/runtime-binary.ts
@@ -3432,20 +3441,28 @@ NATIVE
   else if (action === "config") console.log(home + "/.openclaw/openclaw.json");
   else if (action === "--version") console.log("OpenClaw 2026.12.8");
   else if (action === "update" && option === "--sha" && process.argv.includes("--no-restart")) {
-    const expectedConfig = process.env.QUEUED_SHA ? undefined : home + "/settings/gateway.json";
+    const expectedConfig = process.env.QUEUED_SHA ? undefined :
+      process.env.EXPECT_PROFILE ? home + "/service state/openclaw.json" : home + "/settings/gateway.json";
     if (process.env.OPENCLAW_STATE_DIR !== home + "/service state" || process.env.OPENCLAW_CONFIG_PATH !== expectedConfig || process.env.OPENCLAW_INCLUDE_ROOTS !== home + "/allow-includes" || process.env.TMPDIR !== home + "/operator-tmp") {
       fs.writeFileSync(home + "/wrong-state", "called updater with shell selectors"); process.exit(1);
     }
-    if (process.env.LEGACY_RESIDENT && process.argv[1] === prefix + "/openclaw-launcher.mjs") {
+    if (process.env.LEGACY_CHECKOUT && process.argv[1] === home + "/linked/dist/entry.js") {
       console.error("--sha needs a checkout that tracks an upstream branch"); process.exit(1);
     }
+    fs.copyFileSync(home + "/resident.mjs", prefix + "/openclaw-launcher.mjs");
     fs.writeFileSync(home + "/prepared", sha);
-    fs.writeFileSync(prefix + "/releases/prepared/openclaw/dist/build-info.json", JSON.stringify({commit: process.env.QUEUED_SHA || sha}));
-    fs.writeFileSync(prefix + "/releases/.trial", '{"phase":"pending","target":"releases/prepared/openclaw"}');
+    fs.writeFileSync(prefix + "/releases/prepared/openclaw/dist/build-info.json", JSON.stringify({commit: process.env.QUEUED_SHA || sha, buildId:process.env.BAD_BUILD || "requested-build"}));
+    fs.writeFileSync(prefix + "/releases/.trial", '{"v":2,"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}');
   } else process.exitCode = 91;
 })();
 CLI
       { echo '// OpenClaw launcher format: 4'; cat linked/dist/entry.js; } > "$prefix/openclaw-launcher.mjs"
+      (cd "$project"; node --import tsx/esm --input-type=module -e '
+        import {writeLauncher} from "./src/update/launcher.ts";
+        await writeLauncher(process.env.HOME);
+      ')
+      mv openclaw-launcher.mjs resident.mjs
+      cp "$prefix/openclaw-launcher.mjs" legacy.mjs
       wrapper="$HOME/.local/bin/openclaw"
       printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$(type -P node)" "$prefix/openclaw-launcher.mjs" > "$wrapper"
       chmod +x "$wrapper"; export PATH="$HOME/.local/bin:$PATH"
@@ -3461,6 +3478,16 @@ CLI
       test "$rc" != 0
       cmp original-wrapper "$wrapper"
       mv explicit-service-env.json service-env.json
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      set +e
+      (set -e; export BAD_BUILD=another-build; main) > wrong-build.log 2>&1
+      rc=$?; set -e
+      test "$rc" != 0
+      grep -Fq 'Could not verify the requested Git revision and build' wrong-build.log || { cat wrong-build.log; exit 1; }
+      cmp original-wrapper "$wrapper"
+      rm prepared
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
       ln -sfn "$PWD/linked" "$GIT_DIR"
       cp service-env.json correct-service-env.json
       node -e 'const s=require("./service-env.json");s.OPENCLAW_STATE_DIR=process.env.HOME+"/.openclaw";require("fs").writeFileSync("service-env.json",JSON.stringify(s))'
@@ -3468,13 +3495,15 @@ CLI
       (set -e; main) > wrong-owner.log 2>&1
       rc=$?; set -e
       test "$rc" != 0
-      grep -Fq 'Could not match the saved Gateway' wrong-owner.log
+      grep -Fq 'Could not match the saved Gateway' wrong-owner.log || { cat wrong-owner.log; exit 1; }
       cmp original-wrapper "$wrapper"
       mv correct-service-env.json service-env.json
       ln -sfn "$PWD/linked" "$GIT_DIR"
-      LEGACY_RESIDENT=1 MISSING_INITIAL_STATUS=1 main
+      node -e 'const fs=require("fs"), s=require("./status.json");s.service.loaded=true;s.service.runtime={status:"stopped"};fs.writeFileSync("status.json",JSON.stringify(s))'
+      LEGACY_CHECKOUT=1 MISSING_INITIAL_STATUS=1 main
       test "$(cat prepared)" = "$OPENCLAW_VERSION"
       grep -Fxq "$PWD/linked/dist/entry.js update" runtime-calls
+      grep -Fxq "$prefix/openclaw-launcher.mjs update" runtime-calls
       ln -sfn "$PWD/linked" "$GIT_DIR"
       ln -sfn "$PWD/linked" "$slot"
       original_head="$(git -C "$release" rev-parse HEAD)"
@@ -3485,11 +3514,14 @@ CLI
       test "$rc" != 0
       grep -Fq 'needs this checkout for rollback' rollback.log
       test "$(git -C linked rev-parse HEAD)" = "$original_head"
-      { echo '// OpenClaw release launcher, written by openclaw update. The service runs this file.'; cat linked/dist/entry.js; } > "$prefix/openclaw-launcher.mjs"
-      printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw"}' "$PWD/linked" > "$prefix/releases/.trial"
-      test "$(git_gateway_next_commit "$prefix" "$slot")" = "$OPENCLAW_VERSION"
+      cp legacy.mjs "$prefix/openclaw-launcher.mjs"
       ln -sfn "$PWD/linked" "$GIT_DIR"
       ln -sfn "$release" "$slot"
+      printf '{"pending":true,"attempts":0,"previous":"%s","target":"../../releases/prepared/openclaw"}' "$release" > "$prefix/releases/.trial"
+      rm prepared
+      main > legacy.log || { cat legacy.log; exit 1; }
+      test ! -f prepared
+      ln -sfn "$PWD/linked" "$GIT_DIR"
       rm -f "$prefix/releases/.trial"
       echo local > linked/user-edit
       OPENCLAW_VERSION=main
@@ -3501,12 +3533,15 @@ CLI
       grep -Fxq 'only the installer shell uses this config' "$HOME/.openclaw/openclaw.json"
       node -e 'const fs=require("node:fs"), status=require("./status.json"), env=require("./service-env.json");
         status.service.command.programArguments.splice(2, 0, "--profile", "repair");
+        env.OPENCLAW_PROFILE="repair";
         delete env.OPENCLAW_CONFIG_PATH;
         fs.writeFileSync("status.json", JSON.stringify(status));
         fs.writeFileSync("service-env.json", JSON.stringify(env));'
-      echo 'process.stdout.write(process.env.OPENCLAW_CONFIG_PATH || "")' > child-config.cjs
-      config=$(macos_gateway_from_status node update "$PWD/linked" git "$prefix" "$PWD/saved/node" "$PWD/child-config.cjs" "$OPENCLAW_VERSION" "" < status.json)
-      test "$config" = "$PWD/service state/openclaw.json"
+      rm linked/user-edit
+      ln -sfn "$PWD/linked" "$GIT_DIR"
+      EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > profile.log || { cat profile.log; exit 1; }
+      test -s prepared
+      test ! -e wrong-state
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
