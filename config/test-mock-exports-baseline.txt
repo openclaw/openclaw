@@ -5420,7 +5420,6 @@
 ["src/plugins/provider-self-hosted-setup.interactive.test.ts","../agents/auth-profiles/upsert-with-lock.js","96a8fa192abb6a15db3ce37a712fe4069d5fdef0f08b732fbbde33214edd473e",1]
 ["src/plugins/provider-self-hosted-setup.interactive.test.ts","../infra/net/fetch-guard.js","fdadfeec534de4036616e568f0a72048f5184e58a33412d299614865ab03ebed",1]
 ["src/plugins/provider-self-hosted-setup.test.ts","../agents/auth-profiles/upsert-with-lock.js","96a8fa192abb6a15db3ce37a712fe4069d5fdef0f08b732fbbde33214edd473e",1]
-["src/plugins/provider-self-hosted-setup.test.ts","../infra/net/fetch-guard.js","fdadfeec534de4036616e568f0a72048f5184e58a33412d299614865ab03ebed",1]
 ["src/plugins/provider-self-hosted-setup.test.ts","../logging/subsystem.js","060ce0e80908022d5c4021ab4c35ffa2a44dd03e9f452b76b9af2c79d8e3df1d",1]
 ["src/plugins/provider-wizard.test.ts","./providers.runtime.js","5ec76655914d8df647a41cfec225e61cbf8ab42573b58a8d62d29db6f0929265",1]
 ["src/plugins/providers.test.ts","../config/plugin-auto-enable.js","06723fad465a731dfb19701a552470486a98018ad1d7b25e8cff3aef9a95fc79",1]
