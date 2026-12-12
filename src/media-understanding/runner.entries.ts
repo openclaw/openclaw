@@ -119,9 +119,13 @@ function resolveProviderQuery(
   if (providerId === "deepgram" && params.request?.modelOverride) {
     delete query.model;
   }
-  if (providerId === "deepgram" && params.request?.language?.trim()) {
+  const requestLanguage = params.request?.language?.trim();
+  if (providerId === "deepgram" && requestLanguage) {
     // Deepgram detection overrides language, even when the caller picked a dialect.
-    delete query.detect_language;
+    // A per-file "auto" keeps configured detection, such as a language list.
+    if (requestLanguage !== "auto" || query.detect_language === false) {
+      delete query.detect_language;
+    }
     delete query.language;
     delete query.language_hint;
   }
