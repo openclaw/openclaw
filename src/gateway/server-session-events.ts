@@ -624,6 +624,7 @@ async function handleTranscriptUpdateBroadcast(
       recipients: ReadonlySet<string>,
       options: GatewayBroadcastOpts,
     ) => {
+      let deferRoster = false;
       if (
         projection &&
         record &&
@@ -663,7 +664,7 @@ async function handleTranscriptUpdateBroadcast(
             senderIsOwner: payload.senderIsOwner,
             ...(event === "session.message" ? { message: { role } } : { phase: "message" }),
           };
-          const deferred = roster.offer(
+          deferRoster = roster.offer(
             record.generation,
             barrier,
             { event, payload: receipt },
@@ -677,17 +678,18 @@ async function handleTranscriptUpdateBroadcast(
               omitMessage,
             }),
           );
-          if (deferred) {
-            options = {
-              ...options,
-              rosterSessionRecipients: { only: false, matches: omitMessage },
-            };
-          }
         } else {
           roster.supersede(record.generation);
         }
       }
-      params.broadcastToConnIds(event, payload, recipients, options);
+      params.broadcastToConnIds(
+        event,
+        payload,
+        recipients,
+        deferRoster
+          ? { ...options, rosterSessionRecipients: { only: false, matches: omitMessage } }
+          : options,
+      );
     };
     if (!historyReset && projected?.payload) {
       publish("session.message", projected.payload, connIds, broadcastOptions);
