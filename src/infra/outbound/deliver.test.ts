@@ -33,6 +33,7 @@ import {
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../diagnostic-events.js";
+import { FsSafeError } from "../fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../tmp-openclaw-dir.js";
 import * as channelResolution from "./channel-resolution.js";
 import { deliverOutboundPayloadsCore } from "./deliver-core.js";
@@ -1119,6 +1120,12 @@ describe("deliverOutboundPayloads", () => {
     await deliverMatrix({ payloads: [{ text: "single caption", mediaUrl: mediaUrls[0] }] });
     expect(sendPayload).toHaveBeenCalledOnce();
     expect(sendMedia).toHaveBeenCalledOnce();
+
+    sendPayload.mockRejectedValueOnce(new MediaFetchError("http_error", "HTTP 404"));
+    await expect(deliverMatrix({ payloads: [{ text: "caption", mediaUrls }] })).rejects.toThrow(
+      "HTTP 404",
+    );
+    expect(sendPayload).toHaveBeenCalledTimes(2);
   });
 
   it.each(["cancellation", "owner loss"])(
@@ -3028,22 +3035,52 @@ describe("deliverOutboundPayloads", () => {
     );
   });
 
-  it("delivers the caption once when the attachment cannot load before dispatch", async () => {
+  it("delivers the caption once and keeps later files when the first attachment cannot load", async () => {
+    const valid = "https://example.org/valid.pdf";
+    const sendMedia = vi
+      .fn<OutboundMediaSender>()
+      .mockRejectedValueOnce(new MediaFetchError("http_error", "HTTP 404"))
+      .mockResolvedValue({ channel: "matrix", messageId: "file" });
     const sendText = installTextOutbound(
       { channel: "matrix", messageId: "fallback" },
-      { sendMedia: vi.fn().mockRejectedValue(new MediaFetchError("http_error", "HTTP 404")) },
+      { sendMedia },
     );
     const text = "Answer\n⚠️ missing.pdf: Delivery failed. Try sending this file again.";
     await deliverMatrix({
-      payloads: [{ text: "Answer", mediaUrl: "https://example.org/missing.pdf?private=1" }],
+      payloads: [
+        { text: "Answer", mediaUrls: ["https://example.org/missing.pdf?private=1", valid] },
+      ],
       replyToId: "question",
       replyToMode: "first",
     });
     expect(sendText).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ text, replyToId: "question" }),
     );
+    expect(sendMedia.mock.calls[1]?.[0]).toMatchObject({
+      text: "",
+      mediaUrl: valid,
+      replyToId: undefined,
+    });
     expect(mocks.commitConfirmedVisibleMessage.mock.calls[0]?.[0].payload).toMatchObject({
       text,
+      mediaUrls: [valid],
+    });
+  });
+
+  it.each([
+    new MediaFetchError("max_bytes", "remote limit"),
+    new FsSafeError("too-large", "read limit"),
+    new Error("local limit", { cause: new FsSafeError("too-large", "read limit") }),
+  ])("keeps reply controls when an attachment exceeds the $message", async (error) => {
+    const channelData = { buttons: [{ text: "Next" }] };
+    const sendPayload = installPayloadOutbound({ channel: "matrix", messageId: "fallback" });
+    sendPayload.mockRejectedValueOnce(error);
+    await deliverMatrix({
+      payloads: [{ text: "Answer", channelData, mediaUrl: "https://example.org/big.pdf" }],
+    });
+    expect(sendPayload.mock.calls[1]?.[0].payload).toMatchObject({
+      channelData,
+      text: expect.stringContaining("Answer\n⚠️ big.pdf: Too large to attach."),
       mediaUrls: undefined,
     });
   });

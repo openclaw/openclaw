@@ -483,9 +483,9 @@ export async function deliverOutboundPayloadsCore(
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       let mediaMessageIds: { first?: string; last?: string } | undefined;
-      const sendCaptionOnLoadFailure = async (error: unknown, sources: readonly string[]) => {
+      const prepareCaptionFallback = async (error: unknown, source: string | undefined) => {
         if (
-          !sources.length ||
+          !source ||
           !payloadSummary.text.trim() ||
           payloadEvidence.dispatched ||
           payloadEvidence.suppressionReason ||
@@ -495,16 +495,11 @@ export async function deliverOutboundPayloadsCore(
         }
         const { applyReplyMediaLoadFailure } =
           await import("../../auto-reply/reply/reply-media-paths.js");
-        deliveredPayload = applyReplyMediaLoadFailure(deliveredPayload, sources, error);
+        deliveredPayload = applyReplyMediaLoadFailure(deliveredPayload, source, error);
         effectivePayload = deliveredPayload;
         deliveredSummary = buildPayloadSummary(deliveredPayload);
         effectiveDeliveryKind = deliveryKindForPayload(deliveredPayload, deliveredSummary);
-        await sendTextChunks(
-          baseHandler,
-          deliveredSummary.text,
-          { ...sendOverrides, audioAsVoice: undefined },
-          createReplyToDeliveryPolicy({ reply }).applyReplyToConsumption,
-        );
+        throwIfAborted(abortSignal);
       };
       if (
         deliveryHandler.sendPayload &&
@@ -513,12 +508,16 @@ export async function deliverOutboundPayloadsCore(
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
           }))
       ) {
-        const delivery = await deliveryHandler
-          .sendPayload(effectivePayload, withPreparedTarget(applyReplyToConsumption(sendOverrides)))
-          .catch((error: unknown) => sendCaptionOnLoadFailure(error, payloadSummary.mediaUrls));
-        if (delivery) {
-          await recordIdentifiedDeliveryResult(delivery);
+        const overrides = withPreparedTarget(applyReplyToConsumption(sendOverrides));
+        let delivery: OutboundDeliveryResult;
+        try {
+          delivery = await deliveryHandler.sendPayload(effectivePayload, overrides);
+        } catch (error) {
+          const urls = payloadSummary.mediaUrls;
+          await prepareCaptionFallback(error, urls.length === 1 ? urls[0] : undefined);
+          delivery = await deliveryHandler.sendPayload(deliveredPayload, overrides);
         }
+        await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
         if (results.length <= beforeCount) {
           finishDeliveryDiagnostics(0);
@@ -571,12 +570,21 @@ export async function deliverOutboundPayloadsCore(
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
-          const delivery = await sendMedia(
-            unit.caption ?? "",
-            unit.mediaUrl,
-            withPreparedTarget(unit.overrides),
-          ).catch((error: unknown) => sendCaptionOnLoadFailure(error, [unit.mediaUrl]));
-          if (!delivery) {
+          let delivery: OutboundDeliveryResult;
+          try {
+            delivery = await sendMedia(
+              unit.caption ?? "",
+              unit.mediaUrl,
+              withPreparedTarget(unit.overrides),
+            );
+          } catch (error) {
+            await prepareCaptionFallback(error, unit.mediaUrl);
+            await sendTextChunks(
+              baseHandler,
+              deliveredSummary.text,
+              { ...sendOverrides, audioAsVoice: undefined },
+              createReplyToDeliveryPolicy({ reply }).applyReplyToConsumption,
+            );
             mediaMessageIds = undefined;
             continue;
           }

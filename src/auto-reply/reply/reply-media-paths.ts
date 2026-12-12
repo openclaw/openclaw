@@ -82,6 +82,7 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
     if (
       ((current instanceof FsSafeError || current instanceof SaveMediaSourceError) &&
         current.code === "too-large") ||
+      (current instanceof MediaFetchError && current.code === "max_bytes") ||
       current instanceof ImageOptimizationLimitError
     ) {
       return "file-too-large";
@@ -662,24 +663,19 @@ export function applyPreparedReplyMedia(
 
 export function applyReplyMediaLoadFailure(
   payload: ReplyPayload,
-  sources: readonly string[],
+  source: string,
   error: unknown,
 ): ReplyPayload {
+  const failure = createReplyMediaFailure(source, 0, error);
   if (
     !(error instanceof MediaFetchError) &&
     !(error instanceof LocalMediaAccessError) &&
     !(error instanceof SaveMediaSourceError) &&
-    !(error instanceof ImageOptimizationLimitError)
+    failure.code !== "file-too-large"
   ) {
     throw error;
   }
-  return applyPreparedReplyMedia(
-    payload,
-    sources.map((source, index) => ({
-      source,
-      outcome: { failure: createReplyMediaFailure(source, index, error) },
-    })),
-  );
+  return applyPreparedReplyMedia(payload, [{ source, outcome: { failure } }]);
 }
 
 export function createReplyMediaPathNormalizer(
