@@ -3561,16 +3561,12 @@ CLI
       test ! -e wrong-state
       rm "$release/src/update/git-reinstall.ts"
       mkdir -p "$release/dist"
-      cat > "$release/dist/entry.js" <<'CLI'
-const sha = process.argv[4];
-console.log(JSON.stringify(process.argv[3] === "status"
-  ? {releaseStatus:{selectedRelease:{path:process.env.RESIDENT},trial:{phase:process.env.PHASE,buildId:"other"}}}
-  : {status:"skipped",reason:"already-current",before:{sha},target:{sha}}));
-CLI
-      export RESIDENT="$release"
+      echo 'const sha = process.argv[4]; console.log(JSON.stringify({status:"skipped",reason:"already-current",before:{sha},target:{sha}}))' > "$release/dist/entry.js"
       gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
-      if PHASE=pending prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
-      PHASE=committed prepare_stopped_git_gateway node "$PWD/linked"
+      echo '{"phase":"pending","target":"releases/other/openclaw","buildId":"other"}' > "$prefix/releases/.trial"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
+      echo '{"phase":"committed"}' > "$prefix/releases/.trial"
+      prepare_stopped_git_gateway node "$PWD/linked"
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
