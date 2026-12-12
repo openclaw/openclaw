@@ -223,6 +223,15 @@ function createOwner(
     assertCurrent();
     caller?.assertCurrent();
   };
+  const failCallerFactsAcquisition = (
+    error: unknown,
+    assertCallerCurrent: () => void,
+    message = "Session facts are unavailable. Refresh and retry.",
+  ): never => {
+    assertCallerCurrent();
+    context.logger.warn("Sessions board facts acquisition failed: " + String(error));
+    throw new Error(message);
+  };
   const unsubscribe = params.gateway.subscribeSessionChanges(({ factsInvalidated }) => {
     if (
       stopped ||
@@ -352,12 +361,6 @@ function createOwner(
           ? warning
           : `Session facts are unavailable for ${unavailable.size} sessions. Showing the last known placement.`,
       );
-      if (!factsFailureLogged) {
-        context.logger.warn(warning);
-      }
-      factsFailureLogged = true;
-    } else {
-      factsFailureLogged = false;
     }
     if (rateLimitedCount > 0) {
       warnings.push(
@@ -406,8 +409,15 @@ function createOwner(
     let factsAcquired = false;
     return params.gateway
       .withSessionFacts(sessionSelection(board, view), async (selected) => {
-        factsAcquired = true;
         assertReadCurrent();
+        const unavailable = selected.sessions.filter((row) => row.unavailable);
+        if (unavailable.length && !factsFailureLogged) {
+          const reasons = new Set(unavailable.map((row) => row.unavailable));
+          context.logger.warn(
+            `Session facts are unavailable for ${unavailable.length} sessions: ${[...reasons].join("; ")}. Showing the last known placement.`,
+          );
+        }
+        factsFailureLogged = unavailable.length > 0;
         const source = caller?.canRead
           ? {
               ...selected,
@@ -416,6 +426,7 @@ function createOwner(
               }),
             }
           : selected;
+        factsAcquired = true;
         scheduleRetryWake(source.retryAt);
         const key = JSON.stringify([id, view, source.scope ?? source.revision]);
         const admittedAt = Date.now();
@@ -500,9 +511,7 @@ function createOwner(
         if (!caller?.canRead || factsAcquired) {
           throw error;
         }
-        assertReadCurrent();
-        context.logger.warn("Sessions board facts acquisition failed: " + String(error));
-        throw new Error("Session facts are unavailable. Refresh and retry.");
+        return failCallerFactsAcquisition(error, assertReadCurrent);
       });
   };
   const cancel = () => {
@@ -582,9 +591,12 @@ function createOwner(
               verified.add(key);
             }
           }
-        } catch {
-          assertWriteCurrent();
-          throw new Error("Could not verify the saved session references. Refresh and retry.");
+        } catch (error) {
+          return failCallerFactsAcquisition(
+            error,
+            assertWriteCurrent,
+            "Could not verify the saved session references. Refresh and retry.",
+          );
         }
         const removable: SessionReferenceEdits["removable"] = {};
         for (const field of SESSION_REFERENCE_FIELDS) {
@@ -606,7 +618,20 @@ function createOwner(
       if (!visible) {
         throw new Error("Session is not available in this board's scope.");
       }
-      const result = await params.gateway.readSessionFacts({ sessionKeys: [sessionKey] });
+      const result = await params.gateway
+        .readSessionFacts({ sessionKeys: [sessionKey] })
+        .then(async (selected) => ({
+          ...selected,
+          sessions: await filterReadableSessionFacts(selected.sessions, caller?.canRead, {
+            includeUnavailable: true,
+          }),
+        }))
+        .catch((error: unknown) => {
+          if (!caller?.canRead) {
+            throw error;
+          }
+          return failCallerFactsAcquisition(error, assertWriteCurrent);
+        });
       const facts = result.sessions.find(
         (entry) =>
           entry.key === sessionKey &&

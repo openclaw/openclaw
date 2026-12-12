@@ -2,7 +2,10 @@ import type {
   WorkboardSessionFacts,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { OpenClawPluginApi } from "../api.js";
+
+const log = createSubsystemLogger("workboard");
 
 export type SessionReferenceGateway = Pick<
   OpenClawPluginApi["runtime"]["gateway"],
@@ -60,7 +63,8 @@ async function readableSessionReferences(
         return new Set(readable.map(({ key }) => key));
       },
     );
-  } catch {
+  } catch (error) {
+    log.warn("Sessions board reference acquisition failed: " + String(error));
     // Boards are still usable without session facts, but raw references are not a fallback.
     return new Set();
   }
