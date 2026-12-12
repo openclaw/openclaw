@@ -15,6 +15,21 @@ function switchLink(target) {
     }
   }
 }
+function followLegacySlot() {
+  const legacySlot = path.join(prefix, "lib", "node_modules", "openclaw");
+  if (fs.lstatSync(legacySlot, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    const selected = path.resolve(path.dirname(legacySlot), fs.readlinkSync(legacySlot));
+    const id = path.relative(path.join(prefix, "releases"), selected).split(path.sep)[0];
+    if (!id || id.startsWith(".") || selected !== path.join(prefix, "releases", id, "lib", "node_modules", "openclaw")) return;
+    const temporary = legacySlot + ".follow-" + process.pid;
+    const followText = process.platform === "win32" ? slot : path.relative(path.dirname(legacySlot), slot);
+    fs.symlinkSync(followText, temporary, "junction");
+    if (process.platform === "win32") {
+      fs.rmSync(legacySlot, { force: true });
+    }
+    fs.renameSync(temporary, legacySlot);
+  }
+}
 function finishSwitch() {
   if (fs.lstatSync(slot, { throwIfNoEntry: false })) return;
   const waiting = fs.readdirSync(prefix).filter((name) => name.startsWith(".openclaw.release-link-"))

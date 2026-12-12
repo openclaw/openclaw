@@ -37,7 +37,11 @@ export type ServingRelease = {
   version: string;
   sha: string | null;
   schemas: OpenClawSchemaVersions | undefined;
-  selection?: { slot: string; capture: Extract<PackageReleaseSlotCapture, { kind: "link" }> };
+  selection?: {
+    slot: string;
+    capture: Extract<PackageReleaseSlotCapture, { kind: "link" }>;
+    legacy: boolean;
+  };
 };
 
 async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
@@ -106,13 +110,11 @@ export async function captureServingRelease(params: {
   if (mismatch) {
     throw new ServingReleaseError("installation-mismatch", mismatch);
   }
+  const legacy = slot !== gitReleaseSlot(params.prefix);
   if (
     trial &&
     trialRoot !== capture.release.path &&
-    !(
-      slot !== gitReleaseSlot(params.prefix) &&
-      legacyPendingTrialSchema.safeParse(trial).data?.previous === capture.target
-    )
+    !(legacy && legacyPendingTrialSchema.safeParse(trial).data?.previous === capture.target)
   ) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
@@ -124,7 +126,7 @@ export async function captureServingRelease(params: {
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
-    selection: { slot, capture },
+    selection: { slot, capture, legacy },
   };
 }
 

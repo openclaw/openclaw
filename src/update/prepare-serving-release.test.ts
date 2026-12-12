@@ -662,13 +662,16 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["serving", "updater", "checkout", "nested-empty", "nested-pending"] as const)(
+  it.each(["serving", "updater", "checkout", "nested", "deferred", "failed", "keep"] as const)(
     "preserves the dirty repository and running release (%s)",
     async (scenario) => {
-      const nested = scenario === "nested-empty" || scenario === "nested-pending";
+      const deferred = scenario === "deferred" || scenario === "failed" || scenario === "keep";
+      const nested = scenario === "nested" || deferred;
       const invoker = nested ? "updater" : scenario;
       const fixture = await selectedRelease(nested ? "lib/node_modules/openclaw" : "openclaw");
-      if (scenario === "nested-pending") {
+      const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
+      if (deferred) {
+        await fs.writeFile(launcher, "// legacy launcher");
         await fs.writeFile(
           path.join(fixture.prefix, "releases", ".trial"),
           JSON.stringify({
@@ -679,6 +682,11 @@ describe("preparing the selected Git release", () => {
             createdAt: Date.now(),
             attempts: 0,
           }),
+        );
+      }
+      if (scenario === "failed") {
+        vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(
+          new Error("publish failed"),
         );
       }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
@@ -711,19 +719,46 @@ describe("preparing the selected Git release", () => {
         runningRoot: fixture[invoker],
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
-        sha: fixture.targetSha,
+        sha: scenario === "keep" ? fixture.servingSha : fixture.targetSha,
         node,
       });
 
+      expect(await fs.realpath(fixture.slot)).toBe(fixture.serving);
+      if (scenario === "keep") {
+        expect(result.status).toBe("current");
+        expect(await readTrial()).toBeNull();
+        return;
+      }
+      if (scenario === "failed") {
+        assert(result.status === "failed");
+        expect(result.record.steps.find((step) => step.step === "outcome")?.detail).toContain(
+          "publish failed",
+        );
+        expect(await readTrial()).toMatchObject({
+          pending: true,
+          previous: await fs.readlink(fixture.slot),
+        });
+        expect(await fs.readFile(launcher, "utf8")).toBe("// legacy launcher");
+        return;
+      }
       expect(result.status).toBe("pending");
-      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
+      if (deferred) {
+        expect(await fs.readFile(launcher, "utf8")).not.toBe("// legacy launcher");
+      }
+      const fallback = await fs.realpath(path.join(fixture.prefix, "openclaw"));
+      if (nested) {
+        expect(fallback.split(path.sep)).not.toContain("node_modules");
+        expect((await fixture.git("-C", fallback, "rev-parse", "HEAD")).stdout.trim()).toBe(
+          fixture.servingSha,
+        );
+      }
       const trial = await readTrial();
       expect(trial).toMatchObject({ phase: "pending", version: targetVersion });
       const prepared = path.resolve(fixture.prefix, trial!.target);
       expect((await fixture.git("-C", prepared, "rev-parse", "HEAD")).stdout.trim()).toBe(
         fixture.targetSha,
       );
-      expect(path.resolve(fixture.prefix, trial!.previous)).toBe(fixture.serving);
+      expect(path.resolve(fixture.prefix, trial!.previous)).toBe(fallback);
       expect((await getUpdateRunAsync(run.runId))?.before).toMatchObject({
         version: servingVersion,
         sha: fixture.servingSha,

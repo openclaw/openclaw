@@ -224,6 +224,11 @@ describe("resident update launcher", () => {
 
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
+    const legacy = path.join(prefix, "lib/node_modules/openclaw");
+    const nested = path.join(prefix, "releases/legacy/lib/node_modules/openclaw");
+    await fs.mkdir(path.dirname(legacy), { recursive: true });
+    await fs.mkdir(nested, { recursive: true });
+    await fs.symlink(nested, legacy, "junction");
     await pending(prefix);
     const run = start(launcher, [
       "--profile",
@@ -236,6 +241,7 @@ describe("resident update launcher", () => {
       "--task-supervisor-child=65536",
     ]);
     await output(run.child, "READY", run.stdout);
+    expect(await fs.realpath(legacy)).toBe(path.join(prefix, "releases/new/openclaw"));
     expect(await readTrial(prefix)).toMatchObject({
       phase: "committed",
       attempts: 1,

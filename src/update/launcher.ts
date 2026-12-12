@@ -122,6 +122,7 @@ function rollback(trial, reason) {
 function startRule(trial) {
   if (trial?.phase === "pending") {
     switchLink(trial.target);
+    followLegacySlot();
     trial.phase = "trial";
     trial.createdAt = Date.now();
     trial.attempts = 0;
@@ -332,9 +333,10 @@ const publishedLauncherDigests = Object.values({
   "2026.12.1-beta.3": "bf65e99a0576f2ebbe41e2ba386fc0ae7dc47ace265c7312b425f5183642128a",
   "2026.12.1": "d83342e437d373eb3aca49c6f36db8b8d9351983c31397d0db6632f70d65c2cd",
   "2026.12.6-beta.2": "154b78d4b8f5d279b2d18d6bbd57a0e40b34cec48e6d0332ec78433d708ed6b7",
+  "2026.12.9": "20a167a5e1308dccbc32fc53f832f784059a7a4ff9f37572d2f351f529a82530",
 });
 
-function resolveLauncherPath(prefix: string): string {
+export function resolveLauncherPath(prefix: string): string {
   return path.resolve(prefix, "openclaw-launcher.mjs");
 }
 
