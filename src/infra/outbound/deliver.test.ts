@@ -549,6 +549,44 @@ describe("deliverOutboundPayloads", () => {
   });
 
   it.each([
+    ["correlated", "proof-run"],
+    ["uncorrelated", undefined],
+  ] as const)(
+    "preserves %s run identity across message_sending and message_sent",
+    async (_name, runId) => {
+      hookMocks.runner.hasHooks.mockImplementation(
+        (hookName?: string) => hookName === "message_sending" || hookName === "message_sent",
+      );
+      const sendMatrix = vi.fn().mockResolvedValue({
+        channel: "matrix",
+        messageId: "proof-message",
+        roomId: "!room:example",
+      });
+
+      await deliverMatrix({ runId, deps: { matrix: sendMatrix } });
+      await waitForImmediate();
+
+      expect(hookMocks.runner.runMessageSending).toHaveBeenCalledWith(
+        expect.objectContaining({ content: "hello" }),
+        expect.objectContaining({ channelId: "matrix" }),
+      );
+      expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(
+        expect.objectContaining({ content: "hello", success: true }),
+        expect.objectContaining({ channelId: "matrix" }),
+      );
+      const sendingContext = hookMocks.runner.runMessageSending.mock.calls[0]?.[1];
+      const sentContext = hookMocks.runner.runMessageSent.mock.calls[0]?.[1];
+      if (runId) {
+        expect(sendingContext).toMatchObject({ runId });
+        expect(sentContext).toMatchObject({ runId });
+      } else {
+        expect(sendingContext).not.toHaveProperty("runId");
+        expect(sentContext).not.toHaveProperty("runId");
+      }
+    },
+  );
+
+  it.each([
     {
       name: "missing reconciler",
       reconciler: false,

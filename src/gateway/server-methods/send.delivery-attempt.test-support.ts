@@ -5,7 +5,11 @@ import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
 import { runWithOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { assertGatewayUploadsEnabled } from "../upload-policy.js";
-import { createMessageActionTurnClientForTests, firstRespondCall } from "./send.test-helpers.js";
+import {
+  agentRuntimeClientForTests,
+  createMessageActionTurnClientForTests,
+  firstRespondCall,
+} from "./send.test-helpers.js";
 import { makeContext, type createMessageMethodTestDriver } from "./send.test-support.js";
 
 type DeliveryAttemptTestHarness = Pick<
@@ -38,6 +42,57 @@ export function registerSendDeliveryAttemptTests(harness: DeliveryAttemptTestHar
     });
     return respond;
   }
+
+  it("forwards the trusted runtime run id into raw send delivery", async () => {
+    const sessionKey = "agent:main:slack:channel:C1";
+    mockDeliverySuccess("m-runtime-run");
+    const respond = vi.fn();
+
+    await invokeGatewayMessageMethod({
+      method: "send",
+      client: agentRuntimeClientForTests(sessionKey),
+      context: makeContext(),
+      respond,
+      request: {
+        to: "channel:C1",
+        message: "correlated",
+        channel: "slack",
+        sessionKey,
+        idempotencyKey: "runtime-run-send",
+      },
+    });
+
+    expect(firstRespondCall(respond)[0]).toBe(true);
+    expect(mocks.deliverOutboundPayloads.mock.calls[0]?.[0]).toMatchObject({
+      runId: "message-action-test-run",
+      session: { key: sessionKey },
+    });
+  });
+
+  it("forwards the trusted runtime run id into direct message actions", async () => {
+    const sessionKey = "agent:main:slack:channel:C1";
+    const respond = vi.fn();
+
+    await invokeGatewayMessageMethod({
+      method: "message.action",
+      client: agentRuntimeClientForTests(sessionKey),
+      context: makeContext(),
+      respond,
+      request: {
+        channel: "slack",
+        action: "read",
+        params: { channelId: "C1", limit: 1 },
+        sessionKey,
+        idempotencyKey: "runtime-run-action-read",
+      },
+    });
+
+    expect(firstRespondCall(respond)[0]).toBe(true);
+    expect(mocks.dispatchChannelMessageAction.mock.calls[0]?.[0]).toMatchObject({
+      runId: "message-action-test-run",
+      sessionKey,
+    });
+  });
 
   it("returns and replays a nonretryable error for intentional send suppression", async () => {
     mocks.deliverOutboundPayloads.mockImplementationOnce(async (params) => {

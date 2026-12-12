@@ -336,6 +336,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 gatewayClientScopes,
                 assertDirectAdapterHandoff,
                 onPlatformSendDispatch,
+                runId: client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId,
                 // Model-authored sends own proven-not-sent retries; every scheduled
                 // generic delivery must also stay inside its admitted job lifetime.
                 skipQueue:
@@ -655,6 +656,7 @@ export const sendHandlers: GatewayRequestHandlers = {
               to: deliveryTarget,
               accountId,
               payloads: outboundPayloads,
+              runId: client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId,
               replyToId: replyToId ?? null,
               session: outboundSession,
               gifPlayback: request.gifPlayback,

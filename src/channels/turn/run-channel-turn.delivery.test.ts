@@ -391,6 +391,10 @@ describe("channel turn delivery", () => {
       { pendingFinalDeliveryCompletion: completion },
     );
     dispatchReplyWithRoutedChannelDispatcherCore.mockImplementationOnce(async (params) => {
+      params.replyOptions?.onPreparedAgentRunStart?.({
+        runId: "routed-run",
+        transcriptStart: null,
+      });
       const [plan] = createStructuredOutboundPayloadPlan([source]);
       if (!plan || !params.dispatcherOptions.deliverPrepared) {
         throw new Error("expected prepared delivery");
@@ -452,6 +456,7 @@ describe("channel turn delivery", () => {
         accountId: "acct",
         conversationId: "chat-1",
         sessionKey: completion.sessionKey,
+        runId: "routed-run",
       }),
     );
     const custody = { kind: "pending-final", ...completion };

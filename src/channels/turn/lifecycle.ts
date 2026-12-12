@@ -18,11 +18,7 @@ import {
   resolveInboundReplyHookTarget,
 } from "../../hooks/message-hook-mappers.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
-import {
-  applyMessageSendingHook,
-  type ReplyPayloadSuppressedObserver,
-} from "../../infra/outbound/deliver-hooks.js";
-import { normalizeEmptyPayloadForDelivery } from "../../infra/outbound/deliver-payload-normalize.js";
+import type { ReplyPayloadSuppressedObserver } from "../../infra/outbound/deliver-hooks.js";
 import {
   isPlatformMessageNotDispatchedError,
   isPlatformMessageRejectedError,
@@ -35,10 +31,7 @@ import {
   createMessageSentEmitter,
   type MessageSentEvent,
 } from "../../infra/outbound/message-sent-hook.js";
-import {
-  createStructuredOutboundPayloadPlan,
-  summarizeOutboundPayloadForTransport,
-} from "../../infra/outbound/payloads.js";
+import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
@@ -65,6 +58,7 @@ import {
   type DurableInboundReplyDeliveryParams,
 } from "./durable-delivery.js";
 import { runPreparedChannelTurnCore } from "./execution.js";
+import { applyRoutedDirectMessageSending } from "./message-sending.js";
 import type {
   AssembledChannelTurn,
   ChannelEventDeliveryAdapter,
@@ -335,49 +329,6 @@ async function settleChannelDeliveryAttempt(
   }
 }
 
-async function applyRoutedDirectMessageSending(params: {
-  turn: RoutedAssembledChannelTurn;
-  payload: ReplyPayload;
-}): Promise<{ payload: ReplyPayload; suppression?: ChannelDeliveryResult }> {
-  const hookRunner = getGlobalHookRunner();
-  const hookCtx = deriveInboundMessageHookContext(params.turn.ctxPayload);
-  const hookResult = await applyMessageSendingHook({
-    hookRunner,
-    enabled: hookRunner?.hasHooks("message_sending") ?? false,
-    payload: params.payload,
-    payloadSummary: summarizeOutboundPayloadForTransport(params.payload),
-    to: resolveInboundReplyHookTarget(params.turn.ctxPayload, hookCtx),
-    channel: params.turn.channel,
-    accountId: params.turn.accountId,
-    replyToId:
-      params.payload.replyToId ??
-      params.turn.ctxPayload.ReplyToIdFull ??
-      params.turn.ctxPayload.ReplyToId,
-    threadId: params.turn.ctxPayload.MessageThreadId,
-    sessionKey: params.turn.routeSessionKey,
-  });
-  if (hookResult.cancelled) {
-    return {
-      payload: params.payload,
-      suppression: createSuppressedChannelDeliveryResult({
-        reason: "cancelled_by_message_sending_hook",
-        cancelReason: hookResult.hookEffect?.cancelReason,
-        metadata: hookResult.hookEffect?.metadata,
-      }),
-    };
-  }
-  const payload = normalizeEmptyPayloadForDelivery(hookResult.payload);
-  if (!payload) {
-    return {
-      payload: hookResult.payload,
-      suppression: createSuppressedChannelDeliveryResult({
-        reason: hookResult.changed ? "empty_after_message_sending_hook" : "no_visible_payload",
-      }),
-    };
-  }
-  return { payload: copyReplyPayloadMetadata(params.payload, payload) };
-}
-
 async function dispatchChannelTurnWithDeliveryOwner(
   ...args:
     | [params: AssembledChannelTurn, ownership: "legacy-dispatcher"]
@@ -533,6 +484,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
           const hook = await applyRoutedDirectMessageSending({
             turn: params as RoutedAssembledChannelTurn,
             payload: effectivePayload,
+            runId: agentRun[0],
           });
           effectivePayload = hook.payload;
           if (hook.suppression) {

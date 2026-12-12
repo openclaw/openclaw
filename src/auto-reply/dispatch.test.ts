@@ -400,6 +400,7 @@ describe("withReplyDispatcher", () => {
         accountId: "acct-web",
         conversationId: "main",
         sessionKey: "agent:test:main",
+        runId: "run-web",
       },
     );
     expect(payload).toEqual({

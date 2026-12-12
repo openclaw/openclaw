@@ -73,6 +73,7 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
 /** Legacy dispatcher-owned `message_sending` stage retained for low-level SDK compatibility. */
 export function buildLegacyInboundMessageSendingBeforeDeliver(
   ctx: MsgContext | FinalizedMsgContext,
+  runState: { runId?: string },
 ): ReplyDispatchBeforeDeliver | undefined {
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("message_sending")) {
@@ -91,7 +92,11 @@ export function buildLegacyInboundMessageSendingBeforeDeliver(
         { content: payload.text, to: replyTarget },
         {
           ...toPluginMessageContext(hookCtx),
-          ...(group ? { sessionKey: group.ctx.SessionKey, runId: group.runState.runId } : {}),
+          ...(group
+            ? { sessionKey: group.ctx.SessionKey, runId: group.runState.runId }
+            : runState.runId
+              ? { runId: runState.runId }
+              : {}),
         },
       );
       if (result?.cancel) {
@@ -107,6 +112,7 @@ export function buildLegacyInboundMessageSendingBeforeDeliver(
 /** Run media-aware message policy before a core owner can capture projected output. */
 export function buildProjectedInboundMessageSendingBeforeDeliver(
   ctx: MsgContext | FinalizedMsgContext,
+  runState: { runId?: string },
 ): ReplyDispatchBeforeDeliver {
   const finalized = finalizeInboundContext(ctx);
   const hookCtx = deriveInboundMessageHookContext(finalized);
@@ -124,6 +130,7 @@ export function buildProjectedInboundMessageSendingBeforeDeliver(
       replyToId: payload.replyToId ?? finalized.ReplyToIdFull ?? finalized.ReplyToId,
       threadId: finalized.MessageThreadId,
       sessionKey: finalized.SessionKey,
+      runId: runState.runId,
     });
     if (hookResult.cancelled) {
       return null;
@@ -143,6 +150,7 @@ export async function applyMessageSendingHook(params: {
   replyToId?: string | null;
   threadId?: string | number | null;
   sessionKey?: string;
+  runId?: string;
 }): Promise<PayloadSendingHookResult> {
   const unchanged = () => ({
     cancelled: false,
@@ -171,7 +179,11 @@ export async function applyMessageSendingHook(params: {
         accountId: params.accountId ?? undefined,
         conversationId: params.to,
         ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-        ...(group ? { sessionKey: group.ctx.SessionKey, runId: group.runState.runId } : {}),
+        ...(group
+          ? { sessionKey: group.ctx.SessionKey, runId: group.runState.runId }
+          : params.runId
+            ? { runId: params.runId }
+            : {}),
       },
     );
     if (sendingResult?.cancel) {
