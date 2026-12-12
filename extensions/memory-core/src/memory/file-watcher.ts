@@ -13,7 +13,11 @@ import {
 import type { MemoryWorkspaceWatchRequest } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
-import { MemoryWatchPolicy, type MemoryObservation } from "./watch-policy.js";
+import {
+  canonicalizeMemorySelectionKeys,
+  MemoryWatchPolicy,
+  type MemoryObservation,
+} from "./watch-policy.js";
 import {
   MEMORY_WATCH_MAX_PATHS,
   recordMemoryWatchEventPath,
@@ -90,9 +94,9 @@ function sharedScopes(members: Iterable<ObservationMember>): WatchScope[] {
 
 function sharedSelectionKey(members: Iterable<ObservationMember>): string {
   return JSON.stringify(
-    [
-      ...new Set([...members].flatMap((member) => member.policy.selectionKeys(member.group))),
-    ].toSorted(),
+    canonicalizeMemorySelectionKeys(
+      [...members].flatMap((member) => member.policy.selectionKeys(member.group)),
+    ),
   );
 }
 
