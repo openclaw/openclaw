@@ -180,6 +180,7 @@ vi.mock("../cli/deps.js", () => ({
   createDefaultDeps: () => ({}),
 }));
 
+// mock-isolation: Keep goal and session writes in memory, away from the shared /tmp store path.
 vi.mock("../config/sessions.js", () => ({
   createSessionGoal: (...args: unknown[]) => createSessionGoalMock(...args),
   formatSessionGoalStatus: (goal?: { objective?: string }) =>
