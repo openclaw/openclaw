@@ -12,7 +12,10 @@ import {
 import type { SandboxConfig } from "../../agents/sandbox/types.js";
 import type { WorktreeAllocationGuard } from "../../agents/worktrees/allocation.js";
 import { WORKTREE_SETUP_HEADROOM_BYTES } from "../../agents/worktrees/capacity.js";
-import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
+import {
+  withWorktreeGitConfig,
+  worktreeHasGitlinks,
+} from "../../agents/worktrees/checkout-git-config.js";
 import { hasWorktreeUnknownOutcome } from "../../agents/worktrees/errors.js";
 import { detectWorktreeFilesystemBackend } from "../../agents/worktrees/filesystem-backend.js";
 import type {
@@ -94,6 +97,9 @@ async function validateTemplate(
       stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
     },
     async (git) => {
+      if (await worktreeHasGitlinks(git, directory)) {
+        return false;
+      }
       const result = await git.run(
         directory,
         [
