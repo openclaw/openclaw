@@ -466,7 +466,7 @@ describe("session tab scope", () => {
     const tab = { targetId, tabId: "t1" };
     const client = {
       ...makeClient(new AbortController().signal),
-      internal: { authenticatedControlUi: true },
+      internal: { authenticatedControlUi: true as const },
     };
     const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
     const login = {

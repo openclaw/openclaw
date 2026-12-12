@@ -18,10 +18,16 @@ const logger = createSubsystemLogger("browser");
 export function createBrowserToolTabGuard() {
   const runtime = getOptionalBrowserStateRuntime();
   const controller = new AbortController();
+  let cancelled = false;
   return {
     signal: controller.signal,
+    get cancelled() {
+      return cancelled;
+    },
     select(targetId: string) {
-      if (runtime?.loginRequests?.has(targetId)) {
+      const login = runtime?.loginRequests?.get(targetId);
+      if (login !== undefined) {
+        cancelled = login === null || login.closed === true;
         controller.abort();
       }
       controller.signal.throwIfAborted();

@@ -708,6 +708,13 @@ export function createBrowserTool(
         toolTab.signal.throwIfAborted();
       } catch (error) {
         if (toolTab.signal.aborted) {
+          if (toolTab.cancelled) {
+            return jsonResult({
+              status: "login_cancelled",
+              message:
+                "Sign-in was cancelled. This tab stays unavailable. List the tabs and select another tab by targetId.",
+            });
+          }
           return jsonResult({
             status: "login_pending",
             message:

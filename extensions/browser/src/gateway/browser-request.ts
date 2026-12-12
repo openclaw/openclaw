@@ -244,6 +244,12 @@ export async function handleBrowserGatewayRequest({
         }),
       );
       assertRequesterCurrent();
+      const login =
+        panelSessionKey && !nodeRoute ? browserLoginForSession(panelSessionKey) : undefined;
+      const reservedTargetId =
+        login && !login.closed && normalizeOptionalLowercaseString(login.tab.profile) === profile
+          ? login.tab.targetId
+          : undefined;
       const referenced = new Set(
         (tabScope.referencedTabs ?? [])
           .filter((tab) => {
@@ -272,6 +278,7 @@ export async function handleBrowserGatewayRequest({
           .filter(
             (tab) =>
               tab.operatorOnly ||
+              tab.targetId === reservedTargetId ||
               tracked.has(tab) ||
               referenced.has(tab.targetId) ||
               Boolean(tab.tabId && referenced.has(tab.tabId)),
