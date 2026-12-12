@@ -142,6 +142,45 @@ it("keeps total usage when session replacement rejects a report from another inc
   expect(total.getAttribute("aria-valuetext")).toBe("~80k of 1M tokens");
 });
 
+it("keeps one pending read while the token count moves and shows its breakdown", async () => {
+  const pending = createDeferredCore<ReturnType<typeof usage>>();
+  const request = createGatewayRequestMock()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(usage("first"));
+  const { gateway, publish } = createApplicationGateway();
+  publish({
+    ...gateway.snapshot,
+    phase: "connected",
+    client: createTestGatewayClient(request),
+    hello: gatewayHelloForMethods(["sessions.usage"]),
+  });
+  const [used, setUsed] = createSignal(50000);
+  const view = mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{ key: "agent:main:first", kind: "direct", sessionId: "first" }}
+      used={used()}
+      limit={1000000}
+      popover
+    />
+  ));
+  await expect.poll(() => request.mock.calls.length).toBe(1);
+  const signal = (request.mock.calls[0]?.[2] as { signal?: AbortSignal } | undefined)?.signal;
+  for (const next of [60000, 70000]) {
+    setUsed(next);
+    flush();
+  }
+  expect(signal?.aborted).not.toBe(true);
+  expect(request).toHaveBeenCalledTimes(1);
+  pending.resolve(usage("first"));
+  await expect
+    .poll(() => {
+      flush();
+      return view.container.querySelectorAll("[data-context-category]").length;
+    })
+    .toBeGreaterThan(0);
+});
+
 it("offers retry after a rejected read and keeps loading until recovery settles", async () => {
   const first = createDeferredCore<ReturnType<typeof usage>>();
   const retry = createDeferredCore<ReturnType<typeof usage>>();

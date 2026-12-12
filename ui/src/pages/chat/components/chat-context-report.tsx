@@ -1,4 +1,4 @@
-import { Show, createMemo, onSettled, type Element } from "solid-js";
+import { Show, createEffect, createMemo, onSettled, type Element } from "solid-js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
@@ -98,24 +98,16 @@ export function ChatContextReport(
             });
           }
         };
-        return (
-          <>
-            <Show when={demand()} keyed>
-              {(current) => {
-                onSettled(() => {
-                  reports.watch(owner, current);
-                  return () => {
-                    if (retained) {
-                      reports.watch(owner, current, false);
-                    }
-                  };
-                });
-                return null;
-              }}
-            </Show>
-            {props.children(result, refresh)}
-          </>
-        );
+        let watched: ReturnType<typeof target> | undefined;
+        createEffect(demand, (current) => {
+          if (current) {
+            reports.watch(owner, current);
+          } else if (watched && retained) {
+            reports.watch(owner, watched, false);
+          }
+          watched = current ?? watched;
+        });
+        return props.children(result, refresh);
       }}
     </Show>
   );
