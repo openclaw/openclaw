@@ -1,4 +1,3 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
@@ -20,13 +19,9 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
-import {
-  hasAutomationActivity,
-  loadAutomationProjection,
-} from "./chat-automation-projection-loader.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
-import { hasVisibleOlderHistoryPage } from "./chat-history-page-visibility.ts";
+import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   fetchStagedOlderHistoryPage,
   chatHistoryOlderSelector,
@@ -49,6 +44,7 @@ import {
   preparePaneSessionHandoff,
 } from "./chat-pane-shared.ts";
 import { ChatPaneSnapshotHydration } from "./chat-pane-snapshot-hydration.ts";
+import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
@@ -63,13 +59,7 @@ import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
-  private quietRun?: {
-    runId: string;
-    historyVersion: number;
-    streamLength: number;
-    startup: ChatState["chatRunStartup"];
-    readAfter: number;
-  };
+  private quietRun?: QuietRunProbe;
   private activeOlderLoad: Promise<boolean> | null = null;
   private activeOlderRead: AbortController | null = null;
   private historyViewportFillAttempted = false;
@@ -156,57 +146,19 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.quietRun = undefined;
       return;
     }
-    const load = getChatHistoryLoadState(state);
-    if (load.phase !== "committed" && !(load.phase === "failed" && load.retryable)) {
-      this.quietRun = undefined;
-      return;
-    }
-    const { chatRunId: runId, chatRunStartup: startup } = state;
-    const { historyVersion } = chatHistoryRequests(state);
-    const streamLength = state.chatStream?.length ?? 0;
-    const previous = this.quietRun;
-    const now = performance.now();
-    if (
-      previous?.runId !== runId ||
-      previous.historyVersion !== historyVersion ||
-      previous.streamLength !== streamLength ||
-      previous.startup !== startup
-    ) {
-      this.quietRun = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
-      return;
-    }
-    if (now < previous.readAfter || !state.client) {
-      return;
-    }
-    const { sessionKey, client } = state;
-    const agentId = resolveChatAgentId(state);
-    const ownsConnection = captureChatConnectionOwner(state);
-    previous.readAfter = Infinity;
-    const result = await this.context.sessions
-      .describe(
-        { key: sessionKey, agentId },
-        { client, refresh: true, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-      )
-      .catch(() => undefined);
-    if (this.quietRun !== previous) {
-      return;
-    }
-    previous.readAfter = performance.now() + 30_000;
-    if (
-      result?.session?.activeRunIds?.includes(runId) ||
-      this.state !== state ||
-      !ownsConnection() ||
-      state.sessionKey !== sessionKey ||
-      resolveChatAgentId(state) !== agentId ||
-      state.chatRunId !== runId ||
-      state.chatRunStartup !== startup ||
-      (state.chatStream?.length ?? 0) !== streamLength ||
-      getChatHistoryLoadState(state) !== load ||
-      !this.secondarySessionReadsReady()
-    ) {
-      return;
-    }
-    void loadChatHistory(state, { deferBranches: true });
+    const probe = (this.quietRun ??= {});
+    const key = state.sessionKey;
+    const { checkQuietRunHistory } = await import("./chat-quiet-run.runtime.ts");
+    await checkQuietRunHistory(
+      probe,
+      state,
+      this.context.sessions,
+      () =>
+        this.quietRun === probe &&
+        this.state === state &&
+        state.sessionKey === key &&
+        this.secondarySessionReadsReady(),
+    );
   }
 
   protected readonly refreshHistory = (options?: { replaceSession?: boolean }) => {
@@ -496,13 +448,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           this.history.catalogMessages.length - count,
         );
         if (readerIntent) {
-          const projector = page.some(hasAutomationActivity)
-            ? await loadAutomationProjection()
-            : undefined;
-          if (!isCurrent()) {
+          const { catalogPageVisibility } = await loadOlderHistoryPage();
+          const projected = await catalogPageVisibility(state, this.paneId, page, isCurrent);
+          if (projected === undefined) {
             return false;
           }
-          visible = hasVisibleOlderHistoryPage(state, this.paneId, page, projector);
+          visible = projected;
         }
       } else {
         let result = this.takeStagedOlderPage(state);
@@ -545,7 +496,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           };
           return false;
         }
-        const { applyOlderHistoryPage } = await import("./chat-older-history-page.ts");
+        const { applyOlderHistoryPage } = await loadOlderHistoryPage();
         if (!isCurrent()) {
           return false;
         }
