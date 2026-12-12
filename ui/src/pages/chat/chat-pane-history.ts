@@ -19,13 +19,9 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
-import {
-  hasAutomationActivity,
-  loadAutomationProjection,
-} from "./chat-automation-projection-loader.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
-import { hasVisibleOlderHistoryPage } from "./chat-history-page-visibility.ts";
+import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   fetchStagedOlderHistoryPage,
   chatHistoryOlderSelector,
@@ -48,6 +44,7 @@ import {
   preparePaneSessionHandoff,
 } from "./chat-pane-shared.ts";
 import { ChatPaneSnapshotHydration } from "./chat-pane-snapshot-hydration.ts";
+import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
@@ -62,6 +59,7 @@ import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
+  private quietRun?: QuietRunProbe;
   private activeOlderLoad: Promise<boolean> | null = null;
   private activeOlderRead: AbortController | null = null;
   private historyViewportFillAttempted = false;
@@ -136,6 +134,31 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       // Visibility interruptions keep the route; real errors still require manual Retry.
       void this.openReplyMessage(this.routeMessageId, new URL(window.location.href));
     }
+  }
+
+  async checkQuietRunHistory(): Promise<void> {
+    const state = this.state;
+    if (
+      !state?.chatRunId ||
+      !this.secondarySessionReadsReady() ||
+      parseCatalogSessionKey(state.sessionKey)
+    ) {
+      this.quietRun = undefined;
+      return;
+    }
+    const probe = (this.quietRun ??= {});
+    const key = state.sessionKey;
+    const { checkQuietRunHistory } = await import("./chat-quiet-run.runtime.ts");
+    await checkQuietRunHistory(
+      probe,
+      state,
+      this.context.sessions,
+      () =>
+        this.quietRun === probe &&
+        this.state === state &&
+        state.sessionKey === key &&
+        this.secondarySessionReadsReady(),
+    );
   }
 
   protected readonly refreshHistory = (options?: { replaceSession?: boolean }) => {
@@ -425,13 +448,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           this.history.catalogMessages.length - count,
         );
         if (readerIntent) {
-          const projector = page.some(hasAutomationActivity)
-            ? await loadAutomationProjection()
-            : undefined;
-          if (!isCurrent()) {
+          const { catalogPageVisibility } = await loadOlderHistoryPage();
+          const projected = await catalogPageVisibility(state, this.paneId, page, isCurrent);
+          if (projected === undefined) {
             return false;
           }
-          visible = hasVisibleOlderHistoryPage(state, this.paneId, page, projector);
+          visible = projected;
         }
       } else {
         let result = this.takeStagedOlderPage(state);
@@ -474,7 +496,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           };
           return false;
         }
-        const { applyOlderHistoryPage } = await import("./chat-older-history-page.ts");
+        const { applyOlderHistoryPage } = await loadOlderHistoryPage();
         if (!isCurrent()) {
           return false;
         }

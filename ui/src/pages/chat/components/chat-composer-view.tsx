@@ -12,13 +12,14 @@ import {
 } from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
-import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
+import { handleNavigationClick } from "../../../lib/navigation-click.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
 import "../../../styles/chat/composer-surface.css";
 import "../../../styles/chat/composer-mobile.css";
-import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import type {
   BindComposerActionMenu,
   ComposerMenuAction,
@@ -74,9 +75,6 @@ const ReplyPreview = lazy(() => import("./chat-composer-reply-preview.tsx"), {
   export: "ComposerReplyPreview",
 });
 const ChatGoal = lazy(() => import("./chat-composer-goal.tsx"), { export: "ChatGoal" });
-const ChatGoalRecoveryNotice = lazy(() => import("./chat-composer-goal.tsx"), {
-  export: "ChatGoalRecoveryNotice",
-});
 const GoalComposerMode = lazy(() => import("./chat-composer-goal-mode-view.tsx"), {
   export: "GoalComposerMode",
 });
@@ -127,14 +125,9 @@ export function renderChatComposerView(
       : undefined,
   );
 
-  const resumeRecovery = createMemo(() => {
-    const recovery = props.goalRecovery;
-    return recovery?.action === "resume" &&
-      !recovery.retired &&
-      recovery.goalId === props.selectedSession?.goal?.id
-      ? recovery
-      : undefined;
-  });
+  const resuming = () =>
+    props.goalPending?.action === "resume" &&
+    props.goalPending.goalId === props.selectedSession?.goal?.id;
   const composerLeadControl = (
     <Show when={props.permissionPicker}>{(picker) => <ChatPermissionPicker {...picker()} />}</Show>
   );
@@ -230,6 +223,7 @@ export function renderChatComposerView(
     props.disabledReason
       ? {
           text: props.disabledReason,
+          expandable: props.disabledReasonExpandable,
           tone: props.disabledReasonTone ?? ("danger" as const),
           icon: props.disabledReasonBusy ? (
             <span class="btn__spinner" aria-hidden="true" />
@@ -257,22 +251,56 @@ export function renderChatComposerView(
       {(initialStatus) => {
         // Solid can rerun the outgoing bindings after the live status clears.
         const status = () => primaryComposerStatus() ?? initialStatus;
+        const [expanded, setExpanded] = createSignal<boolean | undefined>(undefined);
+        let text: HTMLSpanElement;
+        createLayoutMeasurement(
+          () => (status().expandable && !expanded() ? status().text : null),
+          () => {
+            const next = text.scrollWidth > text.clientWidth + 1;
+            return () => setExpanded(next ? false : undefined);
+          },
+          { targets: (reason) => (reason ? [text] : []), fonts: true },
+        );
+        const expandable = () => status().expandable && expanded() !== undefined;
         return (
           <div class="agent-chat__composer-status" data-tone={status().tone}>
             <div
               id={props.disabledReason ? disabledReasonId() : undefined}
               class={[
                 "agent-chat__composer-status-band",
-                { "agent-chat__composer-status-band--wrap": status().dismissible },
+                {
+                  "agent-chat__composer-status-band--wrap":
+                    status().dismissible || (expandable() && expanded()),
+                },
               ]}
               role={status().tone === "danger" ? "alert" : "status"}
               aria-live="polite"
               aria-busy={props.disabledReasonBusy ? "true" : "false"}
+              onMouseDown={(event) => expandable() && event.preventDefault()}
+              onClick={() => expandable() && setExpanded(!expanded())}
             >
               <span class="agent-chat__composer-status-icon" aria-hidden="true">
                 {status().icon}
               </span>
-              <span class="agent-chat__composer-status-text">{status().text}</span>
+              <span class="agent-chat__composer-status-text" ref={(element) => (text = element)}>
+                {status().text}
+              </span>
+              <Show when={expandable()}>
+                <button
+                  type="button"
+                  class="chat-inline-disclosure"
+                  aria-expanded={expanded() ? "true" : "false"}
+                  aria-label={t(expanded() ? "chat.messages.showLess" : "chat.messages.showMore")}
+                >
+                  <span
+                    class="chat-workspace-conflict-notice__chevron"
+                    style={{ transform: expanded() ? "none" : "rotate(180deg)" }}
+                    aria-hidden="true"
+                  >
+                    <Icon name="chevronUp" />
+                  </span>
+                </button>
+              </Show>
               <Show when={status().dismissible}>
                 <IconButton
                   size={28}
@@ -288,12 +316,7 @@ export function renderChatComposerView(
                   <a
                     class="btn btn--sm"
                     href={action().href}
-                    onClick={(event: MouseEvent) => {
-                      if (shouldHandleNavigationClick(event)) {
-                        event.preventDefault();
-                        action().onNavigate();
-                      }
-                    }}
+                    onClick={(event) => handleNavigationClick(event, action().onNavigate)}
                   >
                     {action().label}
                   </a>
@@ -380,13 +403,6 @@ export function renderChatComposerView(
           <Show when={!props.mobileComposer}>
             <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />
           </Show>
-          <Show when={!resumeRecovery() && props.goalRecovery}>
-            {(recovery) => (
-              <ChatLazyBoundary>
-                <ChatGoalRecoveryNotice recovery={recovery()} connected={props.connected} />
-              </ChatLazyBoundary>
-            )}
-          </Show>
           <Show when={!props.mobileActivityPills?.goal && props.selectedSession?.goal}>
             {(goal) => (
               <div class="agent-chat__goal-float">
@@ -394,7 +410,7 @@ export function renderChatComposerView(
                   <ChatGoal
                     goal={goal()}
                     sessionId={props.currentSessionId ?? undefined}
-                    resumeRecovery={resumeRecovery()}
+                    resuming={resuming()}
                     resumeBusy={props.goalResumeBusy}
                     connected={props.connected}
                     expanded={context().state.presentation.goalExpandedId === goal().id}
@@ -403,7 +419,7 @@ export function renderChatComposerView(
                       props.canSend &&
                       !props.submitDisabledReason &&
                       Boolean(props.currentSessionId) &&
-                      !props.goalRecovery
+                      !props.goalPending
                     }
                     onGoalAction={props.onGoalAction}
                     onGoalEdit={
