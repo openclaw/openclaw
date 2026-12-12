@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   getGatewaySuspendStatus,
@@ -229,7 +229,7 @@ it.each([
     options: { timeoutSeconds: 5 },
     expected: {
       error: "command exited with code 7",
-      errorClassification: { kind: "permanent" },
+      errorClassification: { kind: "permanent", recovery: "schedule" },
       failureNotificationDetail: { kind: "command-exit", exitCode: 7 },
       summary: "bad thing",
     },
@@ -287,6 +287,14 @@ function mockUncertainCleanupAfter(
     });
   });
 }
+
+it("keeps a nonzero exit terminal when cleanup is uncertain", async () => {
+  const runCommand = mockUncertainCleanupAfter({ code: 7, termination: "exit" });
+  onTestFinished(() => runCommand.mockRestore());
+  const result = await runCronCommandJob({ job: makeCommandJob({ argv: ["command"] }) });
+  expect(result.errorClassification).toEqual({ kind: "permanent" });
+  expect(result.failureNotificationDetail).toEqual({ kind: "command-exit", exitCode: 7 });
+});
 
 it.each([
   ["keeps a timeout terminal and records the later uncertain cleanup", true],

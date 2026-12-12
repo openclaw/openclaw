@@ -206,7 +206,9 @@ export async function runCronCommandJob(params: {
             errorClassification:
               failureNotificationDetail.kind === "command-timeout"
                 ? ({ kind: "reason", reason: "timeout" } as const)
-                : ({ kind: "permanent" } as const),
+                : cleanupFailure
+                  ? ({ kind: "permanent" } as const)
+                  : ({ kind: "permanent", recovery: "schedule" } as const),
           }
         : ok && cleanupFailure
           ? { errorClassification: { kind: "permanent" as const } }

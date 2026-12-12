@@ -318,12 +318,16 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource) &&
+      (isPluginCommandCronJob(job) ||
+        (job.operatorSource &&
+          !(
+            (job.schedule.kind === "cron" || job.schedule.kind === "every") &&
+            result.errorClassification.recovery === "schedule"
+          ))) &&
       // Missing account configuration does not revoke the job creator's authority.
       result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
     ) {
-      // A permanent error here means a retired plugin or a refused operator source:
-      // the job can never run again as written.
+      // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;

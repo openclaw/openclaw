@@ -134,6 +134,24 @@ const operatorSource: RestartRecoveryOperatorSource = {
   },
 };
 
+it.each(["schedule", undefined] as const)(
+  "advances an operator-owned recurring command only with schedule recovery (%s)",
+  (recovery) => {
+    const { job, apply } = outcomeFixture(startedAt, {
+      payload: { kind: "command", argv: ["fixture-command"] },
+      operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    });
+    apply({
+      status: "error",
+      error: "command exited with code 7",
+      errorClassification: { kind: "permanent", ...(recovery ? { recovery } : {}) },
+    });
+    expect(job.state.lastRunStatus).toBe("error");
+    expect(job.enabled).toBe(recovery === "schedule");
+    expect(job.state.nextRunAtMs).toBe(recovery ? startedAt + 60_000 : undefined);
+  },
+);
+
 it.each(["aborted", "internal_error"] as const)(
   "a key-linked watcher whose condition ends with %s stays enabled",
   (code) => {
