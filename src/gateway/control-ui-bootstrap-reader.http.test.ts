@@ -15,7 +15,7 @@ import { startControlUiFixture } from "./control-ui-fixture.test-support.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
 
-it("serves sandbox policy and plugin assets to session readers without exposing config", () =>
+it("serves viewer policy and plugin UI without granting config access", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const root = state.workspaceDir;
     await fs.writeFile(path.join(root, "index.html"), "<html><head></head><body></body></html>");
@@ -60,6 +60,7 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
     };
     await using server = await start(config);
     const origin = `${server.origin}/control`;
+    const pluginPath = "/control/__openclaw__/plugins/control-ui/private-panel/";
     const read = (route: string, scopes?: string, method = "GET") =>
       fetch(`${origin}${route}`, {
         method,
@@ -72,16 +73,15 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
                 "x-openclaw-scopes": scopes,
               },
       });
-    const assetPath = "/control/__openclaw__/plugins/control-ui/private-panel/";
     const pluginUi = {
       pluginControlUiModules: [
         {
           pluginId: panel.id,
-          entryUrl: expect.stringMatching(new RegExp(`^${assetPath}[a-f0-9]{64}/index[.]js$`)),
+          entryUrl: expect.stringMatching(new RegExp(`^${pluginPath}[a-f0-9]{64}/index[.]js$`)),
           uiCapabilities: ["page"],
         },
       ],
-      pluginFrameGrants: [{ pluginId: panel.id, path: assetPath, match: "prefix" }],
+      pluginFrameGrants: [{ pluginId: panel.id, path: pluginPath, match: "prefix" }],
     };
     for (const embedSandbox of ["scripts", "strict", "trusted"] as const) {
       controlUi.embedSandbox = embedSandbox;
@@ -98,7 +98,7 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
       expect(bootstrap.preferences.config).toBeUndefined();
       expect(JSON.stringify(bootstrap)).not.toContain("private-command");
       expect(response.headers.getSetCookie()).toEqual([
-        expect.stringContaining(`Path=${assetPath}; HttpOnly; Secure; SameSite=Strict`),
+        expect.stringContaining(`Path=${pluginPath}; HttpOnly; Secure; SameSite=Strict`),
       ]);
       const document = await read("/", "operator.sessions.read");
       expect(document.status).toBe(200);
@@ -110,7 +110,10 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
     }
     const declaredAdmin = await read("/control-ui-config.json", "operator.admin");
     expect(declaredAdmin.status).toBe(200);
-    expect((await declaredAdmin.json()).preferences.config).toBeUndefined();
+    const limited = await declaredAdmin.json();
+    expect(limited).toMatchObject(pluginUi);
+    expect(limited.preferences.config).toBeUndefined();
+    expect(JSON.stringify(limited)).not.toContain("private-command");
     const head = await read("/control-ui-config.json", "operator.sessions.read", "HEAD");
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");

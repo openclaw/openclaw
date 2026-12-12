@@ -312,11 +312,15 @@ export function resolveCreatorSandbox(
     return undefined;
   }
   const actor = creation?.actor;
-  return actor?.type === "human" &&
-    actor.id &&
-    resolveOperatorRolePolicyForProfile(actor.id, cfg)?.sandbox === "required"
-    ? "required"
-    : undefined;
+  if (actor?.type !== "human" || !actor.id) {
+    return undefined;
+  }
+  const defaultRole = cfg.gateway?.roles?.default;
+  const role =
+    actor.source === "channel"
+      ? defaultRole && cfg.gateway?.roles?.definitions[defaultRole]
+      : resolveOperatorRolePolicyForProfile(actor.id, cfg);
+  return role && role.sandbox === "required" ? "required" : undefined;
 }
 
 /** Resolves the current named policy from the connection's verified profile identity. */
