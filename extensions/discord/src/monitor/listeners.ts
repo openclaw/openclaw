@@ -80,6 +80,9 @@ export class DiscordMessageListener {
     } catch (err) {
       const logger = this.logger ?? discordEventQueueLog;
       logger.error(danger(`discord handler failed: ${String(err)}`));
+      // The Gateway must keep its RESUME checkpoint behind an event that never
+      // reached durable custody, so the rejected admission must stay observable.
+      throw err;
     }
   }
 }

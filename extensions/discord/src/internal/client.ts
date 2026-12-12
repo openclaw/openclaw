@@ -47,6 +47,8 @@ type SerializedCommand = ReturnType<BaseCommand["serialize"]>;
 
 const DISCORD_APPLICATION_COMMAND_LIMIT_REACHED = 30032;
 const DISCORD_UNKNOWN_APPLICATION_COMMAND = 10063;
+// Gateway dispatch types arrive as plain strings; widen once for comparison.
+const MESSAGE_CREATE_EVENT: string = GatewayDispatchEvents.MessageCreate;
 
 function stableCommandKey(command: { name: string; type?: ApplicationCommandType }) {
   return `${command.type ?? ApplicationCommandType.ChatInput}:${command.name}`;
@@ -520,6 +522,7 @@ export class Client {
       return;
     }
     const queue = this.eventQueue;
+    const custodyFailures: unknown[] = [];
     await Promise.all(
       listeners.map(async (listener) => {
         if (queue.permits.pendingCount >= queue.maxQueueSize) {
@@ -541,10 +544,19 @@ export class Client {
           );
         } catch (error) {
           console.error(`[EventQueue] Listener ${listenerName} failed for event ${type}:`, error);
+          if (type === MESSAGE_CREATE_EVENT) {
+            custodyFailures.push(error);
+          }
         } finally {
           release?.();
         }
       }),
     );
+    // The MESSAGE_CREATE listener awaits durable admission. Its failure means the
+    // event has no custody, so the Gateway must withhold its RESUME checkpoint
+    // instead of skipping the event. Every other event stays log-only.
+    if (custodyFailures.length > 0) {
+      throw custodyFailures[0];
+    }
   }
 }
