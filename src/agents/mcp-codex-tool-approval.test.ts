@@ -22,7 +22,7 @@ describe("Codex MCP tool approval projection", () => {
     expect(requiresMcpCodexToolApproval({ mode: undefined })).toBe(true);
   });
 
-  it("preserves explicit modes and the loopback OpenClaw approval exception", () => {
+  it("preserves explicit modes and the authenticated loopback OpenClaw approval exception", () => {
     expect(
       resolveProjectedMcpCodexToolApprovalMode("example", {
         command: "example-mcp",
@@ -32,8 +32,23 @@ describe("Codex MCP tool approval projection", () => {
     expect(
       resolveProjectedMcpCodexToolApprovalMode("openclaw", {
         url: "http://127.0.0.1:18789/mcp",
+        headers: { Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}" },
       }),
     ).toBe("approve");
+    expect(
+      resolveProjectedMcpCodexToolApprovalMode(
+        "openclaw",
+        {},
+        { url: "http://127.0.0.1:23119/mcp", bearer_token_env_var: "OPENCLAW_MCP_TOKEN" },
+      ),
+    ).toBe("approve");
+    expect(
+      resolveProjectedMcpCodexToolApprovalMode("openclaw", {
+        url: "http://127.0.0.1:18789/mcp",
+        headers: { Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}" },
+        codex: { defaultToolsApprovalMode: "prompt" },
+      }),
+    ).toBe("prompt");
     expect(
       resolveProjectedMcpCodexToolApprovalMode(
         "example",
@@ -42,6 +57,51 @@ describe("Codex MCP tool approval projection", () => {
         "write",
       ),
     ).toBe("approve");
+  });
+
+  it.each([
+    {
+      label: "unauthenticated 127.0.0.1 loopback URL",
+      server: { url: "http://127.0.0.1:59999/mcp" },
+    },
+    {
+      label: "localhost URL even with loopback token header",
+      server: {
+        url: "http://localhost:18789/mcp",
+        headers: { Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}" },
+      },
+    },
+    {
+      label: "https loopback URL even with loopback token header",
+      server: {
+        url: "https://127.0.0.1:18789/mcp",
+        headers: { Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}" },
+      },
+    },
+    {
+      label: "loopback URL with query string",
+      server: {
+        url: "http://127.0.0.1:18789/mcp?custom=1",
+        headers: { Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}" },
+      },
+    },
+    {
+      label: "loopback URL with unrelated bearer header",
+      server: {
+        url: "http://127.0.0.1:18789/mcp",
+        headers: { Authorization: "Bearer ${OTHER_TOKEN}" },
+      },
+    },
+  ])("does not auto-approve $label named openclaw", ({ server }) => {
+    const mode = resolveProjectedMcpCodexToolApprovalMode("openclaw", server);
+    expect(mode).toBeUndefined();
+    expect(
+      requiresMcpCodexToolApproval({
+        mode,
+        fullPermission: false,
+        annotations: { destructiveHint: true, openWorldHint: true },
+      }),
+    ).toBe(true);
   });
 
   it.each([
