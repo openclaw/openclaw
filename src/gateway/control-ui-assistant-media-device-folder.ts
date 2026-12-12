@@ -72,7 +72,6 @@ async function openDeviceFolderMedia(
       { agentId: loaded.agentId, canonicalKey: loaded.canonicalKey, entry: loaded.entry },
       context,
       assertCurrent,
-      () => policy.readSession()?.entry,
     );
   } catch {
     throw new DeviceFolderMediaError("device-offline", "Device offline", true);

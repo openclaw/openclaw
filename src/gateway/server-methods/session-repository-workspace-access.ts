@@ -87,7 +87,6 @@ export async function resolveDeviceFolderWorkspaceAccess(
       >
     | undefined,
   assertCallerCurrent: () => void,
-  readEntry: () => SessionEntryCurrentFacts | undefined = () => loaded.entry,
 ) {
   const entry = loaded.entry;
   const folder = entry?.deviceFolder;
@@ -105,17 +104,11 @@ export async function resolveDeviceFolderWorkspaceAccess(
   const release = () => {
     active = false;
   };
+  // The caller's admitted read owns the session and its folder; this fences the device only.
   const assertCurrent = () => {
     assertCallerCurrent();
-    const current = readEntry();
-    if (
-      !active ||
-      current?.sessionId !== sessionId ||
-      current.deviceFolder?.deviceId !== folder.deviceId ||
-      current.deviceFolder.path !== folder.path ||
-      current.archivedAt !== entry.archivedAt
-    ) {
-      throw new Error("This session's device folder changed; refresh this session.");
+    if (!active) {
+      throw new Error("This device folder read has ended.");
     }
     // The session leaves this environment before it can run anywhere else.
     const environment = placement && environments?.get(placement.environmentId);
@@ -127,7 +120,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
       environment?.state !== "attached" ||
       environment.ownerEpoch !== placement.activeOwnerEpoch ||
       environment.attachedSessionIds.length !== 1 ||
-      environment.attachedSessionIds[0] !== sessionId
+      !environment.attachedSessionIds.includes(sessionId)
     ) {
       throw new Error(DEVICE_FOLDER_OFFLINE);
     }
