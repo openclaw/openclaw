@@ -69,6 +69,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     refresh: refreshSessionList,
     listOptions: sessionListOptions,
   } = host;
+  const pendingRestores = new Map<string, { sessionId: string }>();
   let pending = false;
   const sessionMutations = {
     get pending() {
@@ -76,6 +77,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     },
     retire() {
       pending = false;
+      if (pendingRestores.size > 0) {
+        pendingRestores.clear();
+        host.reconcile();
+      }
     },
     async run(
       scope: SessionsPageRequestScope,
@@ -414,7 +419,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       allowDeferred: isSessionDeferredPatch(patch),
     }),
     expectedSessionId?: string,
-    options: { onConfirmed?: (result: SessionPatchResult) => void; sessionScope?: boolean } = {},
+    options: {
+      onConfirmed?: (result: SessionPatchResult) => void;
+      sessionScope?: boolean;
+    } = {},
   ): Promise<SessionsPageMutationResult> {
     if (!scope) {
       // Nothing was attempted (e.g. rename dialog submitted after the gateway
@@ -445,8 +453,25 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     if (accessError) {
       return { status: "failed", error: accessError };
     }
+    const snapshot = scope.gateway.snapshot;
+    const preview =
+      patch.archived === false &&
+      Object.keys(patch).length === 1 &&
+      state.statusFilter === "archived" &&
+      row?.archived === true &&
+      expectedSessionId &&
+      row.sessionId === expectedSessionId &&
+      snapshot.phase === "connected" &&
+      !snapshot.deferredIntentCount &&
+      !snapshot.deferredIntentDraining
+        ? { sessionId: expectedSessionId }
+        : undefined;
     state.error = null;
     try {
+      if (preview) {
+        pendingRestores.set(key, preview);
+        host.reconcile();
+      }
       const request = () =>
         scope.sessions.patch(key, patch, {
           agentId,
@@ -486,6 +511,13 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       return "completed";
     } catch (error) {
       return publishRequestError(scope, error);
+    } finally {
+      if (preview && pendingRestores.get(key) === preview) {
+        pendingRestores.delete(key);
+        if (isRequestScopeCurrent(scope)) {
+          host.reconcile();
+        }
+      }
     }
   }
 
@@ -589,6 +621,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   return {
+    isRestoring: (row: Pick<GatewaySessionRow, "key" | "sessionId">) => {
+      const preview = pendingRestores.get(row.key);
+      return preview !== undefined && preview.sessionId === row.sessionId;
+    },
     deleteSelected,
     deleteAllArchived,
     deleteSessionFromMenu,

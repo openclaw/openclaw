@@ -30,13 +30,13 @@ suite.define(() => {
     { model: "sample-mainline", selected: "standard", scenario: "toggle" },
     { model: "sample-cyber", selected: "daybreak_red", scenario: "required" },
     { model: "sample-cyber", selected: "daybreak_blue", scenario: "repair" },
-    { model: "sample-mainline", selected: "daybreak_blue", scenario: "switch model" },
+    { model: "sample-cyber", selected: "daybreak_red", scenario: "downgrade on switch" },
     { model: "sample-mainline", selected: "daybreak_blue", scenario: "clear on switch" },
     { model: "sample-standard", selected: "standard", scenario: "hide" },
     { model: "sample-standard", selected: "daybreak_blue", scenario: "clear stale" },
     { model: "sample-unknown", selected: "daybreak_blue", scenario: "preserve unknown" },
-    { model: "sample-cyber", selected: "daybreak_blue", scenario: "remap on send" },
-    { model: "sample-cyber", selected: "standard", scenario: "repair Standard on send" },
+    { model: "sample-cyber", selected: "daybreak_blue", scenario: "no escalate Blue on send" },
+    { model: "sample-cyber", selected: "standard", scenario: "no escalate Standard on send" },
   ] satisfies { model: string; selected: CyberAccessProgram; scenario: string }[])(
     "Daybreak: $scenario",
     ({ model, selected, scenario }) =>
@@ -58,19 +58,19 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "chat");
         const composer = page.locator(".agent-chat__input");
-        if (scenario === "switch model") {
-          await selectChatModel(composer, "openai/sample-cyber");
+        if (scenario === "downgrade on switch") {
+          await selectChatModel(composer, "openai/sample-mainline");
           await gateway.waitForRequest("sessions.patch");
           const modelLabel = composer.locator(
             "[data-chat-model-select] .chat-controls__inline-select-label",
           );
-          await expect.poll(() => modelLabel.textContent()).toBe("Sample Cyber");
+          await expect.poll(() => modelLabel.textContent()).toBe("Sample Mainline");
           expect(await gateway.getRequests("sessions.patch")).toEqual([
             expect.objectContaining({
               params: expect.objectContaining({
                 key,
-                model: "openai/sample-cyber",
-                cyberAccessProgram: "daybreak_red",
+                model: "openai/sample-mainline",
+                cyberAccessProgram: "daybreak_blue",
               }),
             }),
           ]);
@@ -99,14 +99,14 @@ suite.define(() => {
 
         if (
           scenario === "preserve unknown" ||
-          scenario === "remap on send" ||
-          scenario === "repair Standard on send"
+          scenario === "no escalate Blue on send" ||
+          scenario === "no escalate Standard on send"
         ) {
           await menu.waitFor();
           const unknown = scenario === "preserve unknown";
           expect(await toggle.count()).toBe(unknown ? 0 : 1);
           await trigger.click();
-          await sendAndReceive(unknown ? "daybreak_blue" : "daybreak_red", !unknown);
+          await sendAndReceive(selected, false);
           return;
         }
 
