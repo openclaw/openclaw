@@ -26,6 +26,8 @@ import type {
 const INTERNAL_REALTIME_VOICE_PROVIDER = Symbol.for("openclaw.internal.realtime-voice-provider.v1");
 
 export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCapabilities & {
+  /** Combined UTF-8 budget for required instructions and optional quoted relay history. */
+  maxInstructionsUtf8Bytes?: number;
   /** Dynamic voice choices for the effective route without exposing its model identifier. */
   voices?: readonly string[];
   /** Treat absent configured voices as unsupported and fall back to the provider default. */

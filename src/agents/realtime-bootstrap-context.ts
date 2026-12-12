@@ -10,6 +10,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { root } from "../infra/fs-safe.js";
 import { resolveUserPath, truncateUtf16Safe } from "../utils.js";
+import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveBootstrapFilesForRun } from "./bootstrap-files.js";
 import { buildBootstrapContextFiles } from "./embedded-agent-helpers/bootstrap.js";
@@ -58,6 +59,7 @@ export async function resolveRealtimeBootstrapContextInstructions(params: {
   config: OpenClawConfig;
   files?: readonly string[];
   maxChars?: number;
+  maxUtf8Bytes?: number;
   sessionKey?: string;
   warn?: (message: string) => void;
 }): Promise<string | undefined> {
@@ -117,12 +119,16 @@ export async function resolveRealtimeBootstrapContextInstructions(params: {
     "\n",
   );
   const fileNames = selectedFiles.map((file) => formatRealtimeBootstrapContextFileName(file.path));
-  const contentBudget =
-    totalMaxChars -
-    preamble.length -
-    "\n\n".length * fileNames.length -
-    fileNames.reduce((total, fileName) => total + `### ${fileName}\n`.length, 0);
-  if (contentBudget <= 0) {
+  const headings = fileNames.map((fileName) => `\n\n### ${fileName}\n`).join("");
+  const contentBudget = totalMaxChars - preamble.length - headings.length;
+  const availableBytes =
+    params.maxUtf8Bytes === undefined
+      ? undefined
+      : params.maxUtf8Bytes - Buffer.byteLength(preamble + headings);
+  if (
+    contentBudget <= 0 ||
+    (availableBytes !== undefined && availableBytes < selectedFiles.length)
+  ) {
     params.warn?.(
       `realtime bootstrap context budget is too small to include selected profile files (limit ${totalMaxChars})`,
     );
@@ -140,12 +146,18 @@ export async function resolveRealtimeBootstrapContextInstructions(params: {
     return undefined;
   }
 
+  const bytesPerFile =
+    availableBytes !== undefined &&
+    contextFiles.reduce((sum, file) => sum + Buffer.byteLength(file.content.trimEnd()), 0) >
+      availableBytes
+      ? Math.floor(availableBytes / contextFiles.length)
+      : undefined;
   const instructions = [
     preamble,
-    ...contextFiles.map(
-      (file) =>
-        `### ${formatRealtimeBootstrapContextFileName(file.path)}\n${file.content.trimEnd()}`,
-    ),
+    ...contextFiles.map((file) => {
+      const content = file.content.trimEnd();
+      return `### ${formatRealtimeBootstrapContextFileName(file.path)}\n${bytesPerFile === undefined ? content : truncateUtf8Prefix(content, bytesPerFile)}`;
+    }),
   ].join("\n\n");
   return instructions.length <= totalMaxChars
     ? instructions
@@ -159,6 +171,7 @@ export async function resolveRealtimeVoiceAgentContextInstructions(params: {
   sessionKey?: string;
   files?: readonly string[];
   maxChars?: number;
+  maxUtf8Bytes?: number;
   includeIdentity?: boolean;
   warn?: (message: string) => void;
 }): Promise<string> {
@@ -185,8 +198,20 @@ export async function resolveRealtimeVoiceAgentContextInstructions(params: {
       params.warn?.(`realtime configured identity unavailable: ${String(error)}`);
     }
   }
+  const framing = sections.join("\n\n");
+  const remaining =
+    params.maxUtf8Bytes === undefined
+      ? undefined
+      : params.maxUtf8Bytes - Buffer.byteLength(framing);
+  if (remaining !== undefined && remaining < 0) {
+    // When the operator uses the entire instruction budget, omit the optional profile as a whole.
+    return "";
+  }
   try {
-    const profile = await resolveRealtimeBootstrapContextInstructions(params);
+    const profile = await resolveRealtimeBootstrapContextInstructions({
+      ...params,
+      maxUtf8Bytes: remaining === undefined ? undefined : remaining - 2,
+    });
     if (profile) {
       sections.push(profile);
     }

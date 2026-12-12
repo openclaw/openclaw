@@ -13,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { projectRealtimeVoicePublicProjection } from "./provider-policy-api.js";
+import { createAgentCallsRelay } from "./realtime-agent-calls-relay.js";
 import { resolveOpenAIChatGptSubscriptionAuth } from "./realtime-auth.js";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
@@ -55,6 +56,52 @@ import {
 } from "./realtime-voice-session-policy.js";
 
 const INTERNAL_REALTIME_VOICE_PROVIDER = Symbol.for("openclaw.internal.realtime-voice-provider.v1");
+const AGENT_CALLS_CAPABILITIES = {
+  voices: [],
+  maxInstructionsUtf8Bytes: 8192,
+  inputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
+  outputAudioFormats: [REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ],
+  transports: ["gateway-relay", "webrtc"],
+  supportsBrowserSession: true,
+  handlesAgentConsult: true,
+  supportsGatewayControl: true,
+  supportsVideoFrames: false,
+  supportsToolCalls: false,
+  supportsBargeIn: false,
+  handlesInputAudioBargeIn: true,
+} satisfies RealtimeVoiceProviderCapabilities & {
+  voices: readonly string[];
+  maxInstructionsUtf8Bytes: number;
+  handlesAgentConsult: true;
+  supportsGatewayControl: true;
+};
+
+function agentVoiceCatalog(
+  config: OpenAIRealtimeVoiceProviderConfig,
+  model = config.model,
+): readonly string[] {
+  return model && config.agentCallsVoices && Object.hasOwn(config.agentCallsVoices, model)
+    ? (config.agentCallsVoices[model] ?? [])
+    : [];
+}
+
+function resolveAgentCallVoice(
+  config: OpenAIRealtimeVoiceProviderConfig,
+  model = config.model,
+  selected = config.voice,
+) {
+  if (selected === undefined) {
+    return undefined;
+  }
+  const voice = agentVoiceCatalog(config, model).find(
+    (candidate) => candidate.toLowerCase() === selected.toLowerCase(),
+  );
+  if (!voice) {
+    throw new Error("Selected voice is not in this router model's voice catalog");
+  }
+  return voice;
+}
+
 const CUSTOM_ENDPOINT_CAPABILITIES: RealtimeVoiceProviderCapabilities = {
   ...OPENAI_REALTIME_CAPABILITIES,
   transports: ["gateway-relay"],
@@ -135,7 +182,7 @@ export function buildOpenAIRealtimeVoiceProvider(
   const prepareBrowserSessionAuth = (params: RealtimeVoiceProviderConfiguredContext) => {
     const { cfg, providerConfig, agentId } = params;
     const config = normalizeProviderConfig(providerConfig);
-    if (config.baseUrl || config.azureEndpoint || config.azureDeployment) {
+    if (config.agentCallsUrl || config.baseUrl || config.azureEndpoint || config.azureDeployment) {
       return false;
     }
     const model = config.model ?? OPENAI_REALTIME_DEFAULT_MODEL;
@@ -165,6 +212,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     resolveConfigAsync: (params) => resolveOpenAIRealtimeVoiceConfigAsync(params, context),
     isConfigured: ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return false;
+      }
       if (requiresOpenAIGptLiveSubscriptionAuth(config.model)) {
         return false;
       }
@@ -182,6 +232,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     },
     isConfiguredAsync: async ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return false;
+      }
       if (requiresOpenAIGptLiveSubscriptionAuth(config.model)) {
         return false;
       }
@@ -200,6 +253,20 @@ export function buildOpenAIRealtimeVoiceProvider(
     createBridge: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
       const model = config.model;
+      if (config.agentCallsUrl) {
+        const apiKey = config.apiKey;
+        if (!apiKey || !model || !req.runAgentConsult) {
+          throw new Error(
+            "Realtime agent calls require a dedicated apiKey, model and Gateway agent",
+          );
+        }
+        return createAgentCallsRelay(req, {
+          endpoint: config.agentCallsUrl,
+          model,
+          voice: resolveAgentCallVoice(config, model),
+          resolveApiKey: async () => apiKey,
+        });
+      }
       if (model && isOpenAIGptLiveModel(model)) {
         if (config.baseUrl) {
           throw new Error(
@@ -274,6 +341,28 @@ export function buildOpenAIRealtimeVoiceProvider(
         cfg: req.cfg,
         agentId: req.agentId,
       };
+      if (config.agentCallsUrl) {
+        if (
+          !req.gatewayControl?.bindControl ||
+          !req.clientControl ||
+          !quicksilverBroker ||
+          !config.apiKey ||
+          !req.runAgentConsult
+        ) {
+          throw new Error(
+            "Realtime agent calls require Gateway-controlled audio, a dedicated apiKey and an agent",
+          );
+        }
+        return quicksilverBroker.createBrowserSession(
+          {
+            ...req,
+            model: req.model ?? config.model,
+            agentCallsUrl: config.agentCallsUrl,
+            voice: resolveAgentCallVoice(config, req.model, req.voice),
+          },
+          { type: "api-key", token: config.apiKey },
+        );
+      }
       if (config.baseUrl) {
         throw new Error(
           "OpenAI realtime baseUrl requires gateway-relay; browser WebRTC is not supported",
@@ -477,6 +566,10 @@ export function buildOpenAIRealtimeVoiceProvider(
   const isBrowserSessionConfiguredAsync: NonNullable<
     InternalRealtimeVoiceProviderApi["isBrowserSessionConfiguredAsync"]
   > = async ({ cfg, providerConfig, agentId }) => {
+    const config = normalizeProviderConfig(providerConfig);
+    if (config.agentCallsUrl) {
+      return Boolean(config.apiKey && options?.quicksilverBrowserSessionBroker);
+    }
     const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
     return (
       prepared &&
@@ -495,6 +588,10 @@ export function buildOpenAIRealtimeVoiceProvider(
   const internalApi: InternalRealtimeVoiceProviderApi = {
     // Retained for public synchronous SDK calls through 2026-12-31.
     isBrowserSessionConfigured: ({ cfg, providerConfig, agentId }) => {
+      const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return Boolean(config.apiKey && options?.quicksilverBrowserSessionBroker);
+      }
       const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
       return (
         prepared &&
@@ -546,6 +643,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     },
     resolveBrowserSessionCapabilities: ({ cfg, providerConfig, agentId, model, clientControl }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return { ...AGENT_CALLS_CAPABILITIES, voices: agentVoiceCatalog(config, model) };
+      }
       if (config.baseUrl) {
         return CUSTOM_ENDPOINT_CAPABILITIES;
       }
@@ -580,6 +680,9 @@ export function buildOpenAIRealtimeVoiceProvider(
       clientControl,
     }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return { ...AGENT_CALLS_CAPABILITIES, voices: agentVoiceCatalog(config, model) };
+      }
       if (config.baseUrl) {
         return CUSTOM_ENDPOINT_CAPABILITIES;
       }
@@ -608,6 +711,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     },
     isGatewayRelayConfigured: ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return Boolean(config.apiKey);
+      }
       if (!isOpenAIGptLiveModel(config.model)) {
         return undefined;
       }
@@ -626,6 +732,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     },
     isGatewayRelayConfiguredAsync: async ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return Boolean(config.apiKey);
+      }
       if (!isOpenAIGptLiveModel(config.model)) {
         return undefined;
       }
@@ -644,6 +753,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     },
     resolveGatewayRelayCapabilities: ({ providerConfig, model }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl) {
+        return { ...AGENT_CALLS_CAPABILITIES, voices: agentVoiceCatalog(config, model) };
+      }
       if (config.baseUrl) {
         return CUSTOM_ENDPOINT_CAPABILITIES;
       }
@@ -655,6 +767,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     projectPublicProjection: projectRealtimeVoicePublicProjection,
     validateGatewayRelayLaunch: ({ providerConfig, model, autoRespondToAudio }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (config.agentCallsUrl && autoRespondToAudio === false) {
+        return "Realtime agent calls delegate to the Gateway agent natively";
+      }
       if (config.baseUrl && isOpenAIGptLiveModel(model ?? config.model)) {
         return "OpenAI realtime baseUrl does not support GPT-Live; select a Realtime-compatible model";
       }

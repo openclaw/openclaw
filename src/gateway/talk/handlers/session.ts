@@ -64,7 +64,7 @@ import {
   resolveTalkRealtimeProviderInstructions,
 } from "../session-config.js";
 import {
-  buildTalkRealtimeHistoryInstructions,
+  buildTalkRealtimeRelayInstructions,
   readTalkRealtimeInitialItems,
 } from "../session-history.js";
 import {
@@ -346,6 +346,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           config: runtimeConfig,
           agentId,
           configuredInstructions: realtimeConfig.instructions,
+          maxInstructionsUtf8Bytes: capabilities?.maxInstructionsUtf8Bytes,
           sessionKey: target.canonicalKey,
           warn: (message) => context.logGateway.warn(`talk realtime context: ${message}`),
         });
@@ -435,11 +436,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               voiceChangeId: params.voiceChangeId,
               initialItems,
               voiceSelectionVoices: voices,
-              instructions:
-                (controlSource !== "transcript"
+              instructions: buildTalkRealtimeRelayInstructions(
+                controlSource !== "transcript"
                   ? (providerInstructions ?? "")
-                  : buildRealtimeInstructions(providerInstructions)) +
-                buildTalkRealtimeHistoryInstructions(initialItems),
+                  : buildRealtimeInstructions(providerInstructions),
+                initialItems,
+                capabilities?.maxInstructionsUtf8Bytes,
+              ),
               tools:
                 controlSource !== "transcript"
                   ? []
