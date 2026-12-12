@@ -714,10 +714,8 @@ does **not** inject those OpenRouter-specific headers or prompt-cache markers.
 
 ## Routing variants
 
-On the canonical OpenRouter endpoint, routing suffixes `:nitro`, `:floor`,
-`:exacto`, and `:online` reuse the underlying catalog entry’s capabilities while
-OpenClaw sends the requested model ID unchanged. Combined routing suffixes are
-supported. Catalog variants such as `:free`, `:batch`, `:thinking`, and `:extended`
-remain distinct; unknown suffixes are not stripped. Exact catalog rows still win;
-configured limits and explicit reasoning overrides are preserved. Custom endpoints do not
-use this routing fallback. See [OpenRouter model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview).
+Routing suffixes `:nitro`, `:floor`, `:exacto`, and `:online` (alone or combined)
+reuse the base model's catalog capabilities, such as image input, reasoning, and
+token limits. OpenClaw still sends the model ID you chose. Catalog variants such as
+`:free` and `:thinking` have their own catalog entries and keep them. See
+[OpenRouter model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview).

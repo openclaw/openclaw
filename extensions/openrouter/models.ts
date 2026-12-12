@@ -21,14 +21,13 @@ const OPENROUTER_SHORT_TO_API_MODEL_ID = new Map([
   ["deepseek-v4-pro", "deepseek/deepseek-v4-pro"],
 ]);
 
-// Routing variants do not have catalog rows. Keep catalog and unknown suffixes;
-// this lookup ID must never replace the model ID sent to OpenRouter.
-export function resolveOpenRouterRoutingCapabilityFallback(modelId: string): string | undefined {
+const OPENROUTER_ROUTING_SUFFIXES = new Set(["nitro", "floor", "exacto", "online"]);
+
+// Routing suffixes select endpoints per request and never have catalog rows.
+// Catalog variants such as `:free` or `:thinking` are distinct rows and stay.
+export function stripOpenRouterRoutingSuffixes(modelId: string): string {
   const [slug, ...suffixes] = modelId.split(":");
-  const retained = suffixes.filter(
-    (suffix) => !["nitro", "floor", "exacto", "online"].includes(suffix),
-  );
-  return retained.length === suffixes.length ? undefined : [slug, ...retained].join(":");
+  return [slug, ...suffixes.filter((suffix) => !OPENROUTER_ROUTING_SUFFIXES.has(suffix))].join(":");
 }
 
 export function normalizeOpenRouterApiModelId(modelId: unknown): string | undefined {

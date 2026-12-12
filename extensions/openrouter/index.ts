@@ -45,7 +45,7 @@ import { openrouterMediaUnderstandingProvider } from "./media-understanding-prov
 import {
   isOpenRouterMistralModelId,
   normalizeOpenRouterApiModelId,
-  resolveOpenRouterRoutingCapabilityFallback,
+  stripOpenRouterRoutingSuffixes,
 } from "./models.js";
 import { buildOpenRouterMusicGenerationProvider } from "./music-generation-provider.js";
 import { createOpenRouterOAuthAuthMethod } from "./oauth.js";
@@ -235,20 +235,11 @@ function isOpenRouterCatalogRoute(route: {
   );
 }
 
-function resolveOpenRouterCapabilityFallback(
-  ctx: ProviderResolveDynamicModelContext,
-): string | undefined {
-  const configuredProvider = ctx.config?.models?.providers?.openrouter;
-  if (
-    !isOpenRouterCatalogRoute({
-      api: ctx.providerConfig?.api ?? configuredProvider?.api,
-      baseUrl: ctx.providerConfig?.baseUrl ?? configuredProvider?.baseUrl,
-    })
-  ) {
-    return undefined;
-  }
-  return resolveOpenRouterRoutingCapabilityFallback(
-    normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId,
+function getLoadedCatalogCapabilities(modelId: string) {
+  const apiModelId = normalizeOpenRouterApiModelId(modelId) ?? modelId;
+  return (
+    getLoadedOpenRouterModelCapabilities(apiModelId) ??
+    getLoadedOpenRouterModelCapabilities(stripOpenRouterRoutingSuffixes(apiModelId))
   );
 }
 
@@ -265,9 +256,7 @@ function withOpenRouterCatalogThinking(
   }
   // Thinking profiles run on synchronous session reads, so they only consume
   // catalog capabilities already loaded in memory.
-  const capabilities = getLoadedOpenRouterModelCapabilities(
-    normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId,
-  );
+  const capabilities = getLoadedCatalogCapabilities(ctx.modelId);
   if (!capabilities?.compat && !capabilities?.thinkingLevelMap) {
     return ctx;
   }
@@ -374,10 +363,7 @@ export default defineSingleProviderPluginEntry({
       ctx: ProviderResolveDynamicModelContext,
     ): ProviderRuntimeModel {
       const apiModelId = normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId;
-      const capabilities = getLoadedOpenRouterModelCapabilities(
-        apiModelId,
-        resolveOpenRouterCapabilityFallback(ctx),
-      );
+      const capabilities = getLoadedCatalogCapabilities(apiModelId);
       return {
         id: ctx.modelId,
         name: capabilities?.name ?? ctx.modelId,
@@ -478,8 +464,7 @@ export default defineSingleProviderPluginEntry({
           return;
         }
         await loadOpenRouterModelCapabilities(
-          normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId,
-          resolveOpenRouterCapabilityFallback(ctx),
+          stripOpenRouterRoutingSuffixes(normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId),
         );
       },
       normalizeConfig: ({ providerConfig }) => normalizeRouterBaseUrl(providerConfig),

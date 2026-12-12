@@ -267,14 +267,45 @@ describe("openrouter provider hooks", () => {
     }
   });
 
-  it.each([
-    ["openrouter/anthropic/claude-sonnet-4.6", "anthropic/claude-sonnet-4.6"],
-    ["openrouter/auto", "openrouter/auto"],
-  ])("normalizes %s for capability loading and lookup", async (modelId, capabilityModelId) => {
+  it.each(["nitro", "floor:exacto"])(
+    "resolves :%s routing variants from the base catalog row",
+    async (suffix) => {
+      loadedCapabilities.mockReset();
+      loadCapabilities.mockClear();
+      loadedCapabilities.mockImplementation((id: string) =>
+        id === "acme/vision-model"
+          ? {
+              name: "Vision model",
+              reasoning: true,
+              input: ["text", "image"],
+              cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 456_789,
+              maxTokens: 23_456,
+            }
+          : undefined,
+      );
+      const modelId = `openrouter/acme/vision-model:${suffix}`;
+      const context = dynamicContext(modelId);
+
+      await provider.prepareDynamicModel?.(context);
+      const model = provider.resolveDynamicModel?.(context);
+
+      expect(loadCapabilities).toHaveBeenCalledWith("acme/vision-model");
+      expect(model).toMatchObject({
+        id: modelId,
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 456_789,
+        maxTokens: 23_456,
+      });
+    },
+  );
+
+  it("normalizes OpenRouter API ids before capability loading and lookup", async () => {
     loadedCapabilities.mockReset();
     loadCapabilities.mockClear();
     loadedCapabilities.mockReturnValue({
-      name: "Catalog capability model",
+      name: "Claude Sonnet 4.6",
       reasoning: true,
       compat: { supportedReasoningEfforts: ["high", "low"] },
       thinkingLevelMap: { off: null },
@@ -284,16 +315,17 @@ describe("openrouter provider hooks", () => {
       contextWindow: 200_000,
       maxTokens: 64_000,
     });
+    const modelId = "openrouter/anthropic/claude-sonnet-4.6";
     const context = dynamicContext(modelId);
 
     await provider.prepareDynamicModel?.(context);
     const model = provider.resolveDynamicModel?.(context);
 
-    expect(loadCapabilities).toHaveBeenCalledWith(capabilityModelId, undefined);
-    expect(loadedCapabilities).toHaveBeenCalledWith(capabilityModelId, undefined);
+    expect(loadCapabilities).toHaveBeenCalledWith("anthropic/claude-sonnet-4.6");
+    expect(loadedCapabilities).toHaveBeenCalledWith("anthropic/claude-sonnet-4.6");
     expect(model).toMatchObject({
       id: modelId,
-      name: "Catalog capability model",
+      name: "Claude Sonnet 4.6",
       reasoning: true,
       input: ["text", "image"],
       compat: { supportsTools: true, supportedReasoningEfforts: ["high", "low"] },
