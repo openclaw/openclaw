@@ -90,6 +90,21 @@ describe("bindConfigOwner", () => {
     ]);
   });
 
+  it("acknowledges an array that the change replaces with an object", async () => {
+    const previous = JSON.parse(
+      '{"broadcast":{"slack:C0123":["reviewer","writer"]}}',
+    ) as OpenClawConfig;
+    const next = JSON.parse(
+      '{"broadcast":{"slack:C0123":{"agents":["reviewer","writer"],"maxRounds":2,"maxTurns":4}}}',
+    ) as OpenClawConfig;
+    const request = await commitThroughOwner(
+      { previous, next },
+      { hash: "base-hash", config: previous },
+    );
+    expect(JSON.parse(request.raw)).toEqual(next);
+    expect(request.replacePaths).toEqual(["broadcast.slack:C0123", "broadcast.slack:C0123.agents"]);
+  });
+
   it("refuses a change the Gateway's merge patch cannot reproduce", async () => {
     await expect(
       commitThroughOwner({

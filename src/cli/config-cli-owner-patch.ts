@@ -73,7 +73,8 @@ function collectReplacePaths(patch: unknown, bases: unknown[], parentPath?: stri
     const path = formatConfigPatchPath(parentPath, key);
     const baseValues = bases.map((base) => (isPlainObject(base) ? base[key] : undefined));
     if (isPlainObject(value)) {
-      return collectReplacePaths(value, baseValues, path);
+      const replaced = baseValues.some(Array.isArray) ? [path] : [];
+      return Array.from(new Set(replaced.concat(collectReplacePaths(value, baseValues, path))));
     }
     // Any non-object value (null, scalar or array) also removes the base arrays below it.
     const removed = baseValues.flatMap((baseValue) => collectBaseArrayPaths(baseValue, path));
