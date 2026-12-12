@@ -82,6 +82,7 @@ export async function collectRetiredWorktreeArtifacts({
   progress,
   orphanFailures,
   guard: callerGuard,
+  beforeRemoval = () => {},
 }: {
   env: NodeJS.ProcessEnv;
   getConfig?: () => OpenClawConfig;
@@ -92,6 +93,7 @@ export async function collectRetiredWorktreeArtifacts({
   progress: WorktreeGcProgress;
   orphanFailures: WorktreeOrphanFailures;
   guard: WorktreeMutationGuard;
+  beforeRemoval?: () => void;
 }): Promise<{ orphansDeleted: number; snapshotsPruned: number }> {
   const context = captureWorktreeRunEndContext(env);
   let orphansDeleted = 0;
@@ -180,9 +182,12 @@ export async function collectRetiredWorktreeArtifacts({
               guard,
               progress,
               orphanFailures,
+              beforeRemoval,
               beforeOrphanRemoval,
             );
           } catch (error) {
+            guard.signal?.throwIfAborted();
+            guard.commitGuard?.();
             progress.error("orphans", error);
             log.warn(`worktree orphan cleanup deferred: ${String(error)}`);
           }
@@ -207,6 +212,7 @@ export async function collectRetiredWorktreeArtifacts({
           }
         }
         for (const record of expired) {
+          beforeRemoval();
           try {
             const outcome = await retireExpiredManagedWorktreeSnapshot({
               env,
@@ -233,6 +239,8 @@ export async function collectRetiredWorktreeArtifacts({
         }
       });
     } catch (error) {
+      callerGuard.signal?.throwIfAborted();
+      callerGuard.commitGuard?.();
       progress.error("orphans", error);
       log.warn(`worktree cleanup deferred: ${String(error)}`);
     }
@@ -248,6 +256,7 @@ async function reconcileOrphans(
   guard: WorktreeAllocationGuard,
   progress: WorktreeGcProgress,
   orphanFailures: WorktreeOrphanFailures,
+  beforeRemoval: () => void,
   beforeOrphanRemoval: (() => Promise<void>) | undefined,
 ): Promise<number> {
   const observed = new Map(records.map((record) => [record.id, worktreeGcRevision(record)]));
@@ -354,6 +363,8 @@ async function reconcileOrphans(
         }
         orphanFailures.delete(candidate);
       }
+      // Stop before a new removal starts; one already started settles first.
+      beforeRemoval();
       let removalAttempted = false;
       try {
         const original = candidate;
