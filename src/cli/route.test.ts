@@ -122,6 +122,18 @@ describe("tryRouteCli", () => {
     ["agents --json --bindings", { json: true, bindings: true, tree: false }, true],
     ["channels list", { json: false, all: false }],
     [
+      "gateway status --require-ready",
+      {
+        rpc: { url: undefined, token: undefined, password: undefined, timeout: undefined },
+        probe: true,
+        requireRpc: false,
+        requireReady: true,
+        deep: false,
+        json: false,
+      },
+      true,
+    ],
+    [
       "gateway status --url ws://127.0.0.1:18789 --token abc --password def --timeout 5000 --deep --require-rpc --json",
       {
         rpc: { url: "ws://127.0.0.1:18789", token: "abc", password: "def", timeout: "5000" },
@@ -186,6 +198,27 @@ describe("tryRouteCli", () => {
       ...(singleArgument ? [expected] : [expected, defaultRuntime]),
     );
     expectNoBootstrap();
+  });
+
+  it.each(["gateway", "daemon"])("forwards the explicit %s readiness port", async (root) => {
+    const argv = [
+      "node",
+      "openclaw",
+      root,
+      "--port",
+      "19084",
+      "status",
+      "--require-ready",
+      "--port",
+      "19085",
+    ];
+    await expect(tryRouteCli(argv)).resolves.toBe(true);
+    expect(runRouteMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        rpc: expect.objectContaining({ port: "19085" }),
+        requireReady: true,
+      }),
+    );
   });
 
   it.each([

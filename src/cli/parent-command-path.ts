@@ -36,6 +36,7 @@ type ParentCommandFlags = readonly [booleanFlags: readonly string[], valueFlags:
 
 const PARENT_COMMAND_FLAGS: ReadonlyMap<string, ParentCommandFlags> = new Map([
   ["agent", [AGENT_PARENT_BOOLEAN_FLAGS, AGENT_PARENT_VALUE_FLAGS]],
+  ["daemon", [["--json"], ["--port"]]],
   ["models", [MODELS_PARENT_BOOLEAN_FLAGS, MODELS_PARENT_VALUE_FLAGS]],
   ["config", [[], ["--section"]]],
   ["skills", [["--json"], ["--agent"]]],

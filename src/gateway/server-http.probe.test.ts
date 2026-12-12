@@ -360,6 +360,7 @@ describe("gateway probe endpoints", () => {
     });
     try {
       await withProbeServer({ getReadiness, openAiChatCompletionsEnabled: true }, async (probe) => {
+        await probe.json("/readyz", 200, readyState([]));
         const prepared = prepareGatewaySuspend({
           requestId: "request-readiness-probe",
           pauseScheduling: vi.fn(),

@@ -26,6 +26,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -36,6 +37,11 @@ import {
 } from "./command-registration-policy.js";
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
 import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
+import {
+  isPollReadyCommand,
+  POLL_READY_USAGE,
+  validPollReadyArgv,
+} from "./daemon-cli/poll-ready-options.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
 import { withCliFailureContext } from "./failure-context.js";
 import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
@@ -770,6 +776,14 @@ async function runCliWithPreparedOutputMode(
   const isHelpOrVersionInvocation = normalizedInvocation.hasHelpOrVersion;
   const isGatewayRunInvocation = isGatewayRunInvocationArgv(normalizedArgv);
   const isDatabaseInvocation = normalizedInvocation.commandPath[0] === "database";
+  const pollReady =
+    !isHelpOrVersionInvocation &&
+    isPollReadyCommand(normalizedInvocation.commandPath, normalizedArgv);
+  if (pollReady && !validPollReadyArgv(normalizedArgv, normalizedInvocation.commandPath)) {
+    const { failDaemonStatus } = await import("./daemon-cli/status.js");
+    failDaemonStatus({ json: hasFlag(normalizedArgv, "--json") }, POLL_READY_USAGE, 2);
+    return;
+  }
   const offlineSetup = await isOfflineSetupExplanation(normalizedInvocation);
   // Gateway pre-bootstrap owns state/config dotenv selection. This phase only
   // needs the workspace file, so avoid importing the loader when it is absent.
@@ -819,7 +833,7 @@ async function runCliWithPreparedOutputMode(
       loadCliStartupDotEnv(normalizedInvocation, loadGlobalEnv),
     );
   }
-  if (!offlineSetup) {
+  if (!offlineSetup && !pollReady) {
     if (!isHelpOrVersionInvocation) {
       const service = await import("./run-main-service-installation.js");
       options.serviceInstallation.installation = await service.inspectCliGatewayServiceInstallation(

@@ -220,6 +220,7 @@ export type OpenClawStateReadCommand =
       input: RepositoryGitHubPublicationReceiptTarget;
     }
   | { type: "audit.run.inspect"; input: ExecutionIdentityInspectionQuery }
+  | { type: "gateway.pollReady"; port: number }
   | { type: "updateRuns.get"; runId: string }
   | { type: "updateRuns.list"; input: UpdateRunListInput }
   | { type: "updateRuns.interruptedCandidate" }

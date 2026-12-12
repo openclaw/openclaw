@@ -10,6 +10,7 @@ export type DaemonStatusOptions = {
   rpc: GatewayRpcOpts;
   probe: boolean;
   requireRpc: boolean;
+  requireReady?: boolean;
   json: boolean;
   runtimeIntentOnly?: boolean;
 } & FindExtraGatewayServicesOptions;

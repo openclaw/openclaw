@@ -61,6 +61,68 @@ const statusArgs = (url: string, token: string) => [
   "2000",
 ];
 
+it.each(["gateway", "daemon"])(
+  "%s prints only not-ready when config preflight cannot verify readiness",
+  async (root) => {
+    const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-ready-"), {});
+    const malformed = "{ invalid config";
+    await fs.writeFile(fixture.configPath, malformed);
+    const result = await runIsolatedGatewayCli({
+      ...fixture,
+      args: [root, "status", "--require-ready"],
+    });
+    expect(result).toMatchObject({ code: 1, stdout: "not-ready\n" });
+    expect(result.stderr).not.toContain(fixture.configPath);
+    expect(await fs.readFile(fixture.configPath, "utf8")).toBe(malformed);
+  },
+);
+
+it.each([
+  { root: "gateway", flags: ["--json"] },
+  { root: "daemon", parentFlags: ["--json"], flags: [] },
+  { root: "gateway", parentFlags: ["--port", "bad"], flags: ["--port", "19085"] },
+  { root: "daemon", flags: ["--deep"] },
+  { root: "gateway", flags: ["--port", "65536"] },
+  { root: "daemon", flags: ["--timeout"] },
+  { root: "gateway", flags: ["--ssh", "private-host"] },
+])(
+  "rejects invalid probe usage before config preflight: %j",
+  async ({ root, parentFlags = [], flags }) => {
+    const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-usage-"), {});
+    await fs.writeFile(fixture.configPath, "{ invalid config");
+    const { code, stdout, stderr } = await runIsolatedGatewayCli({
+      ...fixture,
+      args: [root, ...parentFlags, "status", "--require-ready", ...flags],
+    });
+    expect(code).toBe(2);
+    if ([...parentFlags, ...flags].includes("--json")) {
+      expect(JSON.parse(stdout)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("--require-ready") },
+      });
+    } else {
+      expect(stdout).toBe("");
+      expect(stderr).toContain("--require-ready");
+    }
+    expect(stdout + stderr).not.toContain("private-host");
+  },
+);
+
+it.each([
+  "gateway --require-ready status",
+  "gateway --timeout 500 status --require-ready",
+  "daemon --require-ready status",
+  "daemon --timeout=500 status --require-ready",
+])("rejects misplaced readiness options: %s", async (command) => {
+  const fixture = await prepareGatewayCliFixture(tempDirs.make("openclaw-poll-position-"), {});
+  const result = await runIsolatedGatewayCli({ ...fixture, args: command.split(" ") });
+  expect(result).toMatchObject({
+    code: 2,
+    stdout: "",
+    stderr: expect.stringContaining("--require-ready"),
+  });
+});
+
 function expectGuidance(stderr: string, message: string) {
   expect(stderr).toContain(message);
   expect(stderr).not.toMatch(

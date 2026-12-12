@@ -9,6 +9,7 @@ import {
   getCommandPositionalsWithRootOptions,
   getFlagValue,
   getPositiveIntFlagValue,
+  getPrimaryCommand,
   getVerboseFlag,
   hasFlag,
 } from "./argv.js";
@@ -149,18 +150,27 @@ function parseStatusRouteArgs(argv: string[]) {
 /** Parse `openclaw gateway status` RPC-only flags accepted by the fast route. */
 function parseGatewayStatusRouteArgs(argv: string[]) {
   const values = parseRoutedValueFlags(argv, {
-    commandPath: ["gateway", "status"],
+    commandPath: [getPrimaryCommand(argv) ?? "gateway", "status"],
     booleanFlags: [
       "--deep",
       "--json",
       "--require-rpc",
+      "--require-ready",
       "--no-probe",
       "--ssh-auto",
       "--runtime-intent-only",
     ],
-    valueFlags: ["--url", "--token", "--password", "--timeout", "--ssh", "--ssh-identity"],
+    valueFlags: [
+      "--url",
+      "--token",
+      "--password",
+      "--timeout",
+      "--ssh",
+      "--ssh-identity",
+      "--port",
+    ],
   });
-  if (!values) {
+  if (!values || (values.get("--port") !== undefined && !hasFlag(argv, "--require-ready"))) {
     return null;
   }
   // SSH probe options need the full command because they resolve host aliases and identity files.
@@ -173,6 +183,7 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
   }
   return {
     rpc: {
+      ...(values.get("--port") !== undefined ? { port: values.get("--port") } : {}),
       url: values.get("--url"),
       token: values.get("--token"),
       password: values.get("--password"),
@@ -181,6 +192,7 @@ function parseGatewayStatusRouteArgs(argv: string[]) {
     deep: hasFlag(argv, "--deep"),
     json: hasFlag(argv, "--json"),
     requireRpc: hasFlag(argv, "--require-rpc"),
+    ...(hasFlag(argv, "--require-ready") ? { requireReady: true } : {}),
     probe: !hasFlag(argv, "--no-probe"),
     ...(hasFlag(argv, "--runtime-intent-only") ? { runtimeIntentOnly: true } : {}),
   };
