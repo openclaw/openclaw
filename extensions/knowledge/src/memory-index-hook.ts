@@ -16,7 +16,7 @@ export type HookContext = {
   sandboxed?: boolean;
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
-  hookInvocation?: Readonly<{ assertActive(): void }>;
+  hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean }>;
 };
 
 /** The index cutoff: the first retained message's timestamp. It is the session's
@@ -85,7 +85,14 @@ export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
     return undefined;
   }
   // Grants live in the registry; the first turn after a restart waits for it.
-  await stores.ensure();
+  const cacheOnly = ctx.hookInvocation?.cacheOnly;
+  if (cacheOnly) {
+    if (!stores.hasCurrentRegistry()) {
+      return undefined;
+    }
+  } else {
+    await stores.ensure();
+  }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
   // An ungranted conversation gets nothing. A grant made or revoked mid-session
   // changes the prompt on the next turn: the owner's change is the invalidation.
@@ -93,7 +100,7 @@ export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
     return undefined;
   }
   // Reading never provisions: an agent without a store has nothing to read.
-  const opened = await stores.open(principal, { provision: false });
+  const opened = await stores.open(principal, { provision: false, cacheOnly });
   if (opened.kind !== "ready") {
     return undefined;
   }
@@ -131,6 +138,9 @@ export async function readMemoryIndex(
   if (pinned !== undefined) {
     access.assertCurrent();
     return pinned;
+  }
+  if (ctx.hookInvocation?.cacheOnly) {
+    throw new Error("timed out after 1000ms");
   }
   const result = await runtime.enqueue(access.assertCurrent, () =>
     runtime.client.call("memoryIndex", access, { asOf }),
@@ -233,19 +243,26 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         appendContext: `${intro} ${ids.length > 1 ? "both records" : "record"} ${ids.join(" and ")} before answering. ${read}${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
       };
     },
-    { requiresToolAuthority: "after-prefilter" },
+    { requiresToolAuthority: "after-prefilter", timeoutMs: 1_000 },
   );
-  api.on("before_prompt_build", async (event, ctx) => {
-    try {
-      const text = await readMemoryIndex(
-        stores,
-        ctx,
-        memoryIndexCutoff(event.messages, Date.now()),
-      );
-      return text ? { appendSystemContext: text } : undefined;
-    } catch (error) {
-      api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
-      return undefined;
-    }
-  });
+  api.on(
+    "before_prompt_build",
+    async (event, ctx) => {
+      try {
+        const text = await readMemoryIndex(
+          stores,
+          ctx,
+          memoryIndexCutoff(event.messages, Date.now()),
+        );
+        return text ? { appendSystemContext: text } : undefined;
+      } catch (error) {
+        if (ctx.hookInvocation?.cacheOnly) {
+          throw error;
+        }
+        api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
+        return undefined;
+      }
+    },
+    { timeoutMs: 1_000, registrationId: "standing-memory-index" },
+  );
 }

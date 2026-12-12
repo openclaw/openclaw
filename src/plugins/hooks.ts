@@ -80,6 +80,11 @@ import type {
 } from "./hook-types.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
+  KNOWLEDGE_INDEX_REGISTRATION_ID,
+  PROJECT_MEMORY_BUDGET_MS,
+  ProjectMemoryBudget,
+} from "./project-memory-budget.js";
+import {
   type PluginSubagentRequesterContext,
   withPluginSubagentRequesterContext,
 } from "./runtime/subagent-requester-context.js";
@@ -540,27 +545,45 @@ export function createHookRunner(
               ? cloneHookIsolationValue(hookName, dispatchEvent)
               : dispatchEvent;
           const invocation = hookName === "before_prompt_build" ? { active: true } : undefined;
-          const handlerContext = invocation
-            ? {
-                ...ctx,
-                hookInvocation: Object.freeze({
-                  assertActive() {
-                    if (!invocation.active) {
-                      throw new Error("prompt hook invocation is no longer active");
-                    }
-                  },
-                }),
-              }
-            : ctx;
+          const handlerContext = (cacheOnly = false) =>
+            invocation
+              ? {
+                  ...ctx,
+                  hookInvocation: Object.freeze({
+                    ...(cacheOnly ? { cacheOnly } : {}),
+                    assertActive() {
+                      if (!invocation.active) {
+                        throw new Error("prompt hook invocation is no longer active");
+                      }
+                    },
+                  }),
+                }
+              : ctx;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
           try {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
-                handlerEvent,
-                projectHookTurnTaint(hookName, handlerContext),
-              ),
-            );
-            outcome = await awaitHook(current, promise, modifyingHookTimeoutMsByHook[hookName]);
+            const invoke = (cacheOnly = false) =>
+              selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<HookResult<K>>)(
+                  handlerEvent,
+                  projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
+                ),
+              );
+            outcome =
+              policy.projectMemoryBudget && current.pluginId === "knowledge"
+                ? await policy.projectMemoryBudget.run(async (remainingMs) => {
+                    if (!remainingMs) {
+                      if (current.registrationId === KNOWLEDGE_INDEX_REGISTRATION_ID) {
+                        return await withHookTimeout(invoke(true), 1);
+                      }
+                      throw new Error(`timed out after ${PROJECT_MEMORY_BUDGET_MS}ms`);
+                    }
+                    const timeoutMs = Math.min(
+                      remainingMs,
+                      clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
+                    );
+                    return await withHookTimeout(invoke(), timeoutMs);
+                  })
+                : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             // Expiry closes this handler even while its work or a later handler continues.
             if (invocation) {
@@ -704,10 +727,12 @@ export function createHookRunner(
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
+    projectMemoryBudget = new ProjectMemoryBudget(),
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
       includeRegistration: (registration) => !registration.requiresToolAuthority,
+      projectMemoryBudget,
     });
   }
 
@@ -720,6 +745,7 @@ export function createHookRunner(
       activeToolNames: readonly string[];
       pluginToolRoutes?: ReadonlyMap<string, PluginHookToolRoute>;
       assertHostActive: () => void;
+      projectMemoryBudget?: ProjectMemoryBudget;
     },
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     const sourceFingerprint = params.toolAuthorityFingerprint.trim();
@@ -780,6 +806,7 @@ export function createHookRunner(
           mergeResults: mergeAgentTurnPrepare,
           includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),
           assertHandlerBoundaryActive: assertActive,
+          projectMemoryBudget: params.projectMemoryBudget ?? new ProjectMemoryBudget(),
         },
       );
       if (!result) {
