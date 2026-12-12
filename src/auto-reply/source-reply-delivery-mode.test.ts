@@ -55,6 +55,18 @@ describe("buildHarnessVisibleReplyGuidance", () => {
     },
   );
 
+  it("routes private completion updates through message in channel-sourced turns", () => {
+    const guidance = buildHarnessVisibleReplyGuidance({
+      sourceReplyDeliveryMode: "automatic",
+      privateCompletion: true,
+      messageToolAvailable: true,
+      currentConversation: { currentChannelProvider: "telegram", currentChannelId: "123" },
+    });
+
+    expect(guidance).toContain("Visible source replies are not automatically delivered");
+    expect(guidance).not.toContain("delivers your final response automatically");
+  });
+
   it("preserves channel-sourced reply guidance", () => {
     expect(
       buildHarnessVisibleReplyGuidance({

@@ -73,6 +73,7 @@ export function buildCliVisibleReplyGuidance(
     | "messageProvider"
     | "currentChannelId"
     | "sourceReplyDeliveryMode"
+    | "privateCompletion"
   >,
   options: Pick<
     Parameters<typeof buildHarnessVisibleReplyGuidance>[0],
@@ -82,6 +83,7 @@ export function buildCliVisibleReplyGuidance(
   return buildHarnessVisibleReplyGuidance({
     ...options,
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    privateCompletion: params.privateCompletion,
     currentConversation: {
       agentSessionKey: params.sessionKey,
       currentChannelProvider: params.messageChannel ?? params.messageProvider,
