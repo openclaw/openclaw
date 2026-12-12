@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import {
   areDiagnosticsEnabledForProcess,
   emitDiagnosticEvent,
@@ -7,7 +8,13 @@ import {
   setDiagnosticsEnabledForProcess,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  claimSessionControllerInput,
+  holdSessionControllerSourceWithdrawal,
+  submitSessionControllerInput,
+} from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { testing as sessionControllerTesting } from "../sessions/session-controller.test-support.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -250,6 +257,66 @@ describe("stuck session diagnostics threshold", () => {
     expect(eventsOf("session.recovery.requested").map((event) => event.ageMs)).toEqual([
       60_000, 90_000, 120_000,
     ]);
+  });
+
+  it.each([true, false])(
+    "names the operation that keeps a mailbox input unselected (input=%s)",
+    (withInput) => {
+      const operation = createReplyOperation({ ...session, resetTriggered: false });
+      try {
+        if (withInput) {
+          const claim = claimSessionControllerInput(
+            createQueueTestRun(
+              { prompt: "later" },
+              { sessionKey: session.sessionKey, sessionId: session.sessionId },
+            ),
+          );
+          void claim.catch(() => {});
+        }
+        startSession({}, false);
+        vi.advanceTimersByTime(61_000);
+
+        const lines = warnSpy.mock.calls
+          .map(([message]: unknown[]) => String(message))
+          .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+        expect(lines).toHaveLength(1);
+        const fields =
+          "mailboxWait=60s mailboxBlocker=active activeOperationPhase=queued activeOperationAge=60s";
+        if (withInput) {
+          expect(lines[0]).toContain(fields);
+        } else {
+          expect(lines[0]).not.toContain("mailbox");
+        }
+      } finally {
+        operation.complete();
+        sessionControllerTesting.resetSessionControllerForTest();
+      }
+    },
+  );
+
+  it("names the selector's own refusal when admission would pass", () => {
+    const source = createQueueTestRun(
+      { prompt: "held" },
+      { sessionKey: session.sessionKey, sessionId: session.sessionId },
+    );
+    const hold = holdSessionControllerSourceWithdrawal(
+      submitSessionControllerInput(session.sessionKey, source, { mode: "followup" }),
+    );
+    try {
+      void claimSessionControllerInput(source).catch(() => {});
+      startSession({}, false);
+      vi.advanceTimersByTime(61_000);
+
+      const lines = warnSpy.mock.calls
+        .map(([message]: unknown[]) => String(message))
+        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("mailboxWait=60s mailboxBlocker=withdrawal-hold");
+      expect(lines[0]).not.toContain("activeOperation");
+    } finally {
+      hold.release();
+      sessionControllerTesting.resetSessionControllerForTest();
+    }
   });
 
   it.each([

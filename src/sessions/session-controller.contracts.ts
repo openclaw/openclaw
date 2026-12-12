@@ -646,6 +646,8 @@ export type SessionControllerMailbox = {
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;
   preparing?: boolean;
+  /** Why the last selection pass selected nothing, for wait diagnostics only. */
+  selectionRefusal?: string;
   wake(): void;
   dispatch?: (claim: SessionControllerMailboxClaim) => Promise<void>;
   dispatchEnabled?: boolean;
