@@ -17,6 +17,7 @@ import {
   publicationWorktree,
   root,
 } from "./github-publication.test-support.js";
+import { recordPublishedSessionBranch } from "./session-worktree-binding.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
 // Real Git against a local bare remote; only the GitHub REST API is simulated.
@@ -63,7 +64,7 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
       .split("\n")
       .filter(Boolean);
   const pulls: Array<{ head: string; url: string }> = [];
-  const github = { stopBeforeCreate: false };
+  const github = { stopBeforeCreate: false, refuseCreate: false };
   overrideCommands(async (argv, input) => {
     if (argv.includes("ls-remote")) {
       return commandResult(await workspace.git("ls-remote", "--refs", remote, argv.at(-1)!));
@@ -99,6 +100,9 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
         // The Gateway stops after the push, before GitHub sees the create request.
         github.stopBeforeCreate = false;
         throw Object.assign(new Error("Gateway stopping"), { name: "AbortError" });
+      }
+      if (github.refuseCreate) {
+        return { ...commandResult("", 1), stderr: Buffer.from("gh: Validation Failed (HTTP 422)") };
       }
       const url = `https://github.com/openclaw/openclaw/pull/${pulls.length + 1}`;
       pulls.push({ head: (JSON.parse(input!) as { head: string }).head, url });
@@ -180,6 +184,31 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(f.pulls).toEqual([{ head: `openclaw:${READABLE}`, url: expect.any(String) }]);
     expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
+  });
+
+  it("replays a failed first publication with its key", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    f.github.refuseCreate = true;
+    const failed = await f.publish("refused");
+    expect(failed).toMatchObject({ status: "failed" });
+
+    expect(await f.publish("refused")).toEqual(failed);
+    expect(await f.recorded()).toEqual({ registry: FALLBACK, session: FALLBACK });
+  });
+
+  it("leaves the registry name alone when the session binding cannot record it", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    const scope = { agentId: "main", sessionKey: SESSION_KEY, storePath: f.session.storePath };
+    await patchSessionEntryCore(scope, (entry) => ({
+      worktree: { ...entry.worktree!, branch: "openclaw/elsewhere" },
+    }));
+    const record = (await readRegistryWorktrees(process.env)).find(
+      (row) => row.id === WORKTREE_ID,
+    )!;
+
+    await recordPublishedSessionBranch(scope, record, READABLE);
+
+    expect(await f.recorded()).toEqual({ registry: FALLBACK, session: "openclaw/elsewhere" });
   });
 
   it("keeps a fallback branch that was already published", async () => {

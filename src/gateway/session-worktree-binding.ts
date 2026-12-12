@@ -53,14 +53,18 @@ export async function recordPublishedSessionBranch(
   if (branch === worktree.branch) {
     return;
   }
-  try {
-    await updateRegistryWorktree(
+  const setRegistryBranch = (from: ManagedWorktreeRecord, to: string) =>
+    updateRegistryWorktree(
       process.env,
       worktree.id,
-      { branch },
-      { workerAuthority: { predicates: [{ kind: "live-binding", record: worktree }] } },
+      { branch: to },
+      { workerAuthority: { predicates: [{ kind: "live-binding", record: from }] } },
     );
-    await patchSessionEntryCore(
+  let registryRecorded = false;
+  try {
+    await setRegistryBranch(worktree, branch);
+    registryRecorded = true;
+    const patched = await patchSessionEntryCore(
       scope,
       (entry) =>
         entry.worktree?.id === worktree.id && entry.worktree.branch === worktree.branch
@@ -68,7 +72,16 @@ export async function recordPublishedSessionBranch(
           : null,
       { requireWriteSuccess: true, skipMaintenance: true, preserveActivity: true },
     );
+    if (patched?.worktree?.branch !== branch) {
+      throw new Error("The session no longer has this worktree.");
+    }
   } catch (error) {
+    // Turn admission refuses a session whose binding and registry name differ, so undo the
+    // registry write; the next publication derives the same branch and records it again.
+    // A Gateway stop between the two writes is an accepted gap.
+    if (registryRecorded) {
+      await setRegistryBranch({ ...worktree, branch }, worktree.branch).catch(() => undefined);
+    }
     log.warn("Published session branch was not recorded", {
       worktreeId: worktree.id,
       error: formatErrorMessage(error),

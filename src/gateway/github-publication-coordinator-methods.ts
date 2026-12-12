@@ -33,6 +33,7 @@ import {
   listUnreportedPersonalGitHubPublicationsAsync,
   readGitHubPublicationRequestAsync,
 } from "./github-publication-store-async.js";
+import { readableFirstPublicationBranch } from "./session-worktree-binding.js";
 import { projectWorkerSessionTurnClaim } from "./worker-environments/placement-record.js";
 import type {
   WorkerSessionPlacementStore,
@@ -186,7 +187,9 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       if (
         existing.request_digest !== requestDigest ||
         existing.worktree_id !== worktree.id ||
-        existing.branch !== owner.publicationBranch
+        (existing.branch !== owner.publicationBranch &&
+          // A first publication may have recorded its readable branch before failing.
+          existing.branch !== readableFirstPublicationBranch(worktree, loaded.entry))
       ) {
         throw new Error("GitHub publication idempotency key was reused.");
       }
