@@ -30,6 +30,7 @@ export type ResolvePluginWebProvidersParams = {
   workspaceDir?: string;
   env?: PluginLoadOptions["env"];
   onlyPluginIds?: readonly string[];
+  includeUnloadedCandidates?: boolean;
   mode?: "runtime" | "setup";
   origin?: PluginManifestRecord["origin"];
   sandboxed?: boolean;
@@ -196,10 +197,29 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   const generationRegistry = getPluginRuntimeGenerationRegistry();
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
+  let unrecorded: string[] = [];
+  let recorded: Set<string> | undefined;
   if (!current && generationRegistry) {
-    return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });
-  }
-  if (!current && requestRegistry) {
+    if (candidatePluginIds && (params.onlyPluginIds || params.includeUnloadedCandidates)) {
+      const rec = new Set(generationRegistry.plugins.map((p) => normalizePluginId(p.id)));
+      recorded = rec;
+      const isUnrecorded = (id: string) =>
+        (!allowSet || allowSet.has(normalizePluginId(id))) &&
+        !rec.has(normalizePluginId(id)) &&
+        !registryContainsRuntimePluginIds(generationRegistry, [id]);
+      if (candidatePluginIds.some(isUnrecorded)) {
+        const { mode: _mode, onlyPluginIds: _only, ...baseQuery } = params;
+        const unscoped = params.onlyPluginIds
+          ? deps.resolveCandidatePluginIds({ ...baseQuery, workspaceDir, env, manifestRecords })
+          : undefined;
+        const scope = unscoped && normalizePluginIdScope([...unscoped, ...candidatePluginIds]);
+        unrecorded = (scope ?? candidatePluginIds).filter(isUnrecorded);
+      }
+    }
+    if (!unrecorded.length) {
+      return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });
+    }
+  } else if (!current && requestRegistry) {
     if (candidatePluginIds) {
       if (registryContainsRuntimePluginIds(requestRegistry, candidatePluginIds)) {
         return deps.mapRegistryProviders({ registry: requestRegistry, onlyPluginIds });
@@ -257,6 +277,35 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         : {}),
     },
   );
+  if (!current && generationRegistry && unrecorded.length) {
+    return selectLoaded(loadRegistry({ ...loadOptions, onlyPluginIds: unrecorded }), (extra) => {
+      const allowed = onlyPluginIds && new Set(onlyPluginIds.map(normalizePluginId));
+      const fresh = (id: string) => !recorded?.has(normalizePluginId(id));
+      const ok = (id: string) => !allowed || allowed.has(normalizePluginId(id));
+      const merge = <T extends { pluginId: string; provider: { id: string } }>(a: T[], b: T[]) =>
+        b.length
+          ? dedupeByKey(
+              [
+                ...a.filter((e) => ok(e.pluginId)),
+                ...b.filter((e) => fresh(e.pluginId) && ok(e.pluginId)),
+              ],
+              (e) => e.provider.id.trim(),
+            )
+          : a;
+      return deps.mapRegistryProviders({
+        registry: {
+          ...generationRegistry,
+          plugins: [...generationRegistry.plugins, ...extra.plugins.filter((p) => fresh(p.id))],
+          webSearchProviders: merge(
+            generationRegistry.webSearchProviders,
+            extra.webSearchProviders,
+          ),
+          webFetchProviders: merge(generationRegistry.webFetchProviders, extra.webFetchProviders),
+        },
+        onlyPluginIds,
+      });
+    });
+  }
   // Doctor inspects a partial tool generation; providers it did not select load beside it.
   const inspectedManifests = manifestRecords ?? current?.loadContext.manifestRegistry?.plugins;
   if (current && inspectedManifests) {

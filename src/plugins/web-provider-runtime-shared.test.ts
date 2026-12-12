@@ -2,12 +2,14 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import type { PluginRecord, PluginRegistry } from "./registry.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
 import type { WebProviderRuntimeResolution } from "./web-provider-runtime-shared.js";
 
 const mocks = vi.hoisted(() => ({
   loadOpenClawPlugins: vi.fn(),
+  loadOpenClawPluginsAsync: vi.fn(),
   getActivePluginRegistryWorkspaceDir: vi.fn(() => undefined),
   buildPluginRuntimeLoadOptions: vi.fn((values: unknown, overrides?: Record<string, unknown>) => ({
     values,
@@ -18,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: Load calls are the observed boundary; no real plugin registers.
 vi.mock("./loader.js", () => ({
   loadOpenClawPlugins: mocks.loadOpenClawPlugins,
-  loadOpenClawPluginsAsync: vi.fn(),
+  loadOpenClawPluginsAsync: mocks.loadOpenClawPluginsAsync,
 }));
 
 // mock-isolation: No process-global registry participates in lookup selection.
@@ -32,8 +34,21 @@ vi.mock("./runtime/load-context.js", async (importOriginal) => ({
 }));
 
 let resolvePluginWebProviders: typeof import("./web-provider-runtime-shared.js").resolvePluginWebProviders;
+let resolvePluginWebProvidersAsync: typeof import("./web-provider-runtime-shared.js").resolvePluginWebProvidersAsync;
 
 const requireRecord = createRequireRecord("record", "expected-non-array-record");
+
+function pluginRecord(id: string, status: PluginRecord["status"]): PluginRecord {
+  return { id, status } as PluginRecord;
+}
+
+function searchEntry(pluginId: string, providerId = pluginId) {
+  return {
+    pluginId,
+    provider: { id: providerId } as PluginRegistry["webSearchProviders"][number]["provider"],
+    source: pluginId,
+  };
+}
 
 function resolution(
   overrides: Partial<WebProviderRuntimeResolution<string>> &
@@ -53,11 +68,13 @@ function resolution(
 
 describe("web-provider-runtime-shared", () => {
   beforeAll(async () => {
-    ({ resolvePluginWebProviders } = await import("./web-provider-runtime-shared.js"));
+    ({ resolvePluginWebProviders, resolvePluginWebProvidersAsync } =
+      await import("./web-provider-runtime-shared.js"));
   });
 
   beforeEach(() => {
     mocks.loadOpenClawPlugins.mockReset();
+    mocks.loadOpenClawPluginsAsync.mockReset();
     mocks.buildPluginRuntimeLoadOptions.mockClear();
   });
 
@@ -85,6 +102,110 @@ describe("web-provider-runtime-shared", () => {
       expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
     },
   );
+
+  it.each<[string, PluginRecord[], { plugins?: { allow?: string[] } }]>([
+    ["loaded", [pluginRecord("brave", "loaded")], {}],
+    ["disabled", [pluginRecord("brave", "disabled")], {}],
+    ["failed", [pluginRecord("brave", "error")], {}],
+    [
+      "non-allowlisted",
+      [pluginRecord("search-fusion", "loaded")],
+      { plugins: { allow: ["search-fusion"] } },
+    ],
+  ])(
+    "generation stays authoritative for %s explicit candidate",
+    (_label, generationPlugins, config) => {
+      const registry = createEmptyPluginRegistry();
+      registry.plugins.push(...generationPlugins);
+      const mapRegistryProviders = vi.fn(() => []);
+
+      const result = withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+        withPluginRuntimeGenerationRegistryScope(registry, () =>
+          resolvePluginWebProviders(
+            { config, onlyPluginIds: ["brave"] },
+            resolution({
+              resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+                config,
+                activationSourceConfig: config,
+                autoEnabledReasons: {},
+                manifestRecords,
+              }),
+              mapRegistryProviders,
+            }),
+          ),
+        ),
+      );
+
+      expect(result).toEqual([]);
+      expect(mapRegistryProviders).toHaveBeenCalledExactlyOnceWith({
+        registry,
+        onlyPluginIds: ["brave"],
+      });
+      expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
+    },
+  );
+
+  it("supplements unrecorded candidates, preserves settled outcomes, and shares loader scope", async () => {
+    const generationRegistry = createEmptyPluginRegistry();
+    const pinnedEntry = searchEntry("pinned-broker");
+    generationRegistry.plugins.push(
+      pluginRecord("pinned-broker", "loaded"),
+      pluginRecord("disabled-search", "disabled"),
+      pluginRecord("failed-search", "error"),
+    );
+    generationRegistry.webSearchProviders.push(pinnedEntry);
+
+    const delegateEntry = searchEntry("delegate-search");
+    const extra = createEmptyPluginRegistry();
+    extra.plugins.push(pluginRecord("delegate-search", "loaded"));
+    extra.webSearchProviders.push(delegateEntry);
+    mocks.loadOpenClawPlugins.mockReturnValue(extra);
+    mocks.loadOpenClawPluginsAsync.mockResolvedValue(extra);
+
+    let seenRegistry: PluginRegistry | undefined;
+    const deps = resolution({
+      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+        onlyPluginIds
+          ? [...onlyPluginIds]
+          : ["pinned-broker", "disabled-search", "failed-search", "delegate-search"],
+      mapRegistryProviders: ({ registry, onlyPluginIds }) => {
+        seenRegistry = registry;
+        return registry.webSearchProviders
+          .filter((entry) => !onlyPluginIds || onlyPluginIds.includes(entry.pluginId))
+          .map((entry) => entry.provider.id);
+      },
+    });
+
+    const [listed, searched, unscoped, listedAsync] =
+      await withPluginRuntimeGenerationRegistryScope(generationRegistry, async () => [
+        resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, deps),
+        resolvePluginWebProviders({ config: {}, onlyPluginIds: ["delegate-search"] }, deps),
+        resolvePluginWebProviders({ config: {} }, deps),
+        await resolvePluginWebProvidersAsync({ config: {}, includeUnloadedCandidates: true }, deps),
+      ]);
+
+    expect(listed).toEqual(["pinned-broker", "delegate-search"]);
+    expect(searched).toEqual(["delegate-search"]);
+    expect(unscoped).toEqual(["pinned-broker"]);
+    expect(listedAsync).toEqual(["pinned-broker", "delegate-search"]);
+    expect(seenRegistry?.webSearchProviders).toEqual([pinnedEntry, delegateEntry]);
+    expect(seenRegistry?.plugins.map((p) => `${p.id}:${p.status}`)).toEqual([
+      "pinned-broker:loaded",
+      "disabled-search:disabled",
+      "failed-search:error",
+      "delegate-search:loaded",
+    ]);
+    expect(mocks.loadOpenClawPlugins).toHaveBeenCalledTimes(2);
+    expect(mocks.loadOpenClawPlugins.mock.calls[0]?.[0]).toEqual(
+      mocks.loadOpenClawPlugins.mock.calls[1]?.[0],
+    );
+    expect(requireRecord(mocks.loadOpenClawPlugins.mock.calls[0]?.[0])).toMatchObject({
+      cache: true,
+      activate: false,
+      onlyPluginIds: ["delegate-search"],
+    });
+    expect(mocks.loadOpenClawPluginsAsync).toHaveBeenCalledOnce();
+  });
 
   it.each([
     { owner: true, pluginId: "brave" },
