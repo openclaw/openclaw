@@ -58,7 +58,7 @@ import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
 } from "./chat-send-background.js";
-import { isAttendedSessionCreator } from "./gateway-personal-caller.js";
+import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { emitSessionsChanged, emitSessionTitleChanged } from "./session-change-event.js";
