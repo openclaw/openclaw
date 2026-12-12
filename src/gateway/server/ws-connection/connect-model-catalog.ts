@@ -1,3 +1,5 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
@@ -15,10 +17,16 @@ import { resolveGatewayAgentSelectionState } from "../../agent-list.js";
 import type { createGatewayAuthenticatedRequestDispatcher } from "./authenticated-request-dispatch.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
 
+const revisionKey = randomBytes(32);
+
 /** Bootstrap uses ordinary request admission and delivery authority, including deferred identity. */
 export async function publishConnectModelCatalog(
-  handler: GatewayWsMessageHandlerParams,
+  handler: Pick<
+    GatewayWsMessageHandlerParams,
+    "getClient" | "startupMethodsReady" | "connId" | "buildRequestContext" | "send"
+  >,
   dispatcher: ReturnType<typeof createGatewayAuthenticatedRequestDispatcher>,
+  knownRevision?: string,
 ): Promise<void> {
   const client = handler.getClient();
   const requestedScope = client?.connect.modelCatalog;
@@ -87,20 +95,40 @@ export async function publishConnectModelCatalog(
     client,
     Buffer.byteLength(JSON.stringify(request)),
     undefined,
-    (frame) =>
-      handler.send(
-        frame.ok
-          ? {
-              type: "event",
-              event: "models.snapshot",
-              payload: {
-                target: requestedScope,
-                scope,
-                // SAFETY: This response comes only from the registered models.list handler.
-                catalog: frame.payload as ModelsListResult,
-              } satisfies ModelsSnapshotEvent,
-            }
-          : frame,
-      ),
+    (frame) => {
+      if (!frame.ok) {
+        return handler.send(frame);
+      }
+      // SAFETY: A successful models.list dispatch returns the catalog projection.
+      const catalog = frame.payload as ModelsListResult;
+      const { connect, recoveryScope } = client;
+      const identity = client.preparedRecipientProfileId ?? client.authenticatedUserId;
+      const revision =
+        knownRevision !== undefined && recoveryScope && (connect.device?.id || identity)
+          ? createHmac("sha256", revisionKey)
+              .update(
+                stableStringify([
+                  recoveryScope,
+                  connect.device?.id,
+                  identity,
+                  connect.role,
+                  connect.scopes?.toSorted(),
+                  client.authPolicy?.grantGeneration,
+                  requestedScope,
+                  request.params,
+                  catalog,
+                ]),
+              )
+              .digest("base64url")
+          : undefined;
+      const payload: ModelsSnapshotEvent =
+        revision &&
+        knownRevision &&
+        Buffer.byteLength(knownRevision) === revision.length &&
+        timingSafeEqual(Buffer.from(revision), Buffer.from(knownRevision))
+          ? { target: requestedScope, scope, unchanged: true, revision }
+          : { target: requestedScope, scope, catalog, ...(revision ? { revision } : {}) };
+      return handler.send({ type: "event", event: "models.snapshot", payload });
+    },
   );
 }
