@@ -30,8 +30,7 @@ A review result does not authorize a separate mutation.
 
 Hosted per-commit reports and commit Check Runs are retired. For the retained
 offline review of a committed branch, use `pnpm local-review -- --base main`.
-`$autoreview --mode commit --commit <sha>` remains a separate general-purpose
-review path.
+For PRs follow the [review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr).
 
 ## Sweep Reports
 

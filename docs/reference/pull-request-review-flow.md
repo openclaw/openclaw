@@ -34,23 +34,21 @@ authority permits inspection and findings, not edits.
 
 ## Local review before a PR
 
-Choose one local review route before asking for review. Complete the change and
-its focused validation first, then address actionable review findings together.
+Use one ClawSweeper review for the final change. Reuse a complete review of the
+same base, head and relevant context. Check for a queued or running review
+before starting another.
 
-| Author      | Review route                                                                                                                                                     |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Maintainer  | Run local ClawSweeper on the final committed range. If it is unavailable, run local autoreview, then request one hosted ClawSweeper review when the PR is ready. |
-| Contributor | Local autoreview is strongly encouraged. Local ClawSweeper is an optional alternative with its own setup and model usage.                                        |
+- **Contributors:** use the hosted review. No local reviewer setup is required.
+- **Maintainers:** after focused validation, run local ClawSweeper on the final
+  committed range. If it is unavailable, use the hosted review on the PR.
+  Do not request a second review just because the first ran elsewhere.
 
 For this route, maintainers are organization owners or people with effective
 repository `maintain` or `admin` access. Organization membership or repository
 `write` access alone does not qualify.
 
-A completed local ClawSweeper review does not require routine autoreview or a
-duplicate hosted review. This route does not replace required independent
+Address actionable findings together. Neither route replaces required independent
 review, CI, security approval, release review, or the native maintainer workflow.
-Maintainers may request missing review or validation evidence before reviewing
-a contributor PR.
 
 Every route reviews against the repository's `AGENTS.md` rules. Report as P1
 any change that checks authority again after a turn or request starts, such as
@@ -59,19 +57,10 @@ exceptions are "Decide authority once" in the root `AGENTS.md`.
 
 ### Set up a local reviewer
 
-- **Autoreview:** follow the public [shared setup](https://github.com/openclaw/agent-skills#shared-autoreview)
-  and [autoreview skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview).
-  Read the full installed skill. After source updates, reinstall copy-mode skills
-  using that setup guide. The helper's `--version` identifies its content, not a
-  release or trusted proof of execution.
-- **ClawSweeper:** use the public [source-checkout setup and local skill](https://github.com/openclaw/clawsweeper/blob/main/.agents/skills/local-clawsweeper-review/SKILL.md).
-  Its committed-range mode requires a clean checkout. Follow the documented
-  target-directory and base selection instead of changing the branch under review.
-  This is a source workflow, not an npm or Homebrew package installation.
-
-Both tools use the configured model service. Send only material you are
-authorized to share with that service. Local review also works from fork
-checkouts without adding fork workflows, labels, or repository configuration.
+Follow the [ClawSweeper source setup and local skill](https://github.com/openclaw/clawsweeper/blob/main/.agents/skills/local-clawsweeper-review/SKILL.md).
+Use a clean checkout and pin the intended base. Local review works from forks
+without adding workflows, labels, or repository configuration. Send only
+material you are authorized to share with the configured model service.
 
 ### Report the actual review
 
@@ -85,11 +74,12 @@ Local summaries are self-reported evidence. A hash or version does not attest
 that a review ran or replace separately required hosted checks.
 Keep credentials, private paths, and unrelated report contents out of public PRs.
 
-Check for a queued or running review of the current range before requesting one.
 Batch fixes, tests, and PR-body updates before requesting another
 review. A small edit alone is not a reason to start another hosted run.
-When the reviewed code or base changes, check what the existing result still
-covers and refresh the applicable review before claiming it covers the new range.
+Recheck coverage after a head or merge-base change. Never report an old verdict
+as an exact-head review or fall back to it after a failed run. Local range review
+does not cover unseen PR text. For hosted review, verify the reviewed head and
+PR description before relying on the result.
 
 ## Barnacle
 

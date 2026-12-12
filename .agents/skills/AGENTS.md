@@ -12,7 +12,7 @@ For maintainer operations, install and read the required skills. From a reviewed
 `openclaw/agent-skills` checkout:
 
 ```sh
-python3 scripts/install-skills autoreview crabbox
+python3 scripts/install-skills crabbox
 ```
 
 Install the required private workflow from `openclaw/maintainers` using its
