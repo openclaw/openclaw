@@ -26,6 +26,17 @@ checkout's code is not replaced. A switch with `--no-restart` leaves the release
 pending until the next Gateway start. Switching install type is CLI-only:
 a saved channel or Gateway `update.run` still selects a Git version on a Git install.
 
+If a resident launcher manages updates for your state directory, it keeps
+that role after you switch to stable or reinstall the global npm package,
+even if the Gateway runs from that package.
+
+Run [`openclaw update status --json`](/cli/update/status-and-history#update-status)
+with the same profile. If `releaseStatus` is present, compare `selectedRelease.build`
+with `cli.build` and, when available, `gateway.buildId`. The versions can match
+while the builds differ. If the updater names another installation, retry
+through the launcher it prints. Keep the same profile, state directory,
+update target, and restart options. Leave the release and rollback files in place.
+
 For installer-driven switches and already-running older updaters, candidate validation failures leave the old Gateway serving. After activation,
 package recovery can restore the retained previous package only when the shared
 and affected pre-existing per-agent database schema versions are unchanged and
@@ -54,7 +65,7 @@ code install the CLI and gateway use.
 # npm package install -> Git source checkout and built release
 openclaw update --channel dev
 
-# git checkout -> npm package install
+# Git checkout -> stable package release
 openclaw update --channel stable
 ```
 
