@@ -620,7 +620,18 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    var sourceMetadata: OpenClawMetadata?
+    @dynamicMemberLookup
+    indirect enum SourceMetadata: Hashable, Sendable {
+        case fields(OpenClawMetadata)
+
+        subscript<Value>(dynamicMember path: KeyPath<OpenClawMetadata, Value>) -> Value {
+            switch self {
+            case let .fields(metadata): metadata[keyPath: path]
+            }
+        }
+    }
+
+    let sourceMetadata: SourceMetadata?
     var senderLabel: String?
     var senderSession: AnyCodable?
     public internal(set) var model: String?
@@ -811,6 +822,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.toolCallId = toolCallId
         self.toolName = toolName
         self.usage = usage
+        self.sourceMetadata = nil
         self.model = model
         self.stopReason = stopReason
         self.errorMessage = errorMessage
@@ -858,7 +870,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.responseModel = try? container.decode(String.self, forKey: .responseModel)
         self.senderLabel = try? container.decode(String.self, forKey: .senderLabel)
         self.senderSession = try? container.decode(AnyCodable.self, forKey: .senderSession)
-        self.sourceMetadata = decodedOpenClaw
+        self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
         self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
         self.isOwnerAborted = (try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort))
