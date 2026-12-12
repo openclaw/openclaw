@@ -3469,6 +3469,38 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  @Config(qualifiers = "w227dp-h227dp-round-hdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun cancelingDictationAfterClearingAnUnconfirmedCopyPreservesRetry() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      flow.scrollAppTo(3)
+      flow.clickAppAction("Type")
+      flow.changeReachablePhone(null)
+      flow.completeInput(dictate = false, text = "Original")
+      flow.changeReachablePhone("phone-a")
+      val original = checkNotNull((flow.state.draftNotice as WearDraftNotice.Unconfirmed).attempt)
+      flow.clickAppAction("Edit as a new message", inDialog = true)
+      val field = checkNotNull(flow.editableDraft(inDialog = true))
+      assertEquals(true, field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("")))
+      flow.vm.closeDraftCopy()
+      flow.vm.dismissDraftNotice()
+      flow.warmLaunch(WearLaunchTarget.Voice)
+      val dictate = flow.appAction("Speak to your agent").config[SemanticsActions.OnLongClick]
+      assertEquals(true, dictate.action?.invoke())
+      flow.settleApp()
+      flow.captureApp("dictate-after-clear")
+      flow.completeInput(dictate = true, text = "Ignored", resultCode = Activity.RESULT_CANCELED)
+      assertEquals(0, flow.sendRequests)
+      flow.warmLaunch(WearLaunchTarget.Chat)
+      flow.scrollAppTo(3)
+      flow.clickAppAction("Send again")
+      flow.settleApp()
+      assertEquals(listOf("Original"), flow.sentMessages)
+      assertEquals(listOf(original.idempotencyKey), flow.sentRunIds)
+    }
+
+  @Test
   fun recreationKeepsOnlyCompleteBudgetedDraftsIncludingTheUncertainRetry() =
     withFlow { flow ->
       flow.recreateViewModel()
@@ -3835,10 +3867,10 @@ class WearChatEventFlowTest {
       resultCode: Int = Activity.RESULT_OK,
     ) {
       val activity = checkNotNull(replyObserver).get()
-      val launch = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
+      val launch = shadowOf(activity).nextStartedActivityForResult
       val result = Intent()
       if (dictate) {
-        assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, launch.intent.action)
+        assertEquals(RecognizerIntent.ACTION_RECOGNIZE_SPEECH, launch?.intent?.action)
         result.putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(text))
       } else {
         RemoteInput.addResultsToIntent(
@@ -3847,7 +3879,7 @@ class WearChatEventFlowTest {
           Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) },
         )
       }
-      shadowOf(activity).receiveResult(launch.intent, resultCode, result)
+      shadowOf(activity).receiveResult(checkNotNull(launch).intent, resultCode, result)
       settleApp()
     }
 

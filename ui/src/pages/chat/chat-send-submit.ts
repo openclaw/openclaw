@@ -194,8 +194,6 @@ export async function handleSendChat(
   }
   const isInlineEditSubmission = requestedEditId != null && inlineEdit?.id === requestedEditId;
   const submittedInlineEditRevision = isInlineEditSubmission ? inlineEdit.revision : null;
-  // Classify the operator's raw row draft before browser annotation context is
-  // prepended. Otherwise annotation text can hide /stop or /compact.
   let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   if (
     submitted.mentions?.length &&
@@ -256,7 +254,7 @@ export async function handleSendChat(
   // Commands own the raw composer text. Annotation context is model input and must not
   // turn a recognized command into an ordinary message.
   const message =
-    rawParsedCommand || intent
+    rawParsedCommand || intent || isInlineEditSubmission
       ? userMessage
       : [...draft.attachments.map(annotationMessageContext), userMessage]
           .filter(Boolean)
