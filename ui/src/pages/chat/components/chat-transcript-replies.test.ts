@@ -4,7 +4,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createInitializationContext } from "../chat-application-context.test-support.ts";
+import { syncSelectedSessionMessageSubscription } from "../chat-history-subscription.ts";
+import { requestCalls } from "../chat-host.test-support.ts";
+import { createChatPaneResourceProps } from "../chat-pane-resource-presentation.ts";
+import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
 import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import {
   createTestTranscript as createTranscript,
   stubAnimationFrames,
@@ -15,7 +21,11 @@ import {
   renderChatThread,
   renderTranscriptSearch,
 } from "../test-helpers/chat-transcript-native.tsx";
-import { toggleTranscriptSearch, type ChatThreadProps } from "./chat-thread-interactions.ts";
+import {
+  getTranscriptState,
+  toggleTranscriptSearch,
+  type ChatThreadProps,
+} from "./chat-thread-interactions.ts";
 import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
@@ -69,6 +79,81 @@ afterEach(() => {
   }
   vi.useRealTimers();
   resetTranscriptTestDom();
+});
+
+it("requests live output when reply navigation reveals an auto-expanded running card", async () => {
+  const sessionKey = "agent:main:dashboard:reply-tool";
+  const runId = "run-reply";
+  const host = makeChatPageHost({
+    sessionKey,
+    chatVerboseLevel: "full",
+    requestHandlers: {
+      "sessions.messages.subscribe": { key: sessionKey },
+    },
+  });
+  host.settings = { ...host.settings, chatInlineCommands: false };
+  await syncSelectedSessionMessageSubscription(host);
+  const fullRequests = () =>
+    requestCalls(host.request, "sessions.messages.subscribe").filter(
+      ([, params]) => (params as { includeLiveToolOutput?: boolean }).includeLiveToolOutput,
+    );
+  const source = {
+    role: "assistant",
+    runId,
+    toolCallId: "recent",
+    timestamp: 1000,
+    __openclawToolStreamLive: true,
+    __openclaw: { id: "original", runId },
+    content: [
+      { type: "toolcall", id: "recent", name: "exec", arguments: { command: "printf report" } },
+    ],
+  };
+  const followUp = turn("followup", "user", "Follow up", { replyToId: "original" }, 2000);
+  const access = replyAccess(() => source);
+  const props = threadProps("reply-tool", sessionKey, [source, followUp], {
+    ...createChatPaneResourceProps()(host, createInitializationContext()),
+    runId,
+    runActive: true,
+    showToolCalls: true,
+    replyMessageAccess: access,
+  });
+  const { container, transcript, start, rerender } = threadView(
+    props,
+    createTestTranscript(props.paneId),
+  );
+  await start();
+  await vi.dynamicImportSettled();
+  await expect
+    .poll(() => container.querySelector(".chat-tool-row")?.getAttribute("aria-expanded"), {
+      message: "initial automatic disclosure",
+    })
+    .toBe("true");
+  await expect.poll(() => fullRequests().length).toBe(1);
+  const search = getTranscriptState(props.paneId).search;
+  search.toggle();
+  search.setQuery(compileTranscriptSearch("Follow up"));
+  rerender();
+  await waitForSolid(() => expect(container.querySelector(".chat-tool-row")).toBeNull());
+  await expect
+    .poll(() => host.chatSessionMessageSubscription?.includeLiveToolOutput === true)
+    .toBe(false);
+  const beforeReveal = fullRequests().length;
+  requireElement(container, inlineReply).click();
+  expect(access.open).toHaveBeenCalledWith("original");
+  props.replyMessageAccess = { ...access, revision: 1, navigationId: "original" };
+  props.messages = [source, followUp];
+  render(renderChatThread({ ...props }, transcript), container);
+  await vi.dynamicImportSettled();
+  expect(transcript.revealMessage("original")).toBe(true);
+  rerender();
+  await flushDeferredRowPrune();
+  await expect
+    .poll(() => container.querySelector(".chat-tool-row")?.getAttribute("aria-expanded"), {
+      message: "reply target disclosure",
+    })
+    .toBe("true");
+  await expect.poll(() => fullRequests().length).toBe(beforeReveal + 1);
+  render(null, container);
 });
 
 function replyMessages() {

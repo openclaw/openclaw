@@ -23,6 +23,7 @@ import {
   isAgentActivityItem,
 } from "../../lib/protocol-validators.generated/activity.js";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
+import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { updateChatReasoning } from "./chat-reasoning.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
 import { getChatRunOwner, getChatRunProjection } from "./history-merge.ts";
@@ -163,6 +164,14 @@ function acceptActivityEvent(
       return false;
     }
     identity = reviewId ? toolReviewSequenceIdentity(ownerIdentity, reviewId) : ownerIdentity;
+    // A metadata-only update must not fence out the full output at the same sequence.
+    if (phase === "update" && payload.data.partialResult === undefined) {
+      const previousOutput = host.activityEventSeqById?.get(ownerIdentity);
+      if (previousOutput !== undefined && seq <= previousOutput) {
+        return false;
+      }
+      identity = `${ownerIdentity}:compact-update`;
+    }
     if (phase === "result") {
       resultOwner = ownerIdentity;
     }
@@ -407,7 +416,7 @@ export function handleAgentEvent(
     payload.stream === "tool" &&
     payload.data.phase === "update" &&
     payload.data.outputOnly === true &&
-    (host.settings?.chatInlineCommands !== true || !host.inlineCommandPresentation)
+    !requestsLiveToolOutput(host)
   ) {
     return false;
   }
@@ -603,7 +612,7 @@ export function handleAgentEvent(
   if (phase === "start" && data.args !== undefined) {
     entry.args = data.args;
   }
-  if (isUpdate || isResult) {
+  if (isResult || (isUpdate && value !== undefined)) {
     entry.output = formatToolOutput(value) || undefined;
     const status = isUpdate ? getChatRunProjection(host, payload.runId)?.status : undefined;
     entry.liveOutput =
