@@ -190,11 +190,13 @@ export const startSubagentAnnounceCleanupFlow = (
     }
     return childSessionEffectsAllowed();
   };
-  runCleanup(async () => {
+  runCleanup(async (releasePreparation) => {
     // This driver is detached. Yield once so synchronous successor
     // registration can invalidate it before sessions.delete is submitted.
     await Promise.resolve();
     assertPersistenceCurrent();
+    // The requester wake turn runs on the session lane, not the cleanup budget.
+    releasePreparation();
     // An owed completion keeps the requester wake armed; the wake retries the drain.
     completionOwed =
       entry.expectsCompletionMessage === true &&

@@ -8,7 +8,6 @@ import { defaultRuntime } from "../../../runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
@@ -190,19 +189,12 @@ export function runDetachedCleanupAttempt(
           releaseReservation();
         }
         const failureCount = context.incrementCleanupFailureCount(current);
-        const requiredDeliveryPending =
-          current.expectsCompletionMessage === true && current.delivery?.status === "pending";
-        const remainingDeliveryMs = requiredDeliveryPending
-          ? resolveAnnounceDeliveryDeadline(current, Date.now()) - Date.now()
-          : 0;
-        // Expiry closes sending, not the pending obligation to record its disposition.
-        if (requiredDeliveryPending || failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
+        // The session inbox owns completion retries; cleanup retries stay bounded.
+        if (failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
           scheduleResumeSubagentRun(
             context,
             current,
-            remainingDeliveryMs > 0
-              ? Math.min(remainingDeliveryMs, resolveAnnounceRetryDelayMs(failureCount))
-              : resolveAnnounceRetryDelayMs(failureCount),
+            resolveAnnounceRetryDelayMs(failureCount),
             cleanupGeneration,
             stateContext,
           );

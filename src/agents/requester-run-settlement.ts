@@ -1,5 +1,6 @@
 import { readScheduledToolTargets } from "../cron/execution-context-registry.js";
 import { getActiveAgentRunDelegatedAuthority } from "../infra/agent-run-registry.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   hasCompletionMessageSessionSpawn,
@@ -14,7 +15,6 @@ import {
   markRequesterTurnYielded,
   settleRequesterAfterSessionSpawns,
 } from "./subagents/registry/subagent-registry.js";
-import { drainSubagentCompletionInbox } from "./subagents/subagent-completion-inbox.js";
 
 // A fallback stop can also mean unrelated CLI cleanup failed. Only our failed
 // registry commit must suppress a second requester-settlement attempt.
@@ -76,11 +76,15 @@ export async function settleRequesterRun(
   result: EmbeddedAgentRunResult,
   assertCurrent: () => void,
 ): Promise<void> {
-  if (params.sessionKey) {
-    void drainSubagentCompletionInbox({
-      requesterSessionKey: params.sessionKey,
-      requesterAgentId: params.agentId,
-    });
+  const requesterSessionKey = params.sessionKey;
+  if (requesterSessionKey) {
+    // The drain is queued work admitted when it starts, never under this ending turn's scope.
+    void runInDetachedAsyncContext(async () =>
+      (await import("./subagents/subagent-completion-inbox.js")).drainSubagentCompletionInbox({
+        requesterSessionKey,
+        requesterAgentId: params.agentId,
+      }),
+    );
   }
   const instance =
     params.admittedRunContext?.operationalRunInstance ??

@@ -168,8 +168,11 @@ export async function deliverSubagentCompletions(
   const requesterAgentId = first.requesterAgentId;
   const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
   const sessionId = requester.entry?.sessionId;
+  if (!requester.entry) {
+    return [{ ids: rows.map((row) => row.id), state: "delivered" }];
+  }
   if (!sessionId || !requester.agentId || !requester.storePath) {
-    return requester.entry ? [] : [{ ids: rows.map((row) => row.id), state: "delivered" }];
+    throw new Error("subagent completion requester session is not ready");
   }
   const requesterIsSubagent =
     isCronSessionKey(requesterSessionKey) ||
