@@ -35,6 +35,13 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
       .filter(([, metadata]) => metadata.optional === true)
       .map(([name]) => name),
   ]);
+  // pnpm leaves node_modules entries behind when a plugin drops a dependency, so a
+  // dangling link for an undeclared package is stale install state, not a packaging gap.
+  const declared = new Set([
+    ...Object.keys(packageJson.dependencies ?? {}),
+    ...Object.keys(packageJson.optionalDependencies ?? {}),
+    ...Object.keys(packageJson.peerDependencies ?? {}),
+  ]);
   const packages = fs.readdirSync(sourceModules).flatMap((name) => {
     if (name.startsWith(".") && name !== ".bin") {
       return [];
@@ -54,6 +61,13 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
     try {
       source = fs.realpathSync(path.join(sourceModules, name));
     } catch (error) {
+      // Skip stale links the plugin no longer declares; keep declared gaps fatal.
+      if (error?.code === "ENOENT" && !declared.has(name) && !optional.has(name)) {
+        console.warn(
+          `[bundled-plugin-dependency-links] ${path.basename(pluginDir)}: skipping stale link ${name}; the plugin does not declare it`,
+        );
+        continue;
+      }
       if (optional.has(name) && error?.code === "ENOENT") {
         console.warn(
           `[bundled-plugin-dependency-links] ${path.basename(pluginDir)}: optional dependency ${name} is unavailable; continuing without its link`,
