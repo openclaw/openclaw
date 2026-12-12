@@ -54,7 +54,7 @@ vi.mock("./attach-launcher.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./attach-launcher.js")>()),
   attachLauncher: mocks.attach,
 }));
-import { writeLauncher } from "./launcher.js";
+import { isManagedReleaseLauncher, writeLauncher } from "./launcher.js";
 import { publishAppRelease } from "./publish-app.js";
 import {
   acquireUpdateLock,
@@ -80,7 +80,7 @@ afterEach(async () => {
   }
 });
 
-it("resumes the pending trial of an interrupted app handoff instead of refusing it", async () => {
+it("restores an empty launcher when resuming a pending app trial", async () => {
   state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-"));
   const env = { ...process.env, OPENCLAW_STATE_DIR: state };
   const prefix = resolvePrefix(env);
@@ -102,8 +102,11 @@ it("resumes the pending trial of an interrupted app handoff instead of refusing 
     createdAt: 0,
   };
   await writeTrial(pending, prefix);
+  const launcher = await writeLauncher(prefix);
+  await fs.truncate(launcher);
 
   await expect(publishAppRelease(env)).resolves.toEqual(pending);
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
   expect(mocks.check).not.toHaveBeenCalled();
   expect(await readTrial(prefix)).toEqual(pending);
 });

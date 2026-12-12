@@ -16,7 +16,6 @@ import {
   bootstrapLaunchAgentOrThrow,
   compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
-  isLaunchAgentLoaded,
   probeLaunchAgentState,
   resolveLaunchAgentGuiDomain,
 } from "./launchd-runtime.js";
@@ -202,7 +201,9 @@ export async function installLaunchAgent(
           previousJob: wasLoaded ? probe : null,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
-          startAfterBootstrap: probe.state === "running" && needsKickstart,
+          startAfterBootstrap:
+            (probe.state === "running" && needsKickstart) ||
+            (!wasLoaded && Boolean(launcherRepair)),
         };
       },
       async () => false,
@@ -263,8 +264,14 @@ export async function installLaunchAgent(
     activation = "bootstrap";
     await bootstrap(targetPlistPath, "openclaw gateway install --force", previousJob);
     assertGatewayServiceUpdateCurrent();
-    if (launcherRepair && !(await isLaunchAgentLoaded({ env: args.env }))) {
-      throw new Error("Gateway install verification failed: service is not loaded.");
+    if (launcherRepair) {
+      const installed = await probeLaunchAgentState(serviceTarget);
+      const keptIdle = previousJob?.state === "stopped" && installed.state === "stopped";
+      if (installed.state !== "running" && !keptIdle) {
+        throw new Error(
+          "The repaired Gateway did not start. Run openclaw gateway status --deep to inspect it.",
+        );
+      }
     }
     return { plistPath: targetPlistPath, stdoutPath };
   };

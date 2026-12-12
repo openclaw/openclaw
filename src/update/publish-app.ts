@@ -50,7 +50,10 @@ export async function publishAppRelease(
         return;
       }
       const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-      if (await fs.lstat(launcher).then(() => false, isMissingPathError)) {
+      const needsLauncher = await fs
+        .lstat(launcher)
+        .then((file) => file.isFile() && file.size === 0, isMissingPathError);
+      if (needsLauncher) {
         await writeLauncher(prefix);
       }
       await restoreAppGatewayLauncher(env, { serviceRuntime });
