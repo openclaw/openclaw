@@ -54,6 +54,9 @@ from claiming the default. No configuration or Gateway state is moved or merged.
 For a different installation, use its full command path, for example
 `~/.openclaw-<profile>/bin/openclaw qr`. Explicit `--profile` flags and inherited
 `OPENCLAW_PROFILE` override the launcher default.
+After conversion to the release updater, commands started by the managed Gateway
+follow its selected release, including when an update rolls back. Ordinary
+terminal commands continue to use the app's current bundled runtime.
 
 Apps running from Downloads, Desktop, a disk image, or a temporary directory
 such as `/tmp` do not change shell profiles. The app preserves operator-created
@@ -153,6 +156,13 @@ Enabling an existing service from the app preserves its saved runtime pin.
 If the pin is invalid, enabling fails with the CLI error; reinstall explicitly with
 `--runtime` or `--runtime-path` to replace the saved pin.
 Disabling it uninstalls the LaunchAgent, which removes the pin.
+When the app owns its profile's CLI launcher, service installation and app updates
+include that launcher directory on `PATH`, so plugins can run `openclaw`. To refresh
+an older default-profile service, run `~/.openclaw/bin/openclaw --profile default gateway install --force`.
+For a named profile, use its own launcher and matching profile, for example
+`~/.openclaw-work/bin/openclaw --profile work gateway install --force`.
+New services prefer the app's launcher. Refreshes preserve an existing PATH order
+when that directory was already present.
 
 In service mode:
 
