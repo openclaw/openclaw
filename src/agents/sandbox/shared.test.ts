@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildSandboxContainerName,
@@ -70,6 +71,20 @@ describe("resolveSandboxWorkspaceLayoutPaths", () => {
   it("keeps shared scope independent of workspace", () => {
     expect(createLayout("shared", workspaceA).scopeKey).toBe("shared");
     expect(createLayout("shared", workspaceB).scopeKey).toBe("shared");
+  });
+
+  it("keeps the shared mount beside private workspace mounts", () => {
+    const shared = createLayout("shared", workspaceA);
+    const otherShared = createLayout("shared", workspaceB);
+    const agent = createLayout("agent", workspaceA);
+    const session = createLayout("session", workspaceA);
+
+    expect(shared.sandboxWorkspaceDir).toBe(otherShared.sandboxWorkspaceDir);
+    expect(path.dirname(shared.sandboxWorkspaceDir)).toBe("/tmp/openclaw-sandboxes");
+    for (const privateLayout of [agent, session]) {
+      expect(path.dirname(privateLayout.sandboxWorkspaceDir)).toBe("/tmp/openclaw-sandboxes");
+      expect(privateLayout.sandboxWorkspaceDir).not.toBe(shared.sandboxWorkspaceDir);
+    }
   });
 
   it("uses the prepared agent owner for a bare agent-scoped session key", () => {

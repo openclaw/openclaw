@@ -16,7 +16,10 @@ import {
   LEGACY_WORKSPACE_ATTESTATION_HEADER,
   resolveLegacyWorkspaceSourcePaths,
 } from "./workspace-legacy-state.js";
-import { assertConfiguredWorkspaceStateReady } from "./workspace-state-dirs.js";
+import {
+  assertConfiguredWorkspaceStateReady,
+  listWorkspaceStateDirs,
+} from "./workspace-state-dirs.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -78,6 +81,29 @@ function setup(mode: "all" | "non-main" = "all") {
 }
 
 const creator = { type: "human", source: "profile", id: "test-creator" } as const;
+
+it("keeps retired shared-root setup state discoverable alongside the new workspace", async () => {
+  const home = fs.realpathSync(tempDirs.make("openclaw-shared-readiness-"));
+  const stateDir = path.join(home, "state");
+  const root = path.join(home, "sandboxes");
+  const env = { ...process.env, HOME: home, OPENCLAW_HOME: home, OPENCLAW_STATE_DIR: stateDir };
+  const dirs = await listWorkspaceStateDirs({
+    cfg: {
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          workspace: path.join(home, "workspace"),
+          sandbox: { mode: "all", scope: "shared", workspaceAccess: "none", workspaceRoot: root },
+        },
+      },
+    },
+    env,
+    homedir: () => home,
+    stateDir,
+  });
+  expect(dirs).toContain(root);
+  expect(dirs).toContain(path.join(root, "shared-a4d26868"));
+});
 
 it("reports all blocked workspaces without reading sessions on the main thread", async () => {
   const state = setup();

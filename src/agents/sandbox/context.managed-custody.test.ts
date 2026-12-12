@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { create as createTar } from "tar/raw";
-import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-filesystem-block.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -10,6 +10,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { execEmptySandboxContainerInventory } from "./container-engine.inventory.test-support.js";
 import { execContainer } from "./container-engine.js";
 import * as custody from "./context-custody.test-support.js";
 import {
@@ -51,6 +52,10 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
   execContainer: vi.fn(),
 }));
+vi.mock("./docker-mount-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./docker-mount-source.js")>()),
+  resolveDockerSourceNamespace: async () => undefined,
+}));
 vi.mock("./docker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker.js")>()),
   ensureSandboxContainer: vi.fn(),
@@ -58,6 +63,9 @@ vi.mock("./docker.js", async (importOriginal) => ({
 
 const state = useSandboxRegistryState("sandbox-managed-custody-");
 const filesystemBlock = useWorkspaceFilesystemBlock("lstat");
+beforeEach(() => {
+  vi.mocked(execContainer).mockImplementation(execEmptySandboxContainerInventory);
+});
 
 it.skipIf(process.platform === "win32")(
   "reuses prepared dependencies when the review installs again",
@@ -146,8 +154,10 @@ it.skipIf(process.platform === "win32")(
       },
       currentConfig: true,
     });
-    vi.mocked(execContainer).mockImplementation(async (_engine, args) => {
-      assert(args[0] === "exec");
+    vi.mocked(execContainer).mockImplementation(async (engine, args) => {
+      if (args[0] !== "exec") {
+        return execEmptySandboxContainerInventory(engine, args);
+      }
       run(template, args.at(-1)!, identity.docker.env);
       return { code: 0, stdout: "", stderr: "" };
     });

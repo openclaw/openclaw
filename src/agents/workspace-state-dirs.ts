@@ -112,15 +112,18 @@ export async function listWorkspaceStateDirs(params: {
   );
   for (const [index, { agentId, sandbox, workspaceRoot }] of agentWorkspaces.entries()) {
     if (sandbox.scope === "shared") {
+      // Shipped shared workspaces stored their data and setup state at this
+      // root. Doctor must still discover that recoverable state after cutover.
       dirs.add(workspaceRoot);
-      continue;
     }
     const sessionKeys =
-      sandbox.scope === "agent"
-        ? [`agent:${agentId}:main`]
-        : expectDefined(runtimeGroups[index], "sandbox runtime group")
-            .filter((runtime) => runtime.sandboxed)
-            .map((runtime) => runtime.sessionKey);
+      sandbox.scope === "shared"
+        ? ["shared"]
+        : sandbox.scope === "agent"
+          ? [`agent:${agentId}:main`]
+          : expectDefined(runtimeGroups[index], "sandbox runtime group")
+              .filter((runtime) => runtime.sandboxed)
+              .map((runtime) => runtime.sessionKey);
     for (const sessionKey of sessionKeys) {
       const layout = resolveSandboxWorkspaceLayoutPaths({
         cfg: { ...sandbox, workspaceRoot },

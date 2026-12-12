@@ -299,7 +299,12 @@ export function releaseSandboxContainerSource(
 export async function removeSandboxContainerRuntime(
   engine: SandboxContainerEngine,
   name: string,
-  generation?: { id: string | null; assertCurrent: () => void; signal?: AbortSignal },
+  generation?: {
+    id: string | null;
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+    preserve?: (remove: () => Promise<void>) => Promise<void>;
+  },
 ): Promise<void> {
   await sandboxContainerLifecycleQueue.enqueue(name, async () => {
     generation?.assertCurrent();
@@ -322,17 +327,24 @@ export async function removeSandboxContainerRuntime(
       }
       return;
     }
-    const result = await execContainer(engine, ["rm", "-f", target], {
-      allowFailure: true,
-      signal: generation?.signal,
-    });
-    if (result.code !== 0) {
-      const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
-      if (!/No such (container|object)|does not exist/iu.test(detail)) {
-        throw new Error(
-          `Failed to remove ${engine.displayName} sandbox runtime ${name}: ${detail}`,
-        );
+    const remove = async () => {
+      const result = await execContainer(engine, ["rm", "-f", target], {
+        allowFailure: true,
+        signal: generation?.signal,
+      });
+      if (result.code !== 0) {
+        const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
+        if (!/No such (container|object)|does not exist/iu.test(detail)) {
+          throw new Error(
+            `Failed to remove ${engine.displayName} sandbox runtime ${name}: ${detail}`,
+          );
+        }
       }
+    };
+    if (generation?.preserve) {
+      await generation.preserve(remove);
+    } else {
+      await remove();
     }
     if (!generation || retained?.id === target) {
       releasePrivateContainer(key);

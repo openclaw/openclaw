@@ -3,7 +3,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { withContainerEnvFile } from "../../infra/container-env-file.js";
 import { markOpenClawExecEnv } from "../../infra/openclaw-exec-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
+import {
+  SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
+  SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL,
+} from "./constants.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { ensureContainerImage } from "./container-image.js";
 import type { SandboxMountPlan } from "./mount-plan.js";
@@ -57,6 +60,7 @@ export function buildSandboxCreateArgs(params: {
   dangerous_network_mode?: boolean;
   cfg: SandboxDockerConfig;
   scopeKey: string;
+  sharedWorkspaceCutover?: boolean;
   labels?: Record<string, string>;
   configHash?: string;
   bindSourceRoots?: string[];
@@ -76,6 +80,9 @@ export function buildSandboxCreateArgs(params: {
   args.push("--init");
   args.push("--label", "openclaw.sandbox=1");
   args.push("--label", `openclaw.sessionKey=${params.scopeKey}`);
+  if (params.sharedWorkspaceCutover) {
+    args.push("--label", `${SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL}=1`);
+  }
   args.push("--label", `openclaw.createdAtMs=${createdAtMs}`);
   args.push("--label", `openclaw.mountFormatVersion=${SANDBOX_MOUNT_FORMAT_VERSION}`);
   args.push("--label", `openclaw.createArgsEpoch=${SANDBOX_DOCKER_CREATE_ARGS_EPOCH}`);
@@ -217,6 +224,7 @@ export async function allocateSandboxContainer(params: {
     dangerous_network_mode: params.dangerous_network_mode,
     cfg: createCfg,
     scopeKey,
+    sharedWorkspaceCutover: true,
     configHash: params.configHash,
     labels: params.labels,
     bindSourceRoots: [workspaceDir, params.agentWorkspaceDir],
