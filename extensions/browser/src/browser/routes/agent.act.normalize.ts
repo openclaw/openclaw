@@ -9,6 +9,7 @@ import {
   normalizeActBoundedNonNegativeMs,
 } from "../act-policy.js";
 import type { BrowserActRequest } from "../client-actions.types.js";
+import { normalizeBrowserEvaluateFunctionSource } from "../evaluate-source.js";
 import { normalizeBrowserFormFields } from "../form-fields.js";
 import { resolveTargetIdFromTabs } from "../target-id.js";
 import {
@@ -305,6 +306,8 @@ export function normalizeActRequest(body: Record<string, unknown>, depth = 0): B
         throw new Error("evaluate requires fn");
       }
       const ref = toStringOrEmpty(body.ref) || undefined;
+      // Parse the normalized source before resolving a profile or dispatching to a browser.
+      normalizeBrowserEvaluateFunctionSource(fn, ref ? { argumentName: "el" } : undefined);
       return finish({ kind, fn, ref });
     }
     case "close": {
