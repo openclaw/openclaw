@@ -590,21 +590,24 @@ approve new plugin capabilities. Tool policy belongs to the role, not the indivi
 person a different tool policy, duplicate the role and assign that person to it.
 
 To keep a participant's session grants beyond the session, a role administrator
-can select **Make permanent…** in the same People section. Settings → Team →
-Roles opens a copy of the participant's current role with only that person
-selected for assignment. The copy keeps every setting of the original and adds
-only the tools in that person's grant rows to the role's explicit
-`sessions.invitedTools` list, or to `sessions.invitedAlsoAllow` when the role
-uses the default tools. Creating the copy assigns it with `users.setRole`, which
-reconnects the participant. If the role is created but the assignment fails, the
-dialog says so and retries only the assignment. If the participant is the only person
-explicitly assigned their current role, and it is neither the default role nor
-the target of a GitHub login mapping, **Add to their role** adds the tools to
-that role in place with `config.patch` instead, without creating or reassigning
-a role. The session grants stay until
-they are revoked or end; once the participant has the new role they are
-redundant. `session.members.listEvidence` offers this as the `makePermanent`
-grant action only to viewers who can call `config.patch` and `users.setRole`.
+can select **Make permanent…** in the same People section. A dialog opens over
+the conversation. If the participant is the only person explicitly assigned
+their current role, and it is neither the default role nor the target of a
+GitHub login mapping, **Add to their role** adds the tools to that role in place
+with `config.patch`. Otherwise the dialog creates a copy of their current role
+with only that person selected for assignment and assigns it with
+`users.setRole`, which reconnects the participant. Either way the role keeps
+every other setting and gains only the tools in that person's grant rows, added
+to its explicit `sessions.invitedTools` list, or to `sessions.invitedAlsoAllow`
+when the role uses the default tools. After the role is saved, the dialog
+removes that person's session grants for those tools with
+`session.members.revokeToolGrant`. Because the role now lists the tools, this
+does not stop their running work. If the copy is created but the assignment
+fails, the dialog says so and retries only the assignment. If the grants can't
+be removed after the role is saved, the dialog reports that the role was updated
+and retries only the removal; the grants stay listed and can still be revoked.
+`session.members.listEvidence` offers this as the `makePermanent` grant action
+only to viewers who can call `config.patch` and `users.setRole`.
 
 Participant skill tools read only installed skills eligible for that agent, including
 text companions bounded to each skill directory. `invitedTools` can remove these

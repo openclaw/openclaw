@@ -181,13 +181,14 @@ const enRoles = {
     permanentTools: "Tools added on their invited turns",
     permanentAssign: "Assign the new role",
     permanentSubmit: "Create a role for {name}",
-    permanentAddSubmit: "Add to {name}’s role",
+    permanentAddSubmit: "Add {tools} to {name}’s role",
     permanentDescriptionInPlace:
       "Only {name} has {role}, so the tools they were allowed in a session are added to it. Every other setting stays the same.",
-    permanentGrantsHintInPlace:
-      "{name}’s session allowances stay until they’re revoked or the session resets. Once {role} includes these tools they’re redundant, and you can revoke them in Session details.",
-    permanentGrantsHint:
-      "{name}’s session allowances stay until they’re revoked or the session resets. Once {name} has the new role they’re redundant, and you can revoke them in Session details.",
+    permanentClearsHint:
+      "Once the role includes these tools, {name}’s matching allowances in this session are removed.",
+    permanentClearFailed:
+      "Role updated; session allowances couldn’t be removed. Retry, or revoke them in Session details.",
+    permanentRetryClear: "Retry removing allowances",
     deleteTitle: "Delete {role}?",
     deleteMoveTo: "Move its people to",
     deleteMappings: "{count} GitHub mappings point at this role. They move too.",

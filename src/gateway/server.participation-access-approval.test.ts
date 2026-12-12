@@ -450,6 +450,44 @@ it("allows a participant's tool for the session from their next message", async 
       expect(await listGrants()).toHaveLength(1);
       await sender.request("sessions.reset", { key, agentId: "main", reason: "reset" }, { signal });
       expect(await listGrants()).toEqual([]);
+
+      await grantWrite("grant-before-role", "before-role.txt");
+      let releaseCovered: ((response: ServerResponse) => void) | undefined;
+      const coveredPause = new Promise<ServerResponse>((resolve) => {
+        releaseCovered = resolve;
+      });
+      script = [(response) => releaseCovered?.(response)];
+      await send("grant-covered-running");
+      const coveredResponse = await coveredPause;
+      const before = await sender.request<{ hash: string }>("config.get", {}, { signal });
+      await sender.request(
+        "config.patch",
+        {
+          baseHash: before.hash,
+          raw: JSON.stringify({
+            gateway: {
+              roles: {
+                definitions: { invited: { sessions: { invitedTools: ["read", "write"] } } },
+              },
+            },
+          }),
+        },
+        { signal },
+      );
+      const covered = await sender.request(
+        "session.members.revokeToolGrant",
+        { ...target, identityId: carol.id, tool: "write" },
+        { signal },
+      );
+      expect(covered).toMatchObject({ ok: true, revoked: true, tool: "write" });
+      expect(covered).not.toHaveProperty("workStop");
+      writeOpenAiResponsesText(coveredResponse, {
+        text: "Done.",
+        messageId: "covered-reply",
+        responseId: "covered-response",
+      });
+      await expect(wait("grant-covered-running")).resolves.toMatchObject({ status: "ok" });
+      expect(await listGrants()).toEqual([]);
     },
     {
       maxInvitedAccess: "send",

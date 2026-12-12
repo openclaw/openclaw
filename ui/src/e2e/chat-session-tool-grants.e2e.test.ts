@@ -33,12 +33,54 @@ const roles = {
           agents: "*",
           scopes: ["operator.sessions.read", "operator.sessions.write"],
         },
+        "guest-carol": {
+          sessions: { others: "invited", maxInvitedAccess: "send", invitedTools: ["read"] },
+          sandbox: "required",
+          agents: "*",
+          scopes: ["operator.sessions.read", "operator.sessions.write"],
+        },
       },
     },
   },
 };
 
-async function openSession(page: Page, options: { roleAdmin?: boolean } = {}) {
+const revoked = {
+  ok: true,
+  sessionKey,
+  identityId: carol.id,
+  tool: "write",
+  revoked: true,
+};
+
+function evidence(actions: string[] | null) {
+  return {
+    sessionKey,
+    owner,
+    members: [{ identityId: carol.id, addedAt: 1, access: "send" }],
+    identities: [owner, carol],
+    permissions: [
+      {
+        identityId: carol.id,
+        invitation: "member",
+        level: "send",
+        options: ["read", "suggest", "send"],
+      },
+    ],
+    toolGrants: actions
+      ? [
+          { identityId: carol.id, tool: "write", grantedBy: owner.id, grantedAt: 2, actions },
+          { identityId: carol.id, tool: "browser", grantedBy: owner.id, grantedAt: 3, actions },
+        ]
+      : [],
+    role: "owner",
+    allowedVisibilities: ["shared", "read-only", "suggest", "draft"],
+  };
+}
+
+async function openSession(
+  page: Page,
+  options: { roleAdmin?: boolean; personalRole?: boolean } = {},
+) {
   const actions = options.roleAdmin ? ["revoke", "makePermanent"] : ["revoke"];
   const gateway = await installMockGateway(page, {
     sessionKey,
@@ -74,8 +116,9 @@ async function openSession(page: Page, options: { roleAdmin?: boolean } = {}) {
             emails: ["carol@example.test"],
             githubIdentity: null,
             hasAvatar: false,
-            effectiveRole: "guest",
-            roleSource: "default",
+            ...(options.personalRole
+              ? { role: "guest-carol", effectiveRole: "guest-carol", roleSource: "assigned" }
+              : { effectiveRole: "guest", roleSource: "default" }),
           },
         ],
       },
@@ -88,50 +131,30 @@ async function openSession(page: Page, options: { roleAdmin?: boolean } = {}) {
           participantCount: 1,
         }),
       ]),
-      "session.members.listEvidence": {
-        sessionKey,
-        owner,
-        members: [{ identityId: carol.id, addedAt: 1, access: "send" }],
-        identities: [owner, carol],
-        permissions: [
-          {
-            identityId: carol.id,
-            invitation: "member",
-            level: "send",
-            options: ["read", "suggest", "send"],
-          },
-        ],
-        toolGrants: [
-          {
-            identityId: carol.id,
-            tool: "write",
-            grantedBy: owner.id,
-            grantedAt: 2,
-            actions,
-          },
-          {
-            identityId: carol.id,
-            tool: "browser",
-            grantedBy: owner.id,
-            grantedAt: 3,
-            actions,
-          },
-        ],
-        role: "owner",
-        allowedVisibilities: ["shared", "read-only", "suggest", "draft"],
-      },
-      "session.members.revokeToolGrant": {
-        ok: true,
-        sessionKey,
-        identityId: carol.id,
-        tool: "write",
-        revoked: true,
-        workStop: "stopped",
-      },
+      "session.members.listEvidence": evidence(actions),
+      "session.members.revokeToolGrant": revoked,
     },
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   return gateway;
+}
+
+const desktop = {
+  locale: "en-US",
+  serviceWorkers: "block",
+  viewport: { width: 1280, height: 900 },
+} as const;
+
+async function openMakePermanent(page: Page) {
+  const people = await openChatDetailsPeople(page);
+  const person = people.locator(".chat-details-people__person").filter({ hasText: carol.label });
+  const url = page.url();
+  await person
+    .getByRole("button", { name: "Make Carol Participant’s session tools permanent with a role" })
+    .click();
+  const dialog = page.locator(".roles-dialog");
+  await dialog.waitFor();
+  return { people, person, dialog, url };
 }
 
 async function capture(page: Page, surface: Locator, target: Locator, name: string) {
@@ -199,60 +222,128 @@ suite.define(() => {
     );
   });
 
-  it("makes a participant's session grants permanent through a copy of their role", async () => {
-    await suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        const gateway = await openSession(page, { roleAdmin: true });
-        const people = await openChatDetailsPeople(page);
-        const person = people
-          .locator(".chat-details-people__person")
-          .filter({ hasText: carol.label });
-        const makePermanent = person.getByRole("button", {
-          name: "Make Carol Participant’s session tools permanent with a role",
-        });
-        await makePermanent.waitFor();
-        await capture(page, people, person, "people-desktop-make-permanent");
-        await makePermanent.click();
-        await expect
-          .poll(() => new URL(page.url()).search)
-          .toBe("?permanent=carol&tool=browser&tool=write");
-        const dialog = page.locator(".roles-dialog");
-        await expect
-          .poll(() => dialog.getByLabel("Role name").inputValue())
-          .toBe("guest-carol-participant");
-        expect(await dialog.locator(".roles-permanent-tools li").allTextContents()).toEqual([
-          "browser",
-          "write",
-        ]);
-        await writeFile(
-          path.join(suite.artifactDir, "roles-make-permanent-from-people.png"),
-          await page.screenshot({ animations: "disabled" }),
-        );
-        await dialog.getByRole("button", { name: "Create a role for Carol Participant" }).click();
-        await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(1);
-        const [patch] = await gateway.getRequests("config.patch");
-        assert(isRecord(patch?.params) && typeof patch.params.raw === "string");
-        expect(JSON.parse(patch.params.raw)).toEqual({
-          gateway: {
-            roles: {
-              definitions: {
-                "guest-carol-participant": {
-                  ...roles.gateway.roles.definitions.guest,
-                  sessions: {
-                    ...roles.gateway.roles.definitions.guest.sessions,
-                    invitedTools: ["read", "browser", "write"],
-                  },
+  it("adds a participant's session tools to their own role from People without leaving the chat", async () => {
+    await suite.withPage(desktop, async ({ page }) => {
+      const gateway = await openSession(page, { roleAdmin: true, personalRole: true });
+      const { people, person, dialog, url } = await openMakePermanent(page);
+      const add = dialog.getByRole("button", {
+        name: "Add browser, write to Carol Participant’s role",
+      });
+      await add.waitFor();
+      expect(await dialog.getByLabel("Role name").count()).toBe(0);
+      await writeFile(
+        path.join(suite.artifactDir, "chat-make-permanent-in-place.png"),
+        await page.screenshot({ animations: "disabled" }),
+      );
+      await gateway.setMethodResponse("session.members.listEvidence", evidence(null));
+      await add.click();
+      await expect
+        .poll(async () => (await gateway.getRequests("session.members.revokeToolGrant")).length)
+        .toBe(2);
+      expect(
+        (await gateway.getRequests("session.members.revokeToolGrant")).map(
+          (request) => request.params,
+        ),
+      ).toEqual([
+        expect.objectContaining({ sessionKey, identityId: carol.id, tool: "browser" }),
+        expect.objectContaining({ sessionKey, identityId: carol.id, tool: "write" }),
+      ]);
+      const [patch] = await gateway.getRequests("config.patch");
+      assert(isRecord(patch?.params) && typeof patch.params.raw === "string");
+      expect(JSON.parse(patch.params.raw)).toEqual({
+        gateway: {
+          roles: {
+            definitions: {
+              "guest-carol": {
+                ...roles.gateway.roles.definitions["guest-carol"],
+                sessions: {
+                  ...roles.gateway.roles.definitions["guest-carol"].sessions,
+                  invitedTools: ["read", "browser", "write"],
                 },
               },
             },
           },
-        });
-        const [assigned] = await gateway.getRequests("users.setRole");
-        expect(assigned?.params).toEqual({ profileId: carol.id, role: "guest-carol-participant" });
-        expect(await gateway.getRequests("session.members.revokeToolGrant")).toEqual([]);
-      },
-    );
+        },
+      });
+      expect(await gateway.getRequests("users.setRole")).toEqual([]);
+      await expect.poll(() => dialog.count()).toBe(0);
+      await expect.poll(() => person.locator(".chat-session-tool-grants").count()).toBe(0);
+      expect(page.url()).toBe(url);
+      await capture(page, people, person, "people-desktop-after-make-permanent");
+    });
+  });
+
+  it("creates and assigns a copy of a shared role in the chat modal", async () => {
+    await suite.withPage(desktop, async ({ page }) => {
+      const gateway = await openSession(page, { roleAdmin: true });
+      const { dialog, url } = await openMakePermanent(page);
+      await expect
+        .poll(() => dialog.getByLabel("Role name").inputValue())
+        .toBe("guest-carol-participant");
+      expect(await dialog.locator(".roles-permanent-tools li").allTextContents()).toEqual([
+        "browser",
+        "write",
+      ]);
+      await writeFile(
+        path.join(suite.artifactDir, "chat-make-permanent-copy.png"),
+        await page.screenshot({ animations: "disabled" }),
+      );
+      await dialog.getByRole("button", { name: "Create a role for Carol Participant" }).click();
+      await expect
+        .poll(async () => (await gateway.getRequests("session.members.revokeToolGrant")).length)
+        .toBe(2);
+      const [patch] = await gateway.getRequests("config.patch");
+      assert(isRecord(patch?.params) && typeof patch.params.raw === "string");
+      expect(JSON.parse(patch.params.raw)).toEqual({
+        gateway: {
+          roles: {
+            definitions: {
+              "guest-carol-participant": {
+                ...roles.gateway.roles.definitions.guest,
+                sessions: {
+                  ...roles.gateway.roles.definitions.guest.sessions,
+                  invitedTools: ["read", "browser", "write"],
+                },
+              },
+            },
+          },
+        },
+      });
+      const [assigned] = await gateway.getRequests("users.setRole");
+      expect(assigned?.params).toEqual({ profileId: carol.id, role: "guest-carol-participant" });
+      await expect.poll(() => dialog.count()).toBe(0);
+      expect(page.url()).toBe(url);
+    });
+  });
+
+  it("reports a saved role whose session allowances could not be removed and retries the removal", async () => {
+    await suite.withPage(desktop, async ({ page }) => {
+      const gateway = await openSession(page, { roleAdmin: true, personalRole: true });
+      const { person, dialog } = await openMakePermanent(page);
+      await gateway.setMethodResponse("session.members.revokeToolGrant", {
+        __mockError: { code: "UNAVAILABLE", message: "session busy" },
+      });
+      await dialog
+        .getByRole("button", { name: "Add browser, write to Carol Participant’s role" })
+        .click();
+      await dialog
+        .getByText("Role updated; session allowances couldn’t be removed.", { exact: false })
+        .waitFor();
+      await writeFile(
+        path.join(suite.artifactDir, "chat-make-permanent-clear-failed.png"),
+        await page.screenshot({ animations: "disabled" }),
+      );
+      expect(await person.locator(".chat-session-tool-grants__grant").count()).toBe(2);
+      await gateway.setMethodResponse("session.members.revokeToolGrant", revoked);
+      await gateway.setMethodResponse("session.members.listEvidence", evidence(null));
+      const before = (await gateway.getRequests("session.members.revokeToolGrant")).length;
+      await dialog.getByRole("button", { name: "Retry removing allowances" }).click();
+      await expect
+        .poll(async () => (await gateway.getRequests("session.members.revokeToolGrant")).length)
+        .toBe(before + 2);
+      expect((await gateway.getRequests("config.patch")).length).toBe(1);
+      await expect.poll(() => dialog.count()).toBe(0);
+    });
   });
 
   it("lists session grants on the mobile sharing page", async () => {
@@ -282,12 +373,15 @@ suite.define(() => {
         await person
           .getByRole("button", { name: "Revoke browser for Carol Participant" })
           .waitFor();
+        const url = page.url();
         await person
           .getByRole("button", { name: /^Make Carol Participant’s session tools/ })
           .click();
-        await expect
-          .poll(() => new URL(page.url()).search)
-          .toBe("?permanent=carol&tool=browser&tool=write");
+        await page
+          .locator(".roles-dialog")
+          .getByRole("button", { name: "Create a role for Carol Participant" })
+          .waitFor();
+        expect(page.url()).toBe(url);
       },
     );
   });
