@@ -2058,15 +2058,19 @@ async function focusProviderModelSearch(page: Page) {
 }
 
 async function closeProviderModelPicker(page: Page) {
-  const search = providerModelPicker(page).locator(".picker-select__search");
-  if ((await search.isVisible()) && (await search.inputValue())) {
+  const host = providerModelPicker(page);
+  const search = host.locator(".picker-select__search");
+  if (await search.isVisible()) {
     await search.press("Escape");
     await page.waitForFunction((selector) => {
       const picker = document.querySelector(selector);
-      return picker?.querySelector<HTMLInputElement>(".picker-select__search:focus")?.value === "";
+      const input = picker?.querySelector<HTMLInputElement>(".picker-select__search");
+      return !input?.checkVisibility() || (input.value === "" && input === document.activeElement);
     }, providerModelPickerSelector);
   }
-  await page.keyboard.press("Escape");
+  if ((await host.locator(".picker-select__trigger").getAttribute("aria-expanded")) === "true") {
+    await page.keyboard.press("Escape");
+  }
   await page.waitForFunction((selector) => {
     const picker = document.querySelector(selector);
     const trigger = picker?.querySelector(".picker-select__trigger");
