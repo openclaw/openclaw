@@ -562,7 +562,10 @@ export async function resolveTarget(params: {
         step: transferStep(inspectionRoot, inspectionRunner),
         probeTimeoutMs: Math.max(1, deadline - Date.now()),
       });
-      if (!transfer || transfer.status !== "ok") {
+      if (transfer?.status === "error") {
+        throw new UpdatePreMutationError(transfer.reason, transfer.message);
+      }
+      if (!transfer) {
         throw new UpdatePreMutationError(
           "git-target-lookup-failed",
           "Git could not prepare the selected release objects.",

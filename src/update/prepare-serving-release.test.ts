@@ -19,6 +19,8 @@ import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
 import * as gatewayCall from "../gateway/call.js";
+import * as diskSpace from "../infra/disk-space.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import * as fsSafe from "../infra/fs-safe.js";
 import * as gatewayLockProcess from "../infra/gateway-lock-process.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
@@ -189,6 +191,62 @@ it.each(["build", "support", "cleanup"] as const)(
     }
   },
 );
+
+it("preserves the object-volume capacity refusal before importing or changing the slot", async () => {
+  const fixture = await selectedRelease();
+  await fixture.git("tag", `v${targetVersion}`, fixture.targetSha);
+  await fixture.git("push", "origin", "--tags");
+  await fixture.git("tag", "-d", `v${targetVersion}`);
+  const objectDirectory = (
+    await fixture.git("rev-parse", "--path-format=absolute", "--git-path", "objects")
+  ).stdout.trim();
+  const refs = (await fixture.git("show-ref")).stdout;
+  const config = await fs.readFile(path.join(fixture.checkout, ".git", "config"));
+  const fetchPath = path.join(fixture.checkout, ".git", "FETCH_HEAD");
+  const fetchHead = await fs.readFile(fetchPath).catch(ignoreMissingPath);
+  const selected = await fs.realpath(path.join(fixture.prefix, "openclaw"));
+  const readSpace = diskSpace.tryReadDiskSpace;
+  let denied = 0;
+  vi.spyOn(diskSpace, "tryReadDiskSpace").mockImplementation((targetPath) => {
+    if (targetPath === objectDirectory) {
+      denied++;
+      return { targetPath, checkedPath: targetPath, availableBytes: 1, totalBytes: 1 };
+    }
+    return readSpace(targetPath);
+  });
+  const command = processExec.runCommandWithTimeout;
+  let imported = false;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+    imported ||= argv.includes("index-pack");
+    return command(argv, options);
+  });
+  const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+  const outcome = await prepareUpdate({
+    runId,
+    runningRoot: fixture.serving,
+    admittedInstallKind: "git",
+    runningVersion: servingVersion,
+    channel: "stable",
+    node,
+  });
+  expect(outcome).toMatchObject({ status: "failed", reason: "snapshot-capacity-insufficient" });
+  assert(outcome.status === "failed");
+  expect(outcome.message).toMatch(/need \d+ bytes/u);
+  expect(outcome.message).toContain("1 bytes available");
+  expect(outcome.message).toContain("Free space on this volume and retry");
+  expect(await getUpdateRunAsync(runId)).toMatchObject({
+    status: "failed",
+    reason: "snapshot-capacity-insufficient",
+    origin: { nextAction: outcome.message },
+  });
+  expect(denied).toBe(1);
+  expect(imported).toBe(false);
+  expect((await fixture.git("show-ref")).stdout).toBe(refs);
+  expect(await fs.readFile(path.join(fixture.checkout, ".git", "config"))).toEqual(config);
+  expect(await fs.readFile(fetchPath).catch(ignoreMissingPath)).toEqual(fetchHead);
+  expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(selected);
+  expect(await readTrial()).toBeNull();
+});
 
 it.each(["refused", "current", "pending"] as const)(
   "reports retained-pack cleanup advice without changing the %s outcome",

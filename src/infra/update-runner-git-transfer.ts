@@ -250,14 +250,15 @@ export async function prepareGitCandidateTransfer(params: {
   const capacity = tryReadDiskSpace(objectDirectory);
   if (capacity && capacity.availableBytes < requiredBytes) {
     const reason = "snapshot-capacity-insufficient" as const;
+    const message = `${reason}: Git update pack and index need ${requiredBytes} bytes in ${objectDirectory}; ${capacity.availableBytes} bytes available. Free space on this volume and retry; the installed checkout is unchanged.`;
     await recordStagingFailure(
       step,
       "git update pack capacity",
       "measure Git update pack capacity",
-      `${reason}: Git update pack and index need ${requiredBytes} bytes in ${objectDirectory}; ${capacity.availableBytes} bytes available. Free space on this volume and retry; the installed checkout is unchanged.`,
+      message,
       Date.now() - readStarted,
     );
-    return { status: "error" as const, reason };
+    return { status: "error" as const, reason, message };
   }
   const warnings: string[] = [];
   if (pack.stat.size > LARGE_CANDIDATE_PACK_WARNING_BYTES) {
