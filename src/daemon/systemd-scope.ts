@@ -13,7 +13,7 @@ import {
   resolveConfigPathCandidate,
   resolveStateDir,
 } from "../config/paths.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -529,7 +529,7 @@ async function isOtherProfileNode(env: GatewayServiceEnv, name: string, unitPath
   );
 }
 
-export async function findSystemdUserUnitByFragment(
+export async function findSystemdUserUnitForRemoval(
   env: GatewayServiceEnv,
   names = resolveInstalledSystemdServiceNameCandidates(env),
 ): Promise<SystemdServiceReadTarget | null> {
@@ -540,31 +540,32 @@ export async function findSystemdUserUnitByFragment(
       ["show", "--property=FragmentPath", "--value", unitName],
       5000,
     );
-    if (fragment.code !== 0) {
-      if (
-        fragment.termination === "exit" &&
-        isSystemdUnitMissingDetail(readSystemctlDetail(fragment))
-      ) {
-        continue;
-      }
+    if (
+      fragment.code !== 0 &&
+      !(
+        fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment))
+      )
+    ) {
       throw systemdInspectionError(
         fragment,
         "The systemd service file could not be inspected.",
         "user",
       );
     }
-    const fragmentPath = fragment.stdout.trim();
-    if (
-      path.posix.basename(fragmentPath) === unitName &&
-      !(await isOtherProfileNode(env, name, fragmentPath))
-    ) {
-      return { scope: "user", unitName, unitPath: fragmentPath };
+    const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+    const exact = path.posix.basename(fragmentPath) === unitName;
+    const unitPath = exact ? fragmentPath : resolveSystemdUnitPathForName(env, name);
+    if (!exact && !(await fs.lstat(unitPath).catch(ignoreMissingPath))) {
+      continue;
+    }
+    if (!(await isOtherProfileNode(env, name, unitPath))) {
+      return { scope: "user", unitName, unitPath };
     }
   }
   return null;
 }
 
-export async function findSystemdGatewayScope(
+async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
   options?: SystemdDiscoveryOptions,

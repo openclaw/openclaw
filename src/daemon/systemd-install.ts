@@ -50,12 +50,8 @@ import {
   readSystemctlDetail,
   reloadSystemdUserManager,
 } from "./systemd-exec.js";
-import { uninstallLegacySystemdUnits } from "./systemd-lifecycle.js";
-import {
-  assertNoSystemGatewayOwnership,
-  findSystemdGatewayScope,
-  findSystemdUserUnitByFragment,
-} from "./systemd-scope.js";
+import { removeSystemdUserUnitFiles, uninstallLegacySystemdUnits } from "./systemd-lifecycle.js";
+import { assertNoSystemGatewayOwnership, findSystemdUserUnitForRemoval } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -632,30 +628,19 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  const installed =
-    (await findSystemdUserUnitByFragment(env)) ?? (await findSystemdGatewayScope(env, "user"));
+  const installed = await findSystemdUserUnitForRemoval(env);
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
   const unitPath = installed?.unitPath ?? resolveSystemdUnitPath(env);
   await disableSystemdUserUnitForRemoval(env, unitName);
 
-  let removed = false;
-  try {
-    await fs.unlink(unitPath);
-    removed = true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
-    }
-    // Unit file was already absent; still clean generated node env state below.
-  }
-  await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
+  const result = await removeSystemdUserUnitFiles({ env, stdout }, unitPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);
-  if (removed) {
+  if (result === "removed") {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     // The manager keeps a deleted unit loaded until it reloads. A retry after a
     // failed reload finds no unit file and skips this; accepted, rare.
     await reloadSystemdUserManager(env);
-  } else {
+  } else if (result === "missing") {
     stdout.write(`Systemd service not found at ${unitPath}\n`);
   }
   if (

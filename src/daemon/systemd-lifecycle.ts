@@ -1,8 +1,11 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import { formatLine } from "./output.js";
+import { resolveDaemonHomeDir } from "./paths.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import type {
   GatewayServiceControlArgs,
@@ -23,7 +26,7 @@ import {
 import {
   assertNoSystemGatewayOwnershipForActivation,
   findInstalledSystemdGatewayScope,
-  findSystemdUserUnitByFragment,
+  findSystemdUserUnitForRemoval,
 } from "./systemd-scope.js";
 import {
   resolveSystemdServiceName,
@@ -150,6 +153,26 @@ export async function restartSystemdService(
   return { outcome: "completed" };
 }
 
+export async function removeSystemdUserUnitFiles(
+  { env, stdout }: GatewayServiceManageArgs,
+  unitPath: string,
+): Promise<"removed" | "missing" | "shared"> {
+  const unitDir = path.posix.dirname(unitPath);
+  if (
+    unitDir !== path.posix.dirname(resolveSystemdUnitPath(env)) &&
+    !isPathInside(resolveDaemonHomeDir(env), unitPath)
+  ) {
+    const paths = await execSystemctlUser(env, ["show", "--property=UnitPath", "--value"], 5000);
+    if (paths.code !== 0 || !paths.stdout.startsWith(`${unitDir}.control `)) {
+      stdout.write("Kept the shared service file for other users.\n");
+      return "shared";
+    }
+  }
+  const removed = await fs.unlink(unitPath).then(() => true, ignoreMissingPath);
+  await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
+  return removed ? "removed" : "missing";
+}
+
 type LegacySystemdUnit = {
   name: string;
   unitPath: string;
@@ -162,7 +185,7 @@ export async function uninstallLegacySystemdUnits({
   const units: LegacySystemdUnit[] = [];
   const systemctlAvailable = await isSystemctlAvailable(env);
   for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
-    const installed = systemctlAvailable ? await findSystemdUserUnitByFragment(env, [name]) : null;
+    const installed = systemctlAvailable ? await findSystemdUserUnitForRemoval(env, [name]) : null;
     const unitPath = installed?.unitPath ?? resolveSystemdUnitPathForName(env, name);
     const exists = await fs.access(unitPath).then(() => true, ignoreMissingPath);
     const backupExists = await fs.access(`${unitPath}.bak`).then(() => true, ignoreMissingPath);
@@ -185,17 +208,13 @@ export async function uninstallLegacySystemdUnits({
       stdout.write(`systemctl unavailable; removed legacy unit file only: ${unit.name}.service\n`);
     }
 
-    try {
-      await fs.unlink(unit.unitPath);
+    const result = await removeSystemdUserUnitFiles({ env, stdout }, unit.unitPath);
+    if (result === "removed") {
       removedAny = true;
-      stdout.write(`${formatLine("Removed legacy systemd service", unit.unitPath)}\n`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
+      stdout.write(`${formatLine("Removed old Gateway service", unit.unitPath)}\n`);
+    } else if (result === "missing") {
       stdout.write(`Legacy systemd unit not found at ${unit.unitPath}\n`);
     }
-    await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
   }
   if (systemctlAvailable && removedAny) {
     await reloadSystemdUserManager(env);
