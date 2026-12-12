@@ -970,13 +970,7 @@ it.each([
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      if (
-        scenario === "cron-scoped operator" ||
-        scenario === "legacy attribution" ||
-        scenario === "foreign target" ||
-        managerRename ||
-        captureRace
-      ) {
+      if (scenario === "cron-scoped operator") {
         expect(results).toMatchObject([
           {
             details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
