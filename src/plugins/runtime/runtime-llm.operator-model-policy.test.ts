@@ -755,13 +755,19 @@ it("binds an authorized session action to its selected agent without enabling ov
     sessionKey: "agent:work:main",
     assertCurrent: vi.fn(),
   };
-  const run = (agentId: string) =>
+  const run = (agentId: string, agents = ["work"]) =>
     withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => true,
         client: {
           ...createOperatorClient(operatorSource),
-          internal: { operatorRunAuthority: operator() },
+          internal: {
+            operatorRunAuthority: createTestOperatorAuthority({
+              ...operatorSource,
+              rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents },
+              modelPolicy: preparePolicy(),
+            }),
+          },
         },
         pluginId: "knowledge",
         sessionActionModelTarget: target,
@@ -771,4 +777,6 @@ it("binds an authorized session action to its selected agent without enabling ov
   expect((await run("work")).agentId).toBe("work");
   expect(target.assertCurrent).toHaveBeenCalled();
   await expect(run("other")).rejects.toThrow(/cannot override/);
+  await expectDenied(run("work", ["main"]));
+  expect(mocks.acquire).toHaveBeenCalledTimes(1);
 });

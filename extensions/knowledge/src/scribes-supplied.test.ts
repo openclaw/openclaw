@@ -599,8 +599,37 @@ it.each(["plugins.list", "tools.effective", "skills.status"])(
   },
 );
 
+it.each([false, true])(
+  "reports a changed source that remains enabled (admin: %s)",
+  async (canAdmin) => {
+    const w = fixture({ jobs: [fieldNotesJob], canAdmin });
+    const request = w.request.getMockImplementation()!;
+    w.request.mockImplementation(async (method, params) => {
+      if (method === "cron.update") {
+        throw new Error("Save failed");
+      }
+      return request(method, params);
+    });
+    const list = await w.render();
+    expect(list.textContent).toContain("An administrator can pause it");
+    w.ui.s.scribe = "knowledge:p-field-dnotes";
+    const detail = await w.render();
+    expect(detail.textContent).toContain("An administrator can pause it");
+    expect(detail.textContent).not.toContain("so Knowledge paused it");
+  },
+);
+
 it("pauses a drafted scribe whose source is gone, keeping its history", async () => {
-  const gone = fixture({ jobs: [fieldNotesJob] });
+  const job = { ...fieldNotesJob };
+  const gone = fixture({ jobs: [job] });
+  const request = gone.request.getMockImplementation()!;
+  gone.request.mockImplementation(async (method, params) => {
+    const result = await request(method, params);
+    if (method === "cron.update") {
+      Object.assign(job, params?.patch);
+    }
+    return result;
+  });
   gone.ui.s.scribe = "knowledge:p-field-dnotes";
   const detail = await gone.render();
   expect(writes(gone.calls)).toEqual([["cron.update", { id: "job-d", patch: { enabled: false } }]]);

@@ -91,6 +91,16 @@ export type OperatorAdmissionContext = Pick<
   | "sharedGatewaySessionGenerationState"
 >;
 
+export function admitOperatorAgent(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  agentId: string,
+): void {
+  const agents = authority?.rolePolicy?.agents;
+  if (agents && agents !== "*" && !agents.includes(agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+}
+
 /**
  * Finish start admission against the selected row, using only the frozen requester facts. Work
  * without an admitted operator (an automation) brings its owner's requirement in its creation stamp.
@@ -114,9 +124,8 @@ export function admitOperatorSessionTarget(
         : null,
     ),
   );
-  const agents = policy?.agents;
-  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
-    throw new OperatorRefusalError("agent-not-in-role");
+  if (!invited) {
+    admitOperatorAgent(authority, target.agentId);
   }
   // Source admission already binds the invitation and any independently restricted child.
   // A new row receives the creation stamp; an existing row must already carry it.

@@ -209,25 +209,12 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
             },
           };
-          const {
-            agentId,
-            client: { allowsAgent, assertCurrent },
-          } = action;
+          const { agentId } = action;
           const target =
             agentId &&
             sessionKey &&
             authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
-              ? {
-                  agentId,
-                  sessionKey,
-                  pluginId,
-                  assertCurrent: () => {
-                    assertCurrent();
-                    if (!allowsAgent(agentId)) {
-                      throw new Error("This agent is unavailable to the current operator.");
-                    }
-                  },
-                }
+              ? { agentId, sessionKey, pluginId, assertCurrent: action.client.assertCurrent }
               : undefined;
           const result = await withSessionActionModelTarget(target, () =>
             registration.action.handler(action),

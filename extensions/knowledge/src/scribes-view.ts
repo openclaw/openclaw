@@ -135,6 +135,12 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
   return schedule.kind === "event" ? t("knowledge.scribes.schedule.event") : schedule.kind;
 }
 
+function pendingPause(snapshot: ScribeSnapshot) {
+  return snapshot.scribe.unavailable?.retired && snapshot.jobs.some((job) => job.enabled)
+    ? t("knowledge.scribes.suggested.stillEnabled")
+    : undefined;
+}
+
 // One-line state for an "On" row.
 function activeMeta(snapshot: ScribeSnapshot) {
   const { status, job, result } = snapshot;
@@ -149,9 +155,10 @@ function activeMeta(snapshot: ScribeSnapshot) {
   const parts: string[] = [];
   if (snapshot.scribe.unavailable) {
     parts.push(
-      t(
-        `knowledge.scribes.${snapshot.scribe.unavailable.retired ? "suggested" : "supplied"}.unavailableShort`,
-      ),
+      pendingPause(snapshot) ??
+        t(
+          `knowledge.scribes.${snapshot.scribe.unavailable.retired ? "suggested" : "supplied"}.unavailableShort`,
+        ),
     );
   }
   if (status === "starting") {
@@ -567,7 +574,7 @@ function detail(
   const heading = el("div");
   heading.append(
     el("h2", scribeTitle(scribe)),
-    el("p", scribeText(scribe, "blurb"), "knowledge-muted"),
+    el("p", pendingPause(snapshot) ?? scribeText(scribe, "blurb"), "knowledge-muted"),
   );
   const feedback = el("p", "", "knowledge-dialog-feedback");
   feedback.setAttribute("role", "status");

@@ -5,6 +5,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -102,6 +103,9 @@ export function bindLlmOperatorAuthority(
       }
       onAcquired({ release: () => resources.disposeAsync() });
       const operatorAuthority = capturedOperator?.authority;
+      if (selected) {
+        withOperatorAuthorization(() => admitOperatorAgent(operatorAuthority, selected.agentId));
+      }
       const signals = [params.signal, operatorAuthority?.signal, borrowed?.signal].filter(
         (signal): signal is AbortSignal => signal !== undefined,
       );
