@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readlinkSync } from "node:fs";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import {
@@ -10,6 +11,7 @@ import {
   ConnectErrorDetailCodes,
   readConnectErrorDetailCode,
 } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import type { ConnectParams } from "../../packages/gateway-protocol/src/schema/frames.js";
 import {
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -82,6 +84,7 @@ import {
   isExplicitGatewayConnection,
   resolveGatewayConnectionAuth,
 } from "./explicit-connection-policy.js";
+import { isLoopbackGatewayUrl } from "./net.js";
 import { assertGatewayCliMessageContext } from "./operator-cli-message-input.js";
 import { ADMIN_SCOPE, type OperatorScope } from "./operator-scopes.js";
 import {
@@ -297,6 +300,42 @@ function resolveGatewayClientDisplayName(opts: CallGatewayBaseOptions): string |
   }
   const method = opts.method.trim();
   return method ? `gateway:${method}` : "gateway:request";
+}
+
+/**
+ * Names the local process behind a Gateway connection. A loopback connect has no
+ * address worth printing, so the audit trail needs the pid, uid and tty to tell a
+ * human at a terminal apart from an agent driving the same CLI.
+ *
+ * Only a Gateway on this machine gets these facts: over a tunnel or a remote URL
+ * the pid would name a process the Gateway cannot see, which reads as a false lead.
+ */
+function resolveClientProcessProvenance(params: {
+  url: string;
+  sshTunnel: boolean;
+}): ConnectParams["client"]["process"] {
+  if (params.sshTunnel || !isLoopbackGatewayUrl(params.url)) {
+    return undefined;
+  }
+  const uid = process.getuid?.();
+  const tty = resolveClientTty();
+  return {
+    pid: process.pid,
+    ...(uid === undefined ? {} : { uid }),
+    ...(tty === undefined ? {} : { tty }),
+  };
+}
+
+/** Terminal name of this process, when it owns one; other platforms keep it absent. */
+function resolveClientTty(): string | undefined {
+  if (process.platform === "win32" || !process.stdin.isTTY) {
+    return undefined;
+  }
+  try {
+    return readlinkSync("/proc/self/fd/0") || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -706,6 +745,10 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       preauthHandshakeTimeoutMs: opts.preauthHandshakeTimeoutMs,
       assertConnectionCurrent: opts.assertConnectionCurrent,
       instanceId: opts.instanceId ?? randomUUID(),
+      processProvenance: resolveClientProcessProvenance({
+        url,
+        sshTunnel: Boolean(bootstrap.sshTunnel),
+      }),
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
       clientVersion: opts.clientVersion ?? VERSION,

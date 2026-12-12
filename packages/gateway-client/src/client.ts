@@ -12,7 +12,12 @@ import {
   readGatewayOperatorAccessClose,
   readPairingConnectErrorDetails,
 } from "@openclaw/gateway-protocol/connect-error-details";
-import type { ConnectParams, EventFrame, HelloOk } from "@openclaw/gateway-protocol/frame-guards";
+import {
+  GATEWAY_SERVER_CAPS,
+  type ConnectParams,
+  type EventFrame,
+  type HelloOk,
+} from "@openclaw/gateway-protocol/frame-guards";
 import { resolveGatewayStartupRetryAfterMs } from "@openclaw/gateway-protocol/startup-unavailable";
 import {
   MIN_CLIENT_PROTOCOL_VERSION,
@@ -140,6 +145,8 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     /** Prefer one setup credential for the first successful device-auth exchange. */
     preferBootstrapToken?: boolean;
     instanceId?: string;
+    /** Process facts for a client running on the Gateway host; absent for remote apps. */
+    processProvenance?: ConnectParams["client"]["process"];
     clientName?: GatewayClientName;
     clientDisplayName?: string;
     clientVersion?: string;
@@ -354,6 +361,11 @@ export class GatewayClient {
               modelIdentifier,
               mode: clientMode,
               instanceId: this.opts.instanceId,
+              // Only a Gateway that advertised the field accepts it; older connect
+              // contracts reject unknown client keys, so mixed versions stay quiet.
+              process: serverCapabilities.includes(GATEWAY_SERVER_CAPS.CLIENT_PROCESS_PROVENANCE)
+                ? this.opts.processProvenance
+                : undefined,
             },
             ...resolveModelCatalogConnect({
               caps: Array.isArray(this.opts.caps) ? this.opts.caps : [],

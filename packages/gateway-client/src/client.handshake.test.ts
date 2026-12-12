@@ -386,6 +386,49 @@ it.each([
   },
 );
 
+it.each([
+  { advertised: true, expected: { pid: 4242, uid: 1000, tty: "/dev/pts/9" } },
+  { advertised: false, expected: undefined },
+])(
+  "reports local process facts only to a Gateway that advertises them: %j",
+  async ({ advertised, expected }) => {
+    const { server: wss, url } = await startWebSocketServer();
+    const connected = createDeferred();
+    const received = createDeferred<{ id: string; params: unknown }>();
+    wss.on("connection", (socket) => {
+      sendChallenge(socket, {
+        nonce: "process-handshake",
+        ts: Date.now(),
+        ...(advertised ? { capabilities: [GATEWAY_SERVER_CAPS.CLIENT_PROCESS_PROVENANCE] } : {}),
+      });
+      socket.once("message", (raw) => {
+        const frame = JSON.parse(rawDataToString(raw)) as { id: string; params: unknown };
+        received.resolve(frame);
+        sendFrame(socket, {
+          type: "res",
+          id: frame.id,
+          ok: true,
+          payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
+        });
+      });
+    });
+    startClient({
+      url,
+      deviceIdentity: null,
+      processProvenance: { pid: 4242, uid: 1000, tty: "/dev/pts/9" },
+      onHelloOk: () => connected.resolve(),
+      onConnectError: connected.reject,
+    });
+    await connected.promise;
+    const frame = await received.promise;
+    const client = (frame.params as { client: Record<string, unknown> }).client;
+    expect(client.process).toEqual(expected);
+    // Without the capability the frame still validates against the older closed contract,
+    // so a mixed-version Gateway never rejects the connect over a field it cannot read.
+    expect(validatePreviousConnectParams(frame.params)).toBe(!advertised);
+  },
+);
+
 it("keeps a hello received during WebSocket closing in the pre-hello failure path", async () => {
   const { server: wss, url } = await startWebSocketServer();
   const onHelloOk = vi.fn();

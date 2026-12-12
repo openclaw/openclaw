@@ -47,6 +47,18 @@ export const ConnectParamsSchema = closedObject({
     timeZone: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     mode: GatewayClientModeSchema,
     instanceId: Type.Optional(NonEmptyString),
+    /**
+     * Process facts for a client that connects from the same machine as the Gateway.
+     * A direct-local connection carries no usable address, so CLI and RPC clients
+     * name the writing process instead: pid, plus uid and tty where the platform has them.
+     */
+    process: Type.Optional(
+      closedObject({
+        pid: Type.Integer({ minimum: 1 }),
+        uid: Type.Optional(Type.Integer({ minimum: 0 })),
+        tty: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+      }),
+    ),
   }),
   caps: Type.Optional(Type.Array(NonEmptyString, { default: [] })),
   /** Initial roster-body preference; exact subscriptions always receive complete messages. */
