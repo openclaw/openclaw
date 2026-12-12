@@ -41,6 +41,13 @@ describe("lobster plugin tool", () => {
     input: { prompt, responseSchema, ...(defaults ? { defaults } : {}) },
   });
 
+  it("reports the effective execution timeout", () => {
+    expect(tool.getExecutionTimeoutMs({ action: "run", timeoutMs: 8_400_000 })).toBe(8_400_000);
+    expect(tool.getExecutionTimeoutMs({ action: "run" })).toBe(20_000);
+    expect(tool.getExecutionTimeoutMs({ action: "run", timeoutMs: 1 })).toBe(200);
+    expect(tool.getExecutionTimeoutMs({ action: "run", timeoutMs: 0 })).toBeUndefined();
+  });
+
   it("resumes real pipeline input, preserves invalid answers, and still handles approvals", async () => {
     const first = await run('ask --prompt "Review draft?" | approve --prompt "Publish?"');
     expect(first).toMatchObject({
