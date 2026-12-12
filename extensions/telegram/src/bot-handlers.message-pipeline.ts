@@ -58,8 +58,6 @@ const mediaLog = createSubsystemLogger("telegram/media");
 const HOUR_MS = 60 * 60_000;
 const SENDER_MEDIA_MAX_AGE_MS = 2 * 60_000;
 const SENDER_MEDIA_LIMIT = 4;
-// Four local Bot API getFile calls can each need up to 150 s. The ingress
-// watchdog is renewed only while one of those explicitly local calls is active.
 const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
 const TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS = 4 * 150_000 + 30_000;
 

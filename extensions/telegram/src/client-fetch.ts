@@ -63,7 +63,6 @@ export function createTelegramClientFetch(params: {
   timeoutSeconds?: unknown;
   shutdownSignal?: unknown;
   transport?: Partial<Pick<TelegramTransport, "forceFallback" | "sourceFetch">>;
-  /** Set only when an explicit local file-root mapping accompanies the Bot API root. */
   localBotApi?: boolean;
 }): TelegramCompatFetch {
   const callFetch = params.fetchImpl as unknown as TelegramCompatFetch;

@@ -24,7 +24,6 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
   return trimmed.replace(/\/+$/u, "");
 }
 
-/** True only for an API root whose authority is explicitly loopback. */
 export function isTelegramLoopbackApiRoot(apiRoot?: string): boolean {
   if (!apiRoot?.trim()) {
     return false;
@@ -38,7 +37,6 @@ export function isTelegramLoopbackApiRoot(apiRoot?: string): boolean {
   if (hostname === "localhost") {
     return true;
   }
-  // WHATWG URL canonicalizes IPv6 literals (including expanded ::1) in hostname.
   if (hostname === "[::1]") {
     return true;
   }

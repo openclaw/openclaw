@@ -481,7 +481,6 @@ describe("Telegram durable ingress coalescing", () => {
         );
         await withinTest(failedTurn, signal);
         await withinTest(traceQueue("first turn dispatched"), signal);
-        // Let the SQLite worker finish the source claims before advancing the debounce clock.
         for (;;) {
           const [pending, claims] = await withinTest(
             Promise.all([queue.listPending({ limit: "all" }), queue.listClaims()]),

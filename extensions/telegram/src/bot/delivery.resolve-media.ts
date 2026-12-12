@@ -153,8 +153,6 @@ async function resolveTelegramFileWithRetry(
       try {
         return await requestFile();
       } catch (err) {
-        // A request deadline or owner cancellation ends this attempt permanently.
-        // Retrying either can duplicate a backend operation after its outcome is unknown.
         if (
           (localBotApi && hasTelegramGetFileTimeout(err)) ||
           attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS ||
@@ -166,8 +164,6 @@ async function resolveTelegramFileWithRetry(
         try {
           await sleepWithAbort(readTelegramRetryAfterMs(err) ?? 1000 * 2 ** (attempt - 1), signal);
         } catch {
-          // Preserve the original retryable request failure for ingress classification,
-          // even when cancellation interrupts its backoff.
           throw err;
         }
       }
@@ -276,7 +272,6 @@ export async function resolveMedia(params: {
   abortSignal?: AbortSignal;
   /** Time left for every fetch in the caller's batch; covers getFile, its retries and the download. */
   budget: AbortSignal;
-  /** Heartbeat callback for durable-ingress work, used only during explicitly local getFile waits. */
   localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number };
 }): Promise<(TelegramResolvedMedia & { path: string; fileName?: string }) | null> {
   const { ctx, ...downloadOptions } = params;
