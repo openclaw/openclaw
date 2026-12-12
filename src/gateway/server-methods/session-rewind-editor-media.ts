@@ -24,12 +24,13 @@ function* editorMedia(refs: EditorMediaRefs) {
     if (seen.has(id)) {
       continue;
     }
-    seen.add(id);
-    if (seen.size > EDITOR_MEDIA_REF_LIMIT) {
-      break;
+    const overLimit = seen.size === EDITOR_MEDIA_REF_LIMIT;
+    if (!overLimit) {
+      seen.add(id);
     }
     yield {
       id,
+      overLimit,
       managedVideo: Boolean(inbound && ref.contentType.startsWith("video/")),
       fields: { mimeType: ref.contentType, ...(ref.fileName ? { fileName: ref.fileName } : {}) },
     };
@@ -38,7 +39,10 @@ function* editorMedia(refs: EditorMediaRefs) {
 
 export async function resolveEditorMediaAttachments(refs: EditorMediaRefs) {
   const attachments = [];
-  for (const { id, fields } of editorMedia(refs)) {
+  for (const { id, fields, overLimit } of editorMedia(refs)) {
+    if (overLimit) {
+      break;
+    }
     const media = await readMediaBuffer(id, "inbound", MEDIA_MAX_BYTES).catch(() => undefined);
     if (media) {
       attachments.push({ ...fields, data: media.buffer.toString("base64") });
@@ -93,7 +97,13 @@ export async function prepareMessageCutEditorReply(options: {
     attachments.push(attachment);
   }
   const available = [];
-  for (const { id, fields, managedVideo } of editorMedia(editor.editorMediaRefs)) {
+  for (const { id, fields, managedVideo, overLimit } of editorMedia(editor.editorMediaRefs)) {
+    if (overLimit) {
+      if (managedVideo) {
+        throw new MessageCutEditorCarryoverError("too-large");
+      }
+      continue;
+    }
     const sizeBytes = await resolveMediaBufferPath(id, "inbound")
       .then((file) => stat(file))
       .then((file) => file.size)
@@ -183,8 +193,8 @@ export class MessageCutEditorCarryoverError extends Error {
   constructor(reason: "too-large" | "video-unavailable") {
     super(
       reason === "video-unavailable"
-        ? "The original video is unavailable. Chat history has not changed."
-        : "This message is too large to carry over. Chat history has not changed.",
+        ? "The original video is unavailable. Chat history has not changed. Attach the video to a new message."
+        : "This message is too large to carry over. Chat history has not changed. Start a new message with less text or fewer files.",
     );
   }
 }

@@ -198,7 +198,9 @@ export async function prepareChatSendStoredVideo(params: {
         }
         const { size } = file;
         if (!size || size > chatVideoUploadLimit(session.cfg)) {
-          throw new Error("The video exceeds the current send limit.");
+          throw new Error(
+            "The video is too large to send. Attach a smaller video to a new message.",
+          );
         }
         assertCurrent();
         files.set(path, file);

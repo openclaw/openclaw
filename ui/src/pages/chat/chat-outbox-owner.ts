@@ -247,7 +247,9 @@ class ChatOutboxGatewayOwner {
         !key ||
         item.attachmentStorageError ||
         this.hydrating.has(key) ||
-        item.attachments?.every((attachment) => getChatAttachmentDataUrl(attachment))
+        item.attachments?.every(
+          (attachment) => attachment.storedVideo || getChatAttachmentDataUrl(attachment),
+        )
       ) {
         continue;
       }

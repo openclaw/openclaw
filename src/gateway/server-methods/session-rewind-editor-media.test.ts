@@ -28,11 +28,35 @@ it("refuses a missing managed video but preserves ordinary best-effort media", (
         },
       });
     await expect(plan("video/mp4")).rejects.toThrow(
-      /video is unavailable.*Chat history has not changed/i,
+      /video is unavailable.*Chat history has not changed.*attach the video/i,
     );
     expect((await plan("application/pdf")).finish("source")).toEqual({
       editorText: "Keep the original",
     });
+  }));
+
+it("refuses a Rewind with a managed video beyond the first ten files", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const clip = await readFile("ui/src/e2e/fixtures/video-poster.mp4");
+    const video = await saveMediaBuffer(clip, "video/mp4", "inbound");
+    const documents = Array.from({ length: 10 }, (_, index) => ({
+      path: `media://inbound/brief-${index}.pdf`,
+      contentType: "application/pdf",
+    }));
+    await expect(
+      prepareMessageCutEditorReply({
+        requestId: "cut",
+        rewind: true,
+        allowStoredVideo: true,
+        source,
+        editor: {
+          editorMediaRefs: [
+            ...documents,
+            { path: `media://inbound/${video.id}`, contentType: "video/mp4" },
+          ],
+        },
+      }),
+    ).rejects.toThrow(/history has not changed.*fewer files/i);
   }));
 
 it("keeps a later inline file by using compact video metadata when both cannot fit inline", () =>

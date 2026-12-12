@@ -103,7 +103,10 @@ it("returns private video references tied to the selected message and destinatio
             eventId: "video-entry",
             message: {
               role: "user",
-              content: "Keep this private video",
+              content: [
+                { type: "text", text: "Keep this private video" },
+                { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+              ],
               __openclaw: {
                 media: [
                   { url: `media://inbound/${saved.id}`, contentType: "video/mp4", kind: "video" },
@@ -128,6 +131,7 @@ it("returns private video references tied to the selected message and destinatio
         const [ok, reply] = respond.mock.calls[0]!;
         expect(ok).toBe(true);
         expect(reply.editorAttachments).toMatchObject([
+          { mimeType: "image/png", data: "aW1hZ2U=" },
           {
             sizeBytes: MEDIA_MAX_BYTES + 1,
             storedVideo: {

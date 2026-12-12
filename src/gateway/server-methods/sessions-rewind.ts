@@ -68,6 +68,7 @@ import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionForkFilesystemRoot } from "./session-create-root.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
+  MessageCutEditorCarryoverError,
   prepareMessageCutEditorReply,
   resolveEditorMediaAttachments,
 } from "./session-rewind-editor-media.js";
@@ -491,39 +492,41 @@ async function mutatePreparedSessionAtMessage({
               maxBytes: SESSION_MESSAGE_CUT_MAX_BYTES,
               allowResetArchiveFallback: false,
               historyVisibility: {
-                requireVisible: true,
+                requireVisible: "editor",
                 sessionStartedAt: current.entry.sessionStartedAt,
               },
             },
             options.signal,
           );
           if (message.oversized) {
-            reject(
-              "This message is too large to carry over. Chat history has not changed.",
-              ErrorCodes.UNAVAILABLE,
-            );
+            throw new MessageCutEditorCarryoverError("too-large");
+          }
+          if (message.historyHidden) {
+            reject("This message is unavailable. Choose another message.");
             return;
           }
           const selected = asOptionalRecord(message.message);
           if (message.found && selected?.role === "user") {
             editor = readMessageCutEditorFields(selected);
-            editorReply = await prepareMessageCutEditorReply({
-              requestId: options.req.id,
-              rewind: action === "rewind",
-              allowStoredVideo: Boolean(editorProfileId),
-              inlineSendMaxBytes: Math.min(
-                resolveChatAttachmentMaxBytes(cfg),
-                resolveChatAttachmentFrameBudgetBytes(MAX_PAYLOAD_BYTES),
-              ),
-              editor,
-              source: {
-                sessionKey: current.canonicalKey,
-                agentId: current.agentId,
-                sessionId: current.entry.sessionId,
-                entryId,
-                targetSessionKey: targetKey,
-              },
-            });
+            if (editor.editorMediaRefs?.some((ref) => ref.contentType.startsWith("video/"))) {
+              editorReply = await prepareMessageCutEditorReply({
+                requestId: options.req.id,
+                rewind: action === "rewind",
+                allowStoredVideo: Boolean(editorProfileId),
+                inlineSendMaxBytes: Math.min(
+                  resolveChatAttachmentMaxBytes(cfg),
+                  resolveChatAttachmentFrameBudgetBytes(MAX_PAYLOAD_BYTES),
+                ),
+                editor,
+                source: {
+                  sessionKey: current.canonicalKey,
+                  agentId: current.agentId,
+                  sessionId: current.entry.sessionId,
+                  entryId,
+                  targetSessionKey: targetKey,
+                },
+              });
+            }
           }
         } catch (error) {
           if (error instanceof SessionMutationAuthorizationChangedError) {

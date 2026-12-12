@@ -32,7 +32,9 @@ without inline `content` or a `videoUploadId`. `hello-ok.policy.attachments.maxS
 sets the current total attachment-byte limit for a send containing a reference.
 Only inline bytes use the attachment space in the WebSocket frame. A lower send
 limit does not prevent restoring a video into a draft, but can prevent resending it.
-If reuse is unavailable, the browser keeps the draft open for editing.
+If the original video disappears before Send is accepted, the message stays
+in the conversation marked **Not sent**. Choose **Retry** if the video is
+available again. Otherwise, choose **Discard** and attach the video to a new message.
 An accepted same-key retry reconciles the recorded input without reading the original again.
 
 Command replies can include requester-private display text. On the original
