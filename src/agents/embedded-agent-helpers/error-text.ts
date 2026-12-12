@@ -1,4 +1,8 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import {
+  formatReasoningDisabledError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -42,6 +46,7 @@ import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import {
+  ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
   AUTH_INVALID_TOKEN_USER_TEXT,
   OAUTH_REFRESH_CONTENTION_USER_TEXT,
   TLS_CERTIFICATE_ERROR_USER_TEXT,
@@ -140,6 +145,9 @@ export function formatAssistantErrorText(
   const raw = (msg.errorMessage ?? "").trim();
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
+  }
+  if (msg.errorCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
+    return ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT;
   }
   const providerRefusalText = formatProviderRefusalText(msg);
   if (providerRefusalText) {
@@ -332,11 +340,14 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): { text: string; providerAuthored?: true } {
+): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
     // Display the bounded host diagnostic, never provider prose under a lookalike code.
     return { text: localFailure.error.message };
+  }
+  if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
+    return { text: formatReasoningDisabledError(msg) };
   }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
@@ -353,16 +364,19 @@ export function formatUserFacingAssistantError(
           : TOOL_REPEAT_LIMIT_FALLBACK,
     };
   }
-  const modelLoadCopy = renderModelLoadFailureCopy(msg);
+  const facts = classifyAssistantErrorFacts(msg, opts);
+  const modelLoadCopy = renderModelLoadFailureCopy(
+    msg,
+    facts.storageFailure ? undefined : facts.reason,
+  );
   if (modelLoadCopy) {
-    return { text: modelLoadCopy };
+    return { text: modelLoadCopy, modelLoadFailure: true };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  const facts = classifyAssistantErrorFacts(msg, opts);
   // Name the daemon, not the operator's display alias or raw transport error.
   const names: Readonly<Record<string, string>> = bundledProviderNames;
   if (
@@ -413,9 +427,10 @@ export function formatUserFacingAssistantError(
     ? safeFriendlyError.trim()
     : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
   // The provider rejected an item from earlier history: the same history fails every turn.
+  // Recovery already compacted once to the minimum tail (or could not), so /reset is what remains.
   return {
     text: msg.rejectedEarlierItem
-      ? `${text}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`
+      ? `${text}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`
       : text,
   };
 }

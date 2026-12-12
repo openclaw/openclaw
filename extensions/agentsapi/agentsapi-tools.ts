@@ -38,6 +38,7 @@ import {
   extractMessagingToolSourceReplyPayload,
   isAsyncStartedToolResult,
   readAsyncStartedTaskIds,
+  readToolExecutionRefusal,
   normalizeAcceptedSessionSpawnResult,
   recordAgentHarnessMessagingDelivery,
   recordAgentHarnessToolResultMedia,
@@ -371,7 +372,10 @@ export async function buildAgentsApiToolSurface(
         }
       };
       const dispatchAfterHook = (result?: unknown, error?: string) => {
-        if (afterHookDispatched) {
+        if (
+          afterHookDispatched ||
+          readToolExecutionRefusal(entry?.tool.execute)?.pureGate === true
+        ) {
           return;
         }
         afterHookDispatched = true;

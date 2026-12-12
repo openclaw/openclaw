@@ -402,6 +402,8 @@ it.each(["strict", "fresh"] as const)(
 it("retains the stored PostgreSQL floor when the newest step declares a lower floor", () => {
   const agent = {
     ...current.agent,
+    version: 45,
+    migrationSchema: undefined,
     postgresSteps: [{ version: 44 }, { version: 45, minReader: 43 }],
   };
   const head = { ...agent, version: 46, postgresSteps: [{ version: 46, minReader: 44 }] };
@@ -450,9 +452,9 @@ it("migrates every SQLite seed through real head admission to the base policy's 
 }, 150_000);
 
 it("fails when fresh and pre-43 stores publish a floor other than the base policy's", () => {
-  // A fresh-store floor one below head: head's fresh and pre-43 publishers now disagree with
-  // the policy, the same mismatch the pre-fix publishers had after an additive bump.
-  const findings = simulate({ strict: 43, fresh: current.agent.version - 1 });
+  const { strict, fresh } = current.agent.agentReaderFloors!;
+  // Change only the fresh floor, keeping it within the range a reader can actually publish.
+  const findings = simulate({ strict, fresh: fresh === strict ? current.agent.version : strict });
   expect(findings.filter((message) => message.includes("(fresh)"))).toHaveLength(1);
   expect(findings.filter((message) => message.includes("(pre-strict)"))).toHaveLength(1);
   expect(findings.some((message) => message.includes("(strict-recorded)"))).toBe(false);

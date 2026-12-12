@@ -34,6 +34,7 @@ import {
   resolveAgentConfig,
   resolveSessionAgentIds,
 } from "./agent-scope.js";
+import { canDelegateToolAllowlist } from "./delegated-tool-policy.js";
 import {
   resolveProviderToolPolicy,
   resolveProviderToolPolicyEntry,
@@ -68,7 +69,6 @@ const SUBAGENT_TOOL_DENY_ALWAYS = [
   // Status/scheduling - main agent coordinates
   "session_status",
   "progress_card",
-  AUTOMATIONS_TOOL_NAME,
   // Direct user/session sends - subagents communicate through announce chain
   "message",
   "sessions_send",
@@ -94,6 +94,7 @@ export function resolveSubagentToolPolicyForSession(
   sessionKey: string,
   opts?: {
     store?: SessionCapabilityStore;
+    personalAutomations?: boolean;
   },
 ): SandboxToolPolicy {
   const configured = cfg?.tools?.subagents?.tools;
@@ -110,6 +111,7 @@ export function resolveSubagentToolPolicyForSession(
     !visibleSpawn && resolveStoredSubagentCapabilities(sessionKey, { cfg, store }).role === "leaf";
   const deny = [
     ...(visibleSpawn ? [] : SUBAGENT_TOOL_DENY_ALWAYS),
+    ...(!visibleSpawn && !opts?.personalAutomations ? [AUTOMATIONS_TOOL_NAME] : []),
     ...(leaf ? SUBAGENT_TOOL_DENY_LEAF : []),
     ...(configured?.deny ?? []),
   ];
@@ -219,33 +221,6 @@ function resolveGroupContextFromSessionKey(sessionKey?: string | null): {
   };
 }
 
-type GroupToolPolicyContext = ReturnType<typeof resolveGroupContextFromSessionKey>;
-
-function resolveTrustedGroupIdFromContexts(params: {
-  groupId?: string | null;
-  sessionContext: GroupToolPolicyContext;
-  spawnedContext: GroupToolPolicyContext;
-}): {
-  groupId: string | null | undefined;
-  dropped: boolean;
-} {
-  const callerGroupId = (params.groupId ?? "").trim();
-  if (!callerGroupId) {
-    return { groupId: params.groupId, dropped: false };
-  }
-  const trustedGroupIds = normalizeUniqueSingleOrTrimmedStringList([
-    ...(params.sessionContext.groupIds ?? []),
-    ...(params.spawnedContext.groupIds ?? []),
-  ]);
-  // Fail closed when no server-derived session/spawn context can vouch for the
-  // caller group id. Non-group sessions must not opt into group-scoped tool
-  // policy by supplying an arbitrary groupId.
-  if (trustedGroupIds.includes(callerGroupId)) {
-    return { groupId: params.groupId, dropped: false };
-  }
-  return { groupId: null, dropped: true };
-}
-
 /** Validate caller-supplied group ids against server-derived session context. */
 export function resolveTrustedGroupId(params: {
   groupId?: string | null;
@@ -255,11 +230,17 @@ export function resolveTrustedGroupId(params: {
   groupId: string | null | undefined;
   dropped: boolean;
 } {
-  return resolveTrustedGroupIdFromContexts({
-    groupId: params.groupId,
-    sessionContext: resolveGroupContextFromSessionKey(params.sessionKey),
-    spawnedContext: resolveGroupContextFromSessionKey(params.spawnedBy),
-  });
+  const callerGroupId = (params.groupId ?? "").trim();
+  if (!callerGroupId) {
+    return { groupId: params.groupId, dropped: false };
+  }
+  const trustedGroupIds = [
+    ...(resolveGroupContextFromSessionKey(params.sessionKey).groupIds ?? []),
+    ...(resolveGroupContextFromSessionKey(params.spawnedBy).groupIds ?? []),
+  ];
+  return trustedGroupIds.includes(callerGroupId)
+    ? { groupId: params.groupId, dropped: false }
+    : { groupId: null, dropped: true };
 }
 
 function profileAllowsGatewayManagementActions(profile?: string, alsoAllow?: string[]): boolean {
@@ -407,6 +388,7 @@ export function resolveEffectiveToolPolicy(params: {
 
   const effectivePolicy = {
     agentId,
+    delegateToolAllowlist: canDelegateToolAllowlist(agentConfig?.subagents),
     sources,
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),
@@ -520,21 +502,16 @@ export function resolveGroupToolPolicy(params: {
   }
   const sessionContext = resolveGroupContextFromSessionKey(params.sessionKey);
   const spawnedContext = resolveGroupContextFromSessionKey(params.spawnedBy);
-  const trustedGroup = resolveTrustedGroupIdFromContexts({
-    groupId: params.groupId,
-    sessionContext,
-    spawnedContext,
-  });
   // Keep server-derived ids first so a caller cannot use a trusted parent
   // candidate to skip a more-specific session group policy.
   const channelRaw = sessionContext.channel ?? spawnedContext.channel ?? params.messageProvider;
   const channel = normalizeMessageChannel(channelRaw);
-  const trustedGroupId = trustedGroup.groupId?.trim();
+  const admittedGroupId = params.groupId?.trim();
   const groupIds = normalizeUniqueSingleOrTrimmedStringList([
     ...(sessionContext.groupIds ?? []),
     ...(spawnedContext.groupIds ?? []),
-    ...(trustedGroupId && channel ? resolveScopedGroupIds(channel, "group", trustedGroupId) : []),
-    trustedGroupId,
+    ...(admittedGroupId && channel ? resolveScopedGroupIds(channel, "group", admittedGroupId) : []),
+    admittedGroupId,
   ]);
   const accountId = normalizeAccountId(params.accountId);
   if (!channel) {
@@ -580,8 +557,8 @@ export function resolveGroupToolPolicy(params: {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
       groupId,
-      groupChannel: trustedGroup.dropped ? null : params.groupChannel,
-      groupSpace: trustedGroup.dropped ? null : params.groupSpace,
+      groupChannel: params.groupChannel,
+      groupSpace: params.groupSpace,
       accountId,
       senderPolicyMode: params.senderPolicyMode,
       senderId: params.senderId,

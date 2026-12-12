@@ -2,11 +2,15 @@ import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Client } from "pg";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
 import { readBackupEngine, type BackupEngine } from "../infra/database-engine/physical-store.js";
-import type { DatabasePortPluginOwners } from "../infra/database-engine/port-descriptor.js";
+import type {
+  DatabasePortPluginOwners,
+  PortDescriptor,
+} from "../infra/database-engine/port-descriptor.js";
 import {
   withDatabasePortPostgres,
   withDatabasePortConnection,
@@ -31,6 +35,7 @@ import { requireDirectorySync, syncDirectory } from "../infra/directory-durabili
 import { ignoreMissingPath } from "../infra/errno.js";
 import { copyFileHandle } from "../infra/file-descriptor.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
 import { createVerifiedSqliteSnapshot } from "../infra/sqlite-snapshot.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
@@ -166,6 +171,94 @@ export async function capturePostgresBackupInWorker(params: {
   );
 }
 
+// A filtered table catalog cannot distinguish a missing relation from a view or an
+// inaccessible/missing namespace. Only a positive namespace lookup can prove absence.
+async function hasPostgresHistoryTable(client: Client, namespace: string): Promise<boolean> {
+  const { rows } = await client.query<{ kind: string | null }>(
+    `SELECT h.relkind AS kind
+       FROM pg_catalog.pg_namespace n
+       JOIN pg_catalog.pg_class m ON m.relnamespace = n.oid
+         AND m.relname = 'openclaw_schema_meta' AND m.relkind = 'r'
+       LEFT JOIN pg_catalog.pg_class h ON h.relnamespace = n.oid AND h.relname = 'update_runs'
+      WHERE n.nspname = $1
+        AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')`,
+    [namespace],
+  );
+  const row = rows[0];
+  if (!row) {
+    throw new Error(
+      "PostgreSQL rollback cannot access the expected namespace in the configured database.",
+    );
+  }
+  if (row.kind !== null && row.kind !== "r") {
+    throw new Error("PostgreSQL rollback requires update_runs to be an ordinary table.");
+  }
+  return row.kind === "r";
+}
+
+function hasPortableHistoryTable(directory: string): boolean {
+  using image = openNodeSqliteDatabase(path.join(directory, "database.sqlite"), { readOnly: true });
+  const row = readSqliteSchemaObjects(image).find(
+    ({ name }) => typeof name === "string" && name.toLowerCase() === "update_runs",
+  );
+  if (row && row.type !== "table") {
+    throw new Error("PostgreSQL rollback requires captured update_runs to be an ordinary table.");
+  }
+  return row !== undefined;
+}
+
+async function inspectRollbackHistory(
+  client: Client,
+  descriptor: PortDescriptor,
+  manifest: PostgresExportEnvelope,
+  directory: string,
+  expectedSource: { storeId: string; namespace: string } | undefined,
+) {
+  if (!expectedSource) {
+    throw new Error("PostgreSQL update rollback requires its captured source identity.");
+  }
+  const source = expectedSource.namespace;
+  await assertDatabasePortNamespaceOwner(client, source);
+  const present = await hasPostgresHistoryTable(client, source);
+  const live = await readPostgresStoreMetadata(client, expectedSource);
+  // The live version may be newer than the capture: rolling it back is the point.
+  if (live.store !== "state" || live.store !== manifest.source.owner) {
+    throw new Error("PostgreSQL update rollback requires its original state store.");
+  }
+
+  const historySchema = [descriptor, ...(descriptor.fragments ?? [])].find((schema) =>
+    schema.tables.some((entry) => entry.name === "update_runs"),
+  );
+  const table = historySchema?.tables.find((entry) => entry.name === "update_runs");
+  if (!historySchema || !table) {
+    throw new Error("PostgreSQL rollback cannot preserve the current update history contract.");
+  }
+  // Read the named object in the carrier itself; a table-only manifest cannot name a view.
+  const captured = manifest.schema
+    ? await hasPostgresHistoryTable(client, manifest.schema)
+    : hasPortableHistoryTable(directory);
+  if (captured !== Object.hasOwn(manifest.verification.tables, table.name)) {
+    throw new Error("PostgreSQL captured update history differs from its manifest.");
+  }
+  if (present !== captured) {
+    throw new Error("PostgreSQL update history is present on only one side of the rollback.");
+  }
+  const columns = table.columns.map(({ name }) => quote(name)).join(", ");
+  const catalog = readPostgresCatalog(
+    (await client.query(postgresCatalogQuery(source))).rows[0].catalog,
+  );
+  if (present) {
+    assertPostgresCatalog(
+      catalog.filter((fact) => fact.table === table.name),
+      historySchema.expectedCatalog.filter((fact) => fact.table === table.name),
+    );
+    // Use the actual column grants; catalog visibility alone does not establish SELECT access.
+    await client.query("SET row_security = off");
+    await client.query(`SELECT ${columns} FROM ${quote(source)}.update_runs LIMIT 0`);
+  }
+  return { source, catalog, columns, present };
+}
+
 /** Build a new namespace and anchor; the caller alone publishes the anchor. Never drop the old namespace. */
 export async function preparePostgresRestoreInWorker(params: {
   directory: string;
@@ -190,33 +283,24 @@ export async function preparePostgresRestoreInWorker(params: {
       version: manifest.source.schemaVersion,
       pluginOwners: params.pluginOwners,
     });
+    // Under the caller's stopped-installation custody, validate the live/captured pair before
+    // creating a private namespace or anchor. Ordinary backup restores do not consult live state.
+    const history = params.preserveUpdateHistory
+      ? await inspectRollbackHistory(
+          client,
+          descriptor,
+          manifest,
+          params.directory,
+          params.expectedSource,
+        )
+      : undefined;
     const { namespace } = await restorePostgresBackup({ ...params, client, descriptor, manifest });
     try {
       const input = getScopedDatabaseEngineSelection()?.postgres;
       params.assertCurrent();
       await descriptor.admit?.(params.anchorPath, input);
-      if (params.preserveUpdateHistory) {
-        if (!params.expectedSource) {
-          throw new Error("PostgreSQL update rollback requires its captured source identity.");
-        }
-        const source = params.expectedSource.namespace;
-        const historySchema = [descriptor, ...(descriptor.fragments ?? [])].find((schema) =>
-          schema.tables.some((entry) => entry.name === "update_runs"),
-        );
-        const table = historySchema?.tables.find((entry) => entry.name === "update_runs");
-        if (!historySchema || !table) {
-          throw new Error(
-            "PostgreSQL rollback cannot preserve the current update history contract.",
-          );
-        }
-        const expected = historySchema.expectedCatalog.filter((fact) => fact.table === table.name);
-        const catalog = readPostgresCatalog(
-          (await client.query(postgresCatalogQuery(source))).rows[0].catalog,
-        );
-        assertPostgresCatalog(
-          catalog.filter((fact) => fact.table === table.name),
-          expected,
-        );
+      if (history) {
+        const { source, catalog, columns, present: hasHistory } = history;
         if (params.pluginCohortRecovery) {
           const machineStateSchema = [descriptor, ...(descriptor.fragments ?? [])].find((schema) =>
             schema.tables.some((entry) => entry.name === "config_machine_state"),
@@ -231,7 +315,6 @@ export async function preparePostgresRestoreInWorker(params: {
             ),
           );
         }
-        const columns = table.columns.map(({ name }) => quote(name)).join(", ");
         const binding = params.pluginCohortRecovery;
         const keys = binding
           ? [
@@ -288,12 +371,14 @@ export async function preparePostgresRestoreInWorker(params: {
               ),
             );
           }
-          params.assertCurrent();
-          await client.query(`DELETE FROM ${quote(namespace)}.update_runs`);
-          params.assertCurrent();
-          await client.query(
-            `INSERT INTO ${quote(namespace)}.update_runs (${columns}) SELECT ${columns} FROM ${quote(source)}.update_runs`,
-          );
+          if (hasHistory) {
+            params.assertCurrent();
+            await client.query(`DELETE FROM ${quote(namespace)}.update_runs`);
+            params.assertCurrent();
+            await client.query(
+              `INSERT INTO ${quote(namespace)}.update_runs (${columns}) SELECT ${columns} FROM ${quote(source)}.update_runs`,
+            );
+          }
           if (binding) {
             params.assertCurrent();
             await client.query(

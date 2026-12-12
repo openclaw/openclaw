@@ -411,6 +411,18 @@ function splitSchemaStatements(schema: string): string[] {
   return statements;
 }
 
+// The splitter is not SQLite's tokenizer, and exec() accepts multiple statements.
+// Let SQLite bound each backup-supplied entry before running the filtered CREATE.
+function execSchemaStatements(database: DatabaseSync, statements: readonly string[]): void {
+  for (const sql of statements) {
+    const statement = database.prepare(sql);
+    if (statement.sourceSQL !== sql) {
+      throw new Error("Git backup schema entry is not a single SQL statement.");
+    }
+    statement.run();
+  }
+}
+
 function unquoteSqlIdentifier(value: string): string {
   const quote = value[0];
   if (quote === "'" || quote === '"' || quote === "`") {
@@ -626,9 +638,7 @@ export async function restoreGitBackupDirectory(params: {
     await stagedHandle.close();
     database = openNodeSqliteDatabase(stagedPath);
     database.exec("PRAGMA foreign_keys = OFF; PRAGMA journal_mode = DELETE;");
-    for (const statement of [...plainTables, ...indexes]) {
-      database.exec(statement);
-    }
+    execSchemaStatements(database, [...plainTables, ...indexes]);
     for (const [table, expected] of Object.entries(manifest.tables)) {
       requireSafeTableName(table);
       const actual = await loadGitBackupTable(
@@ -643,15 +653,10 @@ export async function restoreGitBackupDirectory(params: {
         throw new Error(`Git backup table row count mismatch: ${table}`);
       }
     }
-    for (const statement of virtual) {
-      if (/\bUSING\s+vec0\b/iu.test(statement)) {
-        continue;
-      }
-      database.exec(statement);
-    }
-    for (const statement of triggers) {
-      database.exec(statement);
-    }
+    execSchemaStatements(database, [
+      ...virtual.filter((statement) => !/\bUSING\s+vec0\b/iu.test(statement)),
+      ...triggers,
+    ]);
     for (const statement of virtual) {
       const name = schemaObjectName(statement, "virtual");
       if (name && /\bUSING\s+fts5\b/iu.test(statement) && /\bcontent\s*=/iu.test(statement)) {

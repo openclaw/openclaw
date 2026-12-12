@@ -73,6 +73,7 @@ export function createRepositoryFixture(
   const gateway = {
     cloudProfiles: options.cloudProfiles ?? [{ id: "aws", providerId: "crabbox" }],
     cloudProfilesReady: true,
+    inventory: { ready: true, read: undefined },
     environments: [
       {
         id: "node:desktop",

@@ -9,6 +9,7 @@ import { withOpenClawTestState as withState } from "../../test-utils/openclaw-te
 import { persistSessionTranscriptTurn } from "./session-accessor.js";
 import {
   readRecentSessionTranscriptActiveEvents,
+  readSessionTranscriptBoundedMessageTailPage,
   readSessionTranscriptMessageEventPage as readMessagePage,
 } from "./session-accessor.sqlite-active-events.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
@@ -35,7 +36,10 @@ import {
   finalizePreparedSessionTranscriptProjectionInTransaction as finalizeProjection,
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
-import { waitForSessionTranscriptIndexReconcile as reconcile } from "./session-transcript-reconcile.js";
+import {
+  reconcileSessionTranscriptIndexes,
+  waitForSessionTranscriptIndexReconcile as reconcile,
+} from "./session-transcript-reconcile.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 
 function prepareProjection(...args: Parameters<typeof prepareStreamingProjection>) {
@@ -126,6 +130,60 @@ const rawRows = (db: DatabaseSync) =>
       "SELECT seq, event_json, created_at FROM transcript_events WHERE session_id = ? ORDER BY seq",
     )
     .all(sessionId);
+
+it("repairs historical leading projection loss without rewriting durable events or healthy sessions", () =>
+  withState({ label: "transcript-leading-gap" }, async ({ env }) => {
+    const { scope, db: open, indexState } = projectionFixture(env);
+    const sibling = { ...scope, sessionId: "healthy", sessionKey: "agent:main:healthy" };
+    runOpenClawAgentWriteTransaction((database) => {
+      appendEvents(database, scope, entries);
+      appendEvents(database, sibling, entries);
+    }, scope);
+    const db = open();
+    const expected = projectionRows(db);
+    const durable = rawRows(db);
+    const healthyRows = () =>
+      db
+        .prepare("SELECT * FROM session_transcript_active_events WHERE session_id = 'healthy'")
+        .all();
+    const healthy = healthyRows();
+    db.prepare(
+      "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position < 2",
+    ).run(sessionId);
+    expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
+    const options = { offset: 0, maxMessages: 10, maxBytes: 64 * 1024 };
+    expect(() => readSessionTranscriptBoundedMessageTailPage(scope, options)).toThrow(
+      "Active transcript bounded message page is incomplete",
+    );
+    expect(needsReconcile(db, sessionId)).toBe(false);
+
+    // Startup maintenance must find the loss even though no writer marked the watermark dirty.
+    await reconcileSessionTranscriptIndexes(scope);
+
+    expect(projectionRows(db)).toEqual(expected);
+    expect(rawRows(db)).toEqual(durable);
+    expect(healthyRows()).toEqual(healthy);
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).not.toContain(sessionId);
+    expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
+  }));
+
+it("saves the next message after repairing a position beyond the saved message count", () =>
+  withState({ label: "transcript-message-position" }, async ({ env }) => {
+    const { scope, db, write } = projectionFixture(env);
+    write((database) => appendEvents(database, scope, entries));
+    db()
+      .prepare(
+        "UPDATE session_transcript_active_events SET message_position = 3 WHERE session_id = ? AND message_position = 2",
+      )
+      .run(sessionId);
+    await reconcileSessionTranscriptIndexes(scope);
+    const turn = await persistSessionTranscriptTurn(scope, {
+      messages: [
+        { eventId: "next", parentId: "answer", message: { role: "user", content: "next" } },
+      ],
+    });
+    expect(turn.messages[0]?.appended).toBe(true);
+  }));
 
 async function prepareDirtyProjection(env: NodeJS.ProcessEnv, label: string) {
   const f = projectionFixture(env);

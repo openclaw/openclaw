@@ -1,6 +1,10 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   MAX_HUMAN_MENTIONS,
   MAX_MENTIONABLE_USERS,
@@ -27,6 +31,7 @@ import {
   type CurrentUserProfileDisplay,
 } from "./current-user-profile-display.js";
 import { prepareHumanMentionInvitation } from "./human-mention-invitation.js";
+import { readNotificationPage } from "./mention-inbox-input.js";
 import type { MentionInbox } from "./mention-inbox.contracts.js";
 import type { MentionCommittedInput } from "./mention-inbox.types.js";
 import {
@@ -549,6 +554,7 @@ export function createHumanMentionPolicy(params: {
                   avatarUrl: candidate.avatarUrl,
                   logins,
                   online: false,
+                  invitePending: candidate.invitePending,
                   ...(canInvite && ceiling
                     ? { inviteAccessOptions: levels.slice(0, levels.indexOf(ceiling) + 1) }
                     : {}),
@@ -584,16 +590,34 @@ export function createHumanMentionPolicy(params: {
           }
         }
       }
-      const projected = users.map((candidate) => ({
-        profileId: candidate.profileId,
-        displayName:
-          (names.get(candidate.displayName) ?? 0) > 1
-            ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
-            : candidate.displayName,
-        avatarUrl: candidate.avatarUrl,
-        online: online.has(candidate.profileId),
-        inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
-      }));
+      const showsInvitePending = hasGatewayClientCap(
+        client?.connect?.caps,
+        GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+      );
+      const projected = users.map((candidate) => {
+        const user: {
+          profileId: string;
+          displayName: string;
+          avatarUrl: typeof candidate.avatarUrl;
+          online: boolean;
+          invitePending?: true;
+          inviteAccessOptions: typeof candidate.inviteAccessOptions;
+        } = {
+          profileId: candidate.profileId,
+          displayName:
+            (names.get(candidate.displayName) ?? 0) > 1
+              ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
+              : candidate.displayName,
+          avatarUrl: candidate.avatarUrl,
+          online: online.has(candidate.profileId),
+          inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
+        };
+        // Older clients validate a closed shape; only clients that advertise the cap get the field.
+        if (showsInvitePending && candidate.invitePending) {
+          user.invitePending = true;
+        }
+        return user;
+      });
       const ranking = prepared?.readRanking?.();
       const speakers = new Map<string, number>();
       for (const record of ranking?.participants ?? []) {
@@ -644,9 +668,10 @@ export function createHumanMentionPolicy(params: {
         return context;
       }
       const { target, profile, canInvite } = context.value;
+      const page = readNotificationPage(input);
       const recipients = new Set<string>();
       for (const id of profileIds) {
-        const candidate = recipientProfile(id, target, cfg, canInvite);
+        const candidate = recipientProfile(id, target, cfg, canInvite && !page);
         if (
           !candidate ||
           candidate.profileId === profile.profileId ||
@@ -655,7 +680,9 @@ export function createHumanMentionPolicy(params: {
           return err(
             errorShape(
               ErrorCodes.INVALID_REQUEST,
-              "One or more mentioned people are unavailable. Select the recipients again.",
+              page
+                ? "Select someone who can already read this conversation."
+                : "One or more mentioned people are unavailable. Select the recipients again.",
             ),
           );
         }

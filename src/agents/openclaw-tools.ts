@@ -20,9 +20,10 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentIds,
 } from "./agent-scope.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles/store-runtime.js";
 import { readGitHubPublicationConfiguration } from "./github-tool-identity-config.js";
-import { isKnowledgeConversationScribe } from "./knowledge-conversation-scribe.js";
+import { KNOWLEDGE_CONVERSATION_SCRIBE } from "./knowledge-scribe-scope.js";
 import {
   resolveOpenClawPluginToolsForOptions,
   resolveOpenClawPluginToolsForOptionsAsync,
@@ -43,6 +44,7 @@ import type { ListedFactoryOptions, ToolFactoryOptions } from "./openclaw-tools.
 import { prepareOpenClawTools } from "./openclaw-tools.preparation.js";
 import {
   applyNodesToolWorkspaceGuard,
+  resolveAskUserTurnRefusal,
   resolveOptionalToolRegistrationPolicy,
   shouldIncludePrimarySessionToolForOpenClawTools,
   shouldIncludeProgressCardToolForOpenClawTools,
@@ -56,6 +58,7 @@ import {
   type PreparedToolConstruction,
   type ToolConstructionPreparationOptions,
 } from "./tool-construction-preparation.js";
+import { listsFixedToolSet } from "./tool-search-config.js";
 import { createAgentsListTool } from "./tools/agents-list-tool.js";
 import { createAskUserTool } from "./tools/ask-user-tool.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
@@ -95,7 +98,10 @@ import { createSessionsSearchTool } from "./tools/sessions-search-tool.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 import { createSessionsTool } from "./tools/sessions-tool.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
-import { createSkillLibraryTool } from "./tools/skill-library-tool.js";
+import {
+  createSkillLibraryTool,
+  createUngrantedSkillLibraryTool,
+} from "./tools/skill-library-tool.js";
 import { createSubagentsTool } from "./tools/subagents-tool.js";
 import { createTaskSuggestionTools } from "./tools/task-suggestion-tools.js";
 import { createTerminalTool } from "./tools/terminal-tool.js";
@@ -220,11 +226,12 @@ function* createOpenClawToolsSteps(
   const workspaceDir = resolveWorkspaceRoot(options?.workspaceDir ?? inferredWorkspaceDir);
   const spawnWorkspaceDir = resolveWorkspaceRoot(options?.spawnWorkspaceDir ?? workspaceDir);
   options?.recordToolPrepStage?.("openclaw-tools:session-workspace");
+  const deliveryThreadId = options.agentThreadId ?? options.loopbackDeliveryThreadId;
   const widgetDeliveryContext = normalizeDeliveryContext({
     channel: options?.agentChannel,
     to: options?.agentTo ?? options?.currentMessagingTarget ?? options?.currentChannelId,
     accountId: options?.agentAccountId,
-    threadId: options?.agentThreadId,
+    threadId: deliveryThreadId,
   });
   const widgetSessionKey = options?.runSessionKey ?? options?.agentSessionKey;
   const widgetPresenterContext = {
@@ -270,6 +277,9 @@ function* createOpenClawToolsSteps(
   const optionalMediaTools =
     prepared.mediaTools ??
     resolveOptionalMediaToolFactoryPlan({
+      sandboxed: options?.sandboxed,
+      sandboxRoot: options?.sandboxRoot,
+      sandboxFsBridge: options?.sandboxFsBridge,
       config: availabilityConfig ?? resolvedConfig,
       workspaceDir,
       authStore: options?.authProfileStore,
@@ -372,20 +382,21 @@ function* createOpenClawToolsSteps(
     hostnameAllowlistRef: options?.webFetchHostnameAllowlistRef,
   });
   options?.recordToolPrepStage?.("openclaw-tools:web-fetch-tool");
+  const loopbackTurnCapabilityOptions = options?.loopbackTurnCapability
+    ? {
+        agentSessionKey: options.loopbackTurnCapability.sessionKey,
+        runSessionKey: options.runSessionKey ?? options.agentSessionKey,
+        messageActionTurnCapability: options.loopbackTurnCapability.token,
+      }
+    : undefined;
   let messageToolAvailable = false;
   const messageTool = options?.disableMessageTool
     ? null
     : ((yield {
         message: {
           ...options,
-          agentSessionKey:
-            options?.messageToolTurnCapability?.sessionKey ?? options?.agentSessionKey,
-          runSessionKey:
-            options?.runSessionKey ??
-            (options?.messageToolTurnCapability ? options.agentSessionKey : undefined),
+          ...loopbackTurnCapabilityOptions,
           agentId: sessionAgentId,
-          messageActionTurnCapability:
-            options?.messageToolTurnCapability?.token ?? options?.messageActionTurnCapability,
           admitScheduledInvocation: options?.admitScheduledMessageInvocation,
           preparedMessageToolCatalog: options?.preparedModelRuntime?.messageToolCatalog,
           onAvailability: (available) => {
@@ -435,11 +446,13 @@ function* createOpenClawToolsSteps(
     options?.clientCaps?.includes("inline-widgets") !== true;
   // The UI uses this start request ID for both setup and run-once turns. A
   // caller-chosen ID can only narrow tools here; the owner is the admitted agent.
-  const sessionReadAgentOnly = isKnowledgeConversationScribe(
-    options?.runId,
-    requesterSessionKey,
-    scheduledTargets?.sessionReadAgentOnly === true,
-  );
+  const sessionReadAgentOnly =
+    scheduledTargets?.sessionReadAgentOnly === true ||
+    options?.toolBindings?.knowledge_scribe === "conversations" ||
+    Boolean(
+      requesterSessionKey &&
+      options?.runId?.startsWith(KNOWLEDGE_CONVERSATION_SCRIBE + ":" + requesterSessionKey + ":"),
+    );
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
@@ -551,12 +564,22 @@ function* createOpenClawToolsSteps(
                 ...createAvailablePortalTools(options),
               ]),
         ]),
-    ...(!embedded && sessionKey && options?.taskSuggestionDeliveryMode === "gateway"
+    // A session lists one tool set: a turn whose client cannot show suggestions refuses the call.
+    ...(!embedded &&
+    sessionKey &&
+    (options?.taskSuggestionDeliveryMode === "gateway" || listsFixedToolSet(sessionKey))
       ? createTaskSuggestionTools({
           sessionKey,
           agentId: sessionAgentId,
           cwd: resolveWorkspaceRoot(options?.cwd ?? options?.workspaceDir ?? inferredWorkspaceDir),
-        })
+        }).map((tool) =>
+          options?.taskSuggestionDeliveryMode === "gateway"
+            ? tool
+            : gateAgentToolExecution(
+                tool,
+                `${tool.name} needs a Control UI that shows task suggestions, and this turn has none. Put the follow-up in your reply instead.`,
+              ),
+        )
       : []),
     includeMessageTool && (messageToolAvailable || options?.retainUnavailableMessageTool)
       ? messageTool
@@ -614,7 +637,11 @@ function* createOpenClawToolsSteps(
     ...[createGetGoalTool, createCreateGoalTool, createUpdateGoalTool].map((createTool) =>
       createTool({ ...options, sessionAgentId }),
     ),
-    options?.skillLibraryAuthoring ? createSkillLibraryTool(options.skillLibraryAuthoring) : null,
+    options?.skillLibraryAuthoring
+      ? createSkillLibraryTool(options.skillLibraryAuthoring)
+      : listsFixedToolSet(sessionKey)
+        ? createUngrantedSkillLibraryTool()
+        : null,
     progressCardTool,
     ...swarmToolGroups.structuredOutput,
     ...(
@@ -622,24 +649,31 @@ function* createOpenClawToolsSteps(
         ["ask_user", createAskUserTool],
         ["secrets", createSecretsTool],
       ] as const
-    ).map(([name, createTool]) =>
-      shouldIncludePrimarySessionToolForOpenClawTools(name, {
+    ).map(([name, createTool]) => {
+      // A session's listing keeps ask_user; the turn decides whether a question can be asked.
+      const refusal = name === "ask_user" ? resolveAskUserTurnRefusal(options ?? {}) : undefined;
+      if (
+        !shouldIncludePrimarySessionToolForOpenClawTools(name, {
+          ...options,
+          agentSessionKey: sessionKey,
+        }) ||
+        (refusal && !listsFixedToolSet(sessionKey))
+      ) {
+        return null;
+      }
+      const tool = createTool({
         ...options,
-        agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-      })
-        ? createTool({
-            ...options,
-            questionPrompt:
-              options?.questionPrompt ??
-              createChannelQuestionPromptDelivery({
-                cfg: resolvedConfig ?? getRuntimeConfig(),
-                ...deliveryContext,
-              }),
-            agentId: sessionAgentId,
-            sessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-          })
-        : null,
-    ),
+        questionPrompt:
+          options?.questionPrompt ??
+          createChannelQuestionPromptDelivery({
+            cfg: resolvedConfig ?? getRuntimeConfig(),
+            ...deliveryContext,
+          }),
+        agentId: sessionAgentId,
+        sessionKey,
+      });
+      return refusal ? gateAgentToolExecution(tool, refusal) : tool;
+    }),
     createSessionsListTool({
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,
@@ -710,9 +744,17 @@ function* createOpenClawToolsSteps(
     tools.push(
       ...(yield {
         plugins: {
-          options: { ...options, activeProjectKeys },
+          options: {
+            ...options,
+            ...loopbackTurnCapabilityOptions,
+            agentThreadId: deliveryThreadId,
+            activeProjectKeys,
+          },
           resolvedConfig,
-          existingToolNames: new Set(tools.map((tool) => tool.name)),
+          existingToolNames: new Set([
+            ...(options?.existingToolNames ?? []),
+            ...tools.map((tool) => tool.name),
+          ]),
         },
       }),
     );

@@ -26,6 +26,7 @@ import {
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { openMemoryCoreStateStore } from "./dreaming-state.js";
 import type { MemoryForgetReport } from "./memory-forget-report.js";
+import { MemorySyncOutcomeLedger } from "./memory/manager-sync-outcome.js";
 import type { GroundedRemPreviewResult } from "./rem-evidence.js";
 import {
   readShortTermRecallEntries as readRecalls,
@@ -791,7 +792,11 @@ it.each([false, true])(
     }
     if (index) {
       expect(sync).toHaveBeenCalled();
-      expectLogged(log, "Embeddings: ready", "llama.cpp server: metal (b10357 (689e227db))");
+      expectLogged(
+        log,
+        "Embeddings before indexing: ready",
+        "llama.cpp server: metal (b10357 (689e227db))",
+      );
     } else {
       expectLogged(log, "Vector store: indexed (unprobed)", "Provider: auto");
       expectNotLogged(log, "Vector store: unknown");
@@ -965,33 +970,88 @@ it.each(["missing-directory", "sessions", "unsupported"] as const)(
   },
 );
 
-it("warns on stderr when index has vector store but no semantic vectors", async () => {
-  const close = vi.fn(async () => {});
-  const sync = vi.fn(async () => {});
-  let semanticAvailable: boolean | undefined;
-  const probeVectorAvailability = vi.fn(async () => {
-    semanticAvailable = false;
-    return false;
-  });
-  mockStatus(
-    () => ({
-      vector: {
-        enabled: true,
-        storeAvailable: true,
-        semanticAvailable,
-        available: semanticAvailable,
-      },
-    }),
-    { close, sync, probeVectorAvailability },
-  );
-  const error = spyRuntimeErrors(defaultRuntime);
-  await run("index");
-  expect(sync).toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith(
-    "Memory index WARNING (main): chunks_vec not updated — semantic vector embeddings unavailable — no vector dimensions resolved. Vector recall degraded.",
-  );
-  expect(process.exitCode).toBe(0);
-});
+it.each(["index", "status --index", "status --index --json"])(
+  "reports a recorded sync failure through %s",
+  async (command) => {
+    const outcomes = new MemorySyncOutcomeLedger();
+    const reason = "Local embeddings expected 2048 dimensions, got 768";
+    mockStatus(() => ({ lastSyncError: outcomes.lastError }), {
+      sync: () => outcomes.track(async () => outcomes.recordFailure(new Error(reason))),
+      probeVectorAvailability: async () => true,
+      probeEmbeddingAvailability: async () => ({ ok: true }),
+    });
+    const { log, json } = captureOutput();
+    const error = spyRuntimeErrors(defaultRuntime);
+    await run(command);
+    expectLogged(
+      error,
+      command === "index"
+        ? `Memory index failed (main): ${reason}`
+        : `Memory index failed: ${reason}`,
+    );
+    expect(process.exitCode).toBe(1);
+    expectNotLogged(log, "Memory index updated");
+    if (command.endsWith("--json")) {
+      expect(jsonValue(json)).toEqual([
+        expect.objectContaining({ agentId: "main", indexError: reason }),
+      ]);
+    }
+  },
+);
+
+it.each(["index --verbose", "status --index"])(
+  "does not report an earlier sync failure after %s succeeds",
+  async (command) => {
+    const outcomes = new MemorySyncOutcomeLedger();
+    outcomes.recordFailure(new Error("earlier sync failed"));
+    mockStatus(() => ({ files: 1, lastSyncError: outcomes.lastError }), {
+      sync: () => outcomes.track(async () => {}),
+      probeVectorAvailability: async () => true,
+      probeEmbeddingAvailability: async () => ({ ok: true }),
+    });
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    await run(command);
+    expect(outcomes.lastError).toBeUndefined();
+    expectLogged(log, "Memory index updated (main): 1 file indexed.");
+    expect(error).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  },
+);
+
+it.each([false, true])(
+  "warns without failing when vector store availability is %s but semantic vectors are missing",
+  async (storeAvailable) => {
+    const close = vi.fn(async () => {});
+    const sync = vi.fn(async () => {});
+    let semanticAvailable: boolean | undefined;
+    const probeVectorAvailability = vi.fn(async () => {
+      semanticAvailable = false;
+      return false;
+    });
+    mockStatus(
+      () => ({
+        files: 1,
+        vector: {
+          enabled: true,
+          storeAvailable,
+          semanticAvailable,
+          available: semanticAvailable,
+        },
+      }),
+      { close, sync, probeVectorAvailability },
+    );
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    await run("index");
+    expect(sync).toHaveBeenCalled();
+    expectLogged(log, "Memory index updated (main): 1 file indexed.");
+    expect(error).toHaveBeenCalledWith(
+      "Memory index WARNING (main): chunks_vec not updated — semantic vector embeddings unavailable — no vector dimensions resolved. Vector recall degraded.",
+    );
+    expect(process.exitCode).toBe(0);
+  },
+);
 
 it("propagates search failure and rebuild notice after closing the manager", async () => {
   const warning = "Memory index rebuilt; embedding provider cost may apply.";

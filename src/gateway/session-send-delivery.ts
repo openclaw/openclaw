@@ -16,8 +16,6 @@ type SessionSendDelivery = {
   target: SessionSendDeliveryEndpoint;
   sandboxed: boolean;
   message: string;
-  /** Returned results owe no new reply; retain their host-authored intake instructions. */
-  returnedResult?: { extraSystemPrompt: string; hideInput?: boolean };
 };
 
 type Admission = { delivery: SessionSendDelivery };

@@ -38,7 +38,9 @@ export function storeRunContext(
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
+  context.projectMemoryBudget = undefined;
   context.transcriptContinuation = undefined;
+  context.reactivelyRefreshedAccounts = undefined;
   context.registeredAt ??= Date.now();
   registryState.contexts.set(runId, context);
   recordAgentEventRouting(runId, context, predecessor);
@@ -108,6 +110,7 @@ export function getAgentRunContextOwnerStatus(
 }
 
 export function bumpAgentRunIndexVersion(
+  runId?: string,
   context?: AgentRunContext,
   previous?: AgentRunContext,
 ): void {
@@ -125,11 +128,13 @@ export function bumpAgentRunIndexVersion(
             sessionKey,
             agentId,
             scope: "runtime",
+            runtimeRunId: runId,
             ...(sessionId ? { runtimeSession: { sessionId, agentId } } : {}),
           }
         : {
             all: true,
             scope: "agent-runs",
+            runtimeRunId: runId,
             ...(sessionId ? { runtimeSession: { sessionId, agentId } } : {}),
           },
     );

@@ -111,9 +111,7 @@ it.each([300, 500, 1280])(
       expect(message.textContent).toBe(diagnostic);
       expect(message.getAttribute("role")).toBe("alert");
       expect(
-        notice.querySelector(
-          "details, summary, [aria-expanded], .lazy-view-error__chevron, .report-issue-link",
-        ),
+        notice.querySelector("details, summary, [aria-expanded], .lazy-view-error__chevron"),
       ).toBeNull();
       const style = getComputedStyle(message);
       expect([style.whiteSpace, style.overflowX, style.textOverflow]).toEqual([

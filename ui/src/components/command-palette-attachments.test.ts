@@ -154,7 +154,7 @@ describe("command palette attachments", () => {
     await waitForSolid(() =>
       expect(query(".chat-attachment-file__name")?.textContent).toBe("brief.pdf"),
     );
-    expectErrorToast("Could not attach file. Try again.");
+    expectErrorToast("Couldn’t attach this file. Try adding it again.");
     query<HTMLButtonElement>(".chat-attachment-remove")!.click();
     await palette.updateComplete;
     expect(query(".cmd-palette__search")?.hasAttribute("inert")).toBe(true);
@@ -397,7 +397,7 @@ describe("command palette attachments", () => {
       );
       expect(query(".chat-attachment-failures")).toBeNull();
       expect(replacement.value).toBe("Keep every image");
-      expectErrorToast("File too large. Try a smaller file.");
+      expectErrorToast("Over the size limit. Try a smaller file.");
     }
     if (outcome === "ready" || delayedPolicy) {
       await vi.waitFor(() =>

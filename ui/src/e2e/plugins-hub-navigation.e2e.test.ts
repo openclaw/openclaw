@@ -265,6 +265,50 @@ function customizeSidebar(page: Page, mobile: boolean) {
 }
 
 suite.define(() => {
+  it("opens Plugins when the enabled Workshop is unavailable on this connection", async () => {
+    await suite.withPage({ viewport: { width: 1174, height: 844 } }, async ({ page }) => {
+      const inventory = methodResponses["plugins.list"];
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["plugins.list"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.list": {
+            ...inventory,
+            plugins: [
+              {
+                ...inventory.plugins[0],
+                id: "skill-workshop",
+                name: "Skill Workshop",
+                description: "Let agents save and improve skills.",
+              },
+            ],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}skills/workshop`);
+      await waitForControlUiRoute(page, {
+        pathname: "/skills/workshop",
+        routeId: "skill-workshop",
+      });
+      const panel = page.locator(".sw-plugin-off");
+      await panel
+        .getByText("Skill Workshop is on, but it isn’t available on this connection.", {
+          exact: true,
+        })
+        .waitFor();
+      expect(await panel.getByRole("button", { name: "Turn on Skill Workshop" }).count()).toBe(0);
+      expect(await panel.getByRole("button", { name: "Reload", exact: true }).count()).toBe(0);
+      await captureScreenshot(page, "workshop-unavailable.png");
+
+      const plugins = panel.getByRole("link", { name: "Open Plugins", exact: true });
+      await expect.poll(() => plugins.count()).toBe(1);
+      await plugins.click();
+      await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      await page.locator(".plugins-hub-header").getByRole("heading", { name: "Plugins" }).waitFor();
+      expect(await gateway.getRequests("plugins.setEnabled")).toEqual([]);
+    });
+  });
+
   it("fills the first Channels row gap, then waits for scrolling before fetching again", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
       const channel = (index: number) => ({
@@ -714,6 +758,24 @@ suite.define(() => {
       }
     },
   );
+  it("keeps a long installed plugin name inside its sidebar link", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const name = "Workboard Release Evidence and Cross-Platform Accessibility Review";
+      const inventory = methodResponses["plugins.list"];
+      await installMockGateway(page, {
+        featureMethods: ["plugins.list"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.list": { ...inventory, plugins: [{ ...inventory.plugins[0], name }] },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "plugins");
+      await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+      const row = customizeSidebar(page, true).row(name);
+      expect(await row.evaluate((link) => link.scrollWidth - link.clientWidth)).toBe(0);
+    });
+  });
+
   it("lists the Customize pages in its sidebar", async () => {
     const context = await createContext({ width: 1280, height: 800 });
     const page = await context.newPage();
@@ -733,9 +795,35 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForControlUiRoute(page, { routeId: "chat" });
+      const rail = page.locator(
+        'openclaw-app-sidebar .sidebar-rail [data-sidebar-entry="route:plugins"]',
+      );
+      const railLink = rail.getByRole("link", { name: "Customize", exact: true });
+      const glyph = railLink.locator("svg");
+      await railLink.hover();
+      await page.getByRole("tooltip", { name: "Customize", exact: true }).waitFor();
+      expect(await glyph.getAttribute("viewBox")).toBe("0 0 24 24");
+      expect(await glyph.locator("rect").count()).toBe(3);
+      expect(await glyph.locator("path").getAttribute("d")).toBe("M17.5 14.5v6M14.5 17.5h6");
+
       const customize = customizeSidebar(page, false);
       await customize.select();
       await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      expect(await railLink.getAttribute("aria-current")).toBe("page");
+      expect(await glyph.locator('rect[fill="currentColor"][stroke="none"]').count()).toBe(3);
+      expect(await glyph.locator("path").getAttribute("d")).toBe("M17.5 14v7M14 17.5h7");
+      const dimensions = await railLink.evaluate((button) => {
+        const control = button.getBoundingClientRect();
+        const icon = button.querySelector("svg")!.getBoundingClientRect();
+        return {
+          icon: [icon.width, icon.height],
+          center: [
+            icon.x + icon.width / 2 - control.x - control.width / 2,
+            icon.y + icon.height / 2 - control.y - control.height / 2,
+          ],
+        };
+      });
+      expect(dimensions).toEqual({ icon: [19, 19], center: [0, 0] });
       await customize.row("Templates").waitFor();
       expect(
         await customize.sidebar

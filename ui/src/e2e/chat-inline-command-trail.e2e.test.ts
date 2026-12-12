@@ -33,7 +33,7 @@ async function toggleInline(pane: Locator, enabled: boolean) {
   await trigger.click();
 }
 
-async function startRun(page: Page, bubbles = false) {
+async function startRun(page: Page, bubbles = false, grouped = false) {
   const row = {
     key: sessionKey,
     sessionId: "inline-command-session",
@@ -41,12 +41,24 @@ async function startRun(page: Page, bubbles = false) {
     verboseLevel: "full",
     updatedAt: 1_000,
   };
+  const initial = {
+    messages: [],
+    sessionId: row.sessionId,
+    sessionInfo: row,
+    verboseLevel: "full",
+  };
   const gateway = await installMockGateway(page, {
+    methodResponses: grouped ? { "chat.startup": initial, "chat.history": initial } : undefined,
     sessionKey,
     sessionInfo: row,
     sessions: [row],
     historyMessages: [],
   });
+  if (grouped) {
+    await page.addInitScript((key) => {
+      localStorage.setItem(key, JSON.stringify({ chatShowToolCalls: true }));
+    }, controlUiBundledSettingsStorageKey(suite.server.baseUrl));
+  }
   if (bubbles) {
     await page.route("**/control-ui-config.json", (route) =>
       route.fulfill({
@@ -115,6 +127,58 @@ async function saveHistory(
 }
 
 suite.define(() => {
+  it("leases full progress only while an expanded grouped command is running", async () => {
+    await suite.withPage({ viewport: { width: 1200, height: 800 } }, async ({ page }) => {
+      const { pane, tool, gateway, events, runId, now, row } = await startRun(page, false, true);
+      const subscriptions = () => gateway.getRequests("sessions.messages.subscribe");
+      const fullRequests = async () =>
+        (await subscriptions()).filter(
+          ({ params }) => (params as { includeLiveToolOutput?: boolean }).includeLiveToolOutput,
+        ).length;
+      expect(await fullRequests()).toBe(0);
+      const start = { phase: "start", args: { command: "printf grouped-progress" } };
+      await tool("grouped", start);
+      await saveHistory(gateway, {
+        sessionId: row.sessionId,
+        verboseLevel: "full",
+        sessionInfo: { ...row, hasActiveRun: true, activeRunIds: [runId], status: "running" },
+        messages: [],
+        inFlightRun: { runId, startedAt: now, text: "", events },
+      });
+      const activity = pane.locator(".chat-activity-group__summary").first();
+      await activity.waitFor();
+      if ((await activity.getAttribute("aria-expanded")) === "false") {
+        await activity.click();
+      }
+      const card = pane.locator(".chat-tool-msg-collapse--manual").filter({
+        has: pane.page().locator(".chat-tool-row__cmd", { hasText: "printf grouped-progress" }),
+      });
+      const toggle = card.locator(".chat-tool-row");
+      await expect.poll(() => toggle.getAttribute("aria-expanded")).toBe("true");
+      await expect.poll(fullRequests).toBe(1);
+      await tool("grouped", {
+        phase: "update",
+        outputOnly: true,
+        partialResult: "stdout before result",
+      });
+      await expect
+        .poll(() => card.locator(".chat-tool-msg-body").textContent())
+        .toContain("stdout before result");
+      expect(await fullRequests()).toBe(1);
+      const wantsOutput = async () =>
+        Boolean(
+          ((await subscriptions()).at(-1)?.params as { includeLiveToolOutput?: boolean })
+            ?.includeLiveToolOutput,
+        );
+      await toggle.click();
+      await expect.poll(wantsOutput).toBe(false);
+      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      await toggle.click();
+      await expect.poll(wantsOutput).toBe(true);
+      await tool("grouped", { phase: "result", result: "Final result" });
+      await expect.poll(wantsOutput).toBe(false);
+    });
+  });
   it("caps wrapped live previews at three visual rows while keeping the newest output visible", async () => {
     await suite.withPage(
       { viewport: { width: 1200, height: 800 }, locale: "en-US", reducedMotion: "reduce" },

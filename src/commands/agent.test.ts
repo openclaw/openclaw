@@ -60,7 +60,6 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveEffectiveAgentSkillFilter } from "../skills/discovery/agent-filter.js";
 import {
   loadVisibleSkills,
   loadWorkspaceSkills,
@@ -159,6 +158,7 @@ vi.mock("../agents/thinking-runtime.js", () => {
         entry.id === model &&
         entry.reasoning !== undefined,
     ) ?? false;
+  const effectiveAgentRuntime = vi.fn((_params?: unknown) => "openclaw");
   return {
     hasResolvedThinkingCatalogEntry: (params: {
       catalog?: Catalog;
@@ -174,7 +174,11 @@ vi.mock("../agents/thinking-runtime.js", () => {
     normalizeThinkingCatalogProviders: <T extends { provider: string }>(catalog: T[]) =>
       catalog.map((entry) => ({ ...entry, provider: entry.provider.toLowerCase() })),
     resolveCandidateThinkingLevel: ({ level }: { level?: string }) => level,
-    resolveEffectiveAgentRuntime: vi.fn(() => "openclaw"),
+    resolveEffectiveAgentRuntime: effectiveAgentRuntime,
+    resolveCandidateAgentRuntime: (params: { agentRuntime?: string | null }) =>
+      params.agentRuntime && params.agentRuntime !== "auto" && params.agentRuntime !== "default"
+        ? params.agentRuntime
+        : effectiveAgentRuntime(params),
   };
 });
 
@@ -818,7 +822,6 @@ describe("agentCommand", () => {
     cfg,
   }) => {
     cfg.agents!.defaults!.skills = ["allowed-skill"];
-    vi.mocked(resolveEffectiveAgentSkillFilter).mockReturnValueOnce(["allowed-skill"]);
     mockUserInvocableSkills(home, ["hidden-skill"]);
 
     await expect(runIngress({ message: "$hidden_skill", agentId: "main" })).rejects.toThrow(

@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle and durable cron mutations; requester
+// admission is covered by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import * as cronStore from "../cron/service/store.js";
@@ -280,6 +288,26 @@ describe("buildGatewayCronService stream lifecycle", () => {
       });
     },
   );
+
+  it("keeps a paused exhausted source stopped through shutdown", async () => {
+    const { state, spawn } = watchSource("server-cron-stream-paused-exhausted");
+    const { id } = await addSource(state, "exhausted watcher");
+    await state.cron.update(id, {
+      state: { streamRestartExhausted: true, streamError: "source exhausted its restarts" },
+    });
+    const paused = await state.cron.update(id, { enabled: false });
+    await state.reconcileStreamWatchers?.();
+    const reconciled = await state.cron.readJob(id);
+    await state.stopStreamWatchers?.();
+    for (const job of [paused, reconciled, await state.cron.readJob(id)]) {
+      expect(job).toMatchObject({
+        enabled: false,
+        state: { streamStatus: "stopped", streamRestartExhausted: true },
+      });
+      expect(job?.state.streamError).toBeUndefined();
+    }
+    expect(spawn).toHaveBeenCalledOnce();
+  });
 
   it.each(["enable", "clear exhaustion"] as const)(
     "keeps %s recovery in effect after retryable cleanup succeeds",

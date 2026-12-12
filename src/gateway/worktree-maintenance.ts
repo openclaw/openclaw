@@ -349,6 +349,7 @@ export function startWorktreeMaintenance(params: {
                   },
                   beforeTemplateRemoval: beforeRemoval,
                   beforeArtifactRemoval: assertBetweenRemovals,
+                  beforeOrphanRemoval: beforeRemoval,
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
                     // Runs while removal errors propagate, so it leaves the throw to the next guard.

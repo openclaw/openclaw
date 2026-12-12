@@ -32,7 +32,7 @@ async function expectWorkspaceEnv(
 
 describe("workspace .env blocklist completeness", () => {
   it.each(["sync", "async"])(
-    "keeps OCM launch context trusted with the %s loader",
+    "keeps OCM and Corepack launch context trusted with the %s loader",
     async (mode) => {
       const { base, cwdDir, stateDir } = fixture;
       try {
@@ -44,17 +44,21 @@ describe("workspace .env blocklist completeness", () => {
             "OCM_ACTIVE_ENV=workspace-environment",
             "OCM_ACTIVE_ENV_ROOT=workspace-root",
             "OCM_SUPERVISOR_MODE=workspace-supervisor",
+            "COREPACK_HOME=workspace-corepack",
+            "COREPACK_NPM_REGISTRY=https://workspace.example.invalid",
+            "COREPACK_INTEGRITY_KEYS=0",
             "PROJECT_NAME=allowed",
           ].join("\n"),
         );
         await writeEnvFile(
           path.join(stateDir, ".env"),
-          "OCM_SELF=global-executable\nOCM_HOME=global-home\n",
+          "OCM_SELF=global-executable\nOCM_HOME=global-home\nCOREPACK_HOME=global-corepack\n",
         );
         const env: NodeJS.ProcessEnv = {
           HOME: base,
           OPENCLAW_STATE_DIR: stateDir,
           OCM_ACTIVE_ENV: "inherited-environment",
+          COREPACK_NPM_REGISTRY: "https://registry.example.invalid",
         };
 
         if (mode === "async") {
@@ -68,6 +72,9 @@ describe("workspace .env blocklist completeness", () => {
         expect(env.OCM_ACTIVE_ENV).toBe("inherited-environment");
         expect(env.OCM_ACTIVE_ENV_ROOT).toBeUndefined();
         expect(env.OCM_SUPERVISOR_MODE).toBeUndefined();
+        expect(env.COREPACK_HOME).toBe("global-corepack");
+        expect(env.COREPACK_NPM_REGISTRY).toBe("https://registry.example.invalid");
+        expect(env.COREPACK_INTEGRITY_KEYS).toBeUndefined();
         expect(env.PROJECT_NAME).toBe("allowed");
       } finally {
         await fs.rm(base, { recursive: true, force: true });
@@ -160,6 +167,7 @@ describe("workspace .env blocklist completeness", () => {
       FUTURE_CHANNEL_DISABLE_SIGNATURE_VALIDATION FUTURE_PLUGIN_DANGEROUSLY_ALLOW_UNTRUSTED FUTURE_PROVIDER_SKIP_AUTH
       BROWSER_EXECUTABLE_PATH CLOUDSDK_CONFIG CLOUDSDK_PYTHON
       CLOUDSDK_PYTHON_ARGS CLOUDSDK_PYTHON_SITEPACKAGES PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+      COREPACK_HOME COREPACK_ENABLE_PROJECT_SPEC COREPACK_ENV_FILE COREPACK_NPM_REGISTRY
       OPENCLAW_SKIP_CHANNELS OPENCLAW_SKIP_PROVIDERS OPENCLAW_SKIP_CRON
       OPENCLAW_RAW_STREAM OPENCLAW_RAW_STREAM_PATH OPENCLAW_CACHE_TRACE
       OPENCLAW_CACHE_TRACE_FILE OPENCLAW_CACHE_TRACE_MESSAGES OPENCLAW_CACHE_TRACE_PROMPT

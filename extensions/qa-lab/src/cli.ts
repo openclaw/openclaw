@@ -22,6 +22,7 @@ import {
   QA_FRONTIER_PARITY_BASELINE_LABEL,
   QA_FRONTIER_PARITY_CANDIDATE_LABEL,
 } from "./providers/live-frontier/parity.js";
+import type { ReleaseDifferentialOptions } from "./release-differential.runtime.js";
 import type { QaProviderModeInput } from "./run-config.js";
 import { hasQaScenarioPack } from "./scenario-catalog.js";
 
@@ -243,6 +244,23 @@ export function registerQaLabCli(program: Command) {
     }),
   );
 
+  qa.command("differential")
+    .description("Compare packaged update, onboarding, and Doctor behavior with the last release")
+    .requiredOption("--candidate <tarball>", "Packed OpenClaw build to test")
+    .option(
+      "--baseline <version-or-tarball>",
+      "Use a pinned release or a known-good .tgz for replay (default: latest stable)",
+    )
+    .option("--driver-version <version>", "Start both update journeys on this published release")
+    .option("--lane <name>", "Replay only update, onboard, or doctor (default: all three)")
+    .option("--output-dir <path>", "Empty repository-relative directory for evidence")
+    .action(
+      qaCliAction(async (opts: ReleaseDifferentialOptions) => {
+        const { runReleaseDifferential } = await import("./release-differential.runtime.js");
+        await runReleaseDifferential(opts);
+      }),
+    );
+
   qa.command("suite")
     .description("Run repo-backed QA scenarios against the QA gateway lane")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")
@@ -410,7 +428,7 @@ export function registerQaLabCli(program: Command) {
     );
 
   qa.command("jsonl-replay")
-    .description("Replay curated JSONL transcripts through the runtime parity replay harness")
+    .description("List curated JSONL transcripts and user turns without running either runtime")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")
     .option(
       "--transcripts <path>",
@@ -426,6 +444,18 @@ export function registerQaLabCli(program: Command) {
     .option("--output-dir <path>", "Artifact directory for the JSONL replay report")
     .action(
       qaCliAction(async (opts) => (await loadQaLabCliRuntime()).runQaJsonlReplayCommand(opts)),
+    );
+
+  qa.command("knowledge-eval")
+    .description("Compare saved corrections and fresh-chat answers on two OpenClaw builds")
+    .requiredOption("--baseline <checkout>", "Built baseline checkout")
+    .requiredOption("--candidate <checkout>", "Built candidate checkout")
+    .option("--output-dir <path>", "Repository-relative directory for trial results")
+    .action(
+      qaCliAction(async (opts: { baseline: string; candidate: string; outputDir?: string }) => {
+        const { runKnowledgeEval } = await import("./knowledge-eval.js");
+        await runKnowledgeEval(opts);
+      }),
     );
 
   qa.command("character-eval")

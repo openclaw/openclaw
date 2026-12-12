@@ -37,7 +37,7 @@ it("commits member roles and their namespace together, including import and inde
           onlyIfUnassigned,
         },
       ],
-      { onRoleChanged: changed },
+      { onRoleCommitted: changed },
     );
   const read = async () => ({
     profile: (await listProfiles()).find(({ id }) => id === profile.id)?.role,
@@ -70,6 +70,14 @@ it("commits member roles and their namespace together, including import and inde
   });
   await closeOpenClawStateDatabaseAsync();
   expect(await read()).toEqual({ profile: "viewer", membership: "viewer" });
+
+  changed.mockClear();
+  await commit("viewer");
+  expect(changed).toHaveBeenCalledExactlyOnceWith({
+    profileId: profile.id,
+    previousRole: "viewer",
+    role: "viewer",
+  });
 
   await setCanonicalUserProfileRole(profile.id, "admin");
   changed.mockClear();

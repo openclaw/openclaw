@@ -1,12 +1,10 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
-import type { CompactionReplayRejection } from "@openclaw/ai/transports";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { resolveToolCallArgumentsEncoding } from "../../../plugins/provider-model-compat.js";
-import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
@@ -26,10 +24,7 @@ import {
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
-import {
-  repairRejectedCompactionReplayInSessionManager,
-  repairRejectedThinkingReplayInSessionManager,
-} from "../thinking-replay-repair.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../thinking-replay-repair.js";
 import {
   dropReasoningFromHistory,
   dropThinkingBlocks,
@@ -61,50 +56,6 @@ import {
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
-import { wrapStreamObjectSettlement } from "./stream-wrapper.js";
-
-type CompactionReplayStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
-};
-
-function wrapStreamFnWithCompactionReplayRepair(
-  streamFn: StreamFn,
-  onRejected: (checkpoint: CompactionReplayRejection) => Promise<void>,
-): StreamFn {
-  return async (model, context, options) => {
-    const trackRepair = captureAsyncWorkTracker();
-    const repairs: Promise<void>[] = [];
-    const joinRepairs = async () => {
-      let joined = 0;
-      while (joined !== repairs.length) {
-        joined = repairs.length;
-        const settled = await Promise.allSettled(repairs);
-        const rejected = settled.find((result) => result.status === "rejected");
-        if (rejected?.status === "rejected") {
-          throw rejected.reason;
-        }
-      }
-    };
-    const replayOptions = options as CompactionReplayStreamOptions | undefined;
-    const nextOptions: CompactionReplayStreamOptions = {
-      ...options,
-      onCompactionRejected: (checkpoint) => {
-        const repair = trackRepair(() => onRejected(checkpoint));
-        repairs.push(repair);
-        void repair.catch(() => {});
-        replayOptions?.onCompactionRejected?.(checkpoint);
-      },
-    };
-    let response: Awaited<ReturnType<StreamFn>>;
-    try {
-      response = await streamFn(model, context, nextOptions);
-    } catch (error) {
-      await joinRepairs();
-      throw error;
-    }
-    return wrapStreamObjectSettlement(response, joinRepairs, () => repairs.length > 0);
-  };
-}
 
 export function installEmbeddedAttemptStreamGuards(
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -112,8 +63,6 @@ export function installEmbeddedAttemptStreamGuards(
     onRejectedProviderReplayRepaired: () => void;
     onIdleTimeout: (error: Error) => void;
     diagnosticOwner: DiagnosticEmbeddedRunOwner;
-    /** Whether stopping at this request boundary leaves the tool batch continuable. */
-    isToolBoundarySafe: () => boolean;
   },
 ) {
   const { attempt } = input;
@@ -127,7 +76,6 @@ export function installEmbeddedAttemptStreamGuards(
     state: { systemPromptText },
     transcriptPolicy,
     transport: {
-      compactionReplayEnabled,
       effectiveAgentTransport,
       effectivePromptCacheRetention,
       streamStrategy,
@@ -155,48 +103,29 @@ export function installEmbeddedAttemptStreamGuards(
       return providerStream(model, context, options);
     };
   }
-  const repairRejectedReplay = async (
-    kind: "compaction" | "thinking",
-    checkpoint?: CompactionReplayRejection,
-  ): Promise<void> => {
+  const repairRejectedThinkingReplay = async (): Promise<void> => {
     try {
-      const repairParams = {
-        sessionManager,
-        sessionFile: attempt.sessionFile,
-        sessionId: attempt.sessionId,
-        sessionKey: attempt.sessionKey,
-        agentId: sessionAgentId,
-      };
       await withSessionManagerWrite(sessionManager, async () => {
         abortSignal.throwIfAborted();
-        let repair;
-        if (kind === "compaction") {
-          if (!checkpoint) {
-            log.warn(
-              `[session-recovery] unable to repair rejected compaction replay: ` +
-                `checkpoint identity unavailable sessionId=${session.sessionId}`,
-            );
-            return;
-          }
-          repair = await repairRejectedCompactionReplayInSessionManager({
-            ...repairParams,
-            checkpoint,
-          });
-        } else {
-          repair = await repairRejectedThinkingReplayInSessionManager(repairParams);
-        }
+        const repair = await repairRejectedThinkingReplayInSessionManager({
+          sessionManager,
+          sessionFile: attempt.sessionFile,
+          sessionId: attempt.sessionId,
+          sessionKey: attempt.sessionKey,
+          agentId: sessionAgentId,
+        });
         if (repair.repaired) {
           callbacks.onRejectedProviderReplayRepaired();
           return;
         }
         log.warn(
-          `[session-recovery] provider rejected ${kind} replay but transcript repair made no changes: ` +
+          `[session-recovery] provider rejected thinking replay but transcript repair made no changes: ` +
             `sessionId=${session.sessionId} reason=${repair.reason ?? "unknown"}`,
         );
       });
     } catch (error) {
       log.warn(
-        `[session-recovery] unable to repair rejected ${kind} replay: ` +
+        `[session-recovery] unable to repair rejected thinking replay: ` +
           `sessionId=${session.sessionId} error=${String(error)}`,
       );
     }
@@ -275,7 +204,7 @@ export function installEmbeddedAttemptStreamGuards(
   ) {
     installStreamWrapper(wrapAnthropicStreamWithRecovery, {
       id: session.sessionId,
-      onRecoveredAnthropicThinking: () => repairRejectedReplay("thinking"),
+      onRecoveredAnthropicThinking: repairRejectedThinkingReplay,
     });
   }
 
@@ -303,14 +232,6 @@ export function installEmbeddedAttemptStreamGuards(
         }),
         repairToolUseResultPairing: transcriptPolicy.repairToolUseResultPairing,
       });
-  }
-
-  // Responses and eligible Anthropic routes replay provider checkpoints; a rejected one must be
-  // stripped from its transcript owner or every later turn resends it.
-  if (isOpenAIResponsesApi || compactionReplayEnabled) {
-    installStreamWrapper(wrapStreamFnWithCompactionReplayRepair, (checkpoint) =>
-      repairRejectedReplay("compaction", checkpoint),
-    );
   }
 
   const innerStreamFn = session.agent.streamFn;
@@ -509,13 +430,10 @@ export function installEmbeddedAttemptStreamGuards(
         (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
           ? resolvePersistedRequestAnchor(args[1].messages, args[0])
           : undefined);
-      const pressure = await contextGuards.checkMidTurnPrecheck({
+      const pressure = await contextGuards.observeRequestPressure({
         context: args[1],
         fixedTokenPressure: args[3],
         previousRequest,
-        measuredContextTokens:
-          args[4]?.contextTokens ?? (adjacent ? previous?.contextTokens : undefined),
-        boundarySafe: callbacks.isToolBoundarySafe,
       });
       if (args[0].api === "openai-completions") {
         measuredRequestPressure.set(

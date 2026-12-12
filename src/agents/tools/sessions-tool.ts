@@ -19,6 +19,8 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import { getSubagentRunsForRequesterSession } from "../subagents/registry/subagent-registry-memory.js";
+import { latestSubagentRun } from "../subagents/registry/subagent-run-generation.js";
 import type { AnyAgentTool } from "./common.js";
 import {
   jsonResult,
@@ -299,7 +301,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       }
       if (action === "reset" || action === "delete") {
         const rawKey = readToolStringParam(params, "sessionKey", { required: true });
-        const { agentId, isRequesterSession, key } = await resolvePatchTarget(
+        const { agentId, isRequesterSession, key, requesterSessionKey } = await resolvePatchTarget(
           opts,
           rawKey,
           gatewayRequest,
@@ -312,7 +314,15 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         if (action === "delete") {
           // Archive returns the exact row generation. Carry it into the locked
           // delete so a concurrent reset cannot delete a replacement session.
-          const expectedSessionId = readToolStringParam(params, "expectedSessionId");
+          // A worker this session spawned is pinned to the incarnation its run record saved,
+          // so the caller can remove it without listing it first.
+          const expectedSessionId =
+            readToolStringParam(params, "expectedSessionId") ??
+            latestSubagentRun(
+              [...getSubagentRunsForRequesterSession(requesterSessionKey)].filter(
+                (run) => run.childSessionKey === key,
+              ),
+            )?.childSessionIdentity?.sessionId;
           if (!expectedSessionId) {
             throw new ToolInputError(
               "Session lifecycle action requires a durable session identity",

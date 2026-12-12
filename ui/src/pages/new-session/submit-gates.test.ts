@@ -566,7 +566,7 @@ describe("DraftSubmissionFlow submit gates", () => {
         "worktree-unavailable",
         result === "forbidden"
           ? "You need admin access to check Git for this folder. Ask an admin for access."
-          : "This folder cannot provide a Git checkout. Select New workspace to start empty, or choose a repository.",
+          : "OpenClaw can’t use this folder to start the session on a device. Choose New workspace to start without existing files, or pick a repository.",
       );
       await fixture.flow.submit();
       expect(fixture.context.sessions.createResult).not.toHaveBeenCalled();
@@ -595,7 +595,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     await vi.waitFor(() => expect(fixture.place.devices()).toHaveLength(1));
     fixture.place.selectDevice("build-mac");
 
-    expectGate(fixture.flow, "device-runtime", "This runtime doesn’t support paired devices");
+    expectGate(fixture.flow, "device-runtime", "This harness doesn’t support paired devices.");
     expect(fixture.request).not.toHaveBeenCalledWith("node.list", expect.anything());
   });
 

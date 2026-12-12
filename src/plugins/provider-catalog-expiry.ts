@@ -10,7 +10,7 @@ type CatalogExpiryCapture = {
   providers: Map<string, number>;
   servingLimits: Map<string, ModelServingContextLimit[]>;
   observedServingLimits?: ModelServingContextLimit[];
-  refreshKeys?: Set<string>;
+  refresh?: { seen: Set<string>; retained: Set<string> };
   expiresAt?: number;
   discoveryBudget?: {
     timeoutMs: number | null;
@@ -79,18 +79,25 @@ export async function captureProviderCatalogExpiries<T>(
   options: { refresh?: boolean } = {},
 ) {
   const providers = new Map<string, number>();
-  const refreshKeys = options.refresh ? new Set<string>() : undefined;
+  const refresh = options.refresh
+    ? { seen: new Set<string>(), retained: new Set<string>() }
+    : undefined;
   const servingLimits = new Map<string, ModelServingContextLimit[]>();
   const value = await capture.run(
     {
       providers,
-      refreshKeys,
+      refresh,
       servingLimits,
       discoveryBudget: capture.getStore()?.discoveryBudget,
     },
     load,
   );
-  return { value, providerExpiries: providers, servingLimits };
+  return {
+    value,
+    providerExpiries: providers,
+    servingLimits,
+    refreshedResponseKeys: refresh?.retained,
+  };
 }
 
 export async function withProviderCatalogExpiry<T>(
@@ -105,7 +112,7 @@ export async function withProviderCatalogExpiry<T>(
     providers: parent.providers,
     servingLimits: parent.servingLimits,
     observedServingLimits: [],
-    refreshKeys: parent.refreshKeys,
+    refresh: parent.refresh,
     discoveryBudget: parent.discoveryBudget,
   };
   const value = await capture.run(current, load);
@@ -123,7 +130,7 @@ export async function withProviderCatalogExpiry<T>(
 
 /** Bypass each selected response once, even when sibling hooks share its cache key. */
 export function consumeLiveCatalogRefresh(key: string): boolean {
-  const keys = capture.getStore()?.refreshKeys;
+  const keys = capture.getStore()?.refresh?.seen;
   if (!keys || keys.has(key)) {
     return false;
   }
@@ -145,9 +152,12 @@ export function recordLiveServingContextLimit(
 }
 
 /** Carry the cache's original deadline; a cache hit must not extend inventory freshness. */
-export function recordLiveCatalogExpiry(expiresAt: number): void {
+export function recordLiveCatalogExpiry(expiresAt: number, key?: string): void {
   const current = capture.getStore();
   if (current) {
     current.expiresAt = Math.min(current.expiresAt ?? Infinity, expiresAt);
+    if (key !== undefined) {
+      current.refresh?.retained.add(key);
+    }
   }
 }

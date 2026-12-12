@@ -76,6 +76,7 @@ export type ManagedWorktreeGcParams = WorktreeCleanupOwnerPolicy &
     beforeTemplateRemoval?: () => Promise<void>;
     /** Runs before each orphan or expired-snapshot removal starts; throw to stop the pass there. */
     beforeArtifactRemoval?: () => void;
+    beforeOrphanRemoval?: () => Promise<void>;
     checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
   };
 

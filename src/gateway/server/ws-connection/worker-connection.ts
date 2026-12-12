@@ -30,11 +30,19 @@ import {
   WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import {
+  WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { wantsToolAttemptEvents } from "../../../agents/tool-attempt-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../../../infra/plugin-approvals.js";
 import { rawDataByteLength } from "../../../infra/ws.js";
 import {
   getGatewaySuspendAdmissionPhase,
@@ -48,10 +56,12 @@ import type { GatewayConnectionWork } from "../../server-connection-work.js";
 import type { WorkerConnectionIdentity } from "../../worker-environments/connection-identity.js";
 import {
   getWorkerTurnModelObserver,
+  getWorkerTurnToolAdmission,
   runWorkerTurnAdmissionContinuation,
 } from "../../worker-environments/placement-turn-claim-events.js";
 import { isReplayableWorkerTranscriptCommitError } from "../../worker-environments/transcript-commit-failure.js";
 import type { PublicWorkerIngressContext } from "../public-worker-ingress-context.js";
+import { createWorkerFrameWriteObserver } from "../worker-frame-write.js";
 import { raiseGatewayReceiverPayloadLimit } from "../ws-receiver.js";
 import type { GatewayWsClient, WsHandshakePhase } from "../ws-types.js";
 import type { GatewayWsMessageHandlerParams } from "./message-handler-types.js";
@@ -84,6 +94,8 @@ const workerMethods = new Set<string>([
   ...WORKER_PROTOCOL_METHODS,
   ...WORKER_INFERENCE_METHODS,
   WORKER_TURN_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_MODEL_OBSERVATION_METHOD,
 ]);
 
@@ -104,7 +116,7 @@ type WorkerWsMessageHandlerParams = {
   advanceHandshakePhase(phase: WsHandshakePhase): void;
   setCloseCause(cause: string): void;
   setLastFrameMeta(meta: { type?: string; method?: string }): void;
-  logGateway: WorkerLogger;
+  logGateway: Pick<GatewayWsMessageHandlerParams["logGateway"], "warn" | "debug" | "isEnabled">;
   logWsControl: WorkerLogger;
   publicAdmission?: PublicWorkerIngressContext;
 };
@@ -114,7 +126,9 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let modelReportsSupported = false;
+  let transcriptCommitFailed = false;
   const toolOperations = new Set<string>();
+  const toolAdmissionOperations = new Map<string, (reason: "cancelled" | "timed_out") => boolean>();
   const connectionToolLifetime = new AbortController();
   const cleanup = () => {
     if (disposed) {
@@ -124,6 +138,9 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     connectionToolLifetime.abort(new Error("Worker tool connection closed"));
     clearTimeout(expiryTimer);
     toolOperations.clear();
+    for (const cancel of toolAdmissionOperations.values()) {
+      cancel("cancelled");
+    }
     params.socket.off("message", onMessage);
   };
   const closeWorker = (code: number, reason: WorkerProtocolCloseReason) => {
@@ -173,6 +190,8 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     id: string,
     admissionOpen: boolean,
   ) => {
+    const helloStartedAt = performance.now();
+    params.logGateway.debug("worker hello ingress", { connId: params.connId, atMs: Date.now() });
     if (!admissionOpen || params.isStartupPending?.()) {
       rejectAdmission({
         id,
@@ -268,6 +287,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
           scope: AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION,
           run,
         });
+    const admissionMs = performance.now() - helloStartedAt;
     if (!admission.ok) {
       if (admission.reason === "claim-rejected") {
         return;
@@ -305,6 +325,24 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       wantsToolAttemptEvents()
     ) {
       hello.observeToolAttempts = true;
+    }
+    const toolAdmission =
+      admission.identity.sessionId !== null &&
+      admission.identity.protocolFeatures.includes(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE)
+        ? getWorkerTurnToolAdmission(admission.identity)
+        : undefined;
+    if (toolAdmission) {
+      hello.admitToolCalls = true;
+      if (
+        admission.identity.protocolFeatures.includes(
+          WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+        )
+      ) {
+        hello.admitToolCallsInteractive = true;
+      }
+      if (!toolAdmission.matchAll && toolAdmission.toolNames.length > 0) {
+        hello.admitToolCallNames = [...toolAdmission.toolNames];
+      }
     }
     if (
       admission.identity.sessionId !== null &&
@@ -348,7 +386,25 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     params.setHandshakeState("connected");
     params.advanceHandshakePhase("session_attached");
     params.advanceHandshakePhase("hello_payload_prepared");
-    params.send(response);
+    const sent = params.send(
+      response,
+      createWorkerFrameWriteObserver(params.transport, params.logGateway, "Worker hello phase", {
+        connId: params.connId,
+        environmentId: admission.identity.environmentId,
+        runId: admission.identity.runId,
+      }),
+    );
+    if (sent.kind === "sent") {
+      params.logGateway.debug("worker hello-ok sent", {
+        connId: params.connId,
+        environmentId: admission.identity.environmentId,
+        runId: admission.identity.runId,
+        atMs: Date.now(),
+        elapsedMs: performance.now() - helloStartedAt,
+        admissionMs,
+        bytes: sent.bytes,
+      });
+    }
     if (disposed || params.isClosed()) {
       return;
     }
@@ -421,7 +477,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       closeWorker(1008, "invalid-frame");
       return;
     }
-    const mediaTranscript =
+    const transcriptWithinBudget =
       parsed.method === "worker.transcript.commit" &&
       validateWorkerTranscriptCommitParams(parsed.params) &&
       isWorkerTranscriptFrameWithinBudget({
@@ -429,11 +485,15 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         method: "worker.transcript.commit",
         params: parsed.params,
       });
+    const toolAdmissionWithinBudget =
+      parsed.method === WORKER_TOOL_ADMISSION_METHOD &&
+      frameBytes <= WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES;
     if (
       frameBytes > WORKER_PROTOCOL_MAX_PAYLOAD_BYTES &&
       parsed.method !== WORKER_INFERENCE_METHODS[0] &&
       parsed.method !== WORKER_TURN_ADMISSION_METHOD &&
-      !mediaTranscript
+      !toolAdmissionWithinBudget &&
+      !transcriptWithinBudget
     ) {
       failConnection(1009);
       return;
@@ -448,11 +508,22 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     const diagnostics = createWorkerRpcDiagnostics(parsed.method, timing);
     const canSend = () =>
       !disposed && !params.isClosed() && params.getClient() === client && !client.invalidated;
+    let replied = false;
     const respond = (
       ok: boolean,
       payload?: unknown,
       error?: Parameters<Parameters<typeof dispatchWorkerRequest>[0]["respond"]>[2],
     ) => {
+      if (!ok && parsed.method === "worker.transcript.commit") {
+        transcriptCommitFailed = true;
+      }
+      // An admission can answer cancellation before a slow policy returns.
+      if (parsed.method === WORKER_TOOL_ADMISSION_METHOD) {
+        if (replied) {
+          return;
+        }
+        replied = true;
+      }
       if (!canSend()) {
         diagnostics?.response("suppressed");
         return;
@@ -467,6 +538,12 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         result.kind === "sent" ? result.bytes : undefined,
       );
     };
+    // FIFO settles the commit first; a rejected input must not buy provider work.
+    if (transcriptCommitFailed && parsed.method === WORKER_INFERENCE_METHODS[0]) {
+      respond(false, undefined, workerProtocolError("gateway-unavailable"));
+      diagnostics?.finish("rejected");
+      return;
+    }
     const dispatch = (signal?: AbortSignal) => {
       const invoke = () =>
         dispatchWorkerRequest({
@@ -480,6 +557,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
             }
           },
           respond,
+          cancelToolAdmission: (id) => toolAdmissionOperations.get(id)?.("cancelled") ?? false,
           close: closeWorker,
           warn: (message) => params.logGateway.warn(message),
           ...(signal ? { signal } : {}),
@@ -490,36 +568,76 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
         diagnostics,
       );
     };
-    const isLongToolOperation =
-      parsed.method === "worker.computer" ||
-      parsed.method === WORKER_GATEWAY_TOOL_METHODS.invoke ||
-      parsed.method === WORKER_EXEC_APPROVAL_METHOD;
-    if (isLongToolOperation) {
-      if (toolOperations.has(parsed.id)) {
+    const detachedOperations =
+      parsed.method === WORKER_TOOL_ADMISSION_METHOD
+        ? toolAdmissionOperations
+        : parsed.method === "worker.computer" ||
+            parsed.method === WORKER_GATEWAY_TOOL_METHODS.invoke ||
+            parsed.method === WORKER_EXEC_APPROVAL_METHOD
+          ? toolOperations
+          : undefined;
+    if (detachedOperations) {
+      if (detachedOperations.has(parsed.id)) {
         failConnection(1008);
         diagnostics?.finish("rejected");
         return;
       }
-      if (toolOperations.size >= WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS) {
+      if (detachedOperations.size >= WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS) {
         respond(false, undefined, workerProtocolError("gateway-unavailable"));
         diagnostics?.finish("rejected");
         return;
       }
-      toolOperations.add(parsed.id);
+      let signal = connectionToolLifetime.signal;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      if (detachedOperations === toolAdmissionOperations) {
+        if (
+          client.worker!.protocolFeatures.includes(
+            WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+          )
+        ) {
+          const controller = new AbortController();
+          signal = controller.signal;
+          let cancelled = false;
+          const cancel = (disposition: "cancelled" | "timed_out") => {
+            if (cancelled || replied) {
+              return false;
+            }
+            cancelled = true;
+            clearTimeout(deadline);
+            respond(true, {
+              outcome: "failure",
+              disposition,
+              reason:
+                disposition === "timed_out"
+                  ? "Worker tool admission timed out"
+                  : "Worker tool admission cancelled",
+            });
+            controller.abort();
+            return true;
+          };
+          toolAdmissionOperations.set(parsed.id, cancel);
+          deadline = setTimeout(() => cancel("timed_out"), WORKER_TOOL_ADMISSION_TIMEOUT_MS);
+          deadline.unref();
+        } else {
+          toolAdmissionOperations.set(parsed.id, () => false);
+        }
+      } else {
+        toolOperations.add(parsed.id);
+      }
       let outcome: "returned" | "threw" = "returned";
-      // Desktop input and live reads belong to this socket; durable session work
+      // Desktop input, live reads, and tool admission belong to this socket; durable session work
       // survives response-transport loss. Neither may block the heartbeat queue.
       void params.connectionWork.track(() =>
-        runWithGatewayIndependentRootWorkContinuation(
-          () => dispatch(connectionToolLifetime.signal),
-          "worker:dispatch",
-        )
+        runWithGatewayIndependentRootWorkContinuation(() => dispatch(signal), "worker:dispatch")
           .catch(() => {
             outcome = "threw";
             respond(false, undefined, workerProtocolError("gateway-unavailable"));
           })
           .finally(() => {
-            toolOperations.delete(parsed.id);
+            // Hold the slot and request ID until the operation actually settles,
+            // even if its caller has cancelled and already received a reply.
+            clearTimeout(deadline);
+            detachedOperations.delete(parsed.id);
             // A socket abort can follow successful execution. Record the actual
             // dispatch settlement separately from suppressed/unavailable delivery.
             diagnostics?.finish(outcome);
