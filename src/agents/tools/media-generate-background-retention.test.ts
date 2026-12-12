@@ -15,10 +15,10 @@ import * as entryReader from "../../config/sessions/session-entry-read-runtime.j
 import * as transcript from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
-import * as managedMedia from "../../gateway/managed-image-attachments.js";
 import { listManagedImageRecordEntries } from "../../gateway/managed-image-record-store.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import * as sessionDelivery from "../../infra/session-delivery-queue-storage.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
@@ -28,6 +28,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
   hasPendingGeneratedMediaTaskForSessionKey as hasPending,
   listMediaGenerationOperations,
@@ -505,169 +506,86 @@ it.each([
   },
 );
 
-const SILENT_WAV = Buffer.concat([
-  Buffer.from(
-    "524946463c00000057415645666d74201000000001000100401f0000803e0000020010006461746118000000",
-    "hex",
-  ),
-  Buffer.alloc(24),
-]);
-
-it("retains blocked generated media as managed blocks with replay and commit-rollback safety", async () => {
+it("retains blocked media as managed blocks with replay, rollback, and unknown-outcome safety", async () => {
   await withOpenClawTestState({ prefix: "media-retention-blocks-" }, async (state) => {
     const { scope } = await requester(state);
-    const png = createSolidPngBuffer(24, 16, { r: 32, g: 120, b: 210 });
-    const imgPath = state.statePath("media", "tool-image-generation", "lighthouse.png");
-    const wavPath = state.statePath("media", "tool-music-generation", "theme.wav");
+    const { stateDir } = state;
+    const managedMedia = await import("../../gateway/managed-image-attachments.js");
+    const mediaDir = state.statePath("media");
+    const imagePath = path.join(mediaDir, "lighthouse.png");
+    const audioPath = path.join(mediaDir, "theme.wav");
     const outsidePath = state.path("outside-secret.png");
-    const missingPath = state.statePath("media", "tool-image-generation", "missing.png");
-    await fs.mkdir(path.dirname(imgPath), { recursive: true });
-    await fs.mkdir(path.dirname(wavPath), { recursive: true });
-    await Promise.all([
-      fs.writeFile(imgPath, png),
-      fs.writeFile(wavPath, SILENT_WAV),
-      fs.writeFile(outsidePath, png),
-    ]);
-    const isMsg = (e: unknown): e is Record<string, unknown> => isRecord(e) && e.type === "message";
-    const listRecords = () =>
-      listManagedImageRecordEntries({ stateDir: state.stateDir, sessionKey });
-    const loadMsgs = async () =>
-      (await loadTranscriptEvents({ ...scope, sessionId })).filter(isMsg);
-    const retain = async (
-      kind: "image" | "music",
-      attachments: Parameters<typeof retainBlockedMediaCompletion>[0]["attachments"],
-      mediaUrls: string[],
-      replay = false,
-    ) => {
-      const handle = await createMediaGenerationTaskLifecycle(kind).createTaskRun({
-        sessionKey,
-        requesterAgentId: "main",
-        prompt: kind,
-        requesterOrigin: { channel: "webchat" },
-      });
+    const png = createSolidPngBuffer(24, 16, { r: 32, g: 120, b: 210 });
+    const wavB64 = "UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQQAAAAAAAAA";
+    await fs.mkdir(mediaDir, { recursive: true });
+    await fs.writeFile(imagePath, png);
+    await fs.writeFile(outsidePath, png);
+    await fs.writeFile(audioPath, Buffer.from(wavB64, "base64"));
+    const listRecords = () => listManagedImageRecordEntries({ stateDir, sessionKey });
+    const loadEvents = () => loadTranscriptEvents({ ...scope, sessionId });
+    const blocked = { terminalOutcome: "blocked" as const };
+    const image = { type: "image" as const, path: imagePath, name: "lighthouse.png" };
+    const retain = async (attachments: AgentGeneratedAttachment[], mediaUrls?: string[]) => {
+      const task = { sessionKey, requesterAgentId: "main", prompt: "retained media" };
+      const handle = await imageGenerationTaskLifecycle.createTaskRun(task);
       assert(handle);
-      const req = {
-        handle,
-        terminalResult: { terminalOutcome: "blocked" as const },
-        attachments,
-        mediaUrls,
-      };
+      const req = { handle, terminalResult: blocked, attachments, mediaUrls };
       await retainBlockedMediaCompletion(req);
-      if (replay) {
-        await retainBlockedMediaCompletion(req);
-      }
+      return req;
     };
-    const imgAtt = {
-      type: "image" as const,
-      path: imgPath,
-      name: "lighthouse.png",
-      mimeType: "image/png",
-    };
-
     const removeSpy = vi.spyOn(managedMedia, "removeManagedOutgoingMediaBlocks");
-    let revokedOnCommit = false;
-    probe.admission(admission, (req, grant, cb) => {
-      if (
-        req.stage === "commit" &&
-        isRecord(req.facts) &&
-        isRecord(req.facts.publication) &&
-        req.facts.publication.kind === "session-entry-patch-committed"
-      ) {
-        revokedOnCommit = true;
-        rotateAgentEventLifecycleGeneration();
+    const revoke = vi.fn(rotateAgentEventLifecycleGeneration);
+    const admissionSpy = probe.admission(admission, (req, grant, callback) => {
+      const pub = isRecord(req.facts) ? req.facts.publication : undefined;
+      if (req.stage === "commit" && isRecord(pub) && pub.kind === "session-entry-patch-committed") {
+        revoke();
       }
-      cb(req, grant);
+      callback(req, grant);
     });
-    await expect(retain("image", [imgAtt], [imgPath])).rejects.toThrow();
-    expect(revokedOnCommit).toBe(true);
+    await expect(retain([image])).rejects.toThrow();
+    expect(revoke).toHaveBeenCalledOnce();
     expect(removeSpy).toHaveBeenCalledOnce();
-    vi.restoreAllMocks();
-    resetGeneratedMediaTaskActivityForTests();
-    await cleanupSessionStateForTest({ stateDir: state.stateDir });
-    expect(await loadMsgs()).toEqual([]);
+    admissionSpy.mockRestore();
+    await cleanupSessionStateForTest({ stateDir });
+    expect([await loadEvents(), await listRecords()]).toEqual([[], []]);
+    await retain([{ type: "image", path: outsidePath, mimeType: "image/png" }]);
     expect(await listRecords()).toEqual([]);
-
-    await retain(
-      "image",
-      [{ type: "image", path: outsidePath, mimeType: "image/png" }],
-      [outsidePath],
-    );
-    const outMsgs = await loadMsgs();
-    expect(outMsgs).toHaveLength(1);
-    expect(JSON.stringify(projectChatDisplayMessages(outMsgs.map((e) => e.message)))).not.toContain(
-      "/api/chat/media/outgoing/",
-    );
-    expect(await listRecords()).toEqual([]);
-    resetGeneratedMediaTaskActivityForTests();
-
     const createSpy = vi.spyOn(managedMedia, "createManagedOutgoingMediaBlocks");
     const appendSpy = vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript");
-    await retain(
-      "image",
-      [imgAtt, { type: "image", path: missingPath, mimeType: "image/png" }],
-      [` ${imgPath} `, missingPath, ""],
-      true,
+    const retained = await retain(
+      [image, { type: "audio", path: audioPath, mimeType: "audio/wav", durationMs: 1200 }],
+      [` ${imagePath} `, path.join(mediaDir, "missing.png"), ""],
     );
+    await retainBlockedMediaCompletion(retained);
     expect(appendSpy).toHaveBeenCalledTimes(2);
     expect(createSpy).toHaveBeenCalledOnce();
-    vi.restoreAllMocks();
-    resetGeneratedMediaTaskActivityForTests();
-
-    await retain(
-      "music",
-      [
-        {
-          type: "audio",
-          path: wavPath,
-          name: "theme.wav",
-          mimeType: "audio/wav",
-          durationMs: 1200,
-        },
-      ],
-      [wavPath],
-    );
-    resetGeneratedMediaTaskActivityForTests();
-    await cleanupSessionStateForTest({ stateDir: state.stateDir });
-
-    const msgs = await loadMsgs();
-    expect(msgs).toHaveLength(3);
-    const [imgEv, wavEv] = [msgs[1], msgs[2]];
-    assert(typeof imgEv?.id === "string" && typeof wavEv?.id === "string");
+    await cleanupSessionStateForTest({ stateDir });
+    const messages = (await loadEvents()).filter(isRecord).filter((ev) => ev.type === "message");
+    expect(messages).toHaveLength(2);
+    assert(typeof messages[1]?.id === "string");
+    const projected = projectChatDisplayMessages(messages.map((entry) => entry.message));
     const url = expect.stringMatching(/^\/api\/chat\/media\/outgoing\/.+\/full$/);
-    const text = {
-      type: "text",
-      text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
-    };
-    const imgProj = projectChatDisplayMessages([imgEv.message]);
-    expect(imgProj[0]?.content).toEqual([
-      text,
-      expect.objectContaining({
-        type: "image",
-        mimeType: "image/png",
-        url,
-        openUrl: url,
-        artifactId: expect.stringMatching(/^artifact_managed_image_/),
-      }),
+    const links = { url, openUrl: url };
+    const artifactId = expect.stringMatching(/^artifact_managed_image_/);
+    const retainedText =
+      "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.";
+    expect(JSON.stringify(projected[0])).not.toContain("/api/chat/media/outgoing/");
+    expect(JSON.stringify(projected[1])).not.toContain(mediaDir);
+    expect(projected[1]?.content).toEqual([
+      { type: "text", text: retainedText },
+      expect.objectContaining({ type: "image", mimeType: "image/png", ...links, artifactId }),
       expect.objectContaining({ type: "attachment_error" }),
+      expect.objectContaining({ type: "audio", mimeType: "audio/wav", durationMs: 1200, ...links }),
     ]);
-    expect(JSON.stringify(imgProj)).not.toContain(imgPath);
-    expect(projectChatDisplayMessages([wavEv.message])[0]?.content).toEqual([
-      text,
-      expect.objectContaining({
-        type: "audio",
-        mimeType: "audio/wav",
-        durationMs: 1200,
-        url,
-        openUrl: url,
-      }),
-    ]);
-    const records = await listRecords();
-    expect(records).toHaveLength(2);
-    expect(records.map((e) => e.record)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ sessionKey, messageId: imgEv.id, retentionClass: "history" }),
-        expect.objectContaining({ sessionKey, messageId: wavEv.id, retentionClass: "history" }),
-      ]),
-    );
+    const records = (await listRecords()).map((entry) => entry.record);
+    const history = { sessionKey, messageId: messages[1].id, retentionClass: "history" };
+    expect(records).toEqual([expect.objectContaining(history), expect.objectContaining(history)]);
+    appendSpy.mockImplementationOnce(async (params) => {
+      await params.prepareDisplayContent?.();
+      throw new SqliteWorkerError("commit outcome unknown", "outcome-unknown");
+    });
+    await expect(retain([image])).rejects.toThrow("commit outcome unknown");
+    expect(removeSpy).toHaveBeenCalledOnce();
+    expect(await listRecords()).toHaveLength(3);
   });
 });
