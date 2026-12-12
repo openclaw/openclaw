@@ -1452,7 +1452,9 @@ final class ChatReadingPosition {
         } else {
             self.policy.anchor?.key
         }
-        let referenceRow: ChatReadingRow? = if reference == sentKey {
+        let referenceRow: ChatReadingRow? = if interacting || self.policy.prepend != nil {
+            nil
+        } else if reference == sentKey {
             sentRow
         } else if let reference, let row = self.row(reference, in: collection) {
             row
