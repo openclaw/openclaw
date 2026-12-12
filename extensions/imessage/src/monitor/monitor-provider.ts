@@ -109,7 +109,7 @@ import {
 } from "./inbound-processing.js";
 import { createIMessageDurableIngress, type IMessageIngressLifecycle } from "./ingress.js";
 import { createLoopRateLimiter } from "./loop-rate-limiter.js";
-import { stageIMessageAttachments } from "./media-staging.js";
+import { createIMessageAttachmentMediaFact, stageIMessageAttachments } from "./media-staging.js";
 import { createPollCommentFolder } from "./poll-comment.js";
 import { renderIMessagePollBody } from "./poll-render.js";
 import { resolveIMessageReactionContext } from "./reaction-context.js";
@@ -521,8 +521,8 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       const contentType = attachment.mime_type?.trim() || undefined;
       return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
     });
-    const rawMediaAttachments = mediaCandidates.map((attachment, index) => {
-      const fact = mediaFacts[index] ?? { kind: "unknown" as const };
+    const rawMediaAttachments = mediaCandidates.map((attachment) => {
+      const fact = createIMessageAttachmentMediaFact(attachment);
       const attachmentPath = attachment.original_path?.trim();
       if (!attachmentPath || attachment.missing) {
         return fact;
