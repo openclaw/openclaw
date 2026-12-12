@@ -68,6 +68,7 @@ Excerpts are not masked and can contain credentials.
 - In the command palette, exact titles come first, followed by the newest match. When the list is full, one older, shorter title can appear next.
 - If no active chat or message matches, the command palette checks a limited set of titles and excerpts for partial words and common typos. Try `court dep` for **courtyard deposit** or `tram deposit` for words in separate messages in the same chat. Select an excerpt to open that message.
 - The command palette includes sessions that an agent created and that you put in a sidebar group. It leaves out ungrouped spawned sessions and subagent runs.
+- **All** and **Sessions** wait for archived chat titles before showing no results. You can open other matches right away. **Messages** doesn't wait for titles in the archive.
 - Archived transcripts in cold storage are not searched. Open the session to restore it and make it searchable.
 
 <a id="index-lifecycle" />
