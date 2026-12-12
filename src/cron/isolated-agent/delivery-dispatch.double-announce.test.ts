@@ -4,8 +4,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { hasDescendantRunAwaitingSettleFromRuns } from "../../agents/subagents/registry/subagent-registry-queries.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
-import type * as SessionAccessor from "../../config/sessions/session-accessor.js";
-import type * as SessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams } from "../../infra/outbound/deliver-contracts.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
@@ -23,26 +21,16 @@ const {
   hasUnsettledCronDescendantsMock,
   listDescendantRunsForRequesterMock,
   deliverOutboundPayloadsMock,
-  loadCronSessionEntryLatestMock,
-  loadSessionEntryReadOnlyMock,
-  readSessionEntryInWorkerMock,
   maybeApplyTtsToPayloadMock,
   retireSessionMcpRuntimeMock,
 } = vi.hoisted(() => ({
-  appendAssistantMessageToSessionTranscriptMock: vi.fn().mockResolvedValue({
-    ok: true,
-    sessionFile: "session.jsonl",
-    messageId: "mirror-message",
-  }),
+  appendAssistantMessageToSessionTranscriptMock: vi.fn(),
   commitBackgroundResultToSessionMock: vi.fn().mockResolvedValue({
     ok: true,
   }),
-  hasUnsettledCronDescendantsMock: vi.fn().mockResolvedValue(false),
+  hasUnsettledCronDescendantsMock: vi.fn(),
   listDescendantRunsForRequesterMock: vi.fn().mockResolvedValue([]),
-  deliverOutboundPayloadsMock: vi.fn().mockResolvedValue([{ ok: true }]),
-  loadCronSessionEntryLatestMock: vi.fn(),
-  loadSessionEntryReadOnlyMock: vi.fn(),
-  readSessionEntryInWorkerMock: vi.fn<typeof SessionEntryReadRuntime.readSessionEntryInWorker>(),
+  deliverOutboundPayloadsMock: vi.fn(),
   maybeApplyTtsToPayloadMock: vi.fn(async (params: { payload: unknown }) => params.payload),
   retireSessionMcpRuntimeMock: vi.fn().mockResolvedValue(true),
 }));
@@ -72,37 +60,12 @@ vi.mock("../../infra/outbound/identity.js", () => ({
   resolveAgentOutboundIdentity: vi.fn().mockReturnValue({}),
 }));
 
-vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof SessionAccessor>()),
-  loadSessionEntryReadOnly: loadSessionEntryReadOnlyMock,
-}));
-
-vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof SessionEntryReadRuntime>()),
-  readSessionEntryInWorker: readSessionEntryInWorkerMock,
-}));
-
 vi.mock("../../config/sessions/transcript.runtime.js", () => ({
   appendAssistantMessageToSessionTranscript: appendAssistantMessageToSessionTranscriptMock,
 }));
 
 vi.mock("../../sessions/background-session-result.js", () => ({
   commitBackgroundResultToSession: commitBackgroundResultToSessionMock,
-}));
-
-vi.mock("../../gateway/server-methods/chat-assistant-content.js", () => ({
-  buildAssistantReplyContent: vi.fn(),
-  hasAssistantDisplayMediaContent: vi.fn(),
-  hasManagedOutgoingAssistantContent: vi.fn(),
-}));
-
-vi.mock("../../gateway/managed-image-attachments.js", () => ({
-  attachManagedOutgoingMediaToMessage: vi.fn(),
-  removeManagedOutgoingMediaBlocks: vi.fn().mockResolvedValue(undefined),
-}));
-
-vi.mock("./session.js", () => ({
-  loadCronSessionEntryLatest: loadCronSessionEntryLatestMock,
 }));
 
 vi.mock("../../cli/outbound-send-deps.js", () => ({
@@ -275,34 +238,6 @@ describe("dispatchCronDelivery", () => {
     childFallback.mockResolvedValue(undefined);
     childSummary.mockResolvedValue(undefined);
     childResult.mockImplementation(realFollowup.waitForDescendantSubagentResult);
-    vi.mocked(retireSessionMcpRuntime).mockResolvedValue(true);
-    readSessionEntryInWorkerMock.mockResolvedValue({
-      sessionId: "destination-session-id",
-      lifecycleRevision: "destination-lifecycle-revision",
-      updatedAt: 1,
-    });
-    loadSessionEntryReadOnlyMock.mockReturnValue({
-      sessionId: "destination-session-id",
-      lifecycleRevision: "destination-lifecycle-revision",
-    });
-    vi.mocked(enqueueSystemEvent).mockReset();
-    vi.mocked(appendAssistantMessageToSessionTranscript).mockResolvedValue({
-      ok: true,
-      target: {
-        agentId: "main",
-        sessionId: "test-session-id",
-        sessionKey: "agent:main:main",
-        storePath: "/tmp/sessions.json",
-      },
-      messageId: "mirror-message",
-    });
-    commitBackgroundResultToSessionMock.mockResolvedValue({
-      ok: true,
-    });
-    loadCronSessionEntryLatestMock.mockReturnValue({
-      sessionId: "test-session-id",
-      lifecycleRevision: "test-lifecycle-revision",
-    });
     maybeApplyTtsToPayloadMock.mockReset().mockImplementation(async (params) => params.payload);
   });
 
@@ -748,19 +683,6 @@ describe("dispatchCronDelivery", () => {
       mediaUrl: "file:///tmp/voice.mp3",
       mediaUrls: ["file:///tmp/chart.png", "file:///tmp/narration.ogg"],
     };
-    send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
-      delivery.onDeliveredPayload?.({
-        text: "",
-        hookContent: "Briefing",
-        audioAsVoice: true,
-        mediaUrls: [...speech.mediaUrls, speech.mediaUrl],
-      });
-      const results = [{ channel: "telegram", messageId: "spoken-report" }];
-      const outcome = { index: 0, status: "sent" as const, results };
-      delivery.onPayloadDeliveryOutcome?.(outcome);
-      delivery.onDeliveryBatch?.(true);
-      return results;
-    });
     maybeApplyTtsToPayloadMock.mockResolvedValue(speech);
     const params = makeBaseParams({ synthesizedText: "[[tts]] Briefing", runStartedAt: 1_000 });
     params.cfgWithAgentDefaults = { tts: { auto: "tagged", provider: "microsoft" } };
@@ -863,11 +785,6 @@ describe("dispatchCronDelivery", () => {
           details: { reason: "session-changed" },
         });
         vi.mocked(callGateway).mockRejectedValueOnce(error);
-        loadCronSessionEntryLatestMock.mockReturnValue({
-          sessionId: "test-session-id",
-          lifecycleRevision: "test-lifecycle-revision",
-          archivedAt: Date.now(),
-        });
       } else {
         vi.mocked(callGateway).mockRejectedValueOnce(new Error("gateway down"));
       }
@@ -1321,8 +1238,6 @@ describe("dispatchCronDelivery", () => {
     let harness: typeof import("./run.test-harness.js");
     let runCronIsolatedAgentTurn: typeof import("./run.js").runCronIsolatedAgentTurn;
     let realDeliver: typeof import("../../infra/outbound/deliver.js").deliverOutboundPayloadsInternal;
-    let realLoadSessionEntryReadOnly: typeof SessionAccessor.loadSessionEntryReadOnly;
-    let realReadSessionEntryInWorker: typeof SessionEntryReadRuntime.readSessionEntryInWorker;
 
     beforeAll(async () => {
       harness = await import("./run.test-harness.js");
@@ -1336,25 +1251,14 @@ describe("dispatchCronDelivery", () => {
           "../../infra/outbound/deliver.js",
         )
       ).deliverOutboundPayloadsInternal;
-      realLoadSessionEntryReadOnly = (
-        await vi.importActual<typeof SessionAccessor>("../../config/sessions/session-accessor.js")
-      ).loadSessionEntryReadOnly;
-      realReadSessionEntryInWorker = (
-        await vi.importActual<typeof SessionEntryReadRuntime>(
-          "../../config/sessions/session-entry-read-runtime.js",
-        )
-      ).readSessionEntryInWorker;
     });
 
     beforeEach(() => {
       harness.resetRunCronIsolatedAgentTurnHarness();
-      loadCronSessionEntryLatestMock.mockImplementation(harness.loadSessionEntryMock);
       harness.mockRunCronFallbackPassthrough();
       harness.dispatchCronDeliveryMock.mockImplementation(dispatchCronDelivery);
       harness.resolveCronDeliveryPlanMock.mockImplementation(resolveCronDeliveryPlan);
       harness.resolveDeliveryTargetMock.mockImplementation(resolveDeliveryTarget);
-      loadSessionEntryReadOnlyMock.mockImplementation(realLoadSessionEntryReadOnly);
-      readSessionEntryInWorkerMock.mockImplementation(realReadSessionEntryInWorker);
       send.mockImplementation(realDeliver);
       vi.stubEnv("OPENCLAW_TEST_FAST", "1");
     });
@@ -1362,7 +1266,6 @@ describe("dispatchCronDelivery", () => {
     afterEach(() => {
       resetPluginRuntimeStateForTest();
       setActivePluginRegistry(createTestRegistry());
-      send.mockReset().mockResolvedValue([{ ok: true } as never]);
     });
 
     it("suppresses all notification payloads vetoed by the channel adapter", async () => {
