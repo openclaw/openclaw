@@ -221,6 +221,25 @@ function execute(
   );
 }
 
+it("identifies a transcript deleted after full refresh selection", async () => {
+  const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
+  fs.writeFileSync(file, "{}\n");
+  fixture.inventory.mockResolvedValue([reportFile(file, 1)]);
+  const db = cacheDatabase();
+  borrowDatabase(db);
+  try {
+    const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
+      if (isRecord(request) && request.kind === "refresh-session") {
+        fs.unlinkSync(file);
+      }
+      return { input: undefined, consumed() {} };
+    });
+    expect(result).toEqual({ kind: "missing-transcripts", sessionFiles: [file] });
+  } finally {
+    db.close();
+  }
+});
+
 it.for([
   { selected: false, scanMs: 11_000 },
   { selected: true, scanMs: 11_000 },
