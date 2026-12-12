@@ -169,7 +169,6 @@ export async function disposeMcpClient(
   };
   try {
     if (session.transportType === "streamable-http" && session.transport.terminateSession) {
-      // DELETE describes remote state. A slow peer cannot certify or veto local closure.
       const terminated = await settlesWithin(
         Promise.resolve().then(() => session.transport.terminateSession?.()),
         timeoutMs,
