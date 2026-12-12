@@ -482,6 +482,11 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.createdActor.source === "profile" &&
         currentJob.createdActor.id === client?.authenticatedUserProfile?.profileId &&
         currentJob.ownerProfileId === client?.authenticatedUserProfile?.profileId;
+      const receivingOwnerSave =
+        authenticatedSave &&
+        currentJob.ownerTransferPending &&
+        currentJob.ownerProfileId !== undefined &&
+        currentJob.ownerProfileId === client?.authenticatedUserProfile?.profileId;
       const captureSource =
         requiresStreamExec ||
         takingOwnership ||
@@ -489,15 +494,16 @@ export const cronHandlers: GatewayRequestHandlers = {
           ? renewScriptCopy ||
             resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
               resolveCronOperatorExecutionRevision(currentJob)
-          : authenticatedSave ||
-            creatorScope ||
+          : receivingOwnerSave ||
+            (sealed && (authenticatedSave || creatorScope)) ||
             (!sealed &&
               (patch.enabled === true ||
                 (nextJob.payload.kind === "script" || nextJob.trigger !== undefined
                   ? resolveCronScriptCopyEditRevision(currentJob, nextJob)
                   : operatorSourceExecutionRevision) !==
                   resolveCronOperatorExecutionRevision(currentJob))) ||
-            (sourceBound &&
+            (sealed &&
+              sourceBound &&
               (requiresStreamExec ||
                 patch.enabled === true ||
                 sealed?.executionRevision !== operatorSourceExecutionRevision ||

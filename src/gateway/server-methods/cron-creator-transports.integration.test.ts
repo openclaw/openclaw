@@ -352,6 +352,46 @@ it("edits the requester’s personal automations from any conversation without b
     () => true,
   );
   try {
+    const unsealed = await cronService.add(
+      {
+        name: "Unsealed legacy watch",
+        enabled: false,
+        agentId: "main",
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Legacy work", toolsAllow: [] },
+        delivery: { mode: "none" },
+      },
+      { createdActor: { type: "human", source: "profile", id: alice } },
+    );
+    for (const patch of [
+      { description: "Administrator metadata save" },
+      { name: unsealed.name, payload: unsealed.payload },
+    ]) {
+      await dispatchGatewayRequestInProcess(
+        "cron.update",
+        { id: unsealed.id, patch },
+        {
+          client: administrator,
+          context: fixture.context,
+          hasCurrentClientAuthority: adminCapture.isCurrent,
+        },
+      );
+      expect((await cronService.readJob(unsealed.id))?.operatorSource).toBeUndefined();
+    }
+    await dispatchGatewayRequestInProcess(
+      "cron.update",
+      { id: unsealed.id, patch: { enabled: true } },
+      {
+        client: administrator,
+        context: fixture.context,
+        hasCurrentClientAuthority: adminCapture.isCurrent,
+      },
+    );
+    expect(
+      (await cronService.readJob(unsealed.id))?.operatorSource?.source.snapshot.profileId,
+    ).toBe(bob);
     for (const patch of [
       { description: "Administrator metadata save" },
       { name: original.name, payload: original.payload },
@@ -656,7 +696,7 @@ it("edits the requester’s personal automations from any conversation without b
   });
 });
 
-it("reauthorizes a held parent bind through the receiving owner's Gateway save", async () => {
+it.each([false, true])("reauthorizes a held parent (legacySource=%s)", async (legacySource) => {
   fixture.context.resolveGatewayContext = () => fixture.context;
   const alice = ensureProfileForEmail("bind-alice@example.test").id;
   const bob = ensureProfileForEmail("bind-bob@example.test").id;
@@ -776,28 +816,64 @@ it("reauthorizes a held parent bind through the receiving owner's Gateway save",
   expect((await cronService.readJob(job.id))?.state.lastError).toContain(
     "fresh execution authority",
   );
-  const previousStore = await loadCronStore(fixture.context.cronStorePath);
-  const previousBind = expectDefined(
-    previousStore.jobs.find((row) => row.id === job.id),
-    "previous bound row",
-  );
-  previousBind.operatorSource = {
-    source: legacyBoundSource,
-    executionRevision: resolveCronOperatorExecutionRevision(previousBind),
-  };
-  await saveCronStore(fixture.context.cronStorePath, previousStore);
+  if (legacySource) {
+    const previousStore = await loadCronStore(fixture.context.cronStorePath);
+    const previousBind = expectDefined(
+      previousStore.jobs.find((row) => row.id === job.id),
+      "previous bound row",
+    );
+    previousBind.operatorSource = {
+      source: legacyBoundSource,
+      executionRevision: resolveCronOperatorExecutionRevision(previousBind),
+    };
+    await saveCronStore(fixture.context.cronStorePath, previousStore);
+  } else {
+    const nonrecipientCapture = captureGatewayDeviceRevocation(
+      fixture.context,
+      { role: "operator" },
+      () => true,
+    );
+    try {
+      await dispatchGatewayRequestInProcess(
+        "cron.update",
+        { id: job.id, patch: { description: "Nonrecipient metadata save" } },
+        {
+          client: creator,
+          context: fixture.context,
+          hasCurrentClientAuthority: nonrecipientCapture.isCurrent,
+        },
+      );
+    } finally {
+      nonrecipientCapture.release();
+    }
+    expect(await cronService.readJob(job.id)).toMatchObject({ ownerTransferPending: true });
+    expect((await cronService.readJob(job.id))?.operatorSource).toBeUndefined();
+  }
   const recipient = clientFor(bob);
   const capture = captureGatewayDeviceRevocation(fixture.context, { role: "operator" }, () => true);
   try {
     await dispatchGatewayRequestInProcess(
       "cron.update",
-      { id: job.id, patch: { enabled: true, name: bound.name, payload: bound.payload } },
-      { client: recipient, context: fixture.context, hasCurrentClientAuthority: capture.isCurrent },
+      { id: job.id, patch: { enabled: false, name: bound.name, payload: bound.payload } },
+      {
+        client: recipient,
+        context: fixture.context,
+        hasCurrentClientAuthority: capture.isCurrent,
+      },
     );
   } finally {
     capture.release();
   }
-  const saved = expectDefined(await cronService.readJob(job.id), "recipient authorized job");
+  const paused = expectDefined(await cronService.readJob(job.id), "recipient authorized job");
+  expect(paused.enabled).toBe(false);
+  expect(paused.ownerTransferPending).toBeUndefined();
+  expect(paused.operatorSource?.source.snapshot.profileId).toBe(bob);
+  await dispatchGatewayRequestInProcess(
+    "cron.update",
+    { id: job.id, patch: { enabled: true } },
+    { client: recipient, context: fixture.context, hasCurrentClientAuthority: () => true },
+  );
+  const saved = expectDefined(await cronService.readJob(job.id), "resumed recipient job");
   expect(saved.ownerTransferPending).toBeUndefined();
   expect(saved.operatorSource?.source.snapshot.profileId).toBe(bob);
   const restored = expectDefined(
