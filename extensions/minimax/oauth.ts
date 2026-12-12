@@ -231,7 +231,7 @@ export async function refreshMiniMaxPortalOAuthCredential(
 }
 
 export async function loginMiniMaxPortalOAuth(params: {
-  openUrl: (url: string) => Promise<unknown>;
+  openUrl: (url: string) => Promise<void>;
   note: (message: string, title?: string) => Promise<void>;
   deviceCode?: ProviderAuthContext["prompter"]["deviceCode"];
   progress: { update: (message: string) => void; stop: (message?: string) => void };

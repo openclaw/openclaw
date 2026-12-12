@@ -13,7 +13,7 @@ export async function loginOpenAICodexOAuth(params: {
   runtime: ProviderAuthContext["runtime"];
   oauth: ProviderAuthContext["oauth"];
   isRemote: boolean;
-  openUrl: (url: string) => Promise<unknown>;
+  openUrl: (url: string) => Promise<void>;
   signal?: AbortSignal;
   assertCurrent?: () => void;
   onManualCodeInput?: () => Promise<string>;

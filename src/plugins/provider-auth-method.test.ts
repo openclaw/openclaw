@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import { runProviderPluginAuthMethodUnpersisted } from "./provider-auth-method.js";
-import type { ProviderAuthMethod } from "./provider-authentication.types.js";
+import type { ProviderAuthContext, ProviderAuthMethod } from "./provider-authentication.types.js";
 
 const { openHostBrowser } = vi.hoisted(() => ({
   openHostBrowser: vi.fn(async () => true),
@@ -80,9 +80,9 @@ describe("runProviderPluginAuthMethodUnpersisted", () => {
     expect(openHostBrowser).not.toHaveBeenCalled();
   });
 
-  it("propagates host browser launch failure to the auth method", async () => {
+  it("exposes tryOpenUrl for direct host browser launch reporting only", async () => {
     openHostBrowser.mockResolvedValueOnce(false);
-    let openOutcome: boolean | void = true;
+    let openOutcome: boolean | undefined;
     await runProviderPluginAuthMethodUnpersisted({
       ...options,
       isRemote: false,
@@ -90,12 +90,27 @@ describe("runProviderPluginAuthMethodUnpersisted", () => {
       method: {
         ...browserMethod,
         run: async (ctx) => {
-          openOutcome = await ctx.openUrl(destination);
+          openOutcome = await ctx.tryOpenUrl?.(destination);
           return { profiles: [] };
         },
       },
     });
     expect(openHostBrowser).toHaveBeenCalledExactlyOnceWith(destination);
     expect(openOutcome).toBe(false);
+
+    let remoteTryOpen: ProviderAuthContext["tryOpenUrl"];
+    await runProviderPluginAuthMethodUnpersisted({
+      ...options,
+      isRemote: true,
+      prompter: createWizardPrompter(),
+      method: {
+        ...browserMethod,
+        run: async (ctx) => {
+          remoteTryOpen = ctx.tryOpenUrl;
+          return { profiles: [] };
+        },
+      },
+    });
+    expect(remoteTryOpen).toBeUndefined();
   });
 });

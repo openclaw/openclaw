@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { accessSync, constants as fsConstants } from "node:fs";
-import path from "node:path";
 import {
   MAX_TIMER_TIMEOUT_MS,
   positiveSecondsToSafeMilliseconds,
@@ -20,7 +18,7 @@ import {
   generateOAuthState,
   generatePKCE,
   oauthErrorHtml,
-  oauthSuccessHtml,
+  renderOAuthPage,
   throwIfOAuthLoginAborted,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
@@ -67,7 +65,6 @@ const ORG_HEADER = "x-kilocode-organizationid";
 // UTS third-party refresh tokens are 32 random bytes, base64url without padding.
 const UTS_REFRESH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u;
-const FENCE_PREFIX = "openclaw-oauth-refresh-fence:v1:";
 const RETRY_WAIT_CAP_MS = 40_000;
 const DEFAULT_RETRY_WAIT_MS = 5_000;
 
@@ -121,57 +118,6 @@ type LoopbackServer = {
 };
 
 class LoopbackUnavailableError extends Error {}
-
-export type KilocodeLoginOptions = {
-  canLaunchLocalBrowser?: () => boolean;
-};
-
-function hasBinaryOnPath(name: string): boolean {
-  const pathEnv = process.env.PATH;
-  if (!pathEnv) {
-    return false;
-  }
-  return pathEnv.split(path.delimiter).some((dir) => {
-    if (!dir) {
-      return false;
-    }
-    try {
-      accessSync(path.join(dir, name), fsConstants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
-export function canLaunchLocalBrowser(
-  platform: string = process.platform,
-  env: NodeJS.ProcessEnv = process.env,
-  hasBinary: (name: string) => boolean = hasBinaryOnPath,
-): boolean {
-  if (platform === "win32") {
-    return true;
-  }
-  if (platform === "darwin") {
-    return hasBinary("open");
-  }
-  if (platform !== "linux") {
-    return false;
-  }
-  const hasDisplay = Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
-  const wsl = Boolean(env.WSL_INTEROP || env.WSL_DISTRO_NAME || env.WSLENV);
-  if (wsl) {
-    return hasBinary("wslview") || (hasDisplay && hasBinary("xdg-open"));
-  }
-  return hasDisplay && hasBinary("xdg-open");
-}
-
-function defaultCanLaunchLocalBrowser(): boolean {
-  if (process.env.VITEST || process.env.NODE_ENV === "test") {
-    return true;
-  }
-  return canLaunchLocalBrowser();
-}
 
 function shouldUseDeviceCode(ctx: ProviderAuthContext): boolean {
   return ctx.isRemote || Boolean(ctx.prompter.deviceCode);
@@ -518,7 +464,11 @@ async function loginLoopback(
       signal: ctx.signal,
       deferResponse: true,
       renderSuccess: () => ({
-        body: oauthSuccessHtml("Return to OpenClaw while it finishes signing in."),
+        body: renderOAuthPage({
+          title: "Authorization received",
+          heading: "Authorization received",
+          message: "Return to OpenClaw while it finishes connecting your account.",
+        }),
         contentType: "text/html; charset=utf-8",
       }),
       renderError: (message) => ({
@@ -565,10 +515,16 @@ async function loginLoopback(
     );
     assertCurrent();
     try {
-      const openResult = await ctx.openUrl(authorizeUrl);
-      if (!ctx.prompter.openUrl && openResult === false) {
-        assertCurrent();
-        throw new LoopbackUnavailableError("Kilo Gateway browser could not be opened for sign-in.");
+      if (!ctx.prompter.openUrl && ctx.tryOpenUrl) {
+        const opened = await ctx.tryOpenUrl(authorizeUrl);
+        if (!opened) {
+          assertCurrent();
+          throw new LoopbackUnavailableError(
+            "Kilo Gateway browser could not be opened for sign-in.",
+          );
+        }
+      } else {
+        await ctx.openUrl(authorizeUrl);
       }
     } catch (cause) {
       if (cause instanceof LoopbackUnavailableError) {
@@ -633,9 +589,11 @@ async function loginLoopback(
     }
     const login = await finishLogin(tokens, ctx, assertCurrent);
     await completeWith(
-      oauthSuccessHtml(
-        "Kilo Gateway authorization received. Return to OpenClaw to finish connecting your account.",
-      ),
+      renderOAuthPage({
+        title: "Authorization received",
+        heading: "Authorization received",
+        message: "Return to OpenClaw to finish connecting your account.",
+      }),
       200,
     );
     completed = true;
@@ -864,20 +822,13 @@ async function loginDeviceCode(
   }
 }
 
-export async function loginKilocodeOAuth(
-  ctx: ProviderAuthContext,
-  options: KilocodeLoginOptions = {},
-): Promise<KilocodeOAuthLogin> {
+export async function loginKilocodeOAuth(ctx: ProviderAuthContext): Promise<KilocodeOAuthLogin> {
   const assertCurrent: AssertCurrent = () => {
     throwIfOAuthLoginAborted(ctx.signal);
     ctx.assertCurrent?.();
   };
   assertCurrent();
   if (shouldUseDeviceCode(ctx)) {
-    return await loginDeviceCode(ctx, assertCurrent);
-  }
-  const canLaunchLocalBrowserNow = options.canLaunchLocalBrowser ?? defaultCanLaunchLocalBrowser;
-  if (ctx.prompter.openUrl === undefined && !canLaunchLocalBrowserNow()) {
     return await loginDeviceCode(ctx, assertCurrent);
   }
   try {
@@ -1066,8 +1017,6 @@ export async function revokeKilocodeOAuth(ctx: {
     );
   if (
     !refresh ||
-    refresh.startsWith(FENCE_PREFIX) ||
-    ctx.credential.access.startsWith(FENCE_PREFIX) ||
     JWT_SHAPE.test(refresh) ||
     !isUtsRefreshToken(refresh) ||
     ctx.credential.clientId !== KILOCODE_OAUTH_CLIENT_ID
