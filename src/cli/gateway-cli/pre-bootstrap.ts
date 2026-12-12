@@ -15,6 +15,7 @@ import {
   normalizeFsSafeNativeEnv,
 } from "../../infra/fs-safe-env.js";
 import { applyProcessEnvKeys } from "../../infra/process-env.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import {
   withArtifactPreservingStateReads,
@@ -618,7 +619,7 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
   // Startup preflight refuses missing config; report bad flags first, as run.ts would.
   const flagError = findGatewayRunFlagError(params.opts);
   if (flagError) {
-    params.runtime.error(flagError);
+    withoutFileLogging(() => params.runtime.error(flagError));
     params.runtime.exit(1);
     return false;
   }

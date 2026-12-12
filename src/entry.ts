@@ -8,6 +8,7 @@ import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
+import { CliArgumentError } from "./cli/expected-cli-error.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
@@ -56,6 +57,7 @@ async function writeCapturedCliArgumentError(message: string): Promise<void> {
   loadCliDotEnv();
   await configureGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace);
   const { enableConsoleCapture } = await import("./logging.js");
+  const { withoutFileLogging } = await import("./logging/state.js");
   enableConsoleCapture();
   const [{ formatCliJsonFailure }, { isJsonOutputModeActive }] = await Promise.all([
     import("./cli/failure-output.js"),
@@ -64,7 +66,7 @@ async function writeCapturedCliArgumentError(message: string): Promise<void> {
   if (isJsonOutputModeActive(process.argv)) {
     defaultRuntime.writeJson(formatCliJsonFailure(message));
   }
-  console.error(`[openclaw] ${message}`);
+  withoutFileLogging(() => console.error(`[openclaw] ${message}`));
 }
 
 async function prepareCliDiagnosticBlockWriter(): Promise<
@@ -323,12 +325,14 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
     { enableConsoleCapture },
     { formatCliFailureLines, formatCliJsonFailure },
     { isJsonOutputModeActive },
+    { withoutFileLogging },
     configureTrace,
   ] = await Promise.all([
     import("./cli/dotenv.js"),
     import("./logging.js"),
     import("./cli/failure-output.js"),
     import("./cli/json-output-mode.js"),
+    import("./logging/state.js"),
     prepareGatewayStartupTraceConsoleFormatting(gatewayEntryStartupTrace),
   ]);
   return async (error: unknown) => {
@@ -338,12 +342,19 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
     if (isJsonOutputModeActive(argv)) {
       defaultRuntime.writeJson(formatCliJsonFailure(error));
     }
-    for (const line of formatCliFailureLines({
-      title: commandStarted() ? "The CLI command failed." : "Could not start the CLI.",
-      error,
-      argv,
-    })) {
-      console.error(line);
+    const report = () => {
+      for (const line of formatCliFailureLines({
+        title: commandStarted() ? "The CLI command failed." : "Could not start the CLI.",
+        error,
+        argv,
+      })) {
+        console.error(line);
+      }
+    };
+    if (error instanceof CliArgumentError) {
+      withoutFileLogging(report);
+    } else {
+      report();
     }
     process.exitCode = 1;
   };

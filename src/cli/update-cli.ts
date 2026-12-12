@@ -3,8 +3,10 @@ import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { CliArgumentError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
@@ -28,7 +30,12 @@ function handleUpdateCommandError(error: unknown): void {
   if (error instanceof ExitError || isJsonOutputModeActive(process.argv)) {
     throw error;
   }
-  defaultRuntime.error(formatErrorMessage(error));
+  const report = () => defaultRuntime.error(formatErrorMessage(error));
+  if (error instanceof CliArgumentError) {
+    withoutFileLogging(report);
+  } else {
+    report();
+  }
   defaultRuntime.exit(1);
 }
 
@@ -209,7 +216,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
           opts.admission !== "auto" &&
           opts.admission !== "installed"
         ) {
-          throw new Error('--admission must be "auto" or "installed".');
+          throw new CliArgumentError('--admission must be "auto" or "installed".');
         }
         const { updateCommand } = await import("./update-cli/update-command.js");
         await updateCommand({

@@ -25,9 +25,9 @@ import {
   writeRootConsoleLine,
 } from "./console.js";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
-import { applyLoggingConfig, resetLogger, setLoggerOverride } from "./logger.js";
+import { applyLoggingConfig, flushLogger, resetLogger, setLoggerOverride } from "./logger.js";
 import { testApi } from "./logger.test-support.js";
-import { loggingState } from "./state.js";
+import { loggingState, withoutFileLogging } from "./state.js";
 import { createSubsystemLogger } from "./subsystem.js";
 import {
   captureConsoleSnapshot,
@@ -123,6 +123,28 @@ describe("enableConsoleCapture", () => {
     routeLogsToStderr();
     enableConsoleCapture();
     expect(console.log("hello")).toBeUndefined();
+  });
+
+  it("prints scoped diagnostics while concurrent runtime logs still reach the file", async () => {
+    const file = tempLogPath();
+    setLoggerOverride({ level: "info", file });
+    const stderr = vi.fn();
+    console.error = stderr;
+    enableConsoleCapture();
+
+    const proceed = createDeferredCore();
+    const preview = withoutFileLogging(async () => {
+      await proceed.promise;
+      console.error("Preview diagnostic");
+    });
+    console.error("Runtime diagnostic");
+    proceed.resolve();
+    await preview;
+    await flushLogger();
+
+    expect(stderr).toHaveBeenCalledWith("Preview diagnostic");
+    const records = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+    expect(records.map((line) => JSON.parse(line).message)).toEqual(["Runtime diagnostic"]);
   });
 
   it("swallows EIO from original console writes", () => {
