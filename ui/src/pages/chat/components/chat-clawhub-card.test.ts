@@ -364,6 +364,37 @@ describe("ClawHub chat recommendations", () => {
     },
   );
 
+  it("keeps a clicked welcome card on live status when the Gateway reconnects", async () => {
+    const { card, request, harness, client } = mount(
+      async (method) => {
+        if (method === "plugins.catalog.get") {
+          return detail(true, { packageName: "@openclaw/fixture" }, { pluginId: "fixture" });
+        }
+        throw new Error("Unexpected method: " + method);
+      },
+      { ...recommendation, loadOn: "interaction", installed: false },
+      "research",
+    );
+    const primary = () => card.querySelector<HTMLButtonElement>("button.primary");
+    await waitForSolid(() => expect(primary()?.textContent).toBe("Install"));
+    primary()!.click();
+    await waitForSolid(() =>
+      expect(card.querySelector(".chat-clawhub-card__installed")).not.toBeNull(),
+    );
+    harness.emit(client, false);
+    harness.emit(client, true);
+    await waitForSolid(() =>
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "plugins.catalog.get",
+        "plugins.catalog.get",
+      ]),
+    );
+    await waitForSolid(() =>
+      expect(card.querySelector(".chat-clawhub-card__installed")).not.toBeNull(),
+    );
+    expect(primary()?.textContent).not.toBe("Install");
+  });
+
   it("refreshes translated actions without reloading catalog status", async () => {
     const translate = i18n.t.bind(i18n);
     const subscribe = i18n.subscribe.bind(i18n);

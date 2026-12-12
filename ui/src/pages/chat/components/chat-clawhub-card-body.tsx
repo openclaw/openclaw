@@ -167,7 +167,9 @@ export function ChatClawHubCardBody(
   function load(force = false) {
     const snapshot = context.gateway.snapshot;
     if (connection.transition(snapshot)) {
-      selection = undefined;
+      if (selection) {
+        selection.intent = undefined;
+      }
       mcpLogin.reset();
       resetIcons();
     }
