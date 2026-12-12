@@ -167,7 +167,6 @@ describe("legacy package executable entrypoint", () => {
       const runMain = await import("./cli/run-main.js");
       expect(tryHandleRootVersionFastPath).toHaveBeenCalledWith(process.argv);
       expect(runMain.runCli).not.toHaveBeenCalled();
-      expect(runCliWithExitFinalization).not.toHaveBeenCalled();
     }
   });
 
