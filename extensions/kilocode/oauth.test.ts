@@ -525,11 +525,7 @@ describe("local browser launch detection", () => {
       canLaunchLocalBrowser("linux", { WSL_DISTRO_NAME: "Ubuntu" }, (name) => name === "xdg-open"),
     ).toBe(false);
     expect(
-      canLaunchLocalBrowser(
-        "linux",
-        { WSLENV: "DISPLAY/w" },
-        (name) => name === "wslview",
-      ),
+      canLaunchLocalBrowser("linux", { WSLENV: "DISPLAY/w" }, (name) => name === "wslview"),
     ).toBe(true);
     expect(
       canLaunchLocalBrowser(
