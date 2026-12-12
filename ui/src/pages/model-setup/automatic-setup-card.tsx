@@ -193,15 +193,12 @@ export function AutomaticSetupCard(props: {
               </button>
             </Show>
           </Show>
-          <Show when={!setup().pending && result()?.status === "needs-sign-in"}>
-            <Show when={!busy()}>
-              <button class="btn primary" type="button" onClick={() => actions.signIn()}>
-                {t("custodian.autoSetup.signIn")}
-              </button>
-            </Show>
-          </Show>
-          <Show when={!setup().pending && result()?.status === "unavailable"}>
-            <p>{t("custodian.autoSetup.unavailableBody")}</p>
+          <Show
+            when={
+              !setup().pending &&
+              (result()?.status === "needs-sign-in" || result()?.status === "unavailable")
+            }
+          >
             <Show when={result()?.attempts.length}>
               <ul class="custodian-setup__attempts">
                 <For each={result()?.attempts}>
@@ -213,6 +210,14 @@ export function AutomaticSetupCard(props: {
                 </For>
               </ul>
             </Show>
+            <Show when={result()?.signIn && !busy()}>
+              <button class="btn primary" type="button" onClick={() => actions.signIn()}>
+                {t("custodian.autoSetup.signIn")}
+              </button>
+            </Show>
+          </Show>
+          <Show when={!setup().pending && result()?.status === "unavailable"}>
+            <p>{t("custodian.autoSetup.unavailableBody")}</p>
             <Show
               when={native()?.openAiSetup}
               fallback={

@@ -70,7 +70,7 @@ function HistoryContent(
     onLoad: (reset: boolean) => void;
   },
 ) {
-  const emptyLoading = () => props.loading && props.entries.length === 0;
+  const emptyLoading = () => props.loading && !props.loaded;
   return (
     <>
       <Show when={emptyLoading()}>
@@ -84,7 +84,7 @@ function HistoryContent(
           {(entry) => <HistoryCard entry={entry()} />}
         </For>
         <Show
-          when={props.loading}
+          when={emptyLoading()}
           fallback={
             <Show when={props.loaded && props.entries.length === 0 && !props.error}>
               <div class="system-history__history-state" role="status">
@@ -130,7 +130,11 @@ export function SystemChangeHistory(props: {
     return null;
   };
   return (
-    <section class="system-history__history" aria-label={t("custodian.history.title")}>
+    <section
+      class="system-history__history"
+      aria-label={t("custodian.history.title")}
+      aria-busy={isPending(read) ? "true" : "false"}
+    >
       <div class="system-history__history-heading">
         <strong>{t("custodian.history.title")}</strong>
         <span>{t("custodian.history.description")}</span>
