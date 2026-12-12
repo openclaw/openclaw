@@ -17,7 +17,11 @@ export function createSessionViewerPresenceDeclarations(
 ) {
   let stopped = false;
 
-  const replace = (connId: string, sessionKeys: readonly string[]): readonly string[] => {
+  const replace = (
+    connId: string,
+    sessionKeys: readonly string[],
+    onShown?: (shownKeys: readonly string[]) => void,
+  ): readonly string[] => {
     if (stopped) {
       return [];
     }
@@ -32,6 +36,7 @@ export function createSessionViewerPresenceDeclarations(
       return next;
     }
     client.watchedSessions = next.length > 0 ? next : undefined;
+    onShown?.(next.filter((key) => !previous.includes(key)));
     if (client.presenceKey) {
       upsertPresence(client.presenceKey, buildClientPresence(client));
       if (next.length > 0) {
@@ -71,6 +76,33 @@ export function createSessionViewerPresenceDeclarations(
     return false;
   };
 
+  const isViewedBy = (connId: string, sessionKey: string): boolean => {
+    if (stopped) {
+      return false;
+    }
+    const client = deps.clients.getByConnectionId(connId.trim());
+    return Boolean(
+      client?.watchedSessions?.includes(sessionKey) &&
+      !client.invalidated &&
+      !client.connectionSignal?.aborted &&
+      client.socket.readyState === WEBSOCKET_OPEN_READY_STATE,
+    );
+  };
+
+  const isViewed = (sessionKey: string): boolean => {
+    for (const client of deps.clients) {
+      if (
+        client.watchedSessions?.includes(sessionKey) &&
+        !client.invalidated &&
+        !client.connectionSignal?.aborted &&
+        client.socket.readyState === WEBSOCKET_OPEN_READY_STATE
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   /** True while any open connection signed in as this profile currently renders the session. */
   const isViewedByProfile = (profileId: string, sessionKey: string): boolean => {
     if (stopped) {
@@ -97,7 +129,7 @@ export function createSessionViewerPresenceDeclarations(
     }
   };
 
-  return { replace, unsubscribe, isViewedOnDevice, isViewedByProfile, stop };
+  return { replace, unsubscribe, isViewed, isViewedBy, isViewedOnDevice, isViewedByProfile, stop };
 }
 
 export type SessionViewerPresenceDeclarations = ReturnType<

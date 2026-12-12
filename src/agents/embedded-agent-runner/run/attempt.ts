@@ -46,6 +46,7 @@ import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js"
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import { runEmbeddedAttemptExecutionPhase } from "./attempt-execution-phase.js";
 import { createEmbeddedAttemptExternalAbortController } from "./attempt-finalize.js";
+import { holdEmbeddedAttemptLocalModel } from "./attempt-local-model-hold.js";
 import { createEmbeddedAttemptPreparation } from "./attempt-preparation.js";
 import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
@@ -85,6 +86,7 @@ export async function runEmbeddedAttempt(
     model: input.modelId,
     cyberAccessProgram: input.cyberAccessProgram,
   });
+  const releaseLocalModel = holdEmbeddedAttemptLocalModel(input);
   try {
     const attempt = modelExecution
       ? {
@@ -119,6 +121,7 @@ export async function runEmbeddedAttempt(
   } finally {
     input.continuation = undefined;
     modelExecution?.release();
+    releaseLocalModel();
   }
 }
 

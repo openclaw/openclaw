@@ -1,0 +1,17 @@
+2233
+# Local model unload timer: the unload time per power source and Never; request leases and a reply's hold across
+# tool calls, released while an approval waits (also beyond 64 approvals and after a resume); setting and power
+# source changes while a model is idle, counted from the same release, and refused config edits that must not
+# apply; one config watch for all leases; time asleep; a provider's own idleStopMs through provider edits (routes,
+# host names, health URLs, mixed-case keys, keys and model rows merged as the model resolver merges them, model
+# and catalog endpoints, a root route moved to /v1 or removed, a model row left at the /v1 route that admitted a
+# root lease, a provider without routes, leases from an older config, a provider missing for a while, a route
+# edit that changes or keeps the health request it builds, for each kind of use); 100 KB routes in bounded time; a
+# server whose process exits while idle or in use.
+# Power readers on Linux, macOS and Windows: supplies of peripherals and multi-supply readings, read errors and
+# failed readings, polling only while an idle model's unload time depends on it, fixed commands with the
+# diagnostic environment and no child pipes, nothing of a one-shot host kept alive.
+# llama.cpp setup leaves idleStopMs to the setting and keeps an existing value; both schema columns.
+# Settings > Models > Local models: defaults, one-key writes, hand-set values, pending and failed writes,
+# Gateway, connection and agent changes, the section while agents load, its place while provider data arrives at
+# 400, 820 and 1280 px, and the columns at phone widths.

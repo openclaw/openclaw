@@ -243,6 +243,14 @@ export const validateSessionsViewerPresenceSetParams = createProtocolValidator(
   S.SessionsViewerPresenceSetParamsSchema,
   Checks.isSessionsViewerPresenceSetParams,
 );
+export const validateSessionsNewChatShownParams = createProtocolValidator(
+  S.SessionsNewChatShownParamsSchema,
+  Checks.isSessionsNewChatShownParams,
+);
+export const validateSessionsViewerPresenceFocusedParams = createProtocolValidator(
+  S.SessionsViewerPresenceFocusedParamsSchema,
+  Checks.isSessionsViewerPresenceFocusedParams,
+);
 export const validateSessionsAbortParams = createProtocolValidator(
   S.SessionsAbortParamsSchema,
   Checks.isSessionsAbortParams,

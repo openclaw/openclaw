@@ -223,6 +223,14 @@ export async function prepareGatewayOperatorRunAuthority(
   input: GatewayOperatorRunAdmissionInput,
 ): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
   const params = { ...input };
+  const bindInvocation = (captured: PreparedGatewayOperatorRunAuthority) => {
+    try {
+      return retainGatewayOperatorInvocation(captured, params.invocationAuthority);
+    } catch (error) {
+      captured.release();
+      throw error;
+    }
+  };
   const inherited = params.client?.internal?.operatorRunAuthority;
   if (inherited !== undefined) {
     assertAdmittedRunOperatorAuthority(inherited);
@@ -242,10 +250,7 @@ export async function prepareGatewayOperatorRunAuthority(
             return inherited.modelPolicy;
           },
         });
-    return retainGatewayOperatorInvocation(
-      { authority, release: inherited.retain?.() ?? (() => {}) },
-      params.invocationAuthority,
-    );
+    return bindInvocation({ authority, release: inherited.retain?.() ?? (() => {}) });
   }
   const actor = resolveGatewayOperatorRoleActor(params.client);
   const client = params.client;
@@ -306,10 +311,7 @@ export async function prepareGatewayOperatorRunAuthority(
     !client.internal.agentRuntimeIdentity
   ) {
     // An authless local socket is the local-host principal: the owner, with its own scopes.
-    return retainGatewayOperatorInvocation(
-      await admitOwnerCredential(client, params.context, true),
-      params.invocationAuthority,
-    );
+    return bindInvocation(await admitOwnerCredential(client, params.context, true));
   }
   if (!client || (actor?.kind !== "operator" && !authenticatedOwner)) {
     return undefined;

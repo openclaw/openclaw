@@ -72,7 +72,21 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "models.providers.*.localService.readyTimeoutMs":
     "Maximum milliseconds to wait for the local model server readiness check after starting the process.",
   "models.providers.*.localService.idleStopMs":
-    "Milliseconds to keep an OpenClaw-started local model server alive after the last request finishes. Set 0 to keep it alive until OpenClaw exits.",
+    "Milliseconds to keep an OpenClaw-started local model server alive after the last request finishes. Set 0 to keep it alive until OpenClaw exits. When set, it replaces models.localModels.unloadAfterMs for this provider; when omitted, that setting applies (default: never unload).",
+  "models.localModels":
+    "Loading and unloading of the local models that OpenClaw manages on this computer (providers with localService). Each setting has one value for plugged in and one for on battery.",
+  "models.localModels.preloadOnChatOpen":
+    "Whether to load a chat's local model when you open the chat, before your first message. Applies only to ordinary chats on this Gateway whose provider sets localService.healthUrl and sends no API key or headers.",
+  "models.localModels.preloadOnChatOpen.pluggedIn":
+    "Whether to load a chat's local model when you open the chat, before your first message. Applies while the computer is plugged in (default: true).",
+  "models.localModels.preloadOnChatOpen.onBattery":
+    "Whether to load a chat's local model when you open the chat, before your first message. Applies while the computer is on battery (default: true).",
+  "models.localModels.unloadAfterMs":
+    "Unload the model when this much time has passed since the model was last used.",
+  "models.localModels.unloadAfterMs.pluggedIn":
+    "Unload the model when this much time has passed since the model was last used. Applies while the computer is plugged in. In milliseconds, time asleep included; set 0 to keep the model loaded (default: 0). A provider's localService.idleStopMs, when set, takes precedence.",
+  "models.localModels.unloadAfterMs.onBattery":
+    "Unload the model when this much time has passed since the model was last used. Applies while the computer is on battery. In milliseconds, time asleep included; set 0 to keep the model loaded (default: 0). A provider's localService.idleStopMs, when set, takes precedence.",
   "models.providers.*.request":
     "Optional request overrides for model-provider requests, including extra headers, auth overrides, proxy routing, TLS client settings, and optional allowPrivateNetwork for trusted self-hosted endpoints. Use these only when your upstream or enterprise network path requires transport customization.",
   "models.providers.*.request.headers":

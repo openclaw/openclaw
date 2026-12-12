@@ -143,6 +143,38 @@ const schemaCases: Array<[string, unknown, boolean]> = [
     value,
     false,
   ]),
+  [
+    "models.localModels",
+    {
+      preloadOnChatOpen: { pluggedIn: true, onBattery: false },
+      unloadAfterMs: { pluggedIn: 0, onBattery: 300_000 },
+    },
+    true,
+  ],
+  // Each setting alone, as the Settings page writes it.
+  ...["pluggedIn", "onBattery"].flatMap((source): Array<[string, unknown, boolean]> => [
+    [`models.localModels.unloadAfterMs.${source}`, 300_000, true],
+    [`models.localModels.preloadOnChatOpen.${source}`, false, true],
+  ]),
+  ...["pluggedIn", "onBattery"].flatMap((source) =>
+    [-1, 1.5, "300000", Number.NaN, Number.POSITIVE_INFINITY, true, null].map(
+      (value): [string, unknown, boolean] => [
+        `models.localModels.unloadAfterMs.${source}`,
+        value,
+        false,
+      ],
+    ),
+  ),
+  ...["pluggedIn", "onBattery"].flatMap((source) =>
+    ["true", 0, null].map((value): [string, unknown, boolean] => [
+      `models.localModels.preloadOnChatOpen.${source}`,
+      value,
+      false,
+    ]),
+  ),
+  ["models.localModels", { unknown: true }, false],
+  ["models.localModels.preloadOnChatOpen", { unknown: true }, false],
+  ["models.localModels.unloadAfterMs", { always: 0 }, false],
   ["models.catalogRefresh", { enabled: false, url: "https://catalog.example.test/v1.json" }, true],
   ["models.catalogRefresh.url", "http://localhost:8080/catalog.json", true],
   ["models.catalogRefresh.enabled", "false", false],
