@@ -690,6 +690,14 @@ async function createGatewaySessionInScope(
         if (targetError) {
           return targetError;
         }
+        if (
+          params.movedRunId &&
+          (existingEntry || target.agentId !== parentSessionTarget?.agentId)
+        ) {
+          return invalidSessionRequest(
+            "A background workflow needs a new chat with the same agent.",
+          );
+        }
         const freshSessionError = validateFreshSessionConstraints({
           params,
           existingEntry,
