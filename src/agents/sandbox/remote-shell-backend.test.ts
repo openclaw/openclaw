@@ -98,11 +98,9 @@ describe("remote shell command execution", () => {
       prepareExec,
       dispose: vi.fn(async () => {}),
     } satisfies RemoteShellSandboxSession;
-    const backend = await createBackend(
-      workspaceDir,
-      async () => session,
-      { cfg: sandboxConfig(path.join(workspaceDir, "remote"), undefined, "/bin/bash") },
-    );
+    const backend = await createBackend(workspaceDir, async () => session, {
+      cfg: sandboxConfig(path.join(workspaceDir, "remote"), undefined, "/bin/bash"),
+    });
 
     await backend.buildExecSpec({ command: "printf '%s\\n' ok", env: {}, usePty: false });
 
