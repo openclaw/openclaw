@@ -117,6 +117,87 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     });
   });
 
+  const topic = deliveryTarget("agent:main:telegram:group:-100123:topic:554");
+  const route = { channel: "telegram", to: "-100123", threadId: 554 };
+  const sent = { status: "confirmed" as const, route };
+  const pending = { status: "pending" as const, route };
+  const elsewhere = { ...pending, route: { ...route, threadId: 555 } };
+  const file = "https://example.org/result.png";
+  it("respects a plugin veto, confirmed delivery and queue custody for each part in a topic", async () => {
+    await runFlow({
+      ...topic,
+      reply: {
+        ...visibleReply("Report"),
+        finalParts: [
+          { text: "Hidden", delivery: { status: "rejected" } },
+          { text: "Uploaded", delivery: sent },
+          { text: "Report", mediaUrls: [file], delivery: { ...pending, mediaRoutes: [undefined] } },
+          {
+            text: "Missing caption",
+            mediaUrls: [file],
+            delivery: { ...pending, route: undefined, mediaRoutes: [route] },
+          },
+          { text: "Another topic", delivery: elsewhere },
+        ],
+      },
+    });
+    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
+      { message: "", mediaUrls: [file], threadId: "554" },
+      { message: "Missing caption", threadId: "554" },
+      { message: "Another topic", threadId: "554", channel: "telegram", to: "-100123" },
+    ]);
+    expect(gatewayCalls.filter((c) => c.method === "send")[1]?.params).not.toHaveProperty(
+      "mediaUrls",
+    );
+  });
+  it("keeps an accepted or vetoed stream prefix out of an eligible final retry", async () => {
+    const text = "alpha beta";
+    for (const delivery of [sent, { status: "rejected" as const }]) {
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply(text),
+          streamedParts: [{ sourceText: "alpha", mediaUrls: [], delivery }],
+          finalParts: [{ text }],
+        },
+      });
+    }
+    expect(gatewayCalls.filter((c) => c.method === "send").map((c) => c.params)).toMatchObject([
+      { message: "beta" },
+      { message: "beta" },
+    ]);
+  });
+
+  it.each([
+    { start: 0, covered: [0, 1, 2], caption: false, expected: "" },
+    { start: 4, covered: [0, 1, 2], caption: false, expected: "alpha beta gamma" },
+    { start: 0, covered: [1], caption: true, expected: "alpha gamma" },
+    { start: 0, covered: [2], caption: false, expected: "alpha beta" },
+  ])(
+    "sends only uncovered text and media across streamed message boundaries ($expected)",
+    async ({ start, covered, caption, expected }) => {
+      const text = "alpha beta gamma";
+      const streamedParts = text.split(" ").map((sourceText, i) => ({
+        sourceText,
+        mediaUrls: [],
+        assistantMessageIndex: i * 2,
+        assistantMessageStartIndex: i === 2 ? start : 0,
+        delivery: covered.includes(i) ? sent : elsewhere,
+      }));
+      await runFlow({
+        ...topic,
+        reply: {
+          ...visibleReply(text + "\nMEDIA:" + file),
+          streamedParts,
+          finalParts: caption ? [{ text, mediaUrls: [file], delivery: elsewhere }] : [],
+        },
+      });
+      expect(gatewayCalls.filter((c) => c.method === "send")).toMatchObject([
+        { params: { message: expected, mediaUrls: [file], threadId: "554" } },
+      ]);
+    },
+  );
+
   it("posts a failed self-send's notice to its own channel without starting a turn", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),

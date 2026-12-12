@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../../infra/agent-run-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { copySubagentRunRuntimeOwner as copyOwner } from "../registry/subagent-run-generation.js";
 import { transferFollowupCohort } from "./session-followup-cohort.js";
@@ -47,7 +48,11 @@ afterEach(() => {
 
 const yielded = { status: "ok", yielded: true, terminalReply: { disposition: "empty" } } as const;
 
-async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
+async function yieldCohort(
+  requesterTurnRunId = "first",
+  rearmGeneration = 1,
+  finish: boolean | ((reply: typeof yielded) => Promise<void>) = true,
+) {
   const entry: SubagentRunRecord = {
     runId: "C",
     childSessionKey: "C-session",
@@ -60,6 +65,10 @@ async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, fi
     requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration },
   };
   promoteFollowupYield({ requesterTurnRunId, entries: [entry], rearmGeneration });
+  if (typeof finish === "function") {
+    await finish(yielded);
+    return entry;
+  }
   expect(await owner.settle(requesterTurnRunId, yielded)).toEqual({ kind: "yielded" });
   if (finish) {
     owner.finishExecution(requesterTurnRunId);
@@ -82,6 +91,46 @@ const final = {
   terminalReply: { disposition: "visible", text: "B_DONE" },
   replyText: "B_DONE",
 } as const;
+
+function armCommand() {
+  const command = createProcessSessionFixture({ id: "command" });
+  command.agentId = "main";
+  command.notifySessionTarget = { sessionId: "session", generation: "origin", sessionKey: "B" };
+  SessionFollowupCompletion.armCommandWake("first", [command]);
+  return SessionFollowupCompletion.takeCommandWake(command)!;
+}
+
+it("keeps a command wake private through a subsequent child yield", async () => {
+  owner.request.selfOrigin = { channel: "telegram", to: "456" };
+  const wake = armCommand();
+  await owner.settle("first", yielded);
+  owner.finishExecution("first");
+  await wake.ready;
+  const finish = wake.start("wake", { channel: "telegram", to: "123" });
+  if (!finish) {
+    throw new Error("Command did not start");
+  }
+  const child = await yieldCohort("wake", 1, finish);
+  const next = successor(child);
+  await owner.prepareSuccessor(next);
+  adopt(next);
+  await owner.settle(next.runId, final);
+  owner.finishExecution(next.runId);
+  await expect(owner.take()).resolves.toEqual({
+    status: "ok",
+    terminalReply: { disposition: "silent" },
+  });
+});
+
+it("reports how to inspect a command that ends before the yielding turn settles", async () => {
+  armCommand().release();
+  await owner.settle("first", yielded);
+  owner.finishExecution("first");
+  await expect(owner.take()).resolves.toMatchObject({
+    status: "error",
+    error: expect.stringContaining("Use process"),
+  });
+});
 
 it.each(["replacement", "cleared wake", "cleared adopted wake"] as const)(
   "retains only the canonical committed cohort after publication: %s",

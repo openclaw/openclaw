@@ -7,6 +7,8 @@ import {
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import { readFollowupReply } from "../../agents/subagents/completion/session-followup-completion.js";
+import type { FollowupExecWake } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -49,7 +51,10 @@ import type {
   SessionEventOutcome,
   SessionEventReceipt,
 } from "./session-event-contract.js";
-import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
+import {
+  createSessionEventReplyDelivery,
+  SessionEventDeliveryError,
+} from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 import {
   assertSessionEventTargetCurrent,
@@ -129,9 +134,20 @@ export function enqueueSessionEventForHost(
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
+  let channelFailure: SessionEventDeliveryError | undefined;
+  const recordFailure = (error: unknown) => {
+    if (error instanceof SessionEventDeliveryError) {
+      channelFailure ??= error;
+    } else {
+      failure ??= error instanceof Error ? error : String(error);
+    }
+  };
   // Placeholder text; the operation's recorded cause is more actionable when present.
   let genericFailure: string | undefined;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
+  const { followupWake } = options;
+  let finishFollowup: ReturnType<FollowupExecWake["start"]>;
+  let followupReply: ReturnType<typeof readFollowupReply> | undefined;
   let errorReason: SessionEventOutcome["errorReason"];
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
@@ -285,7 +301,7 @@ export function enqueueSessionEventForHost(
         await settleUserTurnPendingInput(
           inputRecorder,
           operation?.abortSignal ?? signal,
-          failure,
+          failure ?? channelFailure,
           isDeletionBlocked?.(),
           "cancelled",
           accepted,
@@ -298,6 +314,7 @@ export function enqueueSessionEventForHost(
       // carries the still-live assertion so revoked ingress rejects the retry.
       const pendingAcceptanceAssertion = accepted ? undefined : acceptanceAssertion;
       acceptanceAssertion = undefined;
+      let retainedTerminal: ReturnType<typeof resolveSessionEventTerminalOutcome> | undefined;
       const readmission = await settleSessionEventAttempt({
         text: input.claim.eventText,
         options: {
@@ -315,7 +332,7 @@ export function enqueueSessionEventForHost(
         waitingProvider,
         facts: () => ({
           source: options.source,
-          failure,
+          failure: failure ?? channelFailure,
           configPolicy: input.configPolicy,
           inputSettled,
           accepted,
@@ -331,13 +348,16 @@ export function enqueueSessionEventForHost(
           signal.removeEventListener("abort", onAbort);
           generationLease?.release();
           generationLease = undefined;
+          const facts = { operation, signal, genericFailure, terminalOutcome, previouslyCommitted };
+          if (finishFollowup && followupReply && channelFailure) {
+            retainedTerminal = resolveSessionEventTerminalOutcome({
+              ...facts,
+              failure: error ?? failure,
+            });
+          }
           return resolveSessionEventTerminalOutcome({
-            operation,
-            signal,
-            failure: error ?? failure,
-            genericFailure,
-            terminalOutcome,
-            previouslyCommitted,
+            ...facts,
+            failure: error ?? failure ?? channelFailure,
           });
         },
         enqueue: enqueueSessionEventForHost,
@@ -362,6 +382,25 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      if (finishFollowup) {
+        const result = readmission.failure ? terminal : (retainedTerminal ?? terminal);
+        await finishFollowup(
+          result.status === "completed"
+            ? {
+                ...result.terminalOutcome,
+                ...followupReply,
+                finalParts: delivery.finalParts,
+                streamedParts: delivery.streamedParts,
+              }
+            : {
+                ...result.terminalOutcome,
+                status: result.terminalOutcome.status === "timeout" ? "timeout" : "error",
+                error: String(
+                  readmission.failure ?? result.failure ?? "Command completion did not finish.",
+                ),
+              },
+        );
+      }
       resolve({
         status,
         executionStarted: started,
@@ -518,9 +557,7 @@ export function enqueueSessionEventForHost(
       ctx,
       dispatcherOptions: {
         deliver: (payload, info) => deliver(payload, info.kind),
-        onError: (error) => {
-          failure ??= error instanceof Error ? error : String(error);
-        },
+        onError: recordFailure,
         onSkip: (_payload, info) => {
           if (info.kind === "final") {
             deliverySuppressionReason = info.reason;
@@ -633,18 +670,21 @@ export function enqueueSessionEventForHost(
                 },
               }
             : {}),
-          onFailed: (error) => {
-            failure ??= error instanceof Error ? error : String(error);
-          },
+          onFailed: recordFailure,
           onSuppressed: (reason) => {
             deliverySuppressionReason = reason === "silent" ? "silent" : undefined;
             if (reason === "aborted") {
               failure ??= "Session event execution was aborted";
             }
           },
-          beforeStart: () => prepareStart(),
+          beforeStart: followupWake
+            ? () => followupWake.ready.then(() => prepareStart())
+            : () => prepareStart(),
           ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
-          onStarted: start,
+          onStarted: (runId) => {
+            start();
+            finishFollowup ??= followupWake?.start(runId, route);
+          },
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
             errorReason =
@@ -663,6 +703,9 @@ export function enqueueSessionEventForHost(
                 abortSignal: operation?.abortSignal ?? signal,
               }),
             );
+            if (finishFollowup) {
+              followupReply = readFollowupReply(runId, deliveryEvidence?.meta);
+            }
             const terminal = await settleSessionEventTurn({
               automation: options.scheduledAutomation,
               config: { ...cfg, session: { ...cfg.session, store: storePath } },
@@ -718,7 +761,7 @@ export function enqueueSessionEventForHost(
               await deliver(payload, batch.completion.kind === "progress" ? "block" : "final");
             }
           } catch (error) {
-            failure ??= error instanceof Error ? error : String(error);
+            recordFailure(error);
             throw error;
           }
         },
@@ -782,8 +825,7 @@ export function enqueueSessionEventForHost(
     await settled;
   };
   const settleExecutionFailure = (error: unknown) => {
-    // Preserve the execution failure if terminal cleanup also rejects admission.
-    failure ??= error instanceof Error ? error : String(error);
+    recordFailure(error);
     if (isOperatorAuthorityUnavailable(error)) {
       errorReason = "server_error";
     }

@@ -526,6 +526,14 @@ and input preparation. If admission rejects the turn, the send returns an error
 For native-child followups with in-process one-way result delivery, yielding to
 accepted children keeps the same logical result obligation. Its exact admitted continuation returns
 one final result; an empty yielded predecessor is not a completed `no_reply`.
+A follow-up can wait for a background command in the same chat, even if a
+previous request started it or a subagent has already resumed the follow-up.
+The request stays pending until a command wakes the agent and it answers.
+If another follow-up is already waiting for every running command, the new
+turn stays active and can check the result with `process`. When two destinations
+share a session, a command can still wake the chat. Its answer stays in the
+conversation where the command started. A follow-up from the other destination
+finishes without receiving a copy.
 A positive wait can transfer to asynchronous delivery without a second consumer.
 This custody is process-local: it does not restore caller authority after a
 Gateway restart, and it closes when that authority or either conversation changes.
@@ -598,10 +606,15 @@ starting a replacement turn. Inspect that run before retrying.
 Delegated turns write to the target session's transcript, including replies and workspace
 conflict reports from device-hosted workers. The requesting session keeps its own transcript.
 
-Replies come from the completed run's terminal result. When a same-session
-target has already delivered its final reply to the source conversation through
-`message`, OpenClaw skips the duplicate source-channel reply. Progress messages
-and replies stored only in the internal UI do not count as external delivery.
+Replies come from the completed run's terminal result. A same-session follow-up
+posts its answer once. A confirmed final from `message` or a background command's
+completion turn counts when it reaches the original channel, account, recipient,
+and thread. A complete answer sent as streamed blocks counts for the same
+destination. For a multipart answer, the follow-up sends only the parts still owed
+to that destination. If the channel may already have posted a part or its delivery
+queue still owns the send, that channel handles recovery. The follow-up still
+returns the answer to its requester. Progress messages and replies stored only in
+the internal UI do not count as external delivery.
 When a same-session follow-up still needs source-channel delivery, its reply preserves
 the requesting turn's channel, account, recipient, and thread when available.
 Later messages can update the session's stored route without redirecting the

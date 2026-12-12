@@ -12,6 +12,7 @@ import type {
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
+import type { FollowupExecWake } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -126,6 +127,7 @@ export type SessionEventOptions = {
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
   execResultStored?: boolean;
+  followupWake?: FollowupExecWake;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Host-owned original reply anchor paired with an interrupted request's saved route. */
