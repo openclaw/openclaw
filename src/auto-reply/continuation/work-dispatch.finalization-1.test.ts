@@ -516,6 +516,9 @@ describe("continue_work end-of-turn finalization park + cross-turn coalesce", ()
   } satisfies ContinuationRuntimeConfig;
 
   beforeEach(async () => {
+    // A Gateway loads the steer owner at startup (chat pending inputs, plugin steering); a cold
+    // first import here would outlast flushAsyncWork before the first fold note reaches it.
+    await import("../../sessions/session-controller.steer.js");
     vi.useFakeTimers({ now: 1_000_000 });
     turnGrants.length = 0;
     systemEvents.length = 0;
