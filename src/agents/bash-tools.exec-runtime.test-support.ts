@@ -4,6 +4,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type { dispatchInboundMessageWithRoutedChannelDispatcher } from "../auto-reply/dispatch.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import { dispatchPluginAgentEventSubscriptions } from "../plugins/host-hook-runtime.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { ManagedRun } from "../process/supervisor/index.js";
 import type { RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -154,7 +156,7 @@ export function registerGatewayApprovalEventCases({
       Parameters<typeof import("./bash-tools.exec-host-gateway.js").processGatewayAllowlist>[0]
     > & { command: string },
   ) => ReturnType<typeof import("./bash-tools.exec-host-gateway.js").processGatewayAllowlist>;
-  approvalDecisionMock: { mockResolvedValue: (value: string) => unknown };
+  approvalDecisionMock: { mockReturnValue: (value: Promise<string>) => unknown };
   approvalRouteFixture: { id: string };
   approvalRouteMock: unknown;
   prepareDiagnosticsExport: (output: string) => void;
@@ -228,36 +230,56 @@ export function registerGatewayApprovalEventCases({
     }
   });
 
-  it("emits inline approval park and clear events for a denial", async () => {
-    approvalDecisionMock.mockResolvedValue("deny");
-    const events: Array<Record<string, unknown>> = [];
+  it("names the pending command only for full in-place wait subscribers", async () => {
+    const decision = createDeferredCore<string>();
+    approvalDecisionMock.mockReturnValue(decision.promise);
+    const registry = createEmptyPluginRegistry();
+    const events: Record<"full" | "metadata", Record<string, unknown>[]> = {
+      full: [],
+      metadata: [],
+    };
+    for (const payload of ["full", "metadata"] as const) {
+      registry.agentEventSubscriptions.push({
+        pluginId: "companion",
+        source: "test",
+        subscription: {
+          id: payload,
+          streams: ["lifecycle", "approval"],
+          payload,
+          handle: ({ data }) => {
+            events[payload].push(data);
+          },
+        },
+      });
+    }
     const unsubscribe = onAgentEvent((event) => {
-      if (event.runId === "run-inline" && event.stream === "lifecycle") {
-        events.push(event.data);
+      if (event.runId === "run-inline") {
+        dispatchPluginAgentEventSubscriptions({ registry, event, isLive: () => true });
       }
     });
-
+    const pending = runGatewayAllowlist({
+      command: "pwd",
+      turnSourceChannel: "webchat",
+      runId: "run-inline",
+      toolCallId: "tool-inline",
+      sessionKey: "agent:main:main",
+      sessionId: "session-inline",
+    });
     try {
-      await runGatewayAllowlist({
-        command: "pwd",
-        turnSourceChannel: "webchat",
-        runId: "run-inline",
-        toolCallId: "tool-inline",
-        sessionKey: "agent:main:main",
-        sessionId: "session-inline",
-      });
+      await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledOnce());
+      const ids = { approvalId: approvalRouteFixture.id, toolCallId: "tool-inline" };
+      const waiting = { phase: "waiting-approval", ...ids };
+      expect(events.full).toEqual([{ ...waiting, approval: { command: "pwd", host: "gateway" } }]);
+      expect(events.metadata).toEqual([waiting]);
+      decision.resolve("deny");
+      await pending;
+      const resolved = { phase: "approval-resolved", ...ids };
+      expect(events.full.slice(1)).toEqual([resolved]);
+      expect(events.metadata.slice(1)).toEqual([resolved]);
     } finally {
+      decision.resolve("deny");
       unsubscribe();
     }
-
-    expect(events).toEqual([
-      { phase: "waiting-approval", approvalId: approvalRouteFixture.id, toolCallId: "tool-inline" },
-      {
-        phase: "approval-resolved",
-        approvalId: approvalRouteFixture.id,
-        toolCallId: "tool-inline",
-      },
-    ]);
   });
 
   it("keeps webchat diagnostics approvals as direct pasteable followups", async () => {

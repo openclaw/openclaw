@@ -299,6 +299,18 @@ without reading accessors. On `exec_audit` events with no own `data.pluginId` fi
 `data.toolCallId` follows the worker limit of 256 Unicode code points. Omitted
 `payload` or `"full"` preserves the full cloned payload.
 
+When a Gateway exec call waits in place for a decision, the `lifecycle` event
+with `data.phase: "waiting-approval"` includes `data.approval.command` and
+`data.approval.host` in the full payload. These are the command and host sent
+for approval. A plugin can show them without observing the tool start. Treat the
+command as sensitive. Metadata subscriptions and Gateway chat clients receive
+only the phase, `approvalId`, and `toolCallId` when present.
+
+Clear the pending card on `approval-resolved` with the same `approvalId`, even
+if the run was cancelled. This phase ends the wait and does not indicate consent.
+In-place waits do not emit a second request on the `approval` stream. For a
+handoff, use the existing `approval` event with `data.phase: "requested"`.
+
 Subscribe narrowly: event payloads are cloned per matching subscription. The
 host applies stream and phase filters before cloning payloads or allocating
 handler context. Filtering out terminal lifecycle events does not prevent

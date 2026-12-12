@@ -193,6 +193,10 @@ export function prepareAgentWirePayload(
 ): AgentEventPayload {
   let payload = event.runId === clientRunId ? event : { ...event, runId: clientRunId };
   const phase = event.data.phase;
+  if (event.stream === "lifecycle" && phase === "waiting-approval") {
+    const { approval: _approval, ...data } = event.data;
+    return { ...payload, data };
+  }
   if (
     event.stream === "lifecycle" &&
     (phase === "error" || phase === "end" || phase === "finishing")

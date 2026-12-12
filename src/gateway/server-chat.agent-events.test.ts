@@ -156,6 +156,16 @@ describe("agent event handler", () => {
     expect(resolveSessionKeyForRun).toHaveBeenCalledTimes(12);
   });
 
+  it("keeps in-place approval commands out of client lifecycle events", async () => {
+    const h = createHarness();
+    const ids = { phase: "waiting-approval", approvalId: "approval", toolCallId: "call" };
+    const approval = { command: "pwd", host: "gateway" };
+    const data = { ...ids, approval };
+    await h.emit("run-inline", "lifecycle", data);
+    expect(h.agent().map(([, payload]) => payload.data)).toEqual([ids]);
+    expect(data.approval).toEqual(approval);
+  });
+
   it("projects successful widgets into live assistant snapshots without final text", async () => {
     const h = createHarness();
     h.registerNamed("widgets", {
