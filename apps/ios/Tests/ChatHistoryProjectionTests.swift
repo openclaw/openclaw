@@ -176,7 +176,6 @@ final class ChatHistoryProjectionTests: XCTestCase {
                 footerState: nil,
                 speech: nil,
                 onboarding: false,
-                showsActions: true,
                 showsComposer: true,
                 assistantName: nil)
         }

@@ -42,17 +42,10 @@ extension OpenClawChatView {
     func listCellContent(
         _ cell: ChatAssistantListCell,
         transcript: ChatTranscriptPresentation,
-        inputs: ChatRowPassInputs,
-        isHistorical: Bool) -> some View
+        inputs: ChatRowPassInputs) -> some View
     {
         if let part = cell.part {
-            self.runPart(
-                part,
-                metadata: transcript.metadata,
-                inputs: inputs,
-                isGrouped: cell.group.runID != nil,
-                answerID: cell.group.answerID,
-                isHistorical: isHistorical)
+            self.runPart(part, metadata: transcript.metadata, inputs: inputs)
         } else {
             self.liveAssistantContent(transcript).chatBehaviorProbe(.runTail)
         }
@@ -64,9 +57,7 @@ extension OpenClawChatView {
         _ part: ChatAssistantRunGroup.Part,
         metadata: [UUID: ChatMessageMetadata],
         inputs: ChatRowPassInputs,
-        isGrouped: Bool,
-        answerID: UUID?,
-        isHistorical: Bool = false) -> some View
+        desktopActionGroup: ChatAssistantRunGroup? = nil) -> some View
     {
         switch part {
         case let .row(row):
@@ -74,9 +65,7 @@ extension OpenClawChatView {
                 row,
                 metadata: metadata,
                 inputs: inputs,
-                isGrouped: isGrouped,
-                answerID: answerID,
-                isHistorical: isHistorical)
+                desktopActionGroup: desktopActionGroup)
             #if os(iOS)
             content.chatBehaviorProbe(.row(row))
             #else
