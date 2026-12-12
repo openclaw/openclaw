@@ -3,6 +3,7 @@ import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
+import { finishBrowserLogin } from "../browser-login.js";
 import "../test-support/browser-security.mock.js";
 import "./server-context.chrome-test-harness.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -790,28 +791,34 @@ describe("browser tab selection and ownership", () => {
   });
 });
 
-it.each(["panel", "website", "failed notification", "browser exit"])(
+it.each(["panel", "website", "failed notification", "browser exit", "stopped retry"])(
   "notifies the conversation on sign-in tab close via %s",
   async (scenario) => {
     const { openclaw, closed, runtime } = await labeled();
     const { state, sessionKey, tab, enqueueSessionEvent } = await signInRequest("ABC999");
     await openclaw.closeTab("docs");
     expect(enqueueSessionEvent).not.toHaveBeenCalled();
-    if (scenario === "browser exit") {
+    if (scenario === "stopped retry" || scenario === "failed notification") {
+      enqueueSessionEvent.mockImplementationOnce(() => {
+        throw new Error("notification unavailable");
+      });
+    }
+    if (scenario === "browser exit" || scenario === "stopped retry") {
       const running = mockLaunchedChrome(vi.fn(), 1234);
       registerProfileHandle(runtime, running);
       runtime.running = running;
       running.proc.emit("exit", 0, null);
+      if (scenario === "stopped retry") {
+        await vi.waitFor(() => expect(state.loginRequests?.get(tab.targetId)?.sending).toBe(false));
+        await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("ended");
+        enqueueSessionEvent.mockClear();
+        await finishBrowserLogin(sessionKey, "request", true);
+      }
       await vi.waitFor(() => expect(state.loginRequests?.size).toBe(0));
     } else if (scenario === "website") {
       closed.add(tab.targetId);
       await openclaw.listTabs({ includeOperatorPages: true });
     } else {
-      if (scenario === "failed notification") {
-        enqueueSessionEvent.mockImplementationOnce(() => {
-          throw new Error("notification unavailable");
-        });
-      }
       await openclaw.closeTab("app");
       if (scenario === "failed notification") {
         expect(state.loginRequests?.get(tab.targetId)?.id).toBe("request");

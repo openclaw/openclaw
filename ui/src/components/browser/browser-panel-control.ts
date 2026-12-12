@@ -1,6 +1,7 @@
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import {
+  finishBrowserLogin,
   requestBrowserOperatorControl,
   type BrowserRequestClient,
   type BrowserLogin,
@@ -37,14 +38,25 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
       const probe = { client, routeKey };
       probed = probe;
       void requestBrowserOperatorControl(client, "read").then(
-        (control) => {
-          if (probed === probe) {
-            host.setState("controlAvailable", control.available);
-            if (host.operations.captureClient() === client) {
-              host.showLogin(control.login);
-              if (control.loginNotifyFailed) {
-                host.setState("noticeText", t("browser.loginNotifyFailed"));
-              }
+        async (control) => {
+          const current = () => probed === probe && host.operations.captureClient() === client;
+          if (!current()) {
+            return;
+          }
+          host.setState("controlAvailable", control.available);
+          host.showLogin(control.login);
+          if (!control.pendingCancellationId) {
+            return;
+          }
+          try {
+            await finishBrowserLogin(client, control.pendingCancellationId, true);
+            if (current() && host.noticeText === t("browser.loginNotifyFailed")) {
+              host.setState("noticeText", null);
+            }
+          } catch {
+            if (current()) {
+              probed = undefined;
+              host.setState("noticeText", t("browser.loginNotifyFailed"));
             }
           }
         },

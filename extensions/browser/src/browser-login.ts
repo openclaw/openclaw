@@ -170,7 +170,7 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
       throw new Error(accepted.error);
     }
     if (requests.get(login.tab.targetId) === login) {
-      if (cancelled) {
+      if (cancelled && !login.closed) {
         requests.set(login.tab.targetId, null);
       } else {
         requests.delete(login.tab.targetId);

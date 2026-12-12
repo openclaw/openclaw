@@ -266,7 +266,7 @@ export type BrowserOperatorControl = {
   controlled: boolean;
   byYou: boolean;
   login?: BrowserLogin;
-  loginNotifyFailed?: true;
+  pendingCancellationId?: string;
 };
 
 /** Read, take or release operator control; while this connection holds it, other input waits. */
@@ -289,7 +289,9 @@ export async function requestBrowserOperatorControl(
     available: result.available,
     controlled: result.controlled,
     byYou: result.byYou,
-    ...(result.loginNotifyFailed === true && { loginNotifyFailed: true as const }),
+    ...(typeof result.pendingCancellationId === "string" && {
+      pendingCancellationId: result.pendingCancellationId,
+    }),
     ...(tab && typeof login?.id === "string" && { login: { id: login.id, tab } }),
   };
 }

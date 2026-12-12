@@ -526,6 +526,41 @@ describe("Browser panel streaming", () => {
     expect(controller.view?.targetId).toBe("tab-a");
   });
 
+  it("retries a closed sign-in cancellation without starting Chrome", async () => {
+    let attempts = 0;
+    const { controller, host, calls } = setup(async (request) => {
+      if (request.path === "/tabs") {
+        return { running: false, tabs: [] };
+      }
+      if (request.path === "/control") {
+        return {
+          available: true,
+          controlled: false,
+          byYou: false,
+          pendingCancellationId: "closed",
+        };
+      }
+      if (request.path === "/login") {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("busy");
+        }
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await controller.refreshAll();
+    await flush();
+    expect(controller.noticeText).toContain("notify");
+    controller.suspendView();
+    await controller.refreshAll();
+    await flush();
+    const cancel = { method: "DELETE", body: { id: "closed" } };
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([cancel, cancel]);
+    expect(calls("/start")).toHaveLength(0);
+    expect(controller.noticeText).toBeNull();
+  });
+
   it("leaves inspect mode when sign-in reuses a live tab", async () => {
     const { controller, host } = setup();
     host.sessionKey = "agent:main:chat";

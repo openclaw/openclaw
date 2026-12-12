@@ -189,7 +189,9 @@ export async function handleBrowserGatewayRequest({
     if (panelSessionKey && methodRaw === "GET" && path === "/control") {
       const login = browserLoginForSession(panelSessionKey);
       if (login?.closed) {
-        return { ...asNullableRecord(scopeParams.result), loginNotifyFailed: true };
+        return login.sending
+          ? scopeParams.result
+          : { ...asNullableRecord(scopeParams.result), pendingCancellationId: login.id };
       }
       if (login) {
         return { ...asNullableRecord(scopeParams.result), login: { id: login.id, tab: login.tab } };
