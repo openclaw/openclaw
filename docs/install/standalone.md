@@ -150,6 +150,9 @@ Rerun it when the builder reports missing or stale metadata.
 After source discovery, source AOT relinks the emitted graph from its declared
 entries so exports used only by removed imports do not fail module URL validation.
 This packaging pass preserves the original TypeScript inputs for native compilation.
+Build constants such as `SEALED_RUNTIME_BUILD` select the same code as the completed
+build: statements after an exit that a constant makes unconditional are not compiled,
+and neither are the modules only they import.
 Emitted-JavaScript builds keep the first bundle and its resource ownership; they
 may retain unused outputs from eliminated dynamic imports.
 Source AOT also requires the repository-supported Node executable on `PATH` for
