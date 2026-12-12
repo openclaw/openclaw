@@ -76,7 +76,8 @@ export function resolveSessionToolPolicyDigest(
   toolBindings?: Readonly<Record<string, unknown>>,
   tools?: readonly ToolDefinition[],
 ) {
-  const scribe = toolBindings?.knowledge_scribe;
+  const binding = toolBindings?.knowledge_scribe;
+  const scribe = isKnowledgeScribeScope(binding) ? binding : null;
   const memoryImport = isMemoryScribeSelection(scribe)
     ? tools?.find((tool) => tool.name === "knowledge_memory_import_progress")
     : undefined;
@@ -90,7 +91,7 @@ export function resolveSessionToolPolicyDigest(
       readGitHubPublicationToolSelection(config ?? {}),
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
-      isKnowledgeScribeScope(scribe) ? scribe : null,
+      scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
       ...(memoryImport
         ? [{ memoryImport: [memoryImport.description, memoryImport.parameters] }]
         : []),

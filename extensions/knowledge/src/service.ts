@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -45,6 +46,7 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
 import {
   deriveMemoryFlushRequestId,
@@ -406,19 +408,24 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+        const sourceRoot =
+          tool.sandbox?.workspaceDir ??
+          (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const selection = tool.toolBindings?.knowledge_scribe;
         const savedMemoryImport =
           tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
         const check = input.operation === "check" ? input : undefined;
         const target = "file" in input ? input.file : undefined;
         const dbCheck = check && target?.path === "lancedb";
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (input.operation === "import") {
           if (
             !hasMemorySourceSelection(selection) ||
             !selection.sources.includes("memory-md") ||
             target?.path !== "lancedb" ||
             target.sha256 ||
+            input.readReceipt !== undefined ||
             input.result ||
             input.files ||
             input.cursor !== undefined
@@ -513,7 +520,7 @@ export function createKnowledgeService(
               sourcePath && needsListing
                 ? await resolveListedMemorySource(sourcePath, observe)
                 : undefined;
-            if (needsListing && reference?.sha256 && reference.sha256 !== listedSource?.sha256) {
+            if (listedSource && reference?.sha256 && reference.sha256 !== listedSource.sha256) {
               return rejectMemoryImportInput(
                 tool,
                 "The supplied hash differs from the current listing. Check the source again and use its displayed reference.",
@@ -527,7 +534,7 @@ export function createKnowledgeService(
               (reference && { path: reference.path, sha256: reference.sha256 ?? undefined });
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
-            if (sourceFile && (decision || hasMemorySourceSelection(selection))) {
+            if (sourceFile && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
                 (learning && sourceFile.path === "DREAMS.md")
@@ -571,6 +578,28 @@ export function createKnowledgeService(
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
+                }
+                if (input.operation === "complete") {
+                  const read: unknown =
+                    typeof observe === "function" &&
+                    (await observe({
+                      completed: [],
+                      requireRead: sourceFile,
+                      completion: input,
+                      sourceRoot,
+                    }));
+                  if (read !== true) {
+                    return {
+                      completed: [],
+                      nextAction:
+                        typeof read === "string"
+                          ? read
+                          : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
+                    };
+                  }
+                  if (!decision && hasMemorySourceSelection(selection)) {
+                    await verifyMemoryImportSource(tool, sourceFile, undefined, context.signal);
+                  }
                 }
                 for (const [index, claim] of (learning ?? []).entries()) {
                   if (!claim.needsClause) {
@@ -695,7 +724,8 @@ export function createKnowledgeService(
                   : check
                     ? {
                         ...result,
-                        expectsLanceDb: tool.toolBindings?.knowledge_memory_import_expects_lancedb,
+                        sourceRoot,
+                        expectsLanceDb: savedMemoryImport,
                       }
                     : "saved" in result && learning?.some((claim) => claim.unresolvedDate)
                       ? { ...result, unresolvedDate: true }
@@ -716,7 +746,7 @@ export function createKnowledgeService(
           const next = {
             ...output,
             nextAction:
-              "If this was the last batch, call knowledge_memory_import_progress with nextCall exactly as shown. Otherwise save the next batch.",
+              "If this was the last batch, add the final page’s readReceipt to nextCall and call knowledge_memory_import_progress. Otherwise continue reading and saving.",
             nextCall: {
               operation: "complete" as const,
               file: { path: observedFile.path },
@@ -899,6 +929,28 @@ export function createKnowledgeService(
         nextOffset: null,
         freshness: queryFreshness(now()),
       })),
+      notify_record: async (input, context) => {
+        if (context.source !== "session-action") {
+          throw operatorOnly();
+        }
+        const page = await use(context, "read", async (runtime, access) => {
+          const result = await runtime.client.call("record", access, {
+            id: input.id,
+            view: "summary",
+            metadataView: "none",
+          });
+          if (!result.record) {
+            throw new Error("This Knowledge page is unavailable.");
+          }
+          return recordPageTarget(access.agentId, runtime.vaultId, result.record.id);
+        });
+        return api.runtime.gateway.notifyPage({
+          sessionKey: input.sessionKey,
+          profileId: input.profileId,
+          page,
+          idempotencyKey: input.requestId,
+        });
+      },
       record_detail: call("record"),
       ontology: call("ontology"),
       diagnostics: call("diagnostics", false, () => ({

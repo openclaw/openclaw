@@ -1,3 +1,4 @@
+import { MEMORY_IMPORT_PATH_PATTERN } from "openclaw/plugin-sdk/memory-host-markdown";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { ArrayOptions, ObjectOptions, Type, type Static } from "typebox";
 import { Check } from "typebox/value";
@@ -6,10 +7,7 @@ import { RememberInput } from "./remember-contract.js";
 import { sameTemporalDate } from "./temporal-query.js";
 import { validSourceDate } from "./temporal.js";
 
-const workspacePathPattern =
-  "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$";
-const MemoryImportPath = Type.String({ pattern: workspacePathPattern });
-
+const MemoryImportPath = Type.String({ pattern: MEMORY_IMPORT_PATH_PATTERN });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const cursor = Type.String();
@@ -81,6 +79,7 @@ export const MemoryImportProgressInput = Type.Union([
     {
       operation: Type.Literal("complete"),
       file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
+      readReceipt: Type.Optional(Type.String()),
       result: Type.Optional(Type.Union([learning, reviewed])),
     },
     { additionalProperties: false },
@@ -691,12 +690,13 @@ export const SelectedMemoryImportProgressInput = Type.Object(
     operation: Type.Enum(["check", "save", "complete", "import"], { type: "string" }),
     file: Type.Object(
       {
-        path: Type.String({ pattern: `^(?:workspace|lancedb)$|${workspacePathPattern}` }),
+        path: Type.String({ pattern: `^(?:workspace|lancedb)$|${MEMORY_IMPORT_PATH_PATTERN}` }),
         sha256: unusedImportField,
         row: unusedImportField,
       },
       { additionalProperties: false },
     ),
+    readReceipt: Type.Optional(Type.String()),
     result: Type.Optional(selectedResult),
     cursor: Type.Optional(cursor),
     files: fileList,

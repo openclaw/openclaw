@@ -67,6 +67,7 @@ describe("Slack captionless audio preflight", () => {
     const result = await resolveSlackPreflightAudioTranscript({
       media,
       cfg,
+      chatType: "channel",
       accountId: "work",
       originatingTo: "channel:C1",
       sessionKey: "agent:main:slack:channel:c1",

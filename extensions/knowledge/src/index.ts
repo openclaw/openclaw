@@ -3,6 +3,7 @@ import {
   definePluginEntry,
   buildJsonPluginConfigSchema,
   type AnyAgentTool,
+  type OpenClawPluginToolFactory,
   type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -150,7 +151,7 @@ const entry = definePluginEntry({
           api.registerTool(factory, options);
           return;
         }
-        api.registerTool((context) => {
+        const create: OpenClawPluginToolFactory = (context) => {
           const registered = factory(context);
           const scribe = context.toolBindings?.knowledge_scribe;
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
@@ -166,7 +167,13 @@ const entry = definePluginEntry({
             }
           }
           return registered;
-        }, options);
+        };
+        api.registerTool(
+          options?.name === "knowledge_memory_import_progress"
+            ? { contextVersion: 2, create }
+            : create,
+          options,
+        );
       },
     });
   },

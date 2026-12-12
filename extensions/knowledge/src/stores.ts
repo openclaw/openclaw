@@ -195,6 +195,16 @@ export class Stores {
     await this.syncing;
     return this.registry.current!;
   }
+
+  hasCurrentRegistry(): boolean {
+    const snapshot = this.registry.current;
+    return Boolean(
+      snapshot &&
+      !this.activeChange &&
+      !snapshot.pending &&
+      snapshot.reconciled?.revision === storesRevision(readStoresSection(this.hostConfig())),
+    );
+  }
   // Settle a crashed change, then adopt external edits (spec §7). The
   // persisted file is the witness: config.current() can lag a write.
   private async reconcile(raw: unknown, revision: string) {
@@ -320,12 +330,18 @@ export class Stores {
    * store; inspection reports its state instead (spec §5.1). */
   async open(
     resolvePrincipal: () => Principal,
-    options: { provision: boolean },
+    options: { provision: boolean; cacheOnly?: boolean },
     epoch = this.epoch,
   ): Promise<Opened> {
     // The service incarnation is captured before any await: a reload while
     // this call waits must fail it rather than let it adopt the new epoch.
-    await this.ensure();
+    if (options.cacheOnly) {
+      if (!this.hasCurrentRegistry()) {
+        throw new Error("Knowledge registry requires reconciliation.");
+      }
+    } else {
+      await this.ensure();
+    }
     this.assertLive(epoch);
     const pinned = pinPrincipal(resolvePrincipal),
       agentId = pinned.principal.agentId;
@@ -350,6 +366,7 @@ export class Stores {
     if (
       (state === "unprovisioned" || state === "initializing") &&
       options.provision &&
+      !options.cacheOnly &&
       this.agents().includes(agentId)
     ) {
       snapshot = await this.provision(binding);

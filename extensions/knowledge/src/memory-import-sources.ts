@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
+import { memoryImportSourceForPath } from "openclaw/plugin-sdk/memory-host-markdown";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe, truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -46,12 +47,9 @@ export function hasMemorySourceSelection(
 export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly string[]) {
   const sources = hasMemorySourceSelection(scope) ? scope.sources : undefined;
   for (const sourcePath of paths) {
-    const source = sourcePath.startsWith("memory/")
-      ? "daily-notes"
-      : sourcePath === "DREAMS.md"
-        ? "dreams"
-        : "memory-md";
-    if (sources ? !sources.includes(source) : sourcePath.startsWith("lancedb:")) {
+    const source =
+      sources && sourcePath === "lancedb:" ? "memory-md" : memoryImportSourceForPath(sourcePath);
+    if (!source || (sources && !sources.includes(source))) {
       throw new Error("This source was not selected for the Memory import.");
     }
   }
