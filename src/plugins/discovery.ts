@@ -38,7 +38,10 @@ import type {
   PluginDirectoryDiscoveryParams,
   PluginDiscoveryResult,
 } from "./discovery.types.js";
-import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
+import {
+  isTrustedNixStorePluginRoot,
+  shouldRejectHardlinkedPluginFiles,
+} from "./hardlink-policy.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import type { PluginBundleFormat, PluginDiagnostic, PluginFormat } from "./manifest-types.js";
 import {
@@ -117,6 +120,7 @@ function checkSourceEscapesRoot(params: {
 }
 
 function checkPathStatAndPermissions(params: {
+  env: NodeJS.ProcessEnv;
   source: string;
   rootDir: string;
   origin: PluginOrigin;
@@ -171,7 +175,8 @@ function checkPathStatAndPermissions(params: {
       params.uid !== null &&
       typeof stat.uid === "number" &&
       stat.uid !== params.uid &&
-      stat.uid !== 0
+      stat.uid !== 0 &&
+      !isTrustedNixStorePluginRoot({ rootDir: params.rootDir, env: params.env })
     ) {
       return {
         source: targetPath,
@@ -511,6 +516,7 @@ function createPluginScanner(env: NodeJS.ProcessEnv, inspectingPreviousArtifact 
     const issue =
       checkSourceEscapesRoot({ source: resolved, rootDir: resolvedRoot }) ??
       checkPathStatAndPermissions({
+        env,
         source: resolved,
         rootDir: resolvedRoot,
         origin: params.origin,
