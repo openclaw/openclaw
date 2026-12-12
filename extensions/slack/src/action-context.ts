@@ -41,4 +41,5 @@ export type SlackActionContext = Pick<
   preparedMessages?: readonly SlackReplyDeliveryMessage[];
   /** Slack-private once-rendered bytes; direct action edits still accept Markdown. */
   preparedEditText?: string;
+  contentIsSlackMrkdwn?: boolean;
 };

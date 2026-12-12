@@ -1,3 +1,4 @@
+import type { RichTextList } from "@slack/types";
 import {
   createTestRegistry,
   resetPluginRuntimeStateForTest,
@@ -10,7 +11,8 @@ import { createSlackEditTestClient, createSlackSendTestClient } from "./blocks.t
 import { createSlackActions } from "./channel-actions.js";
 import { slackSetupPlugin } from "./channel.setup.js";
 
-const { editSlackMessage, applySlackMessageEdit, sendSlackMessage } = await import("./actions.js");
+const { editSlackMessage, editSlackRenderedMessage, applySlackMessageEdit, sendSlackMessage } =
+  await import("./actions.js");
 type EditOptions = NonNullable<Parameters<typeof editSlackMessage>[3]>;
 const textCell = (text: string) => ({ type: "raw_text", text });
 const revenueRow = (name: string, value: number, text: string) => [
@@ -86,6 +88,43 @@ describe("Slack edits", () => {
     expect(client.chat.update).toHaveBeenCalledExactlyOnceWith(update(text));
   }
 
+  it("clears rejected generated list blocks while keeping the complete edit text", async () => {
+    client.chat.update.mockImplementationOnce(({ blocks }) => {
+      if (blocks?.length) {
+        throw Object.assign(new Error("Slack rejected blocks"), {
+          data: { error: "invalid_blocks" },
+        });
+      }
+      return { ok: true };
+    });
+    await edit("1. **First**\n2. Second");
+    const text = "1. *First*\n2. Second";
+    expect(client.chat.update).toHaveBeenCalledTimes(2);
+    expect(client.chat.update).toHaveBeenNthCalledWith(
+      1,
+      update(text, [
+        {
+          type: "rich_text",
+          elements: [
+            {
+              type: "rich_text_list",
+              style: "ordered",
+              indent: 0,
+              elements: [
+                {
+                  type: "rich_text_section",
+                  elements: [{ type: "text", text: "First", style: { bold: true } }],
+                },
+                { type: "rich_text_section", elements: [{ type: "text", text: "Second" }] },
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+    expect(client.chat.update).toHaveBeenNthCalledWith(2, update(text, []));
+  });
+
   it.each<{ mode?: MarkdownTableMode; expected: string }>([
     { expected: "```\n| Name | Value |\n| ---- | ----- |\n| Beta | 2     |\n```" },
     { mode: "bullets", expected: "*Beta*\n• Value: 2" },
@@ -100,6 +139,57 @@ describe("Slack edits", () => {
       { cfg: { channels: { slack } } },
     );
     expectUpdate("*bold* and <https://example.com|OpenClaw>\n\n" + expected);
+  });
+
+  it("sends native list blocks for a Markdown message-tool edit", async () => {
+    const actions = createSlackActions("slack");
+    if (!actions.handleAction) {
+      throw new Error("Slack message actions unavailable");
+    }
+    await actions.handleAction({
+      action: "edit",
+      channel: "slack",
+      cfg: { channels: { slack: { botToken: "xoxb-test" } } },
+      conversationReadOrigin: "direct-operator",
+      params: { channelId: "C123", messageId: "171234.567", message: "- Parent\n  - Child" },
+    });
+    const bullet = (indent: number, text: string): RichTextList => ({
+      type: "rich_text_list",
+      style: "bullet",
+      indent,
+      elements: [{ type: "rich_text_section", elements: [{ type: "text", text }] }],
+    });
+    expect(client.chat.update).toHaveBeenCalledExactlyOnceWith(
+      update("• Parent\n  • Child", [
+        { type: "rich_text", elements: [bullet(0, "Parent"), bullet(1, "Child")] },
+      ]),
+    );
+  });
+
+  it("does not reparse action edits marked as rendered mrkdwn", async () => {
+    await handleSlackAction(
+      {
+        action: "editMessage",
+        channelId: "C123",
+        messageId: "171234.567",
+        content: "1. ~old~ new",
+      },
+      { channels: { slack: { botToken: "xoxb-test" } } },
+      {
+        conversationReadOrigin: "direct-operator",
+        preparedEditText: "1. ~old~ new",
+        contentIsSlackMrkdwn: true,
+      },
+    );
+    expectUpdate("1. ~old~ new");
+  });
+
+  it("does not reparse rendered mrkdwn edits as Markdown lists", async () => {
+    await editSlackRenderedMessage("C123", "171234.567", "1. *First*", {
+      token: "xoxb-test",
+      client,
+    });
+    expectUpdate("1. *First*");
   });
 
   it.each([
