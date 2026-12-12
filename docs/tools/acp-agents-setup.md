@@ -273,8 +273,7 @@ reports the failure.
 The native agent uses its own permissions on the Gateway host. OpenClaw does not
 claim to enforce its optional tool restrictions inside that agent. Other agents
 and their chats stay unchanged, and tools hosted by OpenClaw retain their policy.
-Remove the runtime ID from `agents.entries.<agentId>.nativeRuntimeConsent` to
-revoke remembered consent. Disabling and re-enabling the app does not erase it.
+For inherited consent, set `agents.defaults.nativeRuntimeConsent` to the harness IDs allowed on unrestricted owner turns. A per-agent list replaces the default; use `[]` to opt out. The default cannot waive a tool policy, including hidden-worker restrictions. Remove an ID from the list that supplies it to revoke remembered consent. Disabling and re-enabling the app does not erase it.
 
 For a runtime configured manually without remembered consent, the Control UI
 still offers **Continue for this session** to an administrator when selecting the

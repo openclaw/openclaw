@@ -22,7 +22,7 @@ export async function preparePluginHarnessParams<
 >(
   params: T,
   harness: AgentHarnessImplementation,
-  nativePermissionsConsented: boolean,
+  getNativePermissionsConsent: (policies: ResolvedPluginHarnessToolPolicies) => Promise<boolean>,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
@@ -69,7 +69,7 @@ export async function preparePluginHarnessParams<
   };
   // Consent means the user accepted that the native runtime runs unrestricted;
   // native harnesses pick their own approval mode from permissionMode.
-  const effectiveParams = nativePermissionsConsented
+  const effectiveParams = (await getNativePermissionsConsent(policies))
     ? { ...policyParams, permissionMode: "full" as const }
     : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);

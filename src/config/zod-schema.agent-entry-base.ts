@@ -9,6 +9,8 @@ export const WorkspaceFileModeSchema = z.enum(["0600", "0620", "0640", "0660"], 
     "Expected an octal string: 0600, 0620, 0640, or 0660 (owner read/write; group access optional)",
 });
 
+export const NativeRuntimeConsentSchema = z.array(z.string().trim().min(1)).optional();
+
 export const AgentRuntimePolicySchema = z
   .strictObject({
     id: z.string().optional(),

@@ -77,6 +77,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
   "agents.entries.*.identity.avatar":
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
+  "agents.defaults.nativeRuntimeConsent":
+    "Default harness IDs for unrestricted owner turns. Does not override tool or sandbox restrictions. An agent list replaces this list, including an empty list.",
   "agents.entries.*.nativeRuntimeConsent":
     "Harness IDs allowed to use their native permissions for this agent. New chats use Full access with sandbox off. Remove an ID to revoke remembered consent immediately; explicit per-chat consent is unchanged. Required sandbox and workspace boundaries still apply.",
   "agents.defaults.model.primary": "Primary model (provider/model).",

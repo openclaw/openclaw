@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
-import { hasRememberedNativeRuntimeConsent } from "../../config/native-runtime-consent.js";
+import {
+  hasRememberedNativeRuntimeConsent,
+  resolveRememberedNativeRuntimeConsent,
+} from "../../config/native-runtime-consent.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { AgentsSchema } from "../../config/zod-schema.agents.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
 import { requestNativeRuntimeConsent } from "./setup-consent.js";
 
@@ -12,9 +16,28 @@ const harness = {
 } as const;
 
 describe("native runtime setup consent", () => {
+  it.each([
+    [undefined, true, false],
+    [[], false, false],
+    [["other"], false, true],
+  ] as const)("replaces default consent with the agent list %j", (list, fixture, other) => {
+    const agents = {
+      defaults: { nativeRuntimeConsent: [harness.id] },
+      entries: { MAIN: list ? { nativeRuntimeConsent: [...list] } : {} },
+    } satisfies NonNullable<OpenClawConfig["agents"]>;
+    expect(AgentsSchema.parse(agents)).toEqual(agents);
+    expect(Boolean(resolveRememberedNativeRuntimeConsent({ agents }, "main", harness.id))).toBe(
+      fixture,
+    );
+    expect(hasRememberedNativeRuntimeConsent({ agents }, "main", "other")).toBe(other);
+  });
+
   it("stages only the chosen agent's consent and skips a repeated setup", async () => {
     const config: OpenClawConfig = {
-      agents: { entries: { main: { nativeRuntimeConsent: ["previous"] }, other: {} } },
+      agents: {
+        defaults: { nativeRuntimeConsent: [harness.id] },
+        entries: { main: { nativeRuntimeConsent: ["previous"] }, other: {} },
+      },
     };
     const prompter = createWizardPrompter();
     const next = await requestNativeRuntimeConsent({ config, agentId: "main", harness, prompter });
@@ -23,8 +46,15 @@ describe("native runtime setup consent", () => {
     expect(config.agents?.entries?.main?.nativeRuntimeConsent).toEqual(["previous"]);
     await requestNativeRuntimeConsent({ config: next, agentId: "main", harness, prompter });
     expect(prompter.select).toHaveBeenCalledOnce();
-    await requestNativeRuntimeConsent({ config: next, agentId: "other", harness, prompter });
+    expect(hasRememberedNativeRuntimeConsent(next, "other", harness.id)).toBe(false);
+    const other = await requestNativeRuntimeConsent({
+      config: next,
+      agentId: "other",
+      harness,
+      prompter,
+    });
     expect(prompter.select).toHaveBeenCalledTimes(2);
+    expect(other.agents?.entries?.other?.nativeRuntimeConsent).toEqual([harness.id]);
   });
 
   it("preserves an authored agent key while using its normalized identity", async () => {

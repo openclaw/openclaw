@@ -354,6 +354,8 @@ export async function resolveEmbeddedRunModelSetup(params: {
   const nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
     agentHarness,
     runParams,
+    true,
+    { config: runParams.config, provider, modelId },
   );
   if (agentHarness.executionEnvironment === "host-only" && !nativePermissionsConsented) {
     const toolPolicies = await prepareAgentHarnessNativeToolPolicies(

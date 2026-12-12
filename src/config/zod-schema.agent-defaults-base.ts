@@ -4,6 +4,7 @@ import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
   AgentModelMapSchema,
   AgentModelPolicySchema,
+  NativeRuntimeConsentSchema,
   WorkspaceFileModeSchema,
 } from "./zod-schema.agent-entry-base.js";
 import {
@@ -43,6 +44,7 @@ const AgentOwnerTargetSchema = z
   .optional();
 
 export const AgentDefaultsBaseSchema = z.strictObject({
+  nativeRuntimeConsent: NativeRuntimeConsentSchema,
   /** Global default provider params applied to all models before per-model and per-agent overrides. */
   params: z.record(z.string(), z.unknown()).optional(),
   model: AgentModelSchema.optional(),

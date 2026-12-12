@@ -10,13 +10,25 @@ function resolveConsentAgentKey(config: OpenClawConfig | undefined, agentId: str
   return Object.keys(entries).find((key) => normalizeAgentId(key) === normalized) ?? agentId;
 }
 
+export function resolveRememberedNativeRuntimeConsent(
+  config: OpenClawConfig | undefined,
+  agentId: string,
+  harnessId: string,
+): "agent" | "defaults" | undefined {
+  const key = resolveConsentAgentKey(config, agentId);
+  const entry = config?.agents?.entries?.[key]?.nativeRuntimeConsent;
+  if (!(entry ?? config?.agents?.defaults?.nativeRuntimeConsent)?.includes(harnessId)) {
+    return undefined;
+  }
+  return entry === undefined ? "defaults" : "agent";
+}
+
 export function hasRememberedNativeRuntimeConsent(
   config: OpenClawConfig | undefined,
   agentId: string,
   harnessId: string,
 ): boolean {
-  const key = resolveConsentAgentKey(config, agentId);
-  return config?.agents?.entries?.[key]?.nativeRuntimeConsent?.includes(harnessId) === true;
+  return resolveRememberedNativeRuntimeConsent(config, agentId, harnessId) === "agent";
 }
 
 /** Stages explicit operator consent in the same config commit as agent setup. */

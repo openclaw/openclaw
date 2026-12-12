@@ -1,10 +1,15 @@
 import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
+import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { assertAgentHarnessExecutionEnvironment } from "./execution-environment.js";
+import {
+  assertAgentHarnessExecutionEnvironment,
+  resolveAgentHarnessSessionExecutionRestriction,
+} from "./execution-environment.js";
 import type { AgentHarness } from "./types.js";
 
 const harness: AgentHarness = {
@@ -28,8 +33,18 @@ async function createSession(
   const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}` };
   const update = (value: Parameters<typeof upsertSessionEntryCore>[1]) =>
     upsertSessionEntryCore(scope, value);
-  await update({ sessionId, updatedAt: 1, sandboxMode: "off", permissionMode: "full", ...entry });
-  return { update, params: { ...scope, sessionId, permissionMode: "full" as const, config } };
+  const stored = await update({
+    sessionId,
+    updatedAt: 1,
+    sandboxMode: "off",
+    permissionMode: "full",
+    ...entry,
+  });
+  return {
+    entry: stored,
+    update,
+    params: { ...scope, sessionId, permissionMode: "full" as const, config },
+  };
 }
 
 it("reads native consent in the worker and observes a committed revocation", async () => {
@@ -72,6 +87,115 @@ it("evaluates agent-scoped remembered consent each turn without copying it into 
   });
 });
 
+it("keeps model-selected worker consent within the active owner's native policy", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const model = { provider: "fixture", modelId: "selected" };
+    const ref = model.provider + "/" + model.modelId;
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          nativeRuntimeConsent: [harness.id],
+          model: { primary: ref },
+          models: { [ref]: { agentRuntime: { id: harness.id } } },
+        },
+        entries: { main: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { params, update, entry } = await createSession("inherited", config, {
+      permissionMode: undefined,
+      sandboxMode: undefined,
+    });
+    const owner = { ...params, ...model, permissionMode: undefined, senderIsOwner: true };
+    expect(entry?.sessionId).toBe(owner.sessionId);
+    expect(entry?.agentRuntimeOverride).toBeUndefined();
+    expect(
+      captureSessionActorStorageOwner(owner, { assertCurrent() {}, authorize() {} }),
+    ).toBeUndefined();
+    expect(
+      resolveAgentHarnessSessionExecutionRestriction({
+        ...owner,
+        cfg: config,
+        harness,
+        entry: entry!,
+        callerCanConsent: true,
+        preparedSessionCapabilityEntry: { sessionKey: owner.sessionKey, entry: entry! },
+      }),
+    ).toBeUndefined();
+    await withoutMainThreadSql(() => check(owner).resolves.toBe(true));
+    await expect(assertAgentHarnessExecutionEnvironment(harness, owner, false)).resolves.toBe(
+      false,
+    );
+    await check({
+      ...owner,
+      config: { ...config, tools: { fs: { workspaceOnly: true } } },
+    }).rejects.toThrow("workspace-only");
+    await check({ ...owner, senderIsOwner: false }).resolves.toBe(false);
+    await check({ ...owner, senderIsOwner: undefined }).resolves.toBe(false);
+    for (const entryList of [[], ["other"]]) {
+      await check({
+        ...owner,
+        config: {
+          agents: { ...config.agents, entries: { main: { nativeRuntimeConsent: entryList } } },
+        },
+      }).resolves.toBe(false);
+    }
+    await update({ permissionMode: "workspace" });
+    await check(owner).resolves.toBe(false);
+    await update({
+      permissionMode: "full",
+      sandboxMode: "off",
+      agentRuntimeOverride: harness.id,
+      nativeRuntimeConsent: harness.id,
+    });
+    await check({ ...owner, senderIsOwner: false }).resolves.toBe(true);
+    await update({
+      permissionMode: undefined,
+      sandboxMode: undefined,
+      nativeRuntimeConsent: undefined,
+    });
+    await check({ ...owner, toolsAllow: ["read"] }).resolves.toBe(false);
+    for (const tools of [{ deny: ["exec"] }, { allow: ["read"] }, { profile: "coding" as const }]) {
+      await check({ ...owner, config: { ...config, tools } }).resolves.toBe(false);
+    }
+    await check({
+      ...owner,
+      config: { agents: { ...config.agents, defaults: { ...config.agents?.defaults, sandbox } } },
+    }).rejects.toThrow("outside the sandbox");
+    const hidden = { ...owner, sessionKey: "agent:main:subagent:inherited" };
+    await upsertSessionEntryCore(hidden, {
+      sessionId: hidden.sessionId,
+      updatedAt: 1,
+      createdVia: "spawn",
+      spawnedBy: owner.sessionKey,
+      spawnDepth: 1,
+    });
+    await check(hidden).resolves.toBe(false);
+    const scoped = { ...owner, conversationToolPolicy: { deny: ["exec"] } };
+    await check(scoped).resolves.toBe(false);
+    await check({
+      ...owner,
+      config: { agents: { defaults: { nativeRuntimeConsent: ["different"] } } },
+    }).resolves.toBe(false);
+    const required = {
+      ...owner,
+      sessionKey: "agent:main:subagent:required",
+      sessionId: "required",
+    };
+    const stored = await upsertSessionEntryCore(required, {
+      sessionId: required.sessionId,
+      updatedAt: 1,
+      ...buildSessionCreationStamp({
+        via: "spawn",
+        actor: { type: "agent", id: "main" },
+        sandbox: "required",
+      }),
+    });
+    expect(stored?.sandbox).toBe("required");
+    await check(required).rejects.toThrow("requires a sandbox");
+  });
+});
+
 it("applies remembered consent to a scheduled owner run with no tool cap", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const config = { agents: { entries: { main: { nativeRuntimeConsent: ["fixture"] } } } };
@@ -87,6 +211,22 @@ it("applies remembered consent to a scheduled owner run with no tool cap", async
       scheduledToolPolicy: { version: 1 as const, mode: "trusted" as const },
     };
     await check(scheduled).resolves.toBe(true);
+    const fleet = {
+      ...scheduled,
+      config: {
+        agents: { defaults: { nativeRuntimeConsent: [harness.id] }, entries: { main: {} } },
+      },
+    };
+    await check(fleet).resolves.toBe(false);
+    await check({ ...fleet, senderIsOwner: true }).resolves.toBe(true);
+    await check({
+      ...fleet,
+      senderIsOwner: true,
+      scheduledToolPolicy: {
+        ...scheduled.scheduledToolPolicy,
+        execTarget: { host: "gateway", ask: "always" },
+      },
+    }).resolves.toBe(false);
     for (const overrides of [
       { senderIsOwner: false },
       { toolsAllow: ["exec"] },
