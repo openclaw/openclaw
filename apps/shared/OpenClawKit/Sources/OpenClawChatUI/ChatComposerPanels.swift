@@ -197,6 +197,9 @@ struct ChatComposerPanelHost: ViewModifier {
             ChatEffortBar(viewModel: self.viewModel)
                 // VoiceOver's two-finger scrub closes the bar and returns to the effort chip.
                     .accessibilityAction(.escape) { self.controller.escapeEffortBar() }
+                    .onChange(of: self.viewModel.composerOffersEffortChoices) { _, offered in
+                        if !offered { self.controller.dismiss() }
+                    }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                         self.controller.effortBarHeight = $0
                     }

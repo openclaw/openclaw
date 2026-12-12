@@ -76,6 +76,12 @@ At accessibility text sizes, the composer shows a model icon instead of a crampe
 model name. Its accessibility label and value still identify the selected model.
 Icon glyphs stay within their controls while chat text continues to scale.
 
+## Chat speed
+
+Tap the gauge in the composer or open the model picker and choose **Effort**.
+If speed options are unavailable, **Saved speed** shows your choice for this chat.
+Tap **Use default speed** to clear it and follow the [configured default](/tools/thinking#fast-mode-fast).
+
 ## Model sign-in
 
 Open the model picker in the chat composer. Choose a provider's **Sign in** or

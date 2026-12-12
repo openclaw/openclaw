@@ -410,7 +410,8 @@ extension OpenClawChatViewModel {
 
     /// Speed choices for the phone effort bar: Standard and Fast, and Ultrafast where offered.
     public var composerSpeedOptions: [String] {
-        self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
+        guard self.selectedModelSupportsFastMode else { return [] }
+        return self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
     }
 
     /// The speed the next reply runs at, inherited or chosen.

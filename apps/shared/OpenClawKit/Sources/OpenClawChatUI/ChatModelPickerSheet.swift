@@ -84,14 +84,14 @@ struct ChatModelPickerSheet: View {
                                     ChatEffortBar(viewModel: self.viewModel, isSheetPage: true)
                                 }
                             }
-                            if self.viewModel.selectedModelSupportsFastMode {
+                            if self.viewModel.showsFastModeControls {
                                 Section {
-                                    ChatEffortSpeedPicker(viewModel: self.viewModel, showsMenuIcons: true)
-                                        .pickerStyle(.menu)
-                                        .font(OpenClawChatTypography.settingsBody)
-                                        .tint(Color(uiColor: .secondaryLabel))
+                                    ChatEffortSpeedRow(viewModel: self.viewModel, isSheetPage: true)
                                 }
                             }
+                        }
+                        .onChange(of: self.viewModel.composerOffersEffortChoices) { _, offered in
+                            if !offered, self.path.last == .effort { self.path.removeLast() }
                         }
                         .listStyle(.insetGrouped)
                         .listSectionSpacing(.compact)
