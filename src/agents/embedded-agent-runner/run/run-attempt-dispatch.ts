@@ -48,6 +48,7 @@ import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.j
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
+import { appendWorkspaceDependencyNotice } from "./runtime-context-prompt.js";
 import { projectEmbeddedMessageContext } from "./shared-run-context.js";
 import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./terminal-retry-state.js";
 import type {
@@ -315,6 +316,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         })
       : undefined;
   const pluginSandbox = placement?.sandbox ?? pluginWorkspace?.sandbox;
+  const currentInboundContext = await appendWorkspaceDependencyNotice(
+    params.currentInboundContext,
+    pluginSandbox,
+  );
   if (params.permissionMode) {
     // Attempts narrow this shared run-owned policy before recovery can reuse it.
     params.execOverrides ??= {};
@@ -530,7 +535,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     skipPreparedUserTurnMessage,
     replayCurrentTranscript: sessionPromptState.activePrompt.replayCurrentTranscript,
     currentInboundEventKind: params.currentInboundEventKind,
-    currentInboundContext: params.currentInboundContext,
+    currentInboundContext,
     explicitSkillSelections: params.explicitSkillSelections?.map((selection) =>
       copyExplicitSkillSelectionFileHost(selection, {
         ...selection,

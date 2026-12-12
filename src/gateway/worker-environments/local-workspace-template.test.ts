@@ -772,6 +772,87 @@ function holdInstall() {
   return { waitForStart, release };
 }
 
+it("prepares the exact non-default commit after a source-only chat starts", async ({ signal }) => {
+  const warmed = prewarmFixture();
+  mocks.install.mockResolvedValueOnce({ installed: false, reason: "fixture install failed" });
+  await warmed.seed(signal);
+  const service = new ManagedWorktreeService({ getConfig: () => warmed.config });
+  const start = async (name: string) => {
+    const agentId = "main";
+    const sessionKey = `agent:${agentId}:dashboard:${name}`;
+    const worktree = await service.create({
+      repoRoot: source,
+      name: `${path.basename(warmed.state).toLowerCase()}-${name}`,
+      baseRef: sourceCommit,
+      ownerKind: "session",
+      ownerId: sessionKey,
+      provisionIgnoredFiles: false,
+      signal,
+    });
+    await replaceSessionEntry(
+      { agentId, sessionKey },
+      {
+        sessionId: randomUUID(),
+        updatedAt: 1,
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: source,
+        },
+      },
+    );
+    return await prepareLocalSandboxWorkspace({
+      cfg: warmed.config,
+      agentId,
+      sessionKey,
+      workspaceDir: worktree.path,
+      sandbox,
+      signal,
+    });
+  };
+  let install: ReturnType<typeof holdInstall> | undefined;
+  let preparation: Promise<void> | undefined;
+  try {
+    using first = await start("first");
+    assert(first);
+    await expectMissing(first.workspaceDir, dependencyFile);
+    expect(mocks.install).not.toHaveBeenCalled();
+    await prewarmLocalWorkspaceTemplates({
+      getConfig: () => warmed.config,
+      signal,
+      shouldDefer: async () => true,
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+
+    let failedCommit: string | undefined;
+    mocks.install.mockImplementationOnce(async ({ directory }) => {
+      failedCommit = await git(directory, "rev-parse", "HEAD");
+      throw new Error("temporary install failure");
+    });
+    await warmed.prepare(signal);
+    expect(failedCommit).toBe(sourceCommit);
+
+    install = holdInstall();
+    preparation = warmed.prepare(signal);
+    await withinTest(install.waitForStart(preparation), signal);
+    using concurrent = await start("concurrent");
+    assert(concurrent);
+    await expectMissing(concurrent.workspaceDir, dependencyFile);
+    install.release.resolve();
+    await preparation;
+
+    using next = await start("next");
+    assert(next);
+    expect(await git(next.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
+    expect(await read(next.workspaceDir, dependencyFile)).toBe(firstLock);
+    await expectMissing(first.workspaceDir, dependencyFile);
+  } finally {
+    install?.release.resolve();
+    await preparation;
+    clearRuntimeConfigSnapshot();
+  }
+});
+
 it("starts sandbox chats from ready dependencies while the default branch advances during a build", async ({
   signal,
 }) => {

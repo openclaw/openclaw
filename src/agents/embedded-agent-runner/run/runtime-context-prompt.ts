@@ -1,4 +1,6 @@
+import path from "node:path";
 import { z } from "zod";
+import { lstatIfExists } from "../../../infra/path-existence.js";
 import {
   setRuntimeContextDataRanges,
   type RuntimeContextDataRange,
@@ -15,6 +17,7 @@ import {
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import type { SandboxContext } from "../../sandbox/types.js";
 
 /** Hidden custom transcript message that carries runtime context into model conversion. */
 export type RuntimeContextCustomMessage = {
@@ -83,6 +86,29 @@ export function buildCurrentInboundPrompt(params: {
       : params.context?.text;
   const prefix = contextText?.trim() ?? "";
   return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
+}
+
+export async function appendWorkspaceDependencyNotice(
+  context: CurrentInboundPromptContext | undefined,
+  sandbox: SandboxContext | null | undefined,
+) {
+  if (
+    sandbox?.workspaceSource !== "managed-worktree" ||
+    (await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules"))) ||
+    !(await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml")))?.isFile()
+  ) {
+    return context;
+  }
+  const installCommand =
+    sandbox.docker.network === "none"
+      ? "pnpm install --offline --frozen-lockfile"
+      : "pnpm install --frozen-lockfile";
+  return appendCurrentInboundContext(context, [
+    {
+      kind: "runtime-instruction",
+      text: `At the start of this turn, dependencies are not installed in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
+    },
+  ]);
 }
 
 /** Bind context to its queued user turn without changing user-authored bytes. */
