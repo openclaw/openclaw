@@ -236,6 +236,12 @@ function mockLoopbackServer(
 }
 
 beforeEach(() => {
+  const cooldowns = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("openclaw.kilocode.refreshCooldowns")
+  ];
+  if (cooldowns instanceof Map) {
+    cooldowns.clear();
+  }
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-12T12:00:00Z"));
   guardedFetch.mockReset();
@@ -888,6 +894,52 @@ describe("refresh", () => {
     expect(guardedFetch).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(180_000);
     expect(guardedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces Kilo's refresh cooldown across separately admitted requests without blocking other profiles", async () => {
+    const cooledRefresh = "f".repeat(43);
+    const siblingRefresh = "g".repeat(43);
+    reply({ error: "temporarily_unavailable" }, 429, { "Retry-After": "120" });
+    const firstError = await refreshKilocodeOAuthCredential(
+      storedCredential({ refresh: cooledRefresh }),
+    ).catch((caught: unknown) => caught);
+    expect(firstError).toMatchObject({
+      oauthRefreshOutcome: { phase: "token-response", outcome: "unchanged", status: 429 },
+    });
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+
+    // A separately admitted refresh for the same profile 30s later must not hit /token.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const secondError = await refreshKilocodeOAuthCredential(
+      storedCredential({ refresh: cooledRefresh }),
+    ).catch((caught: unknown) => caught);
+    expect(secondError).toBeInstanceOf(Error);
+    expect((secondError as Error).message).toMatch(/rate limited\. Wait 90 seconds/u);
+    expect(secondError).toMatchObject({
+      oauthRefreshOutcome: {
+        phase: "before-dispatch",
+        outcome: "not-attempted",
+        recovery: { kind: "later", evidence: "dispatch-not-started" },
+        status: 429,
+      },
+    });
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+
+    // A distinct profile's refresh token is unaffected by the first profile's cooldown.
+    reply(issuedTokens({ refresh_token: REFRESH_2 }));
+    await expect(
+      refreshKilocodeOAuthCredential(storedCredential({ refresh: siblingRefresh })),
+    ).resolves.toMatchObject({ refresh: REFRESH_2 });
+    expect(guardedFetch).toHaveBeenCalledTimes(2);
+
+    // Once the 120s deadline passes, a new admission dispatches and rotates cleanly.
+    await vi.advanceTimersByTimeAsync(90_000);
+    const rotated = "h".repeat(43);
+    reply(issuedTokens({ refresh_token: rotated }));
+    await expect(
+      refreshKilocodeOAuthCredential(storedCredential({ refresh: cooledRefresh })),
+    ).resolves.toMatchObject({ refresh: rotated });
+    expect(guardedFetch).toHaveBeenCalledTimes(3);
   });
 
   it("honors Retry-After once and reports a second structured 429 as unchanged", async () => {

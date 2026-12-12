@@ -852,6 +852,57 @@ export async function loginKilocodeOAuth(ctx: ProviderAuthContext): Promise<Kilo
   }
 }
 
+const REFRESH_COOLDOWNS_SYMBOL = Symbol.for("openclaw.kilocode.refreshCooldowns");
+const MAX_REFRESH_COOLDOWNS = 64;
+
+function getRefreshCooldowns(): Map<string, number> {
+  const holder = globalThis as Record<PropertyKey, unknown>;
+  let map = holder[REFRESH_COOLDOWNS_SYMBOL];
+  if (!(map instanceof Map)) {
+    map = new Map<string, number>();
+    holder[REFRESH_COOLDOWNS_SYMBOL] = map;
+  }
+  return map as Map<string, number>;
+}
+
+function hashRefreshToken(refreshToken: string): string {
+  return createHash("sha256").update(refreshToken).digest("hex");
+}
+
+function readActiveRefreshCooldownSeconds(tokenHash: string, now = Date.now()): number | undefined {
+  const cooldowns = getRefreshCooldowns();
+  const until = cooldowns.get(tokenHash);
+  if (until === undefined) {
+    return undefined;
+  }
+  if (until <= now) {
+    cooldowns.delete(tokenHash);
+    return undefined;
+  }
+  return Math.max(1, Math.ceil((until - now) / 1_000));
+}
+
+function recordRefreshCooldown(tokenHash: string, retryAfterMs: number, now = Date.now()): void {
+  if (!Number.isFinite(retryAfterMs) || retryAfterMs <= 0) {
+    return;
+  }
+  const cooldowns = getRefreshCooldowns();
+  for (const [key, expiresAt] of cooldowns) {
+    if (expiresAt <= now) {
+      cooldowns.delete(key);
+    }
+  }
+  cooldowns.delete(tokenHash);
+  cooldowns.set(tokenHash, now + retryAfterMs);
+  while (cooldowns.size > MAX_REFRESH_COOLDOWNS) {
+    const oldest = cooldowns.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    cooldowns.delete(oldest);
+  }
+}
+
 function assertStoredRegistration(credential: OAuthCredential): void {
   if (
     credential.clientId !== KILOCODE_OAUTH_CLIENT_ID ||
@@ -880,6 +931,20 @@ export async function refreshKilocodeOAuthCredential(
   credential: OAuthCredential,
 ): Promise<OAuthCredential> {
   assertStoredRegistration(credential);
+  const tokenHash = hashRefreshToken(credential.refresh);
+  const activeCooldownSeconds = readActiveRefreshCooldownSeconds(tokenHash);
+  if (activeCooldownSeconds !== undefined) {
+    throw createOAuthRefreshError(
+      `Kilo Gateway token refresh is rate limited. Wait ${activeCooldownSeconds} seconds before retrying.`,
+      {
+        version: 1,
+        phase: "before-dispatch",
+        outcome: "not-attempted",
+        recovery: { kind: "later", evidence: "dispatch-not-started" },
+        status: 429,
+      },
+    );
+  }
   const dispatch = async (dispatched: { value: boolean }): Promise<HttpResult> => {
     try {
       return await postTokenForm({
@@ -973,6 +1038,7 @@ export async function refreshKilocodeOAuthCredential(
   const firstDispatch = { value: false };
   const first = await dispatch(firstDispatch);
   if (first.status >= 200 && first.status < 300) {
+    getRefreshCooldowns().delete(tokenHash);
     return parseRefreshed(first);
   }
   if (
@@ -983,12 +1049,14 @@ export async function refreshKilocodeOAuthCredential(
       first.retryAfterSeconds !== undefined &&
       first.retryAfterSeconds * 1000 > RETRY_WAIT_CAP_MS
     ) {
+      recordRefreshCooldown(tokenHash, first.retryAfterSeconds * 1_000);
       throw rateLimitedRefreshError(first.retryAfterSeconds);
     }
     await sleep(first.retryAfterMs);
     const secondDispatch = { value: false };
     const second = await dispatch(secondDispatch);
     if (second.status >= 200 && second.status < 300) {
+      getRefreshCooldowns().delete(tokenHash);
       return parseRefreshed(second);
     }
     if (
@@ -999,6 +1067,7 @@ export async function refreshKilocodeOAuthCredential(
         second.retryAfterSeconds !== undefined &&
         second.retryAfterSeconds * 1000 > RETRY_WAIT_CAP_MS
       ) {
+        recordRefreshCooldown(tokenHash, second.retryAfterSeconds * 1_000);
         throw rateLimitedRefreshError(second.retryAfterSeconds);
       }
       await sleep(second.retryAfterMs);
