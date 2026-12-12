@@ -284,7 +284,7 @@ async function retainReadyDependencyTemplate(
     backend: string;
     contentKey: (commit: string) => string;
   },
-  gitOptions: Parameters<typeof runGit>[2],
+  gitOptions: NonNullable<Parameters<typeof runGit>[2]>,
 ) {
   const { env, guard, source, baseCommit } = params;
   const { cacheKey, backend, contentKey } = selection;
@@ -334,22 +334,24 @@ async function retainReadyDependencyTemplate(
     !/^100(?:644|755) blob [0-9a-f]+\tpnpm-lock\.yaml$/u.test(installFiles.stdout.trimEnd());
   const paths = requireUnchangedSource ? [] : DEPENDENCY_INPUTS;
   const diff = ["diff", "--quiet", "--no-ext-diff", "--no-textconv"];
-  const [tracked, untracked] = await Promise.all([
-    runGit(source, ["--no-optional-locks", ...diff, baseCommit, "--", ...paths], gitOptions),
-    runGit(
-      source,
-      [
-        "ls-files",
-        "-z",
-        "--others",
-        "--exclude-standard",
-        "--",
-        ...paths,
-        ":(glob,exclude)**/node_modules/**",
-      ],
-      gitOptions,
-    ),
-  ]);
+  const [tracked, untracked] = await withWorktreeGitConfig(source, true, gitOptions, (git) =>
+    Promise.all([
+      git.run(source, ["--no-optional-locks", ...diff, baseCommit, "--", ...paths], gitOptions),
+      git.run(
+        source,
+        [
+          "ls-files",
+          "-z",
+          "--others",
+          "--exclude-standard",
+          "--",
+          ...paths,
+          ":(glob,exclude)**/node_modules/**",
+        ],
+        gitOptions,
+      ),
+    ]),
+  );
   if (
     tracked.code !== 0 ||
     tracked.termination !== "exit" ||

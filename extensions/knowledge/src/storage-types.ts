@@ -85,7 +85,7 @@ export type Prepared = {
   metadataOnly?: boolean;
   annotationEvidence?: import("./model.js").Evidence[];
 };
-export type ClaimMemberPlan = {
+type ClaimMemberPlan = {
   scope: string;
   bulk: true;
   files: number[];
