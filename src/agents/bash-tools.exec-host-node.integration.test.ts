@@ -969,24 +969,33 @@ it("uses prepared node policy without administrator access", async () => {
   expect(rpc.mock.calls.some(([method]) => method === "exec.approval.request")).toBe(false);
 });
 
-it.each(["allowed", "denied", "canonical", "gateway-only", "both-allowlists"] as const)(
+it.each([
+  "allowed",
+  "denied",
+  "canonical",
+  "gateway-only",
+  "both-allowlists",
+  "gateway-tightened",
+  "canonical-tightened",
+] as const)(
   "keeps remote absolute-path matching independent of Gateway aliases (%s)",
   async (policy) => {
     const gatewayRestricted = policy === "gateway-only" || policy === "both-allowlists";
-    const allowed = policy === "allowed" || policy === "canonical";
+    const canonical = policy === "canonical" || policy === "canonical-tightened";
+    const allowed = policy === "allowed" || canonical;
     const nodeState = await createOpenClawTestState({
       label: "remote-path-node",
       scenario: "minimal",
       applyEnv: false,
     });
     onTestCleanup(() => nodeState.cleanup());
-    const command = policy === "canonical" ? "/usr/bin/./printf" : "/usr/bin/printf";
+    const command = canonical ? "/usr/bin/./printf" : "/usr/bin/printf";
     const realpath = fs.realpath;
     let nodeFilesystem = false;
     using launches = vi.spyOn(nodeCommand, "runCommand");
     using _ = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
       const resolved = await realpath(target, options);
-      return policy !== "canonical" && !nodeFilesystem && target === command
+      return !canonical && !nodeFilesystem && target === command
         ? "/synthetic-gateway/bin/printf"
         : resolved;
     });
@@ -1009,9 +1018,14 @@ it.each(["allowed", "denied", "canonical", "gateway-only", "both-allowlists"] as
     withEnv(nodeState.envVars, () =>
       saveRules(policy !== "denied" ? [{ pattern: "/usr/bin/printf" }] : [], {
         security: policy === "gateway-only" ? "full" : "allowlist",
-        ask: policy === "canonical" || gatewayRestricted ? "off" : "on-miss",
+        ask: canonical || gatewayRestricted ? "off" : "on-miss",
       }),
     );
+    if (policy === "gateway-tightened" || policy === "canonical-tightened") {
+      afterPrepare = async () => {
+        withEnv(state.envVars, () => savePolicy({ security: "allowlist", ask: "off" }));
+      };
+    }
     const tool = createExecTool({
       host: "node",
       node: "node-1",
