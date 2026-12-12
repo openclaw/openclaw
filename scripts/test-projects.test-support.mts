@@ -99,6 +99,11 @@ import {
 import { isGitWorktreeRoot } from "./check-file-utils.ts";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
 import {
+  AUTO_REPLY_REPLY_VITEST_CONFIG,
+  AUTO_REPLY_VITEST_CONFIG,
+  createAutoReplyTestTargetChunks,
+} from "./lib/auto-reply-test-plan.mts";
+import {
   getChangedPathFacts,
   isTestFileTarget,
   isTestOnlyPath,
@@ -262,8 +267,6 @@ const AGENTS_TOOLS_VITEST_CONFIG = agentVitestProjectOwners.tools.config;
 const AGENTS_VITEST_CONFIG = agentVitestProjectOwners.all.config;
 const ACP_VITEST_CONFIG = "test/vitest/vitest.acp.config.ts";
 const AUTO_REPLY_CORE_VITEST_CONFIG = "test/vitest/vitest.auto-reply-core.config.ts";
-const AUTO_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply.config.ts";
-const AUTO_REPLY_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply-reply.config.ts";
 const AUTO_REPLY_TOP_LEVEL_VITEST_CONFIG = "test/vitest/vitest.auto-reply-top-level.config.ts";
 const BOUNDARY_VITEST_CONFIG = "test/vitest/vitest.boundary.config.ts";
 const BUNDLED_VITEST_CONFIG = "test/vitest/vitest.bundled.config.ts";
@@ -6050,6 +6053,9 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
                 FULL_SUITE_GATEWAY_DATABASE_TEST_TARGET_CHUNK_SIZE,
             ),
           );
+        } else if (config === AUTO_REPLY_REPLY_VITEST_CONFIG) {
+          const batches = createAutoReplyTestTargetChunks(config, cwd, forwardedArgs, process.env);
+          chunks = batches.length > 1 ? batches : null;
         } else if (config === GATEWAY_SERVER_VITEST_CONFIG) {
           chunks = createGatewayServerTestTargetChunks(cwd);
         } else {
@@ -6301,19 +6307,25 @@ export function createVitestRunSpecs(
     return inheritedIncludes && plan.includePatterns?.length === 0 ? [] : [plan];
   });
   const boundedPlans = scopedPlans.flatMap((plan) => {
-    if (plan.watchMode || plan.config !== GATEWAY_SERVER_VITEST_CONFIG) {
+    if (plan.watchMode) {
       return [plan];
     }
-    const chunks = createGatewayServerTestTargetChunks(
-      cwd,
-      plan.forwardedArgs,
-      baseEnv,
-      plan.includePatterns ?? undefined,
-    );
+    const isGateway = plan.config === GATEWAY_SERVER_VITEST_CONFIG;
+    const chunks = isGateway
+      ? createGatewayServerTestTargetChunks(cwd, plan.forwardedArgs, baseEnv, plan.includePatterns)
+      : createAutoReplyTestTargetChunks(
+          plan.config,
+          cwd,
+          plan.forwardedArgs,
+          baseEnv,
+          plan.includePatterns,
+        );
     return chunks.length > 1
       ? chunks.map((targets) =>
           Object.assign({}, plan, {
             forwardedArgs: replaceVitestFileFilters(plan.forwardedArgs, targets),
+            includePatterns:
+              isGateway || plan.includePatterns === null ? plan.includePatterns : targets,
             timingTargets: targets,
           }),
         )
