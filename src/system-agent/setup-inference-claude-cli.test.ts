@@ -7,11 +7,15 @@ const claude = vi.hoisted(() => ({
 }));
 
 // mock-isolation: Stand in for the Anthropic plugin's `claude auth status` probe without a CLI.
-vi.mock("../plugins/provider-discovery.runtime.js", () => ({
-  resolvePluginDiscoveryProvidersRuntime: () => [
+vi.mock("../plugins/provider-discovery.runtime.js", () => {
+  const providers = [
     { id: "claude-cli", label: "Claude CLI", auth: [], prepareSyntheticAuth: claude.probe },
-  ],
-}));
+  ];
+  return {
+    resolvePluginDiscoveryProvidersRuntime: () => providers,
+    resolvePluginDiscoveryProvidersRuntimeAsync: async () => providers,
+  };
+});
 
 const cliError = "Not logged in · Please run /login";
 const nativeLogin = (kind: "subscription" | "api") => ({
