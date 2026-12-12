@@ -17,7 +17,7 @@ import {
   waitForMessageCalls,
   type InboxOnMessage,
 } from "./monitor-inbox.test-harness.js";
-import { lookupInboundMessageMeta } from "./quoted-message.js";
+import { lookupInboundMessageMeta, lookupInboundMessageMetaForTarget } from "./quoted-message.js";
 
 installWebMonitorInboxUnitTestHooks();
 
@@ -92,6 +92,50 @@ it("preserves buffered DM edits and withdrawals across a failed callback and res
   expect(retry.sock.readMessages).toHaveBeenCalledTimes(5);
   expect(await queue.listPending({ limit: "all" })).toEqual([]);
   expect(await queue.listClaims()).toEqual([]);
+});
+
+it.each([
+  ["555@lid", "999@s.whatsapp.net"],
+  ["999@s.whatsapp.net", "555@lid"],
+])("updates buffered DM quotes from %s when revisions arrive on %s", async (original, revision) => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const { listener, sock } = await startInboxMonitor(onMessage, { debounceMs: 500 });
+  sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue("999@s.whatsapp.net");
+  const direct = (remoteJid: string, id: string, message: proto.IMessage) => ({
+    key: { remoteJid, fromMe: false, id },
+    message: proto.Message.fromObject(message),
+  });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        direct(original, "edit-me", { conversation: "old" }),
+        direct(original, "drop-me", { conversation: "withdrawn" }),
+        direct("888@s.whatsapp.net", "other", {
+          protocolMessage: { type: 0, key: { id: "edit-me" } },
+        }),
+        direct(revision, "edit", {
+          protocolMessage: {
+            type: 14,
+            key: { id: "edit-me" },
+            editedMessage: { conversation: "corrected" },
+          },
+        }),
+        direct(revision, "drop", { protocolMessage: { type: 0, key: { id: "drop-me" } } }),
+      ],
+    });
+    await waitForInboundWorkDrained();
+  } finally {
+    await listener.close();
+  }
+  expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual(["corrected"]);
+  const quote = (id: string) =>
+    lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", id);
+  expect([quote("edit-me")?.remoteJid, quote("edit-me")?.body, quote("drop-me")]).toEqual([
+    original,
+    "corrected",
+    undefined,
+  ]);
 });
 
 function tagged(text: string): proto.IMessage {

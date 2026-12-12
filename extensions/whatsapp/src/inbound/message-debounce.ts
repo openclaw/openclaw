@@ -64,7 +64,12 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       if (original && id && entry.admission.ingress.admission === "dispatch") {
         if (entry.event.revision === "revoke") {
           messages.splice(index, 1);
-          cacheInboundMessageEdit(entry.admission.accountId, entry.platform.chatJid, id, null);
+          cacheInboundMessageEdit(
+            original.admission.accountId,
+            original.platform.chatJid,
+            id,
+            null,
+          );
           continue;
         }
         original.payload = entry.payload;
@@ -78,7 +83,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               : (entry.payload.commandBody ?? entry.payload.body),
           };
         }
-        cacheInboundMessageEdit(entry.admission.accountId, entry.platform.chatJid, id, {
+        cacheInboundMessageEdit(original.admission.accountId, original.platform.chatJid, id, {
           body: entry.payload.body,
           participant: entry.platform.senderJid,
         });
