@@ -1,10 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import type {
-  SidebarSessionMutationResult,
-  SidebarSessionMutationScope,
-} from "../../components/app-sidebar-session-types.ts";
+import type { SidebarSessionMutationScope } from "../../components/app-sidebar-session-types.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
 import {
   captureSessionMutationScope,
@@ -38,6 +35,8 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
 
 registerChatSessionEnglish();
+
+const loadHeaderActions = () => import("./chat-pane-session-menu-actions.ts");
 
 export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   resolveHeaderSessionTitle(row: GatewaySessionRow | undefined): string {
@@ -123,23 +122,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
   }
 
-  async openHeaderSessionGroup(
-    moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
-  ): Promise<void> {
-    const signal = this.headerSessionDraftAbortController.signal;
-    const owner = this.headerOutcomeOwner;
-    try {
-      const { openHeaderSessionGroup } = await retryControlUiImport(
-        () => import("./chat-pane-session-menu-actions.ts"),
-      );
-      if (this.ownsHeaderOutcome(owner)) {
-        await openHeaderSessionGroup(this, moveToGroup, signal);
-      }
-    } catch (error) {
-      this.publishHeaderError(error, owner);
-    }
-  }
-
   openContinueInTerminalDialog(
     row: GatewaySessionRow,
     readCommand: ReadContinueInTerminalCommand,
@@ -220,9 +202,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     };
     const captured = { ...row };
     try {
-      const { runHeaderSessionMutation } = await retryControlUiImport(
-        () => import("./chat-pane-session-menu-actions.ts"),
-      );
+      const { runHeaderSessionMutation } = await retryControlUiImport(loadHeaderActions);
       const result = await runHeaderSessionMutation(this, action, captured, admission);
       return result === "completed" ? "completed" : result === "stale" ? "cancelled" : "failed";
     } catch (error) {
@@ -326,7 +306,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const owner = this.headerOutcomeOwner;
     const platform = this.loadHeaderPlatform(client, this.connectionGeneration);
     try {
-      const { loadHeaderWorkspaceData } = await import("./chat-pane-session-menu-actions.ts");
+      const { loadHeaderWorkspaceData } = await loadHeaderActions();
       await loadHeaderWorkspaceData(this, row, agentWorkspace, workspaceGit, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);
@@ -378,9 +358,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {
     const owner = this.headerOutcomeOwner;
     try {
-      const { revealHeaderWorkspace } = await retryControlUiImport(
-        () => import("./chat-pane-session-menu-actions.ts"),
-      );
+      const { revealHeaderWorkspace } = await retryControlUiImport(loadHeaderActions);
       await revealHeaderWorkspace(this, row, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);

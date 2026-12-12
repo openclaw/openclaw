@@ -35,7 +35,7 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
 import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
-export async function openHeaderSessionGroup(
+async function openHeaderSessionGroup(
   owner: Pick<ReturnType<ChatHeaderSessionActionSource["readOwner"]>, "context" | "state">,
   moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
   signal: AbortSignal,
@@ -271,9 +271,20 @@ export async function runChatHeaderSessionAction(
     return;
   }
   if (action.kind === "new-group") {
-    return owner.openHeaderSessionGroup((name) =>
-      runHeaderSessionMutation(owner, { kind: "move-to-group", category: name }, row),
-    );
+    const outcomeOwner = owner.headerOutcomeOwner;
+    if (!owner.ownsHeaderOutcome(outcomeOwner)) {
+      return;
+    }
+    try {
+      await openHeaderSessionGroup(
+        owner,
+        (name) => runHeaderSessionMutation(owner, { kind: "move-to-group", category: name }, row),
+        owner.headerSessionDraftAbortController.signal,
+      );
+    } catch (error) {
+      owner.publishHeaderError(error, outcomeOwner);
+    }
+    return;
   }
   if (action.kind === "plugin") {
     const scope = owner.captureHeaderSessionActionScope();

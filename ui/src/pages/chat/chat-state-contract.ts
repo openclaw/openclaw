@@ -73,7 +73,6 @@ export type ChatState = StreamCausalBoundaryState & {
   chatAttachments: ChatAttachment[];
   chatQueue: ChatQueueItem[];
   chatRunId: string | null;
-  workflowSkillRun?: { runId: string; sessionKey: string } | null;
   /** Monotonic count of locally owned runs cleared by terminal reconciliation. */
   chatRunLifecycleGeneration?: number;
   chatRunUsageById?: Map<string, RunOutputUsage>;

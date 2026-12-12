@@ -324,16 +324,6 @@ function applyPageGatewayEvent(
   }
   const payload = readLiveAgentEvent(event);
   if (payload) {
-    if (
-      payload.stream === "skill" &&
-      payload.data.kind === "workflow" &&
-      typeof payload.sessionKey === "string" &&
-      visibleSessionMatches(state, payload.sessionKey, payload.agentId)
-    ) {
-      state.workflowSkillRun = { runId: payload.runId, sessionKey: payload.sessionKey };
-      chatRunPresentation(state).publish();
-      return;
-    }
     const knownToolActivity =
       (payload.stream === "tool" || payload.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);
