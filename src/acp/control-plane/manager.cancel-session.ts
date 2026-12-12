@@ -201,6 +201,12 @@ async function cancelIdleManagerSession(
         meta: resolvedMeta,
         isCurrentActor,
         readAcpControl: () => constraint,
+        revalidateControl: async (locator) => {
+          const { session } = await readCurrentOwner(control);
+          if (!matchesAcpSessionRuntimeLocator(session.acp, locator)) {
+            throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP runtime locator changed.");
+          }
+        },
         assertMetadataCommitAllowed: (locator) => {
           control.assertAcpCurrent?.(params.cfg, locator);
         },

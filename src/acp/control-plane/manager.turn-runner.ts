@@ -363,6 +363,7 @@ export async function runManagerTurn(params: {
                   signal.aborted
                     ? (cancellationControl ?? control?.initialRead.constraint)
                     : undefined,
+                revalidateControl: () => (signal.aborted ? revalidateCancellation() : undefined),
                 assertMetadataCommitAllowed: (locator) => {
                   if (signal.aborted) {
                     assertCancellationCurrent();
