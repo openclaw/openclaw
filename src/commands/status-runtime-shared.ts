@@ -23,7 +23,10 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { HealthSummary } from "./health.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { formatDaemonRuntimeShort } from "./status.format.js";
-import { resolveStatusGatewayProbeTimeoutMs } from "./status.gateway-probe-budget.js";
+import {
+  resolveStatusGatewayProbeTimeoutMs,
+  type StatusGatewayProbeBudget,
+} from "./status.gateway-probe-budget.js";
 
 /** Runs the lightweight security audit used by status JSON/all output. */
 export async function resolveStatusSecurityAudit(params: {
@@ -251,25 +254,20 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
 export async function reportStatusScanFailureUnlessInterrupted(
   error: unknown,
   runtime: RuntimeEnv,
-  timeoutMs?: number,
+  budget: StatusGatewayProbeBudget,
 ): Promise<undefined> {
   const signal = getAsyncWorkSignal();
   if (signal?.aborted && error === signal.reason) {
     return undefined;
   }
-  return await reportStatusScanFailure(error, runtime, timeoutMs);
-}
-
-/** Preserve independent service diagnostics when local status collection refuses state. */
-async function reportStatusScanFailure(
-  error: unknown,
-  runtime: RuntimeEnv,
-  timeoutMs?: number,
-): Promise<never> {
+  const remainingMs = resolveStatusGatewayProbeTimeoutMs(budget);
+  if (remainingMs === 0) {
+    throw error;
+  }
   try {
     const { installationDrift } = await buildDaemonStatusSummary(
       "gateway",
-      timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS,
+      Math.min(remainingMs, budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS),
     );
     if (installationDrift) {
       runtime.error(sanitizeTerminalText(installationDrift));

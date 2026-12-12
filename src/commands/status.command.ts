@@ -70,7 +70,7 @@ export async function statusCommand(
   const scan = await import("./status.scan.js")
     .then(({ scanStatus }) => scanStatus({ ...probeBudget, deep: opts.deep }))
     .catch((error: unknown) =>
-      reportStatusScanFailureUnlessInterrupted(error, runtime, opts.timeoutMs),
+      reportStatusScanFailureUnlessInterrupted(error, runtime, probeBudget),
     );
   if (!scan) {
     return;
@@ -111,7 +111,7 @@ export async function statusCommand(
     resolveUsage: withStatusProgress("Fetching usage snapshot…", resolveStatusUsageSummary),
     resolveHealth: withStatusProgress("Checking gateway health…", resolveStatusGatewayHealth),
   }).catch((error: unknown) =>
-    reportStatusScanFailureUnlessInterrupted(error, runtime, opts.timeoutMs),
+    reportStatusScanFailureUnlessInterrupted(error, runtime, probeBudget),
   );
   if (!snapshot) {
     return;
