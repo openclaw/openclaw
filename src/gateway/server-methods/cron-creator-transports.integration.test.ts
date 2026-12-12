@@ -488,7 +488,10 @@ it("edits the requester’s personal automations from any conversation without b
   const storePath = fixture.context.cronStorePath;
   for (const jobId of [uiJob.id, original.id]) {
     const staleStore = await loadCronStore(storePath);
-    const staleJob = expectDefined(staleStore.jobs.find((job) => job.id === jobId), "saved job");
+    const staleJob = expectDefined(
+      staleStore.jobs.find((job) => job.id === jobId),
+      "saved job",
+    );
     const staleSource = expectDefined(staleJob.operatorSource, "saved sign-in");
     expect(staleSource.source.kind === "gateway").toBe(jobId === uiJob.id);
     staleJob.enabled = true;
@@ -509,9 +512,9 @@ it("edits the requester’s personal automations from any conversation without b
         await expect(update({ enabled: true })).rejects.toThrow(
           /did not change.*sign-in.*Automations/i,
         );
-        await expect(
-          update({ schedule: { kind: "every", everyMs: 7_200_000 } }),
-        ).rejects.toThrow(/sign-in.*Automations/i);
+        await expect(update({ schedule: { kind: "every", everyMs: 7_200_000 } })).rejects.toThrow(
+          /sign-in.*Automations/i,
+        );
         expect(await fixture.read()).toEqual(paused);
       },
       "embedded",
@@ -533,6 +536,7 @@ it("edits the requester’s personal automations from any conversation without b
     expect(reauthorized?.operatorSource?.executionRevision).not.toBe(staleSource.executionRevision);
   }
   // A transfer does not erase the creator or lend the new owner's credentials.
+  await cronService.update(original.id, { enabled: false });
   await cronService.update(original.id, { ownerProfileId: bob });
   await turn(bob, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
