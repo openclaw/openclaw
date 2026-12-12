@@ -34,6 +34,7 @@ import {
 } from "./update-runner-git-commands.js";
 import { runGitCandidatePreflight } from "./update-runner-git-preflight.js";
 import { readGitTargetSchemaVersions } from "./update-runner-git-schema.js";
+import { fetchMissingShallowPin } from "./update-runner-git-shallow-pin.js";
 import { runClassifiedGitStep, runGitConfigReadStep } from "./update-runner-git-steps.js";
 import type { CommandRunner, RunStepOptions, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
@@ -394,6 +395,7 @@ export async function fetchGitUpdateTarget(params: {
   const refreshedRemotes: string[] = [];
   let devSource: (GitFetchTarget & { revision?: string }) | null = null;
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
+  let missingPin: { sha: string; probe: () => RunStepOptions } | undefined;
   if (channel === "dev" && devTarget?.mode === "detached" && isFullGitObjectId(devTarget.ref)) {
     // A pinned commit needs no remote freshness. Avoid promised-object hydration
     // when Git supports it; candidate/transfer owners still verify its contents.
@@ -403,14 +405,15 @@ export async function fetchGitUpdateTarget(params: {
       timeoutMs: probe.timeoutMs,
       env: probe.env,
     });
-    const options = step(
-      "git-resolve-target",
-      ...noLazyFetchArgs,
-      "cat-file",
-      "--batch-check=%(objectname) %(objecttype)",
-    );
+    const options = () =>
+      step(
+        "git-resolve-target",
+        ...noLazyFetchArgs,
+        "cat-file",
+        "--batch-check=%(objectname) %(objecttype)",
+      );
     const cachedTarget = await runClassifiedGitStep(
-      { ...options, input: `${devTarget.ref}\n` },
+      { ...options(), input: `${devTarget.ref}\n` },
       (cached) => {
         const interrupted =
           cached.termination === "signal" || cached.exitCode === 130 || cached.exitCode === 143;
@@ -424,6 +427,8 @@ export async function fetchGitUpdateTarget(params: {
             kind: "recoverable-maintenance",
             message: `Could not inspect the cached target; continuing remote discovery. ${cached.stderrTail ?? ""}`,
           };
+        } else if (cached.stdoutTail?.trim() === `${devTarget.ref} missing`) {
+          missingPin = { sha: devTarget.ref.toLowerCase(), probe: options };
         }
         return { interrupted, available };
       },
@@ -432,11 +437,11 @@ export async function fetchGitUpdateTarget(params: {
       return result(cachedTarget.available);
     }
   }
-  const remote = await runStep(step("git-remote", "remote"));
-  if (remote.exitCode !== 0) {
+  const remoteList = await runStep(step("git-remote", "remote"));
+  if (remoteList.exitCode !== 0) {
     return result(false);
   }
-  const remotes = normalizeStringEntries((remote.stdoutTail ?? "").split("\n"));
+  const remotes = normalizeStringEntries((remoteList.stdoutTail ?? "").split("\n"));
   const tracked = await runGitConfigReadStep(
     step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
   );
@@ -506,26 +511,25 @@ export async function fetchGitUpdateTarget(params: {
     return result(false);
   }
   const negatives = (exclusions?.stdoutTail ?? "").split("\n").filter((ref) => ref.startsWith("^"));
-  for (const fetchRemote of fetchRemotes) {
-    if (fetchRemote === ".") {
-      continue;
-    }
+  const fetchFrom = (fetchRemote: string, sha?: string) => {
     const options = work(
       authority ? name : `${name}:${fetchRemote}`,
       "fetch",
       fetchRemote,
-      devSource ? "--no-prune" : "--prune",
+      devSource || sha ? "--no-prune" : "--prune",
       "--no-tags",
       "--no-prune-tags",
-      // Keep configured refs literal; an option-shaped source could fetch all branches.
       ...(devSource ? ["--no-recurse-submodules", "--", devSource.mergeRef, ...negatives] : []),
+      ...(sha ? ["--depth=1", "--no-write-fetch-head", "--no-recurse-submodules", "--", sha] : []),
     );
-    const fetchOutcome = await runClassifiedGitStep(options, (fetch) => {
+    return runClassifiedGitStep(options, (fetch) => {
       const interrupted =
         fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
       const fetchedSuccessfully = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
       if (fetchedSuccessfully && !interrupted) {
-        refreshedRemotes.push(fetchRemote);
+        if (!sha) {
+          refreshedRemotes.push(fetchRemote);
+        }
         if (authority && remotes.some((candidate) => candidate !== authority)) {
           fetch.warnings = [
             `Fetched only the update remote ${authority}; unrelated remotes were left untouched.`,
@@ -539,9 +543,17 @@ export async function fetchGitUpdateTarget(params: {
       }
       return { interrupted, fetchedSuccessfully };
     });
+  };
+  const remoteNames = fetchRemotes.filter((remote) => remote !== ".");
+  for (const remote of remoteNames) {
+    const fetchOutcome = await fetchFrom(remote);
     if (fetchOutcome.interrupted || (!fetchOutcome.fetchedSuccessfully && authority)) {
       return result(false);
     }
+  }
+  const pinned = await fetchMissingShallowPin(missingPin, readGit, remoteNames, fetchFrom);
+  if (pinned !== undefined) {
+    return result(pinned);
   }
   if (channel === "dev") {
     // FETCH_HEAD proves freshness; an excluded source can otherwise look current.

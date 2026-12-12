@@ -10,7 +10,8 @@ import {
   runFixtureGit as git,
   type GitUpdateFixture,
 } from "./update-runner-git-candidate.test-support.js";
-import type { CommandRunner, UpdateRunnerOptions } from "./update-runner-types.js";
+import { fetchGitUpdateTarget } from "./update-runner-git-target.js";
+import type { CommandRunner, RunStepOptions, UpdateRunnerOptions } from "./update-runner-types.js";
 
 describe("Git update local replay", () => {
   const directories = useAutoCleanupTempDirTracker(afterEach);
@@ -46,6 +47,47 @@ describe("Git update local replay", () => {
       ...opts,
     });
   }
+  it("keeps newer detached pins connected and fetches older pins without deepening history", async () => {
+    await git(remote, "commit", "--allow-empty", "-m", "older pin");
+    const older = await git(remote, "rev-parse", "HEAD");
+    await git(remote, "commit", "--allow-empty", "-m", "shallow clone tip");
+    const checkout = path.join(directory, "shallow-pin");
+    await git(directory, "clone", "--depth=1", pathToFileURL(remote).href, checkout);
+    const tip = await git(checkout, "rev-parse", "HEAD");
+    await git(remote, "commit", "--allow-empty", "-m", "newer pin");
+    const newer = await git(remote, "rev-parse", "HEAD");
+    const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
+      name,
+      argv,
+      cwd,
+      runCommand,
+      timeoutMs: 5_000,
+      stepIndex: 0,
+      totalSteps: 0,
+    });
+    const fetchPin = (ref: string) =>
+      fetchGitUpdateTarget({
+        root: checkout,
+        channel: "dev",
+        devTarget: { mode: "detached", ref },
+        name: "git-fetch",
+        step,
+        workStep: step,
+        steps: [],
+      });
+
+    await expect(fetchPin(newer)).resolves.toMatchObject({ ok: true });
+    expect(await git(checkout, "merge-base", "main", newer)).toBe(tip);
+    const missing = await runCommand(["git", "-C", checkout, "cat-file", "-t", older], {
+      timeoutMs: 5_000,
+    });
+    expect(missing.code).not.toBe(0);
+    await expect(fetchPin(older)).resolves.toMatchObject({ ok: true });
+    expect(await git(checkout, "rev-list", older)).toBe(older);
+    expect(await git(checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect(await git(checkout, "rev-parse", "HEAD")).toBe(tip);
+  });
+
   it("trusted-main reproduction: updates detached shallow partial clones without replaying disconnected main", async () => {
     await fs.writeFile(path.join(remote, "retired.txt"), "removed before deployment\n");
     await git(remote, "add", ".");
