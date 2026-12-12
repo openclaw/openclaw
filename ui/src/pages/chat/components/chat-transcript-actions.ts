@@ -146,6 +146,7 @@ export function createTranscriptMessageOptions(
     onPermissionRetry: actions.onPermissionRetry,
     mediaOwner: props.mediaOwner,
     toolMessageSource: props.toolMessageSource,
+    retainGroupedToolOutput: props.retainGroupedToolOutput,
     mediaReadAllowed: props.mediaReadAllowed,
     resourceBasePath: props.resourceBasePath,
     connectionEpoch: props.connectionEpoch,
