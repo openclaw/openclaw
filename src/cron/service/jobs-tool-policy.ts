@@ -223,7 +223,7 @@ export function reconcileCronOperatorSource(params: {
         return;
       }
       throw new TypeError(
-        "This automation needs current authenticated source authority for an executable edit.",
+        operatorRefusalText("automation-edit-sign-in", "change this automation"),
       );
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {

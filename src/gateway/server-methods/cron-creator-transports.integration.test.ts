@@ -505,7 +505,7 @@ it("edits the requester’s personal automations from any conversation without b
         enabled: false,
         operatorSource: staleSource,
       });
-      await expect(update({ enabled: true })).rejects.toThrow(/authenticated source authority/i);
+      await expect(update({ enabled: true })).rejects.toThrow(/did not change.*sign-in.*Automations/i);
       expect(await fixture.read()).toEqual(paused);
     },
     "embedded",
