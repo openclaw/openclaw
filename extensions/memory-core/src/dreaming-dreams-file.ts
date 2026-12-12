@@ -448,17 +448,29 @@ export async function appendNarrativeEntry(params: {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   narrative: string;
+  scheduledRemDay?: string;
+  signal?: AbortSignal;
   nowMs: number;
   timezone?: string;
   sourceEntryKeys?: readonly string[];
   recentDiaryEntries?: readonly string[];
 }): Promise<string | undefined> {
   const dateStr = formatNarrativeDate(params.nowMs, params.timezone);
-  const entry = `\n---\n\n*${dateStr}*\n\n${params.narrative}\n`;
+  const marker = params.scheduledRemDay
+    ? `<!-- openclaw:dreaming:scheduled-rem day=${params.scheduledRemDay} -->`
+    : undefined;
+  const entry = `\n---\n\n*${dateStr}*\n\n${marker ? `${marker}\n\n` : ""}${params.narrative}\n`;
   return await updateDreamsFile<string | undefined>({
     workspaceDir: params.workspaceDir,
     workspaceFileMode: params.workspaceFileMode,
     updater: async (existing, dreamsPath) => {
+      // Only a tagged scheduled entry owns the day, not a manual or backfilled entry.
+      if (
+        marker &&
+        readDiaryBlocks(existing)?.some((block) => block.split("\n").includes(marker))
+      ) {
+        return { content: existing, result: undefined, shouldWrite: false };
+      }
       const sourceKeys = params.sourceEntryKeys ?? [];
       const currentSources =
         sourceKeys.length > 0
@@ -468,6 +480,7 @@ export async function appendNarrativeEntry(params: {
       // The updater holds the purge lock. Model work ran outside it, so both
       // staged inputs and prior diary quotes must survive until this commit.
       if (
+        params.signal?.aborted ||
         sourceKeys.some((key) => !currentSources?.[key]) ||
         params.recentDiaryEntries?.some((block) => !currentDiary.has(block))
       ) {
