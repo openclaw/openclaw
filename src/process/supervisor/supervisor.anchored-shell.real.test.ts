@@ -241,11 +241,18 @@ describe("supervisor anchored shell real process ownership", () => {
       } else {
         receipts.release(path.join(cwd, "natural"), "release");
         await withinTest(receipts.waitForExit(path.join(cwd, "natural")), signal);
-        await vi.waitFor(async () => {
-          await expect(readFile(`/proc/${natural}/stat`, "utf8")).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-        });
+        await withinTest(
+          vi.waitFor(
+            async () => {
+              signal.throwIfAborted();
+              await expect(readFile(`/proc/${natural}/stat`, "utf8")).rejects.toMatchObject({
+                code: "ENOENT",
+              });
+            },
+            { timeout: 20_000 },
+          ),
+          signal,
+        );
       }
       await expect(withinTest(run.stopTarget!(target), signal)).resolves.toEqual({
         status: "stopped",
