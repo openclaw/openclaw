@@ -84,6 +84,11 @@ Every time OpenClaw runs a model prompt, the context engine participates at four
   </Accordion>
 </AccordionGroup>
 
+When a session already has transcript history, OpenClaw can call `bootstrap()`
+before assembly on every turn. Make `bootstrap()` idempotent. For example, import
+only new messages. Don't treat `bootstrap()` as a session-start hook. Clearing a
+flag here can repeat an action meant to run once per session.
+
 Engines can also implement an optional `maintain()` method for transcript maintenance (safe rewrites via `runtimeContext.rewriteTranscriptEntries()`) after bootstrap, a successful turn, or compaction. Set `info.turnMaintenanceMode: "background"` to run it as deferred work instead of blocking the reply.
 
 When queued budget compaction accepts background maintenance, it keeps the prepared
@@ -115,7 +120,7 @@ OpenClaw calls two optional subagent lifecycle hooks:
 
 The `assemble` method can return a `systemPromptAddition` string. OpenClaw prepends this to the system prompt for the run. This lets engines inject dynamic recall guidance, retrieval instructions, or context-aware hints without requiring static workspace files.
 
-Generic CLI backends such as `claude-cli` call `assemble()` after `bootstrap()` on every agent turn and send the `systemPromptAddition` with that turn's input (for `claude-cli`, as turn context beside OpenClaw's runtime facts). The CLI system prompt stays byte-identical across turns, so a per-turn addition does not invalidate the CLI's prompt cache or restart a warm CLI process.
+Generic CLI backends such as `claude-cli` call `assemble()` on every agent turn after any `bootstrap()` work and send the `systemPromptAddition` with that turn's input (for `claude-cli`, as turn context beside OpenClaw's runtime facts). The CLI system prompt stays byte-identical across turns, so a per-turn addition does not invalidate the CLI's prompt cache or restart a warm CLI process.
 
 ## The legacy engine
 
@@ -417,7 +422,7 @@ Optional members:
 
 | Member                         | Kind   | Purpose                                                                                                                                      |
 | ------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bootstrap(params)`            | Method | Initialize engine state for a session. Called once when the engine first sees a session (e.g., import history).                              |
+| `bootstrap(params)`            | Method | Sync existing history during turn preparation. Repeated calls for the same session must be idempotent.                                       |
 | `maintain(params)`             | Method | Transcript maintenance after bootstrap, a successful turn, or compaction. Use `runtimeContext.rewriteTranscriptEntries()` for safe rewrites. |
 | `ingestBatch(params)`          | Method | Ingest a completed turn as a batch. Called after a run completes, with all messages from that turn at once.                                  |
 | `afterTurn(params)`            | Method | Post-run lifecycle work (persist state, trigger background compaction).                                                                      |
