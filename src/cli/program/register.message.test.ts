@@ -12,6 +12,29 @@ describe("registerMessageCommands", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["message", "message read", "message member info"])(
+    "points %s --help to channel-specific action discovery",
+    async (command) => {
+      const program = createProgram();
+      const args = command.split(" ");
+      const target = args.reduce(
+        (parent, name) => parent.commands.find((child) => child.name() === name)!,
+        program,
+      );
+      const writeOut = vi.fn<(text: string) => void>();
+      target.configureOutput({ writeOut });
+
+      await expect(program.parseAsync([...args, "--help"], { from: "user" })).rejects.toMatchObject(
+        { code: "commander.helpDisplayed", exitCode: 0 },
+      );
+
+      const output = writeOut.mock.calls.flat().join("");
+      expect(output).toContain("Supported actions vary by channel.");
+      expect(output).toContain("openclaw channels capabilities");
+      expect(runMessageAction).not.toHaveBeenCalled();
+    },
+  );
+
   it("forwards the pinned resource id separately from the message id", async () => {
     await createProgram().parseAsync(
       [

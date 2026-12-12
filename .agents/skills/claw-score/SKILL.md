@@ -5,12 +5,10 @@ description: Audit or refresh OpenClaw maturity scorecard docs from root taxonom
 
 # claw-score
 
-Use this skill when working on the OpenClaw maturity scorecard in this repo.
-Use the taxonomy and QA evidence below. Do not use discrawl data or commit an `inventory/` report tree.
-
 ## Authority
 
-This skill owns the operational workflow for:
+Use the taxonomy and QA evidence. Never commit an `inventory/` report tree.
+This workflow covers:
 
 - `taxonomy.yaml`
 - `qa/maturity-scores.yaml`

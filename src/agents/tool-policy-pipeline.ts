@@ -128,7 +128,6 @@ export function buildDefaultToolPolicyPipelineSteps(params: {
 export function applyToolPolicyPipeline<TTool extends { name: string }>(params: {
   tools: TTool[];
   toolMeta: (tool: TTool) => { pluginId: string; ownerUnverified?: boolean } | undefined;
-  /** Omit for silent policy probes so they do not consume diagnostic deduplication. */
   warn?: (message: string) => void;
   steps: ToolPolicyPipelineStep[];
   declaredToolAllowlist?: DeclaredToolAllowlistContext;
