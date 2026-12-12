@@ -334,14 +334,21 @@ function retargetFailureThreads(
   patch: CronJobPatch,
   deps: { cronConfig?: CronConfig; defaultAgentId?: string },
 ) {
-  const moved = (layer: "alert" | "destination") => {
-    const route = (source: CronStoredJob) =>
-      resolveFailureAlert(
-        { deps },
-        layer === "destination" ? { ...source, failureAlert: {} } : source,
-      );
-    const before = route(previous);
-    const after = route(job);
+  const route = (source: CronStoredJob, nested = false) =>
+    resolveFailureAlert(
+      { deps },
+      {
+        ...source,
+        delivery:
+          source.delivery?.mode === "none"
+            ? { ...source.delivery, mode: "announce" }
+            : source.delivery,
+        failureAlert: nested ? {} : source.failureAlert,
+      },
+    );
+  const moved = (nested: boolean) => {
+    const before = route(previous, nested);
+    const after = route(job, nested);
     return (
       before?.mode === "announce" &&
       after?.mode === "announce" &&
@@ -362,7 +369,7 @@ function retargetFailureThreads(
     !destination.to &&
     destination.threadId != null &&
     !(patch.delivery?.failureDestination && "threadId" in patch.delivery.failureDestination) &&
-    moved("destination")
+    moved(true)
   ) {
     job.delivery.failureDestination = { ...destination, threadId };
     retargeted = true;
@@ -372,13 +379,16 @@ function retargetFailureThreads(
     !alert.to &&
     alert.threadId != null &&
     !(patch.failureAlert && "threadId" in patch.failureAlert) &&
-    moved("alert")
+    moved(false)
   ) {
     job.failureAlert = mergeCronFailureAlert(alert, { threadId: null });
     retargeted = true;
+    const fallback = route(job);
     if (
+      !job.delivery?.failureDestination?.to &&
       patch.delivery?.failureDestination?.threadId == null &&
-      resolveFailureAlert({ deps }, job)?.threadId !== threadId
+      fallback?.to === job.delivery?.to &&
+      fallback?.threadId !== threadId
     ) {
       if (threadId != null) {
         job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId });

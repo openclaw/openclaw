@@ -110,6 +110,24 @@ describe("failure destination threads", () => {
     expect(alert(cronConfig, job)).toMatchObject({ to, threadId: 77, ...fields });
   });
 
+  it("does not copy an announcement topic to a separately selected failure chat", () => {
+    const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
+    const failureDestination = { channel: "telegram", to: "-1003333333333" };
+    applyJobPatch(job, { delivery: { to: "-1002222222222", threadId: 77, failureDestination } });
+    expect(alert({}, job)).toMatchObject({ ...failureDestination, threadId: undefined });
+  });
+
+  it("uses the new topic when announcements resume after a move", () => {
+    const job = makeCronJob({
+      delivery: { ...primary, mode: "none" },
+      failureAlert: { threadId: 41 },
+    });
+    const to = "-1002222222222";
+    applyJobPatch(job, { delivery: { to, threadId: 77 } });
+    applyJobPatch(job, { delivery: { mode: "announce" } });
+    expect(alert({}, job)).toMatchObject({ to, threadId: 77 });
+  });
+
   it("does not mask an encoded topic with the default failure topic after readback", () => {
     const cronConfig = { failureAlert: { channel: "telegram", threadId: 99 } };
     const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
