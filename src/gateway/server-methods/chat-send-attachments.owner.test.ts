@@ -369,7 +369,8 @@ it("accepts device-folder images inline and refuses uploads that need a staged f
       },
     });
 
-  const accepted = await prepare("device-folder-image", [image, image], ["text", "image"]);
+  const untyped = { ...image, fileName: "shot", mimeType: "application/octet-stream" };
+  const accepted = await prepare("device-folder-image", [image, untyped], ["text", "image"]);
   expect(accepted.respond).not.toHaveBeenCalled();
   assert(accepted.result.ok, "device-folder image was refused");
   expect(accepted.result.value.parsedImages).toHaveLength(2);
@@ -379,6 +380,11 @@ it("accepts device-folder images inline and refuses uploads that need a staged f
     ["device-folder-file", [file], ["text", "image"]],
     ["device-folder-mixed", [image, file], ["text", "image"]],
     ["device-folder-text-only", [image], ["text"]],
+    [
+      "device-folder-named-image",
+      [{ ...file, fileName: "shot.png", mimeType: "application/octet-stream" }],
+      ["text", "image"],
+    ],
   ];
   for (const [id, uploads, input] of refusals) {
     const refused = await prepare(id, uploads, input);
@@ -389,7 +395,7 @@ it("accepts device-folder images inline and refuses uploads that need a staged f
       expect.objectContaining({ message: expect.stringContaining("accept only images") }),
     );
   }
-  expect(abortCleanup).toHaveBeenCalledTimes(3);
+  expect(abortCleanup).toHaveBeenCalledTimes(4);
 });
 
 it.for([

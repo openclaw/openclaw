@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import { performance } from "node:perf_hooks";
+import { detectMime } from "@openclaw/media-core/mime";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
@@ -26,6 +28,39 @@ import { roundedChatSendTimingMs } from "./chat-server-timing.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 /** Validate and durably offload attachments before input custody and ACK. */
+const IMAGE_SIGNATURE_BYTES = 4100;
+
+async function hasImageBytes(
+  inline: readonly { data: string }[],
+  offloaded: readonly OffloadedRef[],
+): Promise<boolean> {
+  const isImage = async (buffer: Buffer) =>
+    (await detectMime({ buffer }))?.startsWith("image/") === true;
+  for (const image of inline) {
+    const prefix = image.data.slice(0, Math.ceil(IMAGE_SIGNATURE_BYTES / 3) * 4);
+    if (!(await isImage(Buffer.from(prefix, "base64")))) {
+      return false;
+    }
+  }
+  for (const ref of offloaded) {
+    const file = await fs.open(ref.path, "r");
+    try {
+      const { buffer, bytesRead } = await file.read(
+        Buffer.alloc(IMAGE_SIGNATURE_BYTES),
+        0,
+        IMAGE_SIGNATURE_BYTES,
+        0,
+      );
+      if (!(await isImage(buffer.subarray(0, bytesRead)))) {
+        return false;
+      }
+    } finally {
+      await file.close();
+    }
+  }
+  return true;
+}
+
 export async function prepareChatSendAttachments(params: {
   client?: GatewayRequestHandlerOptions["client"];
   request: NormalizedChatSendRequest;
@@ -111,10 +146,12 @@ export async function prepareChatSendAttachments(params: {
             : stripImageMediaMarkers(parsed.message, parsed.offloadedRefs);
           offloadedRefs = parsed.offloadedRefs;
           // Device folders cannot receive staged files; only images the model sees inline pass.
+          // Names and MIME hints can label other bytes as images, so the bytes decide.
           if (
             deviceFolder &&
             (!parsedSupportsImages ||
-              offloadedRefs.some((ref) => !ref.mimeType.startsWith("image/")))
+              offloadedRefs.some((ref) => !ref.mimeType.startsWith("image/")) ||
+              !(await hasImageBytes(parsed.images, offloadedRefs)))
           ) {
             throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
           }
