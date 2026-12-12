@@ -13,9 +13,9 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   139 |        139 |        0 |
-| state    | column        |  1450 |       1448 |        2 |
-| state    | index         |   297 |        297 |        0 |
+| state    | table         |   140 |        140 |        0 |
+| state    | column        |  1465 |       1463 |        2 |
+| state    | index         |   304 |        304 |        0 |
 | state    | foreignKey    |    33 |         33 |        0 |
 | state    | check         |   302 |        302 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
@@ -34,6 +34,7 @@
 
 - audit_events.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - audit_identity_keys.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- audit_skill_selection_events.sequence: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - capture_events.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - config_revision_keys.id: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - cron_job_runtime_authorities.recovery_required: 0/1 boolean candidate retained as bigint.

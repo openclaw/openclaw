@@ -667,9 +667,17 @@ export function emitAgentEventForRunContext(
   return dispatchAgentEvent(event, undefined, context);
 }
 
-/** Emits private run lifecycle metadata to the Gateway-owned durable audit projection. */
+/**
+ * Emits to the Gateway-owned durable audit projection over the private audit channel.
+ * Lifecycle metadata is the primary payload; observed runtime skill selections
+ * share this channel so they stay out of public sequencing (see
+ * src/audit/audit-events.skill-selection-hidden.test.ts). They land in the same
+ * lifecycle listener bucket the audit recorder subscribes to.
+ */
 export function emitAgentAuditEvent(
-  event: Omit<AgentEventPayload, "seq" | "ts" | "stream"> & { stream: "lifecycle" },
+  event:
+    | (Omit<AgentEventPayload, "seq" | "ts" | "stream"> & { stream: "lifecycle" })
+    | (Omit<AgentEventPayload, "seq" | "ts" | "stream"> & { stream: "skill_selection" }),
 ) {
   const state = getAgentEventState();
   const enriched = enrichAgentEvent(state, event);
