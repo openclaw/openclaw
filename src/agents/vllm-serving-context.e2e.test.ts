@@ -128,18 +128,18 @@ it("keeps observed serving limits through authored overrides and catalog refresh
       });
     };
     type Catalog = Awaited<ReturnType<typeof acquire>>;
-    const budget = (catalog: Catalog, id: string, cfg = config) => {
+    const budget = (catalog: Catalog, id: string, cfg = config, provider = "vllm") => {
       // A request fork is the same projection used after worker publication.
       const registry = catalog.templateModelRegistry.fork(facts.templateAuthStorage);
-      const selection = { provider: "vllm", modelId: id };
+      const selection = { provider, modelId: id };
       const resolved = resolveExplicitModelWithRegistry({
         ...selection,
         cfg,
         modelRegistry: registry,
-        manifestAlias: { provider: "vllm" },
+        manifestAlias: { provider },
       });
       if (resolved?.kind !== "resolved") {
-        throw new Error("vLLM model not resolved: " + id);
+        throw new Error("Model not resolved: " + id);
       }
       const policy = resolveEmbeddedRuntimeModelPolicy({
         ...selection,
@@ -211,7 +211,10 @@ it("keeps observed serving limits through authored overrides and catalog refresh
     expectBudget(await acquire(manual, true), "upper", 131_072, manual);
     expect(requests).toHaveLength(4); // Explicit/manual configuration never probes.
 
-    served = 524_288;
+    cases = [
+      ["upper", 524_288, undefined, { max_model_len: 524_288 }],
+      ["lower", 131_072, undefined, { max_model_len: 49_152 }],
+    ];
     const custom = {
       auth: "none" as const,
       baseUrl,
@@ -220,9 +223,11 @@ it("keeps observed serving limits through authored overrides and catalog refresh
         model("lower", { api: vllm.api }),
       ],
     };
-    const live = await acquire({ models: { providers: { custom } } }, true);
-    expect(live.templateModelRegistry.find("custom", "upper")?.contextWindow).toBe(524_288);
-    expect(live.templateModelRegistry.find("custom", "lower")?.contextWindow).toBe(131_072);
+    const customConfig = { models: { providers: { custom } } };
+    const live = await acquire(customConfig, true);
+    for (const [id, expected] of cases) {
+      expect(budget(live, id, customConfig, "custom").contextTokenBudget, id).toBe(expected);
+    }
   } finally {
     try {
       await cleanupPrepared?.();

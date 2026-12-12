@@ -103,6 +103,7 @@ export async function captureProviderCatalogExpiries<T>(
 export async function withProviderCatalogExpiry<T>(
   load: () => Promise<T>,
   providerIds: (value: T) => string[],
+  servingModelIds?: ReadonlySet<string>,
 ): Promise<T> {
   const parent = capture.getStore();
   if (!parent) {
@@ -121,8 +122,11 @@ export async function withProviderCatalogExpiry<T>(
       const previous = parent.providers.get(provider);
       parent.providers.set(provider, Math.min(previous ?? Infinity, current.expiresAt));
     }
-    if (current.observedServingLimits?.length) {
-      parent.servingLimits.set(provider, current.observedServingLimits);
+    const limits = servingModelIds
+      ? current.observedServingLimits?.filter((limit) => servingModelIds.has(limit.id))
+      : current.observedServingLimits;
+    if (limits?.length) {
+      parent.servingLimits.set(provider, limits);
     }
   }
   return value;

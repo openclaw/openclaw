@@ -32,7 +32,7 @@ import {
   runProviderStaticCatalog,
   type PreparedProviderStaticCatalog,
 } from "../plugins/provider-discovery.js";
-import { needsServingContextDiscovery } from "../plugins/provider-model-compat.js";
+import { servingContextDiscoveryModels } from "../plugins/provider-model-compat.js";
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import { prepareProviderExternalAuthWithPlugin } from "../plugins/provider-runtime.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
@@ -98,6 +98,7 @@ type ImplicitProviderParams = {
 };
 
 type ImplicitProviderContext = ImplicitProviderParams & {
+  customCatalogs: Map<string, { config: OpenClawConfig; modelIds: ReadonlySet<string> }>;
   authStore: AuthProfileStore;
   env: NodeJS.ProcessEnv;
   providerDiscoveryScope?: ProviderDiscoveryScope;
@@ -212,7 +213,8 @@ async function resolvePluginImplicitProviders(
         ) {
           return undefined;
         }
-        const catalogConfig = buildPluginCatalogConfig(ctx, provider);
+        const custom = ctx.customCatalogs.get(provider.id);
+        const catalogConfig = custom?.config ?? buildPluginCatalogConfig(ctx, provider);
         const resolveCatalogProviderApiKey = (providerId?: string) => {
           const resolvedProviderId = providerId?.trim() || provider.id;
           const resolved = ctx.resolveProviderApiKey(resolvedProviderId);
@@ -298,6 +300,7 @@ async function resolvePluginImplicitProviders(
             return result ? normalizePluginDiscoveryResult({ provider, result }) : undefined;
           },
           (acceptedProviders) => Object.keys(acceptedProviders ?? {}),
+          custom?.modelIds,
         );
         return { provider, normalizedResult, includeProvider, outcomes };
       }),
@@ -323,6 +326,10 @@ async function resolvePluginImplicitProviders(
           !includeProvider(providerId, implicitProvider.baseUrl) ||
           (selectedProviderIds && !selectedProviderIds.has(normalizeProviderId(providerId)))
         ) {
+          continue;
+        }
+        if (ctx.customCatalogs.has(provider.id)) {
+          discovered[providerId] = implicitProvider;
           continue;
         }
         const existing =
@@ -678,10 +685,9 @@ export async function resolveImplicitProviders(
     discoveryAuthEnv,
   ] as const;
   const metadata = params.pluginMetadataSnapshot;
-  const explicitProviders = normalizeProviderMapKeys(params.explicitProviders);
   const context: ImplicitProviderContext = {
     ...params,
-    explicitProviders,
+    customCatalogs: new Map(),
     normalizeProviderForScope:
       discoveryScope && metadata
         ? createPreparedModelCatalogProviderNormalizer(
@@ -708,16 +714,27 @@ export async function resolveImplicitProviders(
       { providerConfigs, failed },
     ]) ?? [],
   );
-  if (!params.providerDiscoveryEntriesOnly && params.onProviderCatalogOutcome) {
+  if (
+    !params.providerDiscoveryEntriesOnly &&
+    params.onProviderCatalogOutcome &&
+    unownedProviderIds.size > 0
+  ) {
+    const declared = normalizeProviderMapKeys(params.explicitProviders);
+    const prepared = normalizeProviderMapKeys(params.discoveryAuthConfig?.models?.providers);
     for (const id of unownedProviderIds) {
-      const provider = explicitProviders[id];
-      if (
-        !provider ||
-        !needsServingContextDiscovery(provider) ||
-        discoveryProviders.some((entry) => matchesProviderPluginRef(entry, id))
-      ) {
+      const provider = declared[id];
+      if (!provider || discoveryProviders.some((entry) => matchesProviderPluginRef(entry, id))) {
         continue;
       }
+      const models = servingContextDiscoveryModels(provider);
+      if (!models.length) {
+        continue;
+      }
+      const transport = prepared[id] ?? provider;
+      context.customCatalogs.set(id, {
+        config: { ...params.config, models: { providers: { [id]: provider } } },
+        modelIds: new Set(models.map((model) => model.id)),
+      });
       discoveryProviders.push({
         id,
         label: id,
@@ -732,7 +749,7 @@ export async function resolveImplicitProviders(
               configuredProvider: {
                 config: ctx.config,
                 id,
-                catalogDeclaration: ctx.config.models?.providers?.[id],
+                catalogDeclaration: transport,
               },
               timeoutMs: resolveProviderCatalogDiscoveryTimeoutMs(
                 id,

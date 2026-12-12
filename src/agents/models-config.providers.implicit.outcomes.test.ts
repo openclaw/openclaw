@@ -35,7 +35,6 @@ const discovery = () => ({ config: {}, authStore: { version: 1 as const, profile
 
 it("scopes a custom provider rejection to the catalog and uses its prepared request", async () => {
   await withOpenClawTestState({ label: "custom-catalog" }, async (state) => {
-    fixture.providers = [];
     const custom = {
       baseUrl: "http://127.0.0.1:8080/v1",
       api: "openai-completions" as const,
@@ -56,15 +55,19 @@ it("scopes a custom provider rejection to the catalog and uses its prepared requ
       models: [modelDefinition("old")],
     };
     const resolved = { ...custom, headers: { "x-fixture": "prepared" } };
+    const declared = { Custom: alias, custom, Other: catalog("Other") };
+    const run = vi.fn<Catalog["run"]>().mockResolvedValue(null);
+    fixture.providers = [plugin("other", "simple", run)];
     const providers = await resolveImplicitProviders({
       ...discovery(),
       agentDir: state.agentDir(),
       env: state.env,
-      explicitProviders: { Custom: alias, custom },
+      explicitProviders: declared,
       discoveryAuthConfig: { models: { providers: { Custom: alias, custom: resolved } } },
-      providerDiscoveryProviderIds: ["custom"],
+      providerDiscoveryProviderIds: ["custom", "other"],
       onProviderCatalogOutcome: (outcome) => outcomes.push(outcome),
     });
+    expect(run.mock.calls[0]?.[0].config.models?.providers).toEqual(declared);
     expect(outcomes).toEqual([
       { provider: "custom", status: "auth-rejected", rejectionScope: "catalog" },
     ]);

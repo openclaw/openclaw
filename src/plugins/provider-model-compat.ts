@@ -56,19 +56,18 @@ function isOpenAiCompletionsModel(model: Model): model is Model<"openai-completi
   return model.api === "openai-completions";
 }
 
-export function needsServingContextDiscovery(provider: ModelProviderConfig): boolean {
-  return (
-    provider.auth === "none" &&
-    Boolean(provider.baseUrl) &&
-    provider.models?.some((model) => {
-      const api = model.api ?? provider.api;
-      return (
-        model.contextWindow === undefined &&
-        api === "openai-completions" &&
-        modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
-      );
-    })
-  );
+export function servingContextDiscoveryModels(provider: ModelProviderConfig) {
+  if (provider.auth !== "none" || !provider.baseUrl) {
+    return [];
+  }
+  return (provider.models ?? []).filter((model) => {
+    const api = model.api ?? provider.api;
+    return (
+      model.contextWindow === undefined &&
+      api === "openai-completions" &&
+      modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
+    );
+  });
 }
 
 export function normalizeModelCompat(
