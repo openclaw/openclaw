@@ -305,66 +305,65 @@ final class WatchReplyCoordinator {
             return
         }
         guard let route = await self.gateway.currentRoute(ifGatewayID: command.context.gatewayStableID) else { return }
-        var historyDeadline: Date?
+        func canObserve() async -> Bool {
+            guard !self.stopped, !Task.isCancelled, command.expiresAtMs > WatchMessagingPayloadCodec.nowMs()
+            else { return false }
+            return await self.gateway.currentRoute() == route
+        }
         var inputRunIDs: [String]? = [runID]
-        while !self.stopped, !Task.isCancelled, command.expiresAtMs > WatchMessagingPayloadCodec.nowMs(),
-              await self.gateway.currentRoute() == route
-        {
-            if historyDeadline == nil {
-                let started = Date()
-                let result = await transport.waitForRunResult(
-                    runId: runID,
-                    timeoutMs: 60000,
-                    ifCurrentRoute: route)
-                guard !self.stopped, !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
-                if let side = result?.sideReply(for: runID) {
-                    let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
-                    await self.finish(
-                        entry,
-                        outcome: side.isError
-                            ? .failed(code: "gateway_run_failed", message: text)
-                            : .reply(text: text))
-                    return
-                }
-                switch result?.observation {
-                case .checkAgain:
-                    break
-                case let .terminal(.failed(message)):
-                    await self.finish(entry, outcome: .failed(
-                        code: "gateway_run_failed",
-                        message: OpenClawWatchChatDeliveryCodec.boundedReplyText(message)))
-                    return
-                default:
-                    historyDeadline = started.addingTimeInterval(75)
-                }
-            }
-            do {
-                let history = try await transport.requestHistory(
-                    sessionKey: command.context.deliverySessionKey,
-                    agentID: command.context.agentId,
-                    inputRunIDs: inputRunIDs,
-                    ifCurrentRoute: route)
-                if let text = OpenClawChatHistoryPresentation.replyText(
-                    from: history.messages ?? [],
-                    runID: runID,
-                    inputConsumptions: history.inputConsumptions)
-                {
-                    await self.finish(
-                        entry,
-                        outcome: .reply(text: OpenClawWatchChatDeliveryCodec.boundedReplyText(text)))
-                    return
-                }
-            } catch is CancellationError {
-                // Route invalidation must release a pending reconnect without the history retry delay.
+        while await canObserve() {
+            let deadline = Date().addingTimeInterval(75)
+            let result = await transport.waitForRunResult(
+                runId: runID,
+                timeoutMs: 60000,
+                ifCurrentRoute: route)
+            guard await canObserve() else { return }
+            if let side = result?.sideReply(for: runID) {
+                let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
+                await self.finish(
+                    entry,
+                    outcome: side.isError
+                        ? .failed(code: "gateway_run_failed", message: text)
+                        : .reply(text: text))
                 return
-            } catch {
-                if inputRunIDs != nil, IOSGatewayChatTransport.isUnsupportedHistoryInputRunIDsError(error) {
-                    inputRunIDs = nil
-                    continue
-                }
             }
-            if let historyDeadline, Date() >= historyDeadline { return }
-            try? await Task.sleep(for: .seconds(1))
+            let observation = result?.observation
+            if case let .terminal(.failed(message)) = observation {
+                await self.finish(entry, outcome: .failed(
+                    code: "gateway_run_failed",
+                    message: OpenClawWatchChatDeliveryCodec.boundedReplyText(message)))
+                return
+            }
+            repeat {
+                do {
+                    let history = try await transport.requestHistory(
+                        sessionKey: command.context.deliverySessionKey,
+                        agentID: command.context.agentId,
+                        inputRunIDs: inputRunIDs,
+                        ifCurrentRoute: route)
+                    if let text = OpenClawChatHistoryPresentation.replyText(
+                        from: history.messages ?? [],
+                        runID: runID,
+                        inputConsumptions: history.inputConsumptions)
+                    {
+                        await self.finish(
+                            entry,
+                            outcome: .reply(text: OpenClawWatchChatDeliveryCodec.boundedReplyText(text)))
+                        return
+                    }
+                } catch is CancellationError {
+                    // Route invalidation must release a pending reconnect without the history retry delay.
+                    return
+                } catch {
+                    if inputRunIDs != nil, IOSGatewayChatTransport.isUnsupportedHistoryInputRunIDsError(error) {
+                        inputRunIDs = nil
+                        continue
+                    }
+                }
+                if observation != .checkAgain, Date() >= deadline { return }
+                try? await Task.sleep(for: .seconds(1))
+                if observation == .checkAgain { break }
+            } while await canObserve()
         }
     }
 
