@@ -51,11 +51,15 @@ When more than one item is available, use the visible previous/next buttons,
 Left/Right arrow keys, or touch swipes to browse; the counter shows your position.
 Older messages that have not been loaded are not fetched just to fill the viewer.
 
-Optional surfaces follow the permissions granted to the current connection.
-Session-only roles do not load the plugin UI catalog, Side Chat history, observer
-visibility, or remote session-link titles. Side Chat is hidden, and session links
-keep their locally available labels. MCP Apps discovery requires general write
-access. The Gateway continues to authorize every request.
+If you have session-only access, the Control UI loads the plugin catalog and
+browser assets. It hides features that list permissions you don’t have.
+Reading configuration and opening plugin tabs that use Gateway authentication
+require `operator.read`.
+
+Session-only roles don’t load Side Chat history, observer visibility, or remote
+session-link titles. Side Chat is hidden, and session links keep their locally
+available labels. MCP Apps discovery requires general write access. The Gateway
+continues to authorize every request.
 
 **Settings → Devices** displays the current device inventory while refreshing
 configuration separately. Binding controls keep their own loading and error
@@ -314,9 +318,9 @@ Saved desktop Details also restores session attribution, participant counts, and
 
 The saved Details snapshot also retains the running-process preview while reconnecting, so Processes does not appear later and push Automations down. Saved process rows cannot stop processes. Live process reads refresh the preview, remove finished processes, and hide it if access is denied.
 
-A chat without saved history opens with up to 24 messages. Scroll up or choose **Show earlier** to read older messages, even if the transcript fits on screen. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
+A chat without saved history opens with up to eight recent messages. Tool results start with a short preview; expand one to read its full output. Scroll up or choose **Show earlier** to read older messages. Find also loads earlier pages as you type. Reopening a chat can reuse its saved messages.
 
-If the opening page has no visible messages, or a restored transcript does not fill the screen, the chat can load one older page automatically. It does not fill the backscroll buffer. A reader action can take up to three paging steps to get past empty, overlapping, or hidden entries. Repeat the action if older history remains. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
+If the opening messages fit without scrolling, the chat can fetch up to 16 more with the same preview and byte limits before showing the transcript at its latest message. If this takes longer than two seconds, the opening messages appear with a retry action. An empty opening or a short restored transcript can also load one older page automatically. It does not fill the backscroll buffer. A reader action can take up to three paging steps to get past empty, overlapping, or hidden entries. Repeat the action if older history remains. Transient read failures retry within the existing one-minute history-recovery budget, honoring the server’s backoff. Permission denials are not automatically retried. The touch-friendly history control keeps keyboard focus during loading and ignores repeated activation. Failed reads show **Retry earlier messages** at that same boundary without removing the loaded conversation. The **Show earlier** label stays steady while reconnecting or loading. The control exposes its busy and unavailable state to assistive technology and ignores activation until ready.
 
 Earlier history is offered only when the Gateway provides a cursor or a loaded transcript entry can anchor the request. Tool activity summaries do not prevent loading older messages. If neither boundary exists, the control stays hidden and automatic loading stops without an error.
 

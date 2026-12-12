@@ -276,7 +276,6 @@ vi.mock("./run-execution.runtime.js", async (importOriginal) => ({
   resolveFastModeState: resolveFastModeStateMock,
   resolveCronAgentLane: resolveCronAgentLaneMock,
   LiveSessionModelSwitchError,
-  isCliProvider: isCliProviderMock,
   normalizeVerboseLevel: normalizeVerboseLevelMock,
   registerAgentRunContext: registerAgentRunContextMock,
   logWarn: (...args: unknown[]) => logWarnMock(...args),

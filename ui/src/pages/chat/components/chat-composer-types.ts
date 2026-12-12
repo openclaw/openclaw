@@ -15,7 +15,7 @@ import type {
   ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
-  ChatGoalRecovery,
+  ChatGoalPending,
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
@@ -257,7 +257,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   displayQueue?: ChatQueueDisplayItem[];
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
-  goalRecovery?: ChatGoalRecovery;
+  goalPending?: ChatGoalPending;
   goalResumeBusy?: boolean;
   onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;

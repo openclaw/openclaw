@@ -2,22 +2,13 @@
 
 ### Install the CLIs
 
-Install `prtags` from the pinned release below.
-Do not rely on an old local build unless the maintainer explicitly wants to test unreleased behavior.
-
-`prtags` CLI install path:
+Use the reviewed pin unless the maintainer explicitly requests unreleased local testing:
 
 ```bash
 GOBIN="$HOME/.local/bin" go install github.com/dutifuldev/prtags/cmd/prtags@v0.1.2
 ```
 
-`prtags` lives outside the OpenClaw organization, so this install stays pinned to a reviewed
-version that the Go module proxy resolves and the public checksum database verifies. `GOBIN` keeps
-the installed executable in the same user-local directory as the previous installer, so an existing
-`$HOME/.local/bin` `PATH` continues to resolve the newly installed version.
-Do not install it by piping a remote script into a shell, and do not point the install at a branch:
-either one executes whatever that third party serves at run time, with the maintainer's own
-privileges. Moving to a newer `prtags` release is a reviewed change to this file, not a mid-task step.
+`prtags` is third-party. The Go proxy resolves the pin and the checksum database verifies it. `GOBIN` preserves the `$HOME/.local/bin` install path. Never pipe a remote installer into a shell or install a branch. Review version changes here, not mid-task.
 
 ### Authenticate prtags
 
@@ -29,4 +20,4 @@ prtags auth login
 prtags auth status
 ```
 
-The expected outcome is that `prtags` stores the logged-in maintainer identity locally and uses that account for authenticated writes.
+Verify the locally stored writer is the maintainer.

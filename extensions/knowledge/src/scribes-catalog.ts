@@ -162,7 +162,7 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   {
     id: "memory",
     requiredTools: {
-      core: ["skills_read"],
+      core: ["skills_read", "read"],
       knowledge: ["knowledge_status", "knowledge_memory_import_progress"],
     },
     title: "Learn from Memory",

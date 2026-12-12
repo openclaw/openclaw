@@ -187,7 +187,7 @@ struct RootSidebar: View {
     private func drawerSessionSections(rowPass: SessionRowPass) -> some View {
         let sessionSections = self.visibleSessionSections(categories: rowPass.categories)
         let sessionLayout = Self.sessionLayout(sessionSections)
-        let sidebarSessionKeys = Set(Self.flattened(sessionSections.flatMap(\.nodes)).map(\.session.key))
+        let sidebarSessionKeys = Self.sessionKeys(in: sessionSections)
         let collapsedParents = sidebarSessionKeys.subtracting(rowPass.expandedParents)
         let actualSessionKeys = Set(self.model.sessions.map(\.key))
         let showsAllSessions = sidebarSessionKeys.intersection(actualSessionKeys).count >= 15
@@ -513,8 +513,18 @@ struct RootSidebar: View {
         self.appModel.sessionGroups.names(for: self.model.sessions)
     }
 
-    private static func flattened(_ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Node] {
-        nodes.flatMap { [$0] + self.flattened($0.children) }
+    private static func sessionKeys(in sections: [ChatSessionSidebarModel.Section]) -> Set<String> {
+        var keys = Set<String>()
+        func collect(_ nodes: [ChatSessionSidebarModel.Node]) {
+            for node in nodes {
+                keys.insert(node.id)
+                collect(node.children)
+            }
+        }
+        for section in sections {
+            collect(section.nodes)
+        }
+        return keys
     }
 
     static func sessionRows(
@@ -522,9 +532,7 @@ struct RootSidebar: View {
         collapsedParents: Set<String>,
         shownChildren: [String: Int] = [:]) -> [SessionFamilyRow]
     {
-        let roots = ChatSessionSidebarModel.rows(sections.flatMap(\.nodes), byConversationActivity: true) { _ in
-            false
-        }.prefix(Self.recentSessionCap).map(\.node)
+        let roots = ChatSessionSidebarModel.recentRoots(in: sections, limit: Self.recentSessionCap)
         return SessionFamilyRows.rows(roots, collapsed: collapsedParents, shownChildren: shownChildren)
     }
 

@@ -25,7 +25,6 @@ type PendingInputStageRead = PendingInputIdentity & {
 export type PendingInputSourceRead = PendingInputIdentity & {
   kind: "source";
   pendingOnly: boolean;
-  /** Only active-only retries need the durable delivery outcome. */
   includeCompletion?: boolean;
 };
 
