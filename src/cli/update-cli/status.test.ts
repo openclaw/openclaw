@@ -170,7 +170,13 @@ it.each([
     await fs.mkdir(path.join(root, "dist"), { recursive: true });
     await fs.writeFile(
       path.join(root, "package.json"),
-      JSON.stringify({ name: "openclaw", version }),
+      JSON.stringify({
+        name: "openclaw",
+        version,
+        ...(fixture.name === "same version, different build" && root === cli
+          ? { packageManager: "pnpm@12.0.0" }
+          : {}),
+      }),
     );
     await fs.writeFile(path.join(root, "dist", "build-info.json"), JSON.stringify({ buildId }));
   }
@@ -219,7 +225,11 @@ it.each([
 
   const result = await jsonStatus();
   expect(result.releaseStatus).toMatchObject({
-    cli: { version: VERSION, build: "cli-build", source: "npm" },
+    cli: {
+      version: VERSION,
+      build: "cli-build",
+      source: fixture.name === "same version, different build" ? "pnpm" : "npm",
+    },
     selectedRelease: { version: fixture.selected, build: fixture.build ?? null },
     trial,
     gateway: {

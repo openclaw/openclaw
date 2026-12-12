@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 const mocks = {
   check: vi.fn(),
+  sourceConfig: vi.fn<() => OpenClawConfig>(() => ({ gateway: { mode: "remote" } })),
   context: vi.fn(async () => ({
     root: "/fixture/openclaw",
     installKind: "package",
@@ -22,7 +24,7 @@ const overrides = {
     withUpdateDatabaseEngine: async (_env: NodeJS.ProcessEnv, run: () => Promise<unknown>) => run(),
   },
   "../../config/config.js": {
-    readSourceConfigBestEffort: async () => ({ gateway: { mode: "remote" } }),
+    readSourceConfigBestEffort: async () => mocks.sourceConfig(),
   },
   "../../commands/node-runtime-diagnostics.js": { collectNodeRuntimeFindings: async () => [] },
   "../../config/validation-core.js": { validateConfigObjectRaw: () => ({ ok: true }) },
@@ -67,6 +69,7 @@ const { updateStatusCommand } = await import("./status.js");
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  mocks.sourceConfig.mockReturnValue({ gateway: { mode: "remote" } });
   mocks.context.mockResolvedValue({
     root: "/fixture/openclaw",
     installKind: "package",
@@ -214,3 +217,42 @@ it("starts history before a stalled serving-context read consumes the deadline",
   });
   expect(mocks.check).not.toHaveBeenCalled();
 });
+
+it.each([
+  { outcome: "throw", version: "2026.12.1", configured: undefined, expected: null },
+  { outcome: "package", version: "2026.12.1", configured: undefined, expected: null },
+  { outcome: "missing Git", version: "2026.12.1", configured: undefined, expected: null },
+  { outcome: "throw", version: "2026.12.2-beta.1", configured: undefined, expected: "beta" },
+  { outcome: "throw", version: "2026.12.1", configured: "dev", expected: "dev" },
+] as const)(
+  "retains serving facts after $outcome status inspection ($configured)",
+  async ({ outcome, version, configured, expected }) => {
+    mocks.context.mockResolvedValue({
+      root: "/fixture/serving",
+      installKind: "git",
+      currentVersion: version,
+      installation: undefined,
+    });
+    mocks.sourceConfig.mockReturnValue({
+      gateway: { mode: "remote" },
+      ...(configured ? { update: { channel: configured } } : {}),
+    });
+    if (outcome === "throw") mocks.check.mockRejectedValue(new Error("inspection unavailable"));
+    else
+      mocks.check.mockResolvedValue({
+        root: "/fixture/serving",
+        installKind: outcome === "package" ? "package" : "git",
+        packageManager: "unknown",
+      });
+    mocks.run.mockResolvedValue({ lastRun });
+    await updateStatusCommand({ json: true });
+    expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
+      currentVersion: version,
+      update: { root: "/fixture/serving", error: { status: "failed" } },
+      channel: { value: expected },
+      availability: { available: false },
+      lastRun,
+    });
+    expect(mocks.writeJson.mock.lastCall?.[0].update.registry).toBeUndefined();
+  },
+);

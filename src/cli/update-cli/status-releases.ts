@@ -2,6 +2,7 @@ import path from "node:path";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
+import { detectPackageManager } from "../../infra/detect-package-manager.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
@@ -66,7 +67,7 @@ export async function inspectUpdateReleaseStatus({
         "resident status",
         async () => {
           const localGateway = await isImplicitLocalGatewayTarget({ config });
-          const [cliIdentity, trial, gateway] = await Promise.all([
+          const [cliIdentity, trial, gateway, cliSource] = await Promise.all([
             root
               ? inspect("CLI identity", () => readPackageReleaseIdentity(root), undefined)
               : undefined,
@@ -81,11 +82,20 @@ export async function inspectUpdateReleaseStatus({
                     ? { kind: "responding" as const, version, ...(buildId ? { buildId } : {}) }
                     : { kind: "unavailable" as const },
                 ),
+            registryScope === "cli"
+              ? update.packageManager
+              : root
+                ? inspect(
+                    "CLI install source",
+                    async () => (await detectPackageManager(root)) ?? "unknown",
+                    "unknown",
+                  )
+                : "unknown",
           ]);
           const cli = {
             version: VERSION,
             build: cliIdentity?.build ?? null,
-            source: update.packageManager,
+            source: cliSource,
             path: root,
           };
           const comparison = selectedRelease.version

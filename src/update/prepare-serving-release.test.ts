@@ -683,6 +683,34 @@ it.each([true, false])(
   },
 );
 
+it("uses the admitted Git tag's serving owner when a later kind probe is inconclusive", async () => {
+  const fixture = await selectedRelease();
+  const tag = `v${servingVersion}`;
+  await fixture.git("tag", tag, fixture.servingSha);
+  await fixture.git("push", "origin", `refs/tags/${tag}`);
+  const owner = vi
+    .spyOn(installationIdentity, "readGitUpdateInstallation")
+    .mockResolvedValue({ root: fixture.serving, version: targetVersion });
+  const detect = vi
+    .spyOn(installationIdentity, "detectUpdateInstall")
+    .mockResolvedValue({ kind: "package" });
+  const allocate = vi.spyOn(updateStore, "allocateStaging");
+  const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+  const outcome = await prepareUpdate({
+    runId,
+    runningRoot: fixture.updater,
+    runningVersion: "2026.11.1",
+    channel: "dev",
+    gitPin: { tag, json: true },
+    node,
+  });
+  expect(outcome).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
+  expect(owner).toHaveBeenCalledWith(await fs.realpath(fixture.updater), expect.any(Object));
+  expect(detect).not.toHaveBeenCalled();
+  expect(allocate).not.toHaveBeenCalled();
+  expect(await readTrial()).toBeNull();
+});
+
 it.each([null, "2026.12.1"])(
   "uses the locked serving version %s independently of loaded and artifact versions",
   async (version) => {

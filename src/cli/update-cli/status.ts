@@ -224,6 +224,7 @@ async function inspectUpdateStatus(
         )
       : null;
 
+  let updateInspectionError: string | undefined;
   const update: UpdateCheckResult = channelContext
     ? await inspect<UpdateCheckResult>(
         "installation",
@@ -243,9 +244,23 @@ async function inspectUpdateStatus(
                 git,
               }),
           }),
-        { root, installKind: "unknown", packageManager: "unknown" },
+        {
+          root: channelContext.root,
+          installKind: channelContext.installKind,
+          packageManager: "unknown",
+        },
+        (message) => {
+          updateInspectionError = message;
+        },
       )
     : { root, installKind: "unknown" as const, packageManager: "unknown" as const };
+  if (channelContext?.installKind === "git" && (update.installKind !== "git" || !update.git)) {
+    updateInspectionError ??=
+      "The serving Git identity could not be inspected. Retry update status.";
+  }
+  if (updateInspectionError) {
+    update.error = { status: "failed", message: updateInspectionError };
+  }
   const git = update.git;
   const currentSha = git?.sha;
   const preferredTarget =
@@ -276,11 +291,14 @@ async function inspectUpdateStatus(
       : resolveUpdateChannelDisplay({
           configChannel,
           currentVersion,
-          installKind: update.installKind,
+          installKind:
+            updateInspectionError && channelContext
+              ? channelContext.installKind
+              : update.installKind,
           gitTag: update.git?.tag ?? null,
           gitBranch: update.git?.branch ?? null,
-          gitError: update.git?.error,
-          gitIdentityKnown: update.git?.identityKnown,
+          gitError: updateInspectionError ?? update.git?.error,
+          gitIdentityKnown: updateInspectionError ? undefined : update.git?.identityKnown,
         });
   const channelLabel = channelInfo.label;
 

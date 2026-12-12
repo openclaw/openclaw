@@ -273,7 +273,10 @@ export async function prepareUpdate(params: {
           return await noTarget(error);
         }
       }
-      if (!params.firstDevSwitch && (await detectUpdateInstall(admittedRoot)).kind === "git") {
+      if (
+        !params.firstDevSwitch &&
+        (target?.kind === "git" || (await detectUpdateInstall(admittedRoot)).kind === "git")
+      ) {
         owner = await readGitUpdateInstallation(admittedRoot, env);
       }
       if (pin) {
