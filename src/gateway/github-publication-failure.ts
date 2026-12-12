@@ -23,7 +23,7 @@ export type GitHubPublicationPreparation = {
 const RETRY_HINT = "Retry the publication.";
 
 /** One redacted line, then the retry hint: the whole failure a user or agent sees. */
-export function gitHubPublicationNextAction(message: string): string {
+function gitHubPublicationNextAction(message: string): string {
   const line = redactToolPayloadText(
     sanitizeForLog(message.split(/\r?\n/u, 1)[0]!.trim()).replace(
       /\b[a-z][a-z\d+.-]*:\/\/\S+/giu,
@@ -60,24 +60,6 @@ export class GitHubPublicationApiError extends Error {
     const status = /\(HTTP ([1-5]\d{2})\)/u.exec(result.stderr.toString("utf8"))?.[1];
     super(`${reason}${status ? `; HTTP ${status}` : ""}.`);
   }
-}
-
-/** Shared Git reads and personal publication can have different repository permissions. */
-export function gitHubPublicationWorkerReadFailure(error: unknown): unknown {
-  // GitHub also answers throttled reads with 403, so only 404 proves access is missing.
-  if (error instanceof GitHubPublicationApiError && /HTTP 403/u.test(error.message)) {
-    return new GitHubPublicationKnownFailure(
-      `Worker repository read is unavailable (${error.message}); GitHub may be rate-limiting it`,
-      { code: "unavailable" },
-    );
-  }
-  if (error instanceof GitHubPublicationApiError && /HTTP 404/u.test(error.message)) {
-    return new GitHubPublicationKnownFailure(
-      `The worker GitHub account cannot read the publication repositories (${error.message})`,
-      { code: "identity_unavailable" },
-    );
-  }
-  return error;
 }
 
 export function rejectGitHubPublicationSelection(
@@ -157,6 +139,3 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
 }
 
 /** Repository publication keeps its call site; the failure itself is the whole record. */
-export function recordGitHubPublicationFailure(error: unknown): PublicationFailure {
-  return resolveGitHubPublicationFailure(error);
-}

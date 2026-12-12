@@ -214,16 +214,19 @@ describe("Full Access delegated chat", () => {
     const invokeChat = async (message: string) => {
       const respond = vi.fn<(ok: boolean, payload?: unknown, error?: unknown) => void>();
       const handler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
+      const params = { sessionId: "delegate-full", message, delegation };
       await metadata.run(() =>
         handler({
-          params: { sessionId: "delegate-full", message, delegation },
+          req: { type: "req", id: "delegate-full", method: "openclaw.chat", params },
+          params,
           respond,
           context,
           client: {
             connId: "conn-test",
             connect: { device: { id: "device-test" } },
           } as GatewayClient,
-        } as never),
+          isWebchatConnect: () => false,
+        }),
       );
       const [ok, payload, error] = expectDefined(respond.mock.calls[0], "chat response");
       return { ok, payload, error };
