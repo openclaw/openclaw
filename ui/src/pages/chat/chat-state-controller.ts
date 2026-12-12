@@ -2,6 +2,7 @@ import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts
 import { t } from "../../i18n/index.ts";
 import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
+import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -121,7 +122,13 @@ export function createChatState<TState extends ChatPageHost>(
       const current = state.chatGoalDraftMode;
       if (mode?.action === "edit") {
         const recall = activeChatInputRecall(state);
-        const edit = recall ? { ...mode, previousDraft: recall.draft.chatMessage } : mode;
+        const draft = recall?.draft ?? state;
+        const previousDraft = recall ? draft.chatMessage : mode.previousDraft;
+        const previousMentions =
+          previousDraft === draft.chatMessage
+            ? readHumanMentions(previousDraft, draft.chatMentions)
+            : undefined;
+        const edit = { ...mode, previousDraft, ...(previousMentions ? { previousMentions } : {}) };
         goalEditDrafts.set(edit, {
           chatMessage: mode.previousDraft,
           chatMentions: state.chatMentions,
@@ -135,7 +142,7 @@ export function createChatState<TState extends ChatPageHost>(
         if (current?.action === "edit") {
           const previous = goalEditDrafts.get(current);
           state.chatMessage = previous?.chatMessage ?? current.previousDraft;
-          state.chatMentions = previous?.chatMentions;
+          state.chatMentions = previous ? previous.chatMentions : current.previousMentions;
           state.chatInputRecall = previous?.chatInputRecall;
         }
       }

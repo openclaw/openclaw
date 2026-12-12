@@ -1,4 +1,5 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { restoreGoalDraftMode, storedGoalDraftFields } from "../../lib/chat/goal-draft.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
@@ -99,7 +100,7 @@ export function loadCapturedChatComposerState(
           ? { attachmentVersion: session.draftAttachmentVersion }
           : {}),
         ...(session.draftMentions ? { mentions: session.draftMentions } : {}),
-        ...(session.goalMode ? { goalMode: session.goalMode } : {}),
+        ...(session.goalMode ? { goalMode: restoreGoalDraftMode(session) } : {}),
         ...(session.replyTarget ? { replyTarget: session.replyTarget } : {}),
         queue: (session.queue ?? [])
           .filter((item) => outboxPayloadMatchesOwner(state, item))
@@ -197,7 +198,7 @@ export function persistCapturedChatComposerStateResult(
     const matchesDraftMetadata = (saved: typeof session) =>
       saved?.draftAttachmentVersion === attachmentVersion &&
       JSON.stringify(saved?.draftMentions ?? []) === JSON.stringify(mentions ?? []) &&
-      JSON.stringify(saved?.goalMode ?? null) === JSON.stringify(goalMode ?? null) &&
+      JSON.stringify(restoreGoalDraftMode(saved) ?? null) === JSON.stringify(goalMode ?? null) &&
       JSON.stringify(saved?.replyTarget ?? null) === JSON.stringify(replyTarget ?? null);
     const storedDraftRevision = session?.draftRevision;
     rememberDraftRevision(storage, target.key, storeSessionKey, storedDraftRevision);
@@ -232,7 +233,7 @@ export function persistCapturedChatComposerStateResult(
       ...(captured.awaitingDefaults ? { awaitingDefaults: true as const } : {}),
       ...(draft ? { draft } : {}),
       ...(mentions ? { draftMentions: mentions } : {}),
-      ...(goalMode ? { goalMode } : {}),
+      ...(goalMode ? storedGoalDraftFields(goalMode) : {}),
       ...(replyTarget ? { replyTarget: { ...replyTarget } } : {}),
       draftRevision,
       ...(attachmentVersion !== undefined ? { draftAttachmentVersion: attachmentVersion } : {}),
