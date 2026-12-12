@@ -225,11 +225,11 @@ export function registerSlackMessageEvents(params: {
                 if (pending?.user && "user" in updated && pending.user === updated.user) {
                   const revision = "edited" in updated ? updated.edited?.ts : undefined;
                   const editedAt = Number(revision ?? event.event_ts);
-                  const text = resolveSlackMessageText(updated, {
-                    preserveMessageTextWhitespace: true,
-                  });
-                  if (text && editedAt > pending.editedAt) {
-                    pending.text = text;
+                  if (editedAt > pending.editedAt) {
+                    pending.text =
+                      resolveSlackMessageText(updated, {
+                        preserveMessageTextWhitespace: true,
+                      }) ?? "";
                     pending.editedAt = editedAt;
                   }
                 }

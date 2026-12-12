@@ -305,6 +305,8 @@ describe("registerSlackMessageEvents", () => {
     await edit("GREEN", "123.000003");
     await edit("GOLD", "123.000002");
     expect(pending.text).toBe("GREEN");
+    await edit("", "123.000004");
+    expect(pending.text).toBe("");
   });
 
   it("rehydrates assistant DM message_changed events with a metadata user as inbound messages", async () => {

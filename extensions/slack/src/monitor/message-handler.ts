@@ -74,8 +74,8 @@ function slackQueuedMessage(
   keys: ReadonlyMap<string, number>,
 ) {
   const { agentText, rawText } = prepared.ctxPayload;
-  const primary = prepared.renderedPrimaryText?.replace(/\r\n?/g, "\n");
-  if (!primary || !rawText?.startsWith(primary) || !agentText?.endsWith(rawText)) {
+  const primary = prepared.renderedPrimaryText?.replace(/\r\n?/g, "\n") ?? "";
+  if (!rawText || !rawText.startsWith(primary) || !agentText?.endsWith(rawText)) {
     return undefined;
   }
   const rows: QueuedSlackMessage[] = [];
@@ -117,14 +117,14 @@ function slackQueuedMessage(
               .then((result) => result.messages[0])
               .catch(() => undefined)
           : undefined;
-        const text =
+        parts.push(
           current && current.user === message.user
-            ? resolveSlackMessageText(current, { preserveMessageTextWhitespace: true })
-            : undefined;
-        parts.push(text ?? rows[i]!.text);
+            ? (resolveSlackMessageText(current, { preserveMessageTextWhitespace: true }) ?? "")
+            : rows[i]!.text,
+        );
       }
       const latest = parts.filter(Boolean).join("\n").trim().replace(/\r\n?/g, "\n");
-      if (!latest || latest === primary) {
+      if (latest === primary) {
         return undefined;
       }
       const { resolveSlackUserMentions } = await import("./message-handler/prepare-content.js");
@@ -132,7 +132,9 @@ function slackQueuedMessage(
       const { render } = await resolveSlackUserMentions([latest], (id) =>
         prepared.ctx.resolveUserName(id, prepared.eventScope),
       );
-      return agentText.slice(0, -rawText.length) + render(latest) + rawText.slice(primary.length);
+      const supplemental = rawText.slice(primary.length).replace(/^\n/, "");
+      const body = [render(latest), supplemental].filter(Boolean).join("\n");
+      return agentText.slice(0, -rawText.length) + body;
     },
   };
 }
