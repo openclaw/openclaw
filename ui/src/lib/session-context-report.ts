@@ -187,7 +187,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         // Only a settled usage row is complete for its token count; anything else is provisional.
         // Each token change replaces the target, so a count that returns mid-read still reloads.
         entry.resolved = entry.target === target;
-        entry.accepted = usage && !settling && entry.resolved ? target.used : undefined;
+        entry.accepted = usage && !settling ? target.used : undefined;
         if (sameInstance && (settling || unhydrated) && entry.resolved) {
           retryLater(key, entry);
         } else {
@@ -200,6 +200,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           return "retired";
         }
         const transient = isRetryableGatewayReadError(error, "sessions.usage");
+        delete entry.accepted;
         entry.snapshot = {
           report: transient ? entry.snapshot.report : null,
           cost: transient ? entry.snapshot.cost : null,
@@ -309,8 +310,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       // A scope change is published later or, with no watcher, not observed until the next watch.
       const snapshot =
         entry && gatewayPresentationScope(gateway).key === scope ? entry.snapshot : empty();
+      // Totals are exact only for a settled read of this count with no reset or reload since.
       // Unlike cost, a ratio of incomplete counters is no bound: withhold it.
-      return snapshot.cost && entry?.accepted !== target.used
+      return snapshot.cost && !(entry?.resolved && entry.accepted === target.used)
         ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
         : snapshot;
     },
@@ -333,7 +335,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       if (entry.target.used !== target.used) {
         entry.target = { ...target };
         entry.resolved = false;
-        delete entry.accepted;
         // A token change supersedes a pending poll for settled values, but not an error backoff.
         if (!entry.snapshot.failed) {
           entry.retry.cancel();

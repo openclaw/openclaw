@@ -390,6 +390,47 @@ it("keeps a total provisional when the token count returns to the requested valu
   expect(request).toHaveBeenCalledTimes(3);
 });
 
+it("keeps a retained total provisional after a reconnect or remount at the same count", async () => {
+  const priced = {
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: report,
+        usage: {
+          totalCost: 1.5,
+          missingCostEntries: 0,
+          input: 10,
+          output: 5,
+          cacheRead: 30,
+          cacheWrite: 0,
+        },
+      },
+    ],
+  };
+  const { gateway, publish, request, store } = setup();
+  request.mockResolvedValueOnce(priced);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ partial: false, cacheHitRate: 0.75 });
+
+  // A run may have added spend and returned to this count while the UI was not observing.
+  const connected = gateway.snapshot;
+  request.mockReturnValue(new Promise(() => {}));
+  publish({ ...connected, phase: "reconnecting" });
+  publish(connected);
+  expect(store.get(target)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  request.mockResolvedValueOnce(priced);
+  store.unwatch(owner);
+  store.watch(owner, target);
+  expect(store.get(target).cost).toMatchObject({ partial: true, cacheHitRate: null });
+});
+
 it("keeps a priced session's total and breakdown while a drifting read is unfinished", async () => {
   const priced = (
     totalCost: number | null,

@@ -589,6 +589,8 @@ suite.define(() => {
           await page.waitForTimeout(500);
         });
         const alphaTotal = await totalText(page);
+        const alphaCost = await sessionCell(page, "Cost");
+        expect(alphaCost).toMatch(/^\$/);
         await closeRing(page);
 
         await measure("reload-reopen", async () => {
@@ -649,8 +651,9 @@ suite.define(() => {
         });
         await closeRing(page);
 
-        // Known values must paint while the refreshed usage read is still pending.
-        let knownTotal = alphaTotal;
+        // Known values must paint while the refreshed usage read is still pending. Spend may have
+        // changed while the session was not observed, so the known cost is only a lower bound.
+        let knownCost = alphaCost;
         const heldOpen = async (scenario: string, refreshes: boolean, act: () => Promise<void>) => {
           const prior = new Set(usage.state.held.map(({ id }) => id));
           usage.state.mode = "hold";
@@ -669,7 +672,8 @@ suite.define(() => {
                 .toBeGreaterThan(0);
             }
             await popover(page).locator(".chat-context__legend").waitFor({ timeout: 2_000 });
-            expect(await totalText(page)).toBe(knownTotal);
+            expect(await sessionCell(page, "Cost")).toBe(`≥ ${knownCost}`);
+            expect(await sessionCell(page, "Cache")).toBe("—");
             if (sample === 0) {
               await shot(page, `${scenario}-held`);
             }
@@ -682,11 +686,14 @@ suite.define(() => {
             if (refreshes) {
               usage.state.costScale += 1;
               usage.release();
-              await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(knownTotal);
+              await expect
+                .poll(() => sessionCell(page, "Cost"), { timeout: 30_000 })
+                .toMatch(/^\$/);
+              expect(await sessionCell(page, "Cost")).not.toBe(knownCost);
               await expect
                 .poll(() => sessionCell(page, "Cache"), { timeout: 30_000 })
                 .toMatch(settledRate);
-              knownTotal = await totalText(page);
+              knownCost = await sessionCell(page, "Cost");
             }
           });
           usage.release();
