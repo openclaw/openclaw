@@ -16,7 +16,7 @@ export function shouldPrecompressControlUiAsset(file: string, bytes: number, boo
   ) {
     return bytes >= 16 * 1024;
   }
-  return bytes >= 96 * 1024;
+  return bytes >= 128 * 1024;
 }
 
 /** Keep asset identities, but remove generated hashes from budget compression. */

@@ -390,8 +390,9 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
 });
 
 it("limits deferred JavaScript sidecars while retaining the service worker, plugins, and chat locale preloads", async () => {
-  await expectEncodings("assets/deferred.js", "x".repeat(96 * 1024 - 1));
-  await expectEncodings("assets/deferred.js", "é".repeat(48 * 1024), ["br", "gz"]);
+  await expectEncodings("assets/deferred.js", "x".repeat(96 * 1024));
+  await expectEncodings("assets/deferred.js", "x".repeat(128 * 1024 - 1));
+  await expectEncodings("assets/deferred.js", "é".repeat(64 * 1024), ["br", "gz"]);
   await expectEncodings("assets/locale-namespace-fr-activity-AbCd1234.js", "x".repeat(16 * 1024));
   for (const file of [
     "sw.js",
