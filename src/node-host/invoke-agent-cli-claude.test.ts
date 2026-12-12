@@ -423,42 +423,38 @@ process.stdout.write(JSON.stringify({
     },
   );
 
-  it.each(["--session-id", "--resume"])(
-    "uses and cleans up a replacement system prompt file with %s",
-    async (sessionFlag) => {
-      const executable = await executableScript(`
+  it.each(["--session-id", "--resume"])("replaces system prompt file with %s", async (flag) => {
+    const executable = await executableScript(`
 const fs = require("node:fs");
 const argv = process.argv.slice(2);
-const promptIndex = argv.findIndex((arg) => arg.endsWith("system-prompt-file"));
-const promptPath = argv[promptIndex + 1];
+const promptPath = argv[argv.findIndex((arg) => arg.endsWith("system-prompt-file")) + 1];
 const systemPrompt = fs.readFileSync(promptPath, "utf8");
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
-  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input, argv, systemPrompt }) + "\\n");
-  process.stderr.write("node stderr");
+  process.stdout.write(JSON.stringify({ type: "result", session_id: "node-session", result: input, argv }) + "\\n");
+  process.stderr.write("node stderr\\nprompt=" + promptPath + "\\ncontent=" + systemPrompt);
 });`);
-      const calls: Calls = [];
-      const argv = ["-p", sessionFlag, "node-session"];
-      const result = await runCommand(
-        executable,
-        { argv, stdin: "hello from gateway", systemPrompt: "node system prompt" },
-        { client: client(calls) },
-      );
-      expectSuccessfulRun(result);
-      expect(result.stderr).toBe("node stderr");
-      const progress = JSON.parse(progressText(calls)) as { argv: string[] };
-      expect(progress).toEqual({
-        type: "result",
-        session_id: "node-session",
-        result: "hello from gateway",
-        argv: [...argv, "--system-prompt-file", expect.any(String)],
-        systemPrompt: "node system prompt",
-      });
-      await expect(fs.stat(progress.argv.at(-1) ?? "")).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
+    const calls: Calls = [];
+    const argv = ["-p", flag, "node-session"];
+    const result = await runCommand(
+      executable,
+      { argv, stdin: "hello from gateway", systemPrompt: "node system prompt" },
+      { client: client(calls) },
+    );
+    expectSuccessfulRun(result);
+    const progress = progressText(calls);
+    expect(progress).toContain('"session_id":"node-session"');
+    expect(progress).toContain("hello from gateway");
+    expect(result.stderr).toContain("node stderr");
+    expect(result.stderr).toContain("content=node system prompt");
+    const promptPath = result.stderr.match(/^prompt=(.+)$/mu)?.[1];
+    expect(promptPath).toBeTruthy();
+    const parsed = JSON.parse(progress) as { argv: string[] };
+    expect(parsed.argv).toEqual([...argv, "--system-prompt-file", promptPath]);
+    await expect(fs.stat(promptPath ?? "")).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it.for(["job-unavailable", "job-create-failed", "job-observation-failed"] as const)(
     "retains prompt artifacts and command success after %s certification",
