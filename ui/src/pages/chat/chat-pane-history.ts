@@ -18,9 +18,12 @@ import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
+import {
+  loadChatEditorAttachments,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   fetchStagedOlderHistoryPage,
@@ -631,13 +634,17 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const state = scope.state;
     const sourceKey = state.sessionKey;
     const agentParams = scopedAgentParamsForSession(state, sourceKey);
+    const current = () =>
+      this.ownsHeaderOutcomeScope(scope) &&
+      visibleSessionMatches(state, sourceKey, agentParams.agentId);
     try {
+      const { replaceChatAttachmentsFromEditor } = await loadChatEditorAttachments();
+      if (!current()) {
+        return;
+      }
       const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
       const editorText = result.editorText ?? "";
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!current()) {
         return;
       }
       if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
@@ -654,10 +661,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         draft: editorText,
       });
     } catch (error) {
-      if (
-        !this.ownsHeaderOutcomeScope(scope) ||
-        !visibleSessionMatches(state, sourceKey, agentParams.agentId)
-      ) {
+      if (!current()) {
         return;
       }
       state.lastError = formatUiError(error);

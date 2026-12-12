@@ -9,6 +9,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
+import { canSteerChatAttachments } from "./chat-queue-order.ts";
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
@@ -263,7 +264,7 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const queueMode = legacySteer
     ? "steer"
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
-  if (queueMode) {
+  if (queueMode && (queueMode !== "steer" || canSteerChatAttachments(attachments))) {
     item.queueMode = queueMode;
   }
   if (attachments.length) {

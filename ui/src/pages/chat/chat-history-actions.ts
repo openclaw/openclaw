@@ -1,10 +1,10 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
@@ -115,6 +115,9 @@ export function captureChatHistoryView(
   return { sessionKey, agentParams, connectionIsCurrent, viewMatches, sameView, viewIsCurrent };
 }
 
+export const loadChatEditorAttachments = () =>
+  retryControlUiImport(() => import("./chat-editor-attachments.runtime.ts"));
+
 export async function rewindChatHistory(
   state: RewindChatHistoryState,
   entryId: string,
@@ -137,6 +140,10 @@ export async function rewindChatHistory(
   const attachmentReadSignal = attachmentReads.readSignal;
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
   try {
+    const { replaceChatAttachmentsFromEditor } = await loadChatEditorAttachments();
+    if (!viewIsCurrent()) {
+      return null;
+    }
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
+import type { StoredVideoReference } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
 import { assertModelSelectionUnlocked } from "../../sessions/model-overrides.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
@@ -8,7 +9,7 @@ import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
-import { buildSessionCreationStamp } from "./session-entry-provenance.js";
+import { buildSessionCreationStamp, sessionCreatorProfileId } from "./session-entry-provenance.js";
 import { inheritSessionSelection } from "./session-entry-selection.js";
 import { extractEditorText } from "./session-message-cut-content.js";
 import type {
@@ -474,6 +475,40 @@ function buildMessageCutSessionEntry(
     ...(currentEntry.incognito === true || isIncognitoSessionKey(params.canonicalSourceKey)
       ? { incognito: true as const }
       : {}),
+  };
+}
+
+export function resolveMessageCutVideoBinding(
+  source: StoredVideoReference,
+  target: Pick<SessionEntry, "sessionId" | "forkSource" | "createdActor"> | undefined,
+  admittedSessionId: string | undefined,
+  profileId: string,
+) {
+  const fork = target?.forkSource;
+  if (
+    !target ||
+    source.targetSessionId !== target.sessionId ||
+    source.targetSessionId !== admittedSessionId ||
+    (source.rewindControlId
+      ? source.sessionKey !== source.targetSessionKey || source.sessionId !== source.targetSessionId
+      : sessionCreatorProfileId(target.createdActor) !== profileId ||
+        !fork?.entryId ||
+        fork.sessionKey !== source.sessionKey ||
+        fork.sessionId !== source.sessionId ||
+        fork.entryId !== source.entryId)
+  ) {
+    return undefined;
+  }
+  return {
+    matchesSource: (entry: { sessionId: string }) => entry.sessionId === source.sessionId,
+    matchesSelection: (other: StoredVideoReference) =>
+      other.sessionKey === source.sessionKey &&
+      other.agentId === source.agentId &&
+      other.sessionId === source.sessionId &&
+      other.entryId === source.entryId &&
+      other.targetSessionKey === source.targetSessionKey &&
+      other.targetSessionId === source.targetSessionId &&
+      other.rewindControlId === source.rewindControlId,
   };
 }
 

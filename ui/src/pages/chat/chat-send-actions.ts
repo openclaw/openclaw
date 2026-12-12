@@ -2,6 +2,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import {
+  canSteerChatAttachments,
   chatQueueMovableSegments,
   compareChatQueueOrder,
   isMovableChatQueueItem,
@@ -86,7 +87,11 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
     return;
   }
-  if (readQueuedMessageById(host, id)?.intent) {
+  const queued = readQueuedMessageById(host, id);
+  if (!canSteerChatAttachments(queued?.attachments)) {
+    return;
+  }
+  if (queued?.intent) {
     setChatError(host, t("chat.goals.admissionImmutable"));
     return;
   }

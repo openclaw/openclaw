@@ -444,7 +444,7 @@ describe("durable draft records", () => {
         expect(retained).toEqual(before);
         if (change === "storage") {
           assert(retained.status === "found", "Missing retained draft");
-          expect(await retained.draft.attachments[0]!.blob.text()).toBe("keep bytes");
+          expect(await retained.draft.attachments[0]!.blob?.text()).toBe("keep bytes");
           expect(retained.draft.revision).toBe(entry.revision);
         }
       },

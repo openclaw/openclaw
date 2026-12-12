@@ -1,4 +1,4 @@
-import type { ChatQueueItem } from "./chat-types.ts";
+import type { ChatAttachment, ChatQueueItem } from "./chat-types.ts";
 
 type ChatQueuePosition = Pick<ChatQueueItem, "createdAt" | "orderKey">;
 
@@ -10,6 +10,10 @@ export function chatQueueOrderKey(item: ChatQueuePosition): number {
 // Display, drain, and alias merge share this order; stable sorting preserves tied arrivals.
 export function compareChatQueueOrder(left: ChatQueuePosition, right: ChatQueuePosition): number {
   return chatQueueOrderKey(left) - chatQueueOrderKey(right);
+}
+
+export function canSteerChatAttachments(attachments: readonly ChatAttachment[] | undefined) {
+  return !attachments?.some((attachment) => attachment.storedVideo);
 }
 
 // Submitted work and structured admissions retain their positions as delivery barriers.

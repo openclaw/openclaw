@@ -17,8 +17,8 @@ import {
   getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
-  replaceChatAttachmentsFromEditor,
 } from "./attachment-payload-store.ts";
+import { replaceChatAttachmentsFromEditor } from "./chat-editor-attachments.runtime.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";

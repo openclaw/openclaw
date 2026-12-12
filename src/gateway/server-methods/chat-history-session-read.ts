@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
@@ -440,8 +441,15 @@ export async function prepareChatHistorySessionRead({
           const current = access.readCurrent(context.getRuntimeConfig());
           if (
             !current.target ||
-            current.target.entry.sessionId !== entry?.sessionId ||
-            current.target.entry.lifecycleRevision !== entry?.lifecycleRevision ||
+            !entry ||
+            !matchesSessionGeneration(
+              {
+                sessionId: entry.sessionId,
+                lifecycleRevision: entry.lifecycleRevision,
+                exact: "transcript",
+              },
+              current.target.entry,
+            ) ||
             current.target.entry.visibility !== entry?.visibility ||
             current.target.entry.owner?.actor.id !== entry?.owner?.actor.id ||
             current.target.entry.owner?.actor.type !== entry?.owner?.actor.type ||

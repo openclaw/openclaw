@@ -45,6 +45,7 @@ import { recordSessionParticipant } from "./session-accessor.sqlite-participants
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { parseOpaqueLeafEntry } from "./session-entry-codec.js";
 import { refuseInPlaceSessionMessageCutInDatabase } from "./session-message-cut-in-place.kernel.js";
 import { SESSION_MESSAGE_CUT_MAX_BYTES } from "./session-message-cut-read.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "./session-transcript-reconcile.js";
@@ -357,10 +358,8 @@ it("only the newest matching Rewind control can restore its displaced user messa
   const old = await rewind(params);
   assert(old.status === "created");
   expect(old.editorRewindControlId).toBeUndefined();
-  const oldControl = (await readEvents(scope)).findLast(
-    (event) => "type" in event && event.type === "leaf",
-  );
-  assert(oldControl && "id" in oldControl && typeof oldControl.id === "string");
+  const oldControl = (await readEvents(scope)).map(parseOpaqueLeafEntry).findLast(Boolean);
+  assert(oldControl);
   expect(read(oldControl.id)).toBeUndefined();
   expect((await switchBranch({ ...params, leafEntryId: "assistant-2" })).status).toBe("created");
   const cut = await mutateSqliteSessionAtMessage(params, "rewind", undefined, {

@@ -4,7 +4,7 @@ import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { StoredVideoReference } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
+import { resolveMessageCutVideoBinding } from "../../config/sessions/session-message-cut-plan.js";
 import { SESSION_MESSAGE_CUT_MAX_BYTES } from "../../config/sessions/session-message-cut-read.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { sameTranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
@@ -30,28 +30,26 @@ export async function prepareChatSendStoredVideo(params: {
 }) {
   const { source, context, client, admission, session } = params;
   const target = admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
-  const fork = target?.forkSource;
   const profileId =
     admission.operatorAuthority?.profileId ?? client?.authenticatedUserProfile?.profileId;
-  const creator = sessionCreatorProfileId(target?.createdActor);
   const rewindControlId = source.rewindControlId;
   const unavailable = () => new Error("The original video is unavailable. Attach it again.");
   if (
     !client?.connect.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO) ||
     !profileId ||
-    (rewindControlId
-      ? source.sessionKey !== source.targetSessionKey || source.sessionId !== source.targetSessionId
-      : creator !== profileId ||
-        !fork?.entryId ||
-        fork.sessionKey !== source.sessionKey ||
-        fork.sessionId !== source.sessionId ||
-        fork.entryId !== source.entryId) ||
     source.targetSessionKey !== session.sessionKey ||
-    source.targetSessionId !== target?.sessionId ||
-    source.targetSessionId !== admission.admittedSessionId ||
     source.agentId !== session.agentId ||
     !authorizeOperatorScopesForMethod("chat.message.get", client.connect.scopes ?? []).allowed
   ) {
+    throw unavailable();
+  }
+  const binding = resolveMessageCutVideoBinding(
+    source,
+    target,
+    admission.admittedSessionId,
+    profileId,
+  );
+  if (!binding) {
     throw unavailable();
   }
   const signal = admission.activeRunAbort.controller.signal;
@@ -67,8 +65,8 @@ export async function prepareChatSendStoredVideo(params: {
     },
   });
   if (
-    !selection ||
-    selection.entry?.sessionId !== source.sessionId ||
+    !selection?.entry ||
+    !binding.matchesSource(selection.entry) ||
     selection.selectedSession.agentId !== session.agentId ||
     selection.selectedSession.canonicalKey !== source.sessionKey
   ) {
@@ -86,7 +84,8 @@ export async function prepareChatSendStoredVideo(params: {
   let released = false;
   const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
     if (
-      update.target?.sessionId === scope.sessionId &&
+      update.target &&
+      binding.matchesSource(update.target) &&
       update.target.agentId === scope.agentId &&
       update.target.sessionKey === scope.sessionKey &&
       (!update.target.storePath || update.target.storePath === scope.storePath) &&
@@ -170,15 +169,7 @@ export async function prepareChatSendStoredVideo(params: {
         selector: StoredVideoReference,
         sourceIndex: number,
       ): Promise<OffloadedRef> => {
-        if (
-          selector.sessionKey !== source.sessionKey ||
-          selector.agentId !== source.agentId ||
-          selector.sessionId !== source.sessionId ||
-          selector.entryId !== source.entryId ||
-          selector.targetSessionKey !== source.targetSessionKey ||
-          selector.targetSessionId !== source.targetSessionId ||
-          selector.rewindControlId !== rewindControlId
-        ) {
+        if (!binding.matchesSelection(selector)) {
           throw unavailable();
         }
         const fact = facts.find(

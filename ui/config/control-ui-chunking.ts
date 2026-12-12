@@ -354,6 +354,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
+    case "packages/media-core/src/base64.ts":
+    case "ui/src/pages/chat/chat-editor-attachments.runtime.ts":
+      return "chat-editor-attachments";
     case "ui/src/pages/chat/components/chat-attachment-file.tsx":
     case "ui/src/pages/chat/components/chat-attachment-preview-chip.tsx":
     case "ui/src/pages/chat/components/chat-attachment-preview-strip.tsx":

@@ -4,7 +4,10 @@ import { saveMediaBuffer } from "../../media/store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareMessageCutEditorReply } from "./session-rewind-editor-media.js";
 
-vi.mock("../payload-limits.js", () => ({ MAX_PAYLOAD_BYTES: 46_000 }));
+vi.mock("../payload-limits.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../payload-limits.js")>()),
+  MAX_PAYLOAD_BYTES: 46_000,
+}));
 
 const source = {
   sessionKey: "agent:main:source",

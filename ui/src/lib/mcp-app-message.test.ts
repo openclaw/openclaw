@@ -1,5 +1,5 @@
 import { createComponent } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { buildChatApiAttachments } from "../pages/chat/attachment-api.ts";
 import { releaseChatAttachmentPayloads } from "../pages/chat/attachment-payload-store.ts";
@@ -41,6 +41,7 @@ describe("app message content handoff", () => {
     });
     const sent = buildChatApiAttachments(attachments)!;
     expect(sent[0]?.fileName).toBe("Part dimensions");
+    assert("content" in sent[0]!);
     expect(Buffer.from(sent[0]!.content, "base64").toString()).toBe(
       "Selected part dimensions: 12 × 8 mm",
     );
@@ -74,6 +75,7 @@ describe("app message content handoff", () => {
     expect(turn.text).toBe("");
     expect(attachments[0]?.fileName).toBe("Hex bolt");
     const sent = buildChatApiAttachments(attachments)!;
+    assert("content" in sent[0]!);
     expect(JSON.parse(Buffer.from(sent[0]!.content, "base64").toString())).toEqual(resource);
   });
 });
