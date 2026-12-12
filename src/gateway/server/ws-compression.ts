@@ -130,6 +130,26 @@ function sharedZlib(open: () => NativeZlibStream, deflating = false) {
 
 const inflateShared = sharedZlib(() => createInflateRaw());
 const deflateShared = new Map<string, ReturnType<typeof sharedZlib>>();
+type DeflatedPrefix = {
+  next?: WeakMap<Uint8Array, DeflatedPrefix>;
+  windows?: Map<number, Buffer[]>;
+};
+const deflatedPrefixes: DeflatedPrefix = {};
+
+function prefixWindows(segments: readonly Uint8Array[]) {
+  let prefix = deflatedPrefixes;
+  for (const bytes of segments) {
+    const next = (prefix.next ??= new WeakMap<Uint8Array, DeflatedPrefix>());
+    let child = next.get(bytes);
+    if (!child) {
+      child = {};
+      next.set(bytes, child);
+    }
+    prefix = child;
+  }
+  return (prefix.windows ??= new Map<number, Buffer[]>());
+}
+
 const deflatedSegments = new WeakMap<Uint8Array, Map<number, Buffer[]>>();
 // Immutable frame identity owns the result; negotiated windows cannot share back-references.
 const deflatedFrames = new WeakMap<
@@ -289,8 +309,14 @@ export function installGatewayDeflateCodec(socket: WebSocket):
       let small: Uint8Array[] = [];
       const flushSmall = () => {
         if (small.length > 0) {
-          const input = small.length === 1 ? small[0]! : Buffer.concat(small);
-          pieces.push(...(input.length < threshold ? compressSmall : compressLarge)(input));
+          const windows = pieces.length === 0 ? prefixWindows(small) : undefined;
+          let output = windows?.get(windowBits);
+          if (!output) {
+            const input = small.length === 1 ? small[0]! : Buffer.concat(small);
+            output = (input.length < threshold ? compressSmall : compressLarge)(input);
+            windows?.set(windowBits, output);
+          }
+          pieces.push(...output);
           small = [];
         }
       };
