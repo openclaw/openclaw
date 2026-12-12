@@ -9,8 +9,8 @@ import {
 import {
   diaryEntries,
   diaryHeading,
+  diaryHeadingMatch,
   retainedDiaryPassage,
-  sameDiaryHeading,
   type DiaryBatch,
   type DiaryEntry,
 } from "./diary-passage.js";
@@ -68,8 +68,11 @@ function passageHits(
   requiredSupport?: string,
 ) {
   const hits: { entry: number; offset: number; support: string }[] = [];
+  const fallback: typeof hits = [];
   for (const [index, entry] of entries.entries()) {
-    if (heading && !sameDiaryHeading(entry.heading, heading)) {
+    const match = heading ? diaryHeadingMatch(entry.heading, heading) : "exact";
+    const matches = match === "exact" ? hits : fallback;
+    if (!match || matches.length === 2) {
       continue;
     }
     for (let at = entry.text.indexOf(text); at >= 0; at = entry.text.indexOf(text, at + 1)) {
@@ -83,13 +86,16 @@ function passageHits(
       if (requiredSupport !== undefined && support !== requiredSupport) {
         continue;
       }
-      hits.push({ entry: index + 1, offset: at, support });
+      matches.push({ entry: index + 1, offset: at, support });
       if (hits.length === 2) {
         return hits;
       }
+      if (matches.length === 2) {
+        break;
+      }
     }
   }
-  return hits;
+  return hits.length ? hits : fallback;
 }
 
 export function planDiaryBatch(
@@ -184,7 +190,7 @@ export function planDiaryBatch(
             savedHeading = "";
           }
           if (
-            !sameDiaryHeading(savedHeading, heading) ||
+            !diaryHeadingMatch(savedHeading, heading) ||
             (!related && cited && !couldOverlap(cited))
           ) {
             continue;
@@ -231,7 +237,7 @@ export function planDiaryBatch(
           }
           const hit = hits[0]!;
           savedHeading = original[hit.entry - 1]!.heading;
-          if (!sameDiaryHeading(savedHeading, heading)) {
+          if (!diaryHeadingMatch(savedHeading, heading)) {
             continue;
           }
           support = hit.support;

@@ -39,14 +39,18 @@ function diaryInstant(heading: string) {
     : Number.NaN;
 }
 
-export function sameDiaryHeading(left: string, right: string) {
-  return (
+export function diaryHeadingMatch(left: string, right: string) {
+  if (left === right || diaryInstant(left) === diaryInstant(right)) {
+    return "exact";
+  }
+  if (
     !left ||
     !right ||
-    left === right ||
-    (left.slice(0, 10) === right.slice(0, 10) && (left.length === 10 || right.length === 10)) ||
-    diaryInstant(left) === diaryInstant(right)
-  );
+    (left.slice(0, 10) === right.slice(0, 10) && (left.length === 10 || right.length === 10))
+  ) {
+    return "fallback";
+  }
+  return undefined;
 }
 
 export function diaryEntries(source: string): DiaryEntry[] {
@@ -177,7 +181,7 @@ export function verifyDiaryBatch(
   }
   if (!observations.length || observations.length > 20) {
     throw new Error(
-      "Submit 1–20 observations per batch. For an empty diary review, give a noGroundedObservations reason.",
+      "Submit 1–20 observations per batch. To finish after saving all observations, include a previously saved quote. Use noGroundedObservations only if the whole diary has none.",
     );
   }
   return { sha256, entries, observations };

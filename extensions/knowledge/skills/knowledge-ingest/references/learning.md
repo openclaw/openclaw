@@ -140,8 +140,9 @@ completed path with the same hash is already covered. Leave all originals intact
    Use the same progress tool and file. Give one review per entry in order,
    for example `result: {"entries":[{"entry":1,"observations":[{"quote":"<exact observation>"}]}]}`.
    Each quote is the text of one claim. Put additional context in `excerpt` if
-   the quote repeats within its entry. An empty list means that entry has nothing further
-   to save. If the whole diary has no grounded observations, complete it with
+   the quote repeats within its entry. Use an empty list for entries with nothing
+   further to save. Include at least one quote in the final batch, repeating a
+   saved quote if needed. If the whole diary has no grounded observations, finish with
    `result: {"noGroundedObservations":"reason"}`. A legacy file-only
    import that exposes `knowledge_remember` can save a file excerpt in one call. Set
    `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and

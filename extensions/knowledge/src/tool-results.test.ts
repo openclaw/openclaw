@@ -218,6 +218,9 @@ it("skips released file hashes and verifies changed or hashless selected diaries
     saved: 1,
     completed: [],
   });
+  await expect(progress(diaryReview(sha(changed), review(1)))).rejects.toThrow(
+    /previously saved quote/i,
+  );
   expect(await progress(diaryReview(sha(changed), review(1, changed)))).toMatchObject({
     alreadyKnown: 1,
     completed: [file.path],
@@ -308,6 +311,23 @@ it("uses all retained legacy citations and preserves withdrawals and distinct da
   expect(ids).toHaveLength(1);
   expect(ids).not.toContain(fact.id);
   expect(ids).not.toContain(pref.id);
+});
+
+it("distinguishes a dated backfill from an identical timed entry on the same day", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const quote = "The gate stuck.";
+  const original = "*December 1, 2026*\n" + quote;
+  writeFileSync(diaryPath, original);
+  await progress(diaryReview(undefined, review(1, quote)));
+  const appended = original + "\n---\n*December 1, 2026 at 8:00 AM UTC*\n" + quote;
+  writeFileSync(diaryPath, appended);
+  expect(
+    await progress(diaryReview(sha(appended), review(1, quote), review(2, quote))),
+  ).toMatchObject({
+    saved: 1,
+    alreadyKnown: 1,
+    completed: ["DREAMS.md"],
+  });
 });
 
 it("preserves a withdrawal when the same instant is written in ISO format", async () => {
