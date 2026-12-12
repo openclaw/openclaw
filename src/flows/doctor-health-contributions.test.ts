@@ -3011,7 +3011,10 @@ describe("doctor health contributions", () => {
       });
       const ctx = createDoctorContext();
       await requireDoctorContribution("doctor:final-config-validation").run(ctx);
-      expect(ctx.postInstallDoctorResult).toMatchObject({ status: "error" });
+      expect(ctx.postInstallDoctorResult).toMatchObject({
+        status: "error",
+        failureFacts: [{ message: expect.stringContaining("gateway.port: Expected number") }],
+      });
       expect(ctx.healthFindings).toContainEqual(
         expect.objectContaining({
           path: "gateway.port",
