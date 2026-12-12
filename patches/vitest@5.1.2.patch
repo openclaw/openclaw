@@ -1,5 +1,5 @@
 diff --git a/dist/chunks/cac.DnNTZKhD.js b/dist/chunks/cac.DnNTZKhD.js
-index 6b708c792c1e9..8cea77d7638c0 100644
+index 6b708c792c1e9f7c2394f4b4b60ebf39de3dde0a..8cea77d7638c0d71f1d7c72137c52ff5864ae475 100644
 --- a/dist/chunks/cac.DnNTZKhD.js
 +++ b/dist/chunks/cac.DnNTZKhD.js
 @@ -2335,7 +2335,12 @@ function parseCLI(argv, config = {}) {
@@ -17,7 +17,7 @@ index 6b708c792c1e9..8cea77d7638c0 100644
  	if (arrayArgs[2] === "run" && !options.watch) options.run = true;
  	if (arrayArgs[2] === "related") {
 diff --git a/dist/chunks/cli-api.9v9AxcPO.js b/dist/chunks/cli-api.9v9AxcPO.js
-index 69fcc12a1e00e..686ccaeb64469 100644
+index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069b1ab329f 100644
 --- a/dist/chunks/cli-api.9v9AxcPO.js
 +++ b/dist/chunks/cli-api.9v9AxcPO.js
 @@ -6033,6 +6033,7 @@ class FileSystemModuleCache {
@@ -127,7 +127,7 @@ index 69fcc12a1e00e..686ccaeb64469 100644
  		});
  	}
 diff --git a/dist/chunks/index.6pLw0FLK.js b/dist/chunks/index.6pLw0FLK.js
-index 9d3cebdca220b..fab47b483b6f6 100644
+index 9d3cebdca220b524b371f1d1674f69647f8eccf0..fab47b483b6f67a47a92d6e2ff6bad3d2b541e07 100644
 --- a/dist/chunks/index.6pLw0FLK.js
 +++ b/dist/chunks/index.6pLw0FLK.js
 @@ -1037,7 +1037,9 @@ class ModuleTransformService {
@@ -565,8 +565,34 @@ index 9d3cebdca220b..fab47b483b6f6 100644
  		// a shared entry can create the container's server on first use,
  		// but the server still belongs to the declaring config
  		project._sharedViteServer = !!entry.sharedServer;
+diff --git a/dist/chunks/index.C7Nn66Gy.js b/dist/chunks/index.C7Nn66Gy.js
+index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..adef73f03816397ac885e5dddb8cf05d9d2546f8 100644
+--- a/dist/chunks/index.C7Nn66Gy.js
++++ b/dist/chunks/index.C7Nn66Gy.js
+@@ -108,15 +108,19 @@ class BareModuleMocker {
+ 	}
+ 	registeringMocks;
+ 	async resolveMocks() {
+-		if (BareModuleMocker.pendingIds.length) {
++		while (BareModuleMocker.pendingIds.length || this.registeringMocks) {
++			if (!BareModuleMocker.pendingIds.length) {
++				await this.registeringMocks.catch(() => {});
++				continue;
++			}
+ 			const pendingIds = BareModuleMocker.pendingIds;
+ 			BareModuleMocker.pendingIds = [];
+ 			const registration = this.registerMocks(pendingIds, this.registeringMocks).finally(() => {
+ 				if (this.registeringMocks === registration) this.registeringMocks = void 0;
+ 			});
+ 			this.registeringMocks = registration;
++			await registration;
+ 		}
+-		await this.registeringMocks;
+ 	}
+ 	async registerMocks(pendingIds, previous) {
+ 		await previous?.catch(() => {});
 diff --git a/dist/chunks/index.D5jWOaqm.js b/dist/chunks/index.D5jWOaqm.js
-index 46a610ef47ad7..da6e71f0f8924 100644
+index 46a610ef47ad7372444a0f281235584138d07926..da6e71f0f8924d42446647668ec185c714db6256 100644
 --- a/dist/chunks/index.D5jWOaqm.js
 +++ b/dist/chunks/index.D5jWOaqm.js
 @@ -4775,12 +4775,12 @@ function requireFakeTimersSrc () {
@@ -584,7 +610,7 @@ index 46a610ef47ad7..da6e71f0f8924 100644
  	                    setTimer(clock, timer);
  	                    clock.timerHeap.push(timer);
 diff --git a/dist/chunks/init-forks.q4IoGYZe.js b/dist/chunks/init-forks.q4IoGYZe.js
-index 56017c7f1f1da..364357772c235 100644
+index 56017c7f1f1da2243e6c424efc2efaf9dd1848d3..364357772c235a8f011bfc6c3de04dfea0d8edba 100644
 --- a/dist/chunks/init-forks.q4IoGYZe.js
 +++ b/dist/chunks/init-forks.q4IoGYZe.js
 @@ -14,7 +14,12 @@ processOn("disconnect", onDisconnect);
@@ -602,7 +628,7 @@ index 56017c7f1f1da..364357772c235 100644
  		off: (cb) => processOff("message", cb),
  		teardown: () => {
 diff --git a/dist/chunks/init.dGO4K2C0.js b/dist/chunks/init.dGO4K2C0.js
-index df231ef8c34ce..2bd64686effa2 100644
+index df231ef8c34ced6455853c7ddf2ac7aeeab1369a..2bd64686effa2ddc76528ce70ffeb6d3b9b1532d 100644
 --- a/dist/chunks/init.dGO4K2C0.js
 +++ b/dist/chunks/init.dGO4K2C0.js
 @@ -222,6 +222,14 @@ function createImportMetaEnvProxy() {
@@ -621,7 +647,7 @@ index df231ef8c34ce..2bd64686effa2 100644
  			if (typeof key !== "string") return true;
  			if (booleanKeys.includes(key)) process.env[key] = value ? "1" : "";
 diff --git a/dist/chunks/plugin.d.Bx2wJglX.d.ts b/dist/chunks/plugin.d.Bx2wJglX.d.ts
-index 9285166ae8096..df39c1b9ec8d4 100644
+index 9285166ae809610dba186e71bd3dbe6bdc8d92ff..df39c1b9ec8d42ea8bc9b2c7aecd6e6f0f57a9ec 100644
 --- a/dist/chunks/plugin.d.Bx2wJglX.d.ts
 +++ b/dist/chunks/plugin.d.Bx2wJglX.d.ts
 @@ -1101,13 +1101,14 @@ declare class TestProject {
@@ -684,7 +710,7 @@ index 9285166ae8096..df39c1b9ec8d4 100644
  	* Relative path to the extendable config. All other options will be merged with this config.
  	* If `true`, the project will inherit all options from the root config.
 diff --git a/dist/chunks/run.zBhXlcZQ.js b/dist/chunks/run.zBhXlcZQ.js
-index 25caa1090cd23..222de8602406c 100644
+index 25caa1090cd23b930c863b2f42b4cfd5c1675713..222de8602406c3aa7eb7324f3a526e6a7c44b6d3 100644
 --- a/dist/chunks/run.zBhXlcZQ.js
 +++ b/dist/chunks/run.zBhXlcZQ.js
 @@ -3873,7 +3873,7 @@ function throttle(fn, ms) {
@@ -697,7 +723,7 @@ index 25caa1090cd23..222de8602406c 100644
  			clearTimeout(pendingCall);
  			pendingCall = void 0;
 diff --git a/dist/module-evaluator.js b/dist/module-evaluator.js
-index 544c04d379fc1..ff57a3c02fe5b 100644
+index 544c04d379fc1feb923949f44137ae905440c690..ff57a3c02fe5bfcc9f45092a7b3969c9467c7cdf 100644
 --- a/dist/module-evaluator.js
 +++ b/dist/module-evaluator.js
 @@ -298,6 +298,14 @@ function createImportMetaEnvProxy() {
@@ -716,7 +742,7 @@ index 544c04d379fc1..ff57a3c02fe5b 100644
  			if (typeof key !== "string") return true;
  			if (booleanKeys.includes(key)) process.env[key] = value ? "1" : "";
 diff --git a/dist/node.d.ts b/dist/node.d.ts
-index 2043992b59ca8..cb17a266a5710 100644
+index 2043992b59ca8fc219288c2906f120f0004c3c5b..cb17a266a5710fd33ae4effb1e60c78642590bc7 100644
 --- a/dist/node.d.ts
 +++ b/dist/node.d.ts
 @@ -443,6 +443,7 @@ declare class ForksPoolWorker implements PoolWorker {

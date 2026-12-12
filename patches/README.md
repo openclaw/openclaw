@@ -96,14 +96,15 @@ runner, so no standalone runner dependency or patch remains. The published
 package integrity is
 `sha512-VIa2wXV208WraXUbzH+dQUrGcFpPuaiRA8HlhXS8R6/sy9cynw6OMqGj8fmAlH1hot7huTCtWUE14+FdXU3eLw==`.
 The patch SHA-256 is
-`32247827317cc5864e08496fa3e121db0a6214468b6680bb6d40c54b28209bec`
-and it changes exactly these ten published files:
+`186c9759559fd0ea59147ea416d74b1972e9c526695e93dfb41fdd48a2f6c363`
+and it changes exactly these eleven published files:
 
 | Target | Published SHA-256 | Patched SHA-256 |
 | --- | --- | --- |
 | `dist/chunks/cac.DnNTZKhD.js` | `aa4bac4020e4a3865bd2d84141a43e1278c4e1da69ccc59a5060ad502ebb9c99` | `59c45ccb054f66c39fd71f66a2267f0a17d8867b4580f7c8ad2f6934d57cfe40` |
 | `dist/chunks/cli-api.9v9AxcPO.js` | `ec71037bf16a77c400fa6d0226c00d98f1960fb4de80930793c1fafeb70483ac` | `bba9e15e002650b481d5ea2b2df69859a803350ba5ece044c03d9ba39cf47432` |
 | `dist/chunks/index.6pLw0FLK.js` | `cc5776f799b5b26a95ba1c203b5f5a4f5a1dfd3cc6a7c1ea9227bc8a16c53477` | `557ec189aa22ee1b9269660bdfbb040b48b6dd948eb617fa52d550345bcf1a40` |
+| `dist/chunks/index.C7Nn66Gy.js` | `1a2d8609e46aec5834a7b8cb7e90abe8b8455d767305852d885fe3067c421ae3` | `8df9670122869b1c78b8d4a8b59a415777d9649470b1fc03cd904a261c48230c` |
 | `dist/chunks/index.D5jWOaqm.js` | `4f7bf24ce16cc35efc5a5fdd463d4357049d8af142f3e9c10c38f28d59063654` | `25f01c20fd3054d180f7d73d1cd927c067af5f9a8b4924d19c6477dfc565caa8` |
 | `dist/chunks/init-forks.q4IoGYZe.js` | `e665b8262cd16ddb31f68db362673004939fbd052bc2c9890366b575468090ee` | `017cd6d236ad5314d4ac022ed6cfebae5cd2487fb0dc036e6bdfa7dd6089ee65` |
 | `dist/chunks/init.dGO4K2C0.js` | `13ec59ab69989fb154d1f27eec5822d6156e2f9223fd082dd592e10b5484511b` | `9013e2ebb557e84ab05bbfa471d4481b6c4d0ed9e03f4dc61ddddd1a8dc6fccd` |
@@ -117,14 +118,9 @@ Vitest 5.1.2 writes replacement cache metadata upstream; the patch uses that
 repairs. The split runtime keeps cache integrity initialization with upstream
 `VitestCache._load()`, moved before reporter imports so persisted reporter transforms
 share the checked generation. The patch does not reintroduce the retired `_fsCache` owner.
-Vitest 5.1.2 supplies cached-source UTF-8 decoding and serializes native mock
-registration, so those local hunks are removed. Shared-worker cleanup calls
-`resolveMocks()` until both the native pending queue and in-flight registration
-are empty, including work queued while cleanup waits. The existing cache, mock
-resolution, and non-isolated runner gates cover the replacement. Upstream also
-clears consumed task-update timers; the patch retains the exact-deadline repair.
-The remaining eight fixes stay local because 5.1.2 still lacks their complete
-contracts.
+Vitest 5.1.2 decodes cached source as UTF-8, serializes mock registrations,
+and clears consumed task-update timers. The patch retains the exact-deadline
+repair and extends the native mock resolver.
 The patch owns these temporary invariants and removal gates:
 
 - **Watch discovery coordinates (`index.6pLw0FLK.js`):** new-file matching uses
@@ -135,6 +131,13 @@ The patch owns these temporary invariants and removal gates:
   native watch cases in `test/scripts/native-glob-coordinates.test.ts`: create
   files after watcher readiness, then edit and unlink/recreate them while
   preserving exact ordinary, isolated, and Docker project ownership.
+- **Mock registration (`index.C7Nn66Gy.js`):** `resolveMocks()` drains replacements
+  queued during resolution before the import reads the registry. The caller
+  that starts a failed registration receives its error. An unrelated import
+  waiting for that registration can continue. Shared-worker cleanup also
+  checks for work queued as resolution finishes, before resetting the registry.
+  Remove this hunk when stock Vitest passes `test/scripts/vitest-mock-resolution.test.ts`
+  and the cross-file checks in `test/non-isolated-runner.test.ts`.
 - **Current environment deletion (`init.dGO4K2C0.js`, `dist/module-evaluator.js`):**
   string-key deletion and membership resolve the current `process.env`, just as
   existing reads and writes do. This includes `vi.stubEnv(key, undefined)` and
