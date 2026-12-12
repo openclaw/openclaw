@@ -77,7 +77,7 @@ const GATEWAY_WORK_ADMISSION_RETRY_AFTER_MS = 1_000;
 const GATEWAY_WORK_ADMISSION_CLOSE_CODE = 1013;
 export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerParams) {
   const remoteIngress = getRemoteControlUiIngressContext(params.upgradeReq);
-  let waitingForPairing = false;
+  let waitingForPairing: false | "cursor" | "resolution" = false;
   const {
     socket,
     ingressAttribution,
@@ -449,7 +449,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             connectPhase = phase;
           },
           onPairingWait: () => {
-            waitingForPairing = true;
+            waitingForPairing = "cursor";
             params.clearHandshakeTimer();
           },
           isWebchatConnect,
@@ -683,7 +683,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
   function flushQueuedHandshakeFrames() {
     const frames = queuedHandshakeFrames?.splice(0) ?? [];
     queuedHandshakeFrames = undefined;
-    if (isClosed() || waitingForPairing) {
+    if (isClosed()) {
       return;
     }
     for (const frame of frames) {
@@ -702,7 +702,26 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
       return;
     }
     if (waitingForPairing) {
-      close(1008, "pairing approval pending; reconnect to request again");
+      if (waitingForPairing === "cursor" && !rejectOversizedPreauthFrame(data)) {
+        let frame: unknown;
+        try {
+          frame = JSON.parse(rawDataToString(data));
+        } catch {
+          frame = undefined;
+        }
+        if (
+          validateRequestFrame(frame) &&
+          frame.method === "sessions.messages.subscribe" &&
+          typeof asOptionalObjectRecord(asOptionalObjectRecord(frame.params)?.initialHistory)
+            ?.cursor === "string"
+        ) {
+          waitingForPairing = "resolution";
+          return;
+        }
+      }
+      if (!isClosed()) {
+        close(1008, "pairing approval pending; reconnect to request again");
+      }
       return;
     }
     if (queuedHandshakeFrames) {

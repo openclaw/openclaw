@@ -50,23 +50,27 @@ export function registerControlUiPairingSuite(): void {
       const sockets: WebSocket[] = [];
       const first = await createOperatorIdentityFixture("declined-browser-");
       const second = await createOperatorIdentityFixture("unrelated-browser-");
-      const connectBrowser = async (identityPath: string, scopes = ["operator.admin"]) => {
+      const connectBrowser = async (
+        identityPath: string,
+        scopes = ["operator.admin"],
+        cursorAfterRefusal = false,
+      ) => {
         const socket = await openWs(port, { origin, "x-forwarded-for": "203.0.113.50" });
         sockets.push(socket);
+        const sendCursor = () =>
+          socket.send(
+            JSON.stringify({
+              type: "req",
+              id: randomUUID(),
+              method: "sessions.messages.subscribe",
+              params: { key: "main", initialHistory: { cursor: "saved" } },
+            }),
+          );
         const response = await connectReq(socket, {
           token,
           client: CONTROL_UI_CLIENT,
           scopes,
-          onConnectSent() {
-            socket.send(
-              JSON.stringify({
-                type: "req",
-                id: randomUUID(),
-                method: "sessions.messages.subscribe",
-                params: { key: "main", initialHistory: { cursor: "saved" } },
-              }),
-            );
-          },
+          onConnectSent: cursorAfterRefusal ? undefined : sendCursor,
           device: (
             await createSignedDevice({
               identityPath,
@@ -78,6 +82,9 @@ export function registerControlUiPairingSuite(): void {
             })
           ).device,
         });
+        if (cursorAfterRefusal) {
+          sendCursor();
+        }
         return { socket, response };
       };
       try {
@@ -115,7 +122,7 @@ export function registerControlUiPairingSuite(): void {
         ]);
         expect(unrelated.socket.readyState).toBe(1);
 
-        const retried = await connectBrowser(first.identityPath);
+        const retried = await connectBrowser(first.identityPath, ["operator.admin"], true);
         const retryRequest = (await listDevicePairing()).pending.find(
           (entry) => entry.deviceId === first.identity.deviceId,
         )!;
