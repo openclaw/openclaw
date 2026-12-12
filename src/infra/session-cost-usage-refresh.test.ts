@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { describePendingFakeTimers } from "../../test/helpers/fake-timer-diagnostics.js";
-import { withinTest } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -14,6 +14,7 @@ import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "./agent-run-registry.js";
 import {
+  MissingUsageTranscriptsError,
   refreshCostUsageCacheForAgent as refreshAgent,
   USAGE_COST_REFRESH_BATCH_SIZE,
 } from "./session-cost-usage-aggregation.js";
@@ -233,19 +234,23 @@ it("counts surviving archives when selected files disappear across batches", asy
       );
       await Promise.all(files.map((file) => fs.writeFile(file, usageLine(file))));
       const actual = await useRealRefresh();
+      const firstBatch = createDeferredCore();
       refresh.mockImplementationOnce(async (params) => {
         const selected = new Set(params.sessionFiles);
         await fs.rm(files.find((file) => selected.has(file))!);
         await fs.rm(files.find((file) => !selected.has(file))!);
-        return actual(params);
+        return actual(params).finally(() => firstBatch.resolve());
       });
-      const report = await scope.track(() =>
+      const reading = scope.track(() =>
         loadSummary({ config, agentId, startMs: 0, endMs: Date.now() }),
       );
+      await awaitGateBeforeSettlement(firstBatch.promise, reading, "Report skipped publication");
+      await vi.advanceTimersByTimeAsync(1);
+      const report = await reading;
       expect(report.totals.totalCost).toBe(size);
       expect(report.cacheStatus?.status).toMatch(/^(partial|refreshing)$/u);
     },
-    { fileCount: 1, fakeTimers: false, firstRecord: usageLine("first") },
+    { fileCount: 1, firstRecord: usageLine("first") },
   );
 });
 
@@ -684,6 +689,23 @@ test("keeps an exact logical-selector read pending across a deferred rebuild", a
   releaseSecond.resolve("refreshed");
   await vi.advanceTimersByTimeAsync(1);
   await reading;
+});
+
+test("keeps deferred files when a full refresh loses a transcript", async ({
+  usage: {
+    files: [gone, next],
+    request,
+    refresh,
+  },
+}) => {
+  refresh.mockResolvedValue("refreshed").mockImplementationOnce(async ({ onRemaining }) => {
+    onRemaining?.([{ sessionFile: next, rollupId: next }]);
+    throw new MissingUsageTranscriptsError([gone]);
+  });
+  request();
+  await tick(0, 1);
+  await tick(1, 2);
+  expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([next]);
 });
 
 test("bounds pending backfill batches and preserves queued rebuilds across a busy retry", async ({

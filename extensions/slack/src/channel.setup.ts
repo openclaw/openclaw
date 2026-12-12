@@ -26,6 +26,8 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
     reactions: true,
     threads: true,
     media: true,
+    // Slack's per-file maximum. Outbound stays on the per-kind defaults: uploads buffer the file.
+    mediaMaxMb: { inbound: 1024 },
     nativeCommands: true,
   },
   commands: {
@@ -42,6 +44,7 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
     noopPrefixes: [
       "messages.inbound",
       "messages.ackReactionScope",
+      "agents.defaults.mediaMaxMb",
       ...["channels.slack", "channels.slack.accounts.*"].flatMap((prefix) =>
         [
           "dm.enabled",
@@ -61,6 +64,7 @@ export const slackSetupPlugin: ChannelPlugin<ResolvedSlackAccount> = {
           "dmHistoryLimit",
           "dms",
           "textChunkLimit",
+          "mediaMaxMb",
           "streaming",
           "typingReaction",
           "ackReaction",
