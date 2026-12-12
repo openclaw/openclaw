@@ -46,7 +46,11 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import { createDockerSandboxBackend } from "./docker-backend.js";
-import { captureDockerPersistentTarget } from "./docker-persistent-target.js";
+import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
+import {
+  bindDockerPersistentTarget,
+  captureDockerPersistentTarget,
+} from "./docker-persistent-target.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
@@ -272,10 +276,13 @@ async function resolveSandboxContextWithAuthority(
             getSandboxBackendFactory(cfg.backend) === createDockerSandboxBackend
               ? { target: await captureDockerPersistentTarget() }
               : undefined;
+          const dockerNamespace = preparedDocker?.target
+            ? await resolveDockerSourceNamespace(bindDockerPersistentTarget(preparedDocker.target))
+            : undefined;
           ownedParams.assertCurrent?.();
           const layout = await timeWorktreePreparationPhase("workspaceLayout", () =>
             ensureSandboxWorkspaceLayout(
-              { ...ownedParams, dockerDaemonId: preparedDocker?.target?.daemonId },
+              { ...ownedParams, dockerDaemonId: preparedDocker?.target?.daemonId, dockerNamespace },
               selected,
               guard,
               lifetime,

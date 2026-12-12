@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { pinRuntimePaths } from "../config/paths.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
+import { captureNamespacedStateLeaseProcessOwner } from "../infra/state-lease-process-owner.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { registerSandboxBackend, type SandboxBackendHandle } from "./sandbox/backend.js";
@@ -528,9 +529,10 @@ describe("resolveSandboxContext", () => {
     );
   }, 15_000);
 
-  it("holds temporary skills through execution and releases the empty mount for retry", async () => {
-    const workspaceDir = await createSandboxFixtureDir("exec-workspace");
-    const reusableSandboxStateDir = await createSandboxFixtureDir("exec-state");
+  function prepareTemporaryLayout(
+    workspaceDir: string,
+    dockerNamespace?: Parameters<typeof ensureSandboxWorkspaceLayout>[0]["dockerNamespace"],
+  ) {
     const config = sandboxConfig("docker", { scope: "agent", workspaceAccess: "rw" });
     const rawSessionKey = "agent:main:exec";
     const runtime = resolvePreparedSandboxRuntimeStatus({
@@ -538,12 +540,61 @@ describe("resolveSandboxContext", () => {
       sessionKey: rawSessionKey,
       preparedSessionEntry: null,
     });
-    const cfg = resolveSandboxConfigForAgent(config, runtime.agentId);
-    const prepare = () =>
-      ensureSandboxWorkspaceLayout(
-        { config, workspaceDir, dockerDaemonId: "local" },
-        { rawSessionKey, runtime, cfg },
-      );
+    return ensureSandboxWorkspaceLayout(
+      { config, workspaceDir, dockerDaemonId: "local", dockerNamespace },
+      { rawSessionKey, runtime, cfg: resolveSandboxConfigForAgent(config, runtime.agentId) },
+    );
+  }
+
+  it.each([true, false])(
+    "checks temporary paths on the Docker host (private alias %s)",
+    async (alias) => {
+      const workspaceDir = await createSandboxFixtureDir("exec-workspace");
+      const stateDir = alias
+        ? path.join(workspaceDir, "state")
+        : await createSandboxFixtureDir("exec-state");
+      const scratch = await createSandboxFixtureDir("exec-temp");
+      const dockerNamespace = [
+        { type: "bind", source: "/srv/jobs", destination: workspaceDir, writable: true },
+        {
+          type: "bind",
+          source: alias ? "/srv/jobs/tmp" : "/srv/tmp",
+          destination: scratch,
+          writable: true,
+        },
+      ];
+      if (!alias) {
+        dockerNamespace.push({
+          type: "bind",
+          source: "/srv/jobs/state",
+          destination: stateDir,
+          writable: true,
+        });
+      }
+      await using lifetime = new AsyncDisposableStack();
+      pinRuntimePaths({ ...process.env, OPENCLAW_STATE_DIR: scratch }, { stateDir, lifetime });
+      try {
+        syncSkillsToWorkspaceMock.mockClear();
+        const prepare = prepareTemporaryLayout(workspaceDir, dockerNamespace);
+        if (alias) {
+          await expect(prepare).rejects.toThrow("writable mount");
+        } else {
+          const result = await prepare;
+          expect(result.skillsWorkspaceDir).toContain(scratch);
+          expect(result.syncSkills).toBeDefined();
+        }
+        expect(syncSkillsToWorkspaceMock).not.toHaveBeenCalled();
+      } finally {
+        pinRuntimePaths();
+      }
+    },
+    15_000,
+  );
+
+  it("holds temporary skills through execution and releases the empty mount for retry", async () => {
+    const workspaceDir = await createSandboxFixtureDir("exec-workspace");
+    const reusableSandboxStateDir = await createSandboxFixtureDir("exec-state");
+    const prepare = () => prepareTemporaryLayout(workspaceDir);
     const first = new AsyncDisposableStack();
     await using next = new AsyncDisposableStack();
     const enter = (lifetime: AsyncDisposableStack, run: string) =>
@@ -569,6 +620,18 @@ describe("resolveSandboxContext", () => {
       expect(await fs.readFile(marker, "utf8")).toBe("first");
       await first.disposeAsync();
       expect(await fs.readdir(directory)).toEqual([]);
+      const local = captureNamespacedStateLeaseProcessOwner();
+      const lockPath = `${directory}.lock`;
+      const dead = { ...local, pid: 2147483647 };
+      const foreign = JSON.stringify({ ...dead, namespace: "foreign" });
+      await fs.writeFile(lockPath, foreign);
+      await expect(prepare()).rejects.toThrow("Another agent exec");
+      expect(await fs.readFile(lockPath, "utf8")).toBe(foreign);
+      if (local.namespace) {
+        await fs.writeFile(lockPath, JSON.stringify(dead));
+      } else {
+        await fs.unlink(lockPath);
+      }
       const second = await prepare();
       expect(second.skillsWorkspaceDir).toBe(initial.skillsWorkspaceDir);
       const failure = new Error("cannot remove .openclaw-sync.json");

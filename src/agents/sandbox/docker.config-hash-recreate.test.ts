@@ -665,6 +665,17 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expectNoMutation();
   });
 
+  it("leaves temporary skills intact when Docker cannot inspect the existing container", async () => {
+    const marker = path.join(workspaceDir, "marker");
+    fs.writeFileSync(marker, "previous");
+    const syncSkills = vi.fn(async () => fs.promises.unlink(marker));
+    spawnState.inspectError = "permission denied";
+    await expect(ensure({ syncSkills })).rejects.toThrow("Unable to inspect Docker sandbox");
+    expect(syncSkills).not.toHaveBeenCalled();
+    expect(fs.readFileSync(marker, "utf8")).toBe("previous");
+    expectNoMutation();
+  });
+
   it("refreshes temporary skills only after accepting the actual Docker mounts", async () => {
     const syncSkills = vi.fn(async () => {});
     prepareCreation(true);

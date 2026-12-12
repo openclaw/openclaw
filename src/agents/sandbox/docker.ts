@@ -1,8 +1,5 @@
-import path from "node:path";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
-import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE } from "../../shared/sandbox-workspace-paths.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
-import { splitSandboxBindSpec } from "./bind-spec.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { allocateSandboxContainer } from "./container-allocation.js";
@@ -51,9 +48,9 @@ import {
   updateRegistry,
 } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
-import { buildSandboxContainerName, hasWritableSkillsAlias, slugifySessionKey } from "./shared.js";
+import { buildSandboxContainerName, protectsTemporarySkills, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
-import { SANDBOX_MOUNT_FORMAT_VERSION, sandboxMountOptionsReadOnly } from "./workspace-mounts.js";
+import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
 export {
@@ -242,23 +239,12 @@ async function ensureSandboxContainerLifecycle<T>(
     tmpfs: params.cfg.docker.tmpfs,
     readOnlyResourceMounts: params.readOnlyResourceMounts,
   });
-  if (params.syncSkills && params.skillsWorkspaceDir) {
-    const destination = path.posix.join(
-      params.cfg.docker.workdir,
-      MATERIALIZED_SANDBOX_SKILLS_WORKSPACE,
-      "skills",
-    );
-    const skillsBind = mountPlan.binds
-      .map((bind) => splitSandboxBindSpec(bind))
-      .find((bind) => bind?.container === destination);
-    if (
-      !skillsBind ||
-      !mountPlan.protectedTargets.includes(destination) ||
-      !sandboxMountOptionsReadOnly(skillsBind.options) ||
-      hasWritableSkillsAlias(path.dirname(skillsBind.host), mountPlan.binds)
-    ) {
-      throw new Error("Docker cannot protect the temporary sandbox skills from writable mounts.");
-    }
+  if (
+    params.syncSkills &&
+    params.skillsWorkspaceDir &&
+    !protectsTemporarySkills(mountPlan, params.cfg.docker.workdir)
+  ) {
+    throw new Error("Docker cannot protect the temporary sandbox skills from writable mounts.");
   }
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({
@@ -284,7 +270,9 @@ async function ensureSandboxContainerLifecycle<T>(
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
     existingRegistryEntry?.runtimeState === "pending";
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
-  const state = await containerState(engine, containerName, { strict: needsSetupReservation });
+  const state = await containerState(engine, containerName, {
+    strict: needsSetupReservation || Boolean(params.syncSkills),
+  });
   phases.mark("attempt.setup.sandbox.backend.config_match");
   let containerId = state.exists ? state.id : "";
   const readOnlyRoot = state.exists && state.readOnlyRoot;

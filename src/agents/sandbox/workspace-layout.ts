@@ -1,23 +1,27 @@
 import path from "node:path";
+import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { STATE_DIR } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
-import { acquireFileLock, FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { isLockOwnerDefinitelyStale } from "../../infra/stale-lock-file.js";
+import { captureNamespacedStateLeaseProcessOwner } from "../../infra/state-lease-process-owner.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
-import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
+import { prepareSandboxMounts, prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
+import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import { protectsTemporarySkills, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
@@ -39,6 +43,7 @@ export async function ensureSandboxWorkspaceLayout(
     config?: OpenClawConfig;
     workspaceDir?: string;
     dockerDaemonId?: string;
+    dockerNamespace?: readonly InspectedSandboxMount[];
     skillsSnapshot?: SkillSnapshot;
     execOverrides?: ExecPolicyOverrides;
     assertCurrent?: () => void;
@@ -56,6 +61,7 @@ export async function ensureSandboxWorkspaceLayout(
   const layout = resolveSandboxWorkspaceLayoutPaths({
     cfg,
     dockerDaemonId: params.dockerDaemonId,
+    translatedSources: Boolean(params.dockerNamespace),
     rawSessionKey,
     agentId: runtime.agentId,
     isolationSubject:
@@ -64,8 +70,9 @@ export async function ensureSandboxWorkspaceLayout(
         : runtime.isolationSubject,
     workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
   });
-  const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } =
+  const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, workspaceDir, temporarySkillsDir } =
     layout;
+  let { skillsWorkspaceDir, reusableSkills } = layout;
 
   assertCurrent?.();
   if (lifetime) {
@@ -88,6 +95,34 @@ export async function ensureSandboxWorkspaceLayout(
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);
   }
   assertCurrent?.();
+  const mountSources = (skillsDir: string) => ({
+    workspaceDir,
+    agentWorkspaceDir,
+    skillsWorkspaceDir: skillsDir,
+    workdir: cfg.docker.workdir,
+    workspaceAccess: cfg.workspaceAccess,
+  });
+  const prepareSources = (skillsDir: string) =>
+    prepareSandboxMountSources(mountSources(skillsDir), assertCurrent, guard?.stateOwnerPath);
+  const namespace = params.dockerNamespace;
+  if (temporarySkillsDir && namespace) {
+    const protectedOnHost = async (skillsDir: string) => {
+      await prepareSources(skillsDir);
+      const plan = await prepareSandboxMounts(
+        { ...mountSources(skillsDir), namespace, binds: cfg.docker.binds, tmpfs: cfg.docker.tmpfs },
+        assertCurrent,
+        guard?.stateOwnerPath,
+      );
+      return protectsTemporarySkills(plan, cfg.docker.workdir);
+    };
+    if (!(await protectedOnHost(skillsWorkspaceDir))) {
+      if (!reusableSkills || !(await protectedOnHost(temporarySkillsDir))) {
+        throw new Error("Docker cannot protect the temporary sandbox skills from writable mounts.");
+      }
+      skillsWorkspaceDir = temporarySkillsDir;
+      reusableSkills = undefined;
+    }
+  }
   const targetWorkspaceDir =
     cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
   const { config, execOverrides, skillsSnapshot } = params;
@@ -151,21 +186,40 @@ export async function ensureSandboxWorkspaceLayout(
       }
       const message = error instanceof Error ? error.message : JSON.stringify(error);
       defaultRuntime.error?.(`Sandbox skill sync failed: ${message}`);
-      if (layout.reusableSkills || skillsSnapshot?.librarySelections?.length) {
+      if (reusableSkills || skillsSnapshot?.librarySelections?.length) {
         throw error;
       }
     }
   }
-  const owner = layout.reusableSkills;
+  const owner = reusableSkills;
   if (owner) {
     const directory = path.join(skillsWorkspaceDir, "skills");
+    const current = captureNamespacedStateLeaseProcessOwner();
+    const canReclaim = ({ payload }: { payload: unknown }) => {
+      const previous = asNullableRecord(payload);
+      return (
+        current.namespace !== null &&
+        previous?.namespace === current.namespace &&
+        previous.host === current.host &&
+        isLockOwnerDefinitelyStale({ payload: previous })
+      );
+    };
     const lock = await acquireFileLock(directory, {
-      retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
-      stale: 0,
-      staleRecovery: "remove-if-definitely-stale",
+      managerKey: "openclaw.sandbox.temporary-skills",
+      payload: () => ({
+        pid: current.pid,
+        host: current.host,
+        namespace: current.namespace,
+        starttime: current.startedAt,
+      }),
+      retry: { retries: 0 },
+      staleMs: 0,
+      staleRecovery: "remove-if-unchanged",
+      shouldReclaim: canReclaim,
+      shouldRemoveStaleLock: canReclaim,
       reentrantOwner: STATE_DIR,
     }).catch((error: unknown) => {
-      if (hasErrnoCode(error, FILE_LOCK_TIMEOUT_ERROR_CODE)) {
+      if (hasErrnoCode(error, "file_lock_timeout") || hasErrnoCode(error, "file_lock_stale")) {
         throw new Error("Another agent exec is using this sandbox. Retry after it finishes.", {
           cause: error,
         });
@@ -180,21 +234,14 @@ export async function ensureSandboxWorkspaceLayout(
       owner.defer(await prepareTemporarySkillsMount(directory));
       await syncSandboxSkillsToWorkspace();
     };
+  } else if (temporarySkillsDir) {
+    result.syncSkills = syncSandboxSkillsToWorkspace;
   } else {
     await syncSandboxSkillsToWorkspace();
   }
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
-  const createdSkillMountSources = await prepareSandboxMountSources(
-    {
-      workspaceDir,
-      agentWorkspaceDir,
-      skillsWorkspaceDir,
-      workdir: cfg.docker.workdir,
-      workspaceAccess: cfg.workspaceAccess,
-    },
-    assertCurrent,
-    guard?.stateOwnerPath,
-  );
+  const createdSkillMountSources =
+    temporarySkillsDir && namespace ? [] : await prepareSources(skillsWorkspaceDir);
   if (
     localWorkspace &&
     createdSkillMountSources.some((directory) => isPathInside(workspaceDir, directory))

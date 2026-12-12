@@ -191,6 +191,9 @@ describe("agent exec command composition", () => {
             expect(skills("agent", { tmpfs: ["/tmp:size=128m"] })).toBe(source);
             expect(skills("agent", { binds: [`${root}:/data:ro`] })).toBe(source);
             expect(skills("agent", { binds: [`${root}:/data`] })).toContain(privateRoot);
+            const binds = [`${root}:/data/:rw`, `${cwd}:/data:ro`];
+            expect(skills("agent", { binds })).toBe(source);
+            expect(skills("agent", { binds: binds.toReversed() })).toContain(privateRoot);
             const alias = path.join(parent, "alias");
             await fs.symlink(root, alias, "junction");
             expect(skills("agent", { binds: [`${alias}:/data:ro,rw`] })).toContain(privateRoot);
