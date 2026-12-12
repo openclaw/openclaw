@@ -785,6 +785,7 @@ export async function prepareSlackMessage(params: {
       ? await resolveSlackPreflightAudioTranscript({
           media: preflightMedia,
           cfg,
+          chatType,
           accountId: account.accountId,
           originatingTo: sourceChannelTarget,
           sessionKey: preflightRouting.sessionKey,
