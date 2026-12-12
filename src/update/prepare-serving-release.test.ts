@@ -92,6 +92,91 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
+it.each([false, true])(
+  "preserves a pending release during plugin-only maintenance (pending=%s)",
+  async (pending) => {
+    const fixture = await selectedRelease();
+    const plugins = {
+      status: "ok",
+      changed: true,
+      warnings: [],
+      sync: { changed: true, switchedToBundled: [], switchedToNpm: [], warnings: [], errors: [] },
+      npm: { changed: false, outcomes: [] },
+    };
+    await fs.writeFile(
+      path.join(fixture.serving, "openclaw.mjs"),
+      `console.log(${JSON.stringify(JSON.stringify(plugins))});`,
+    );
+    const earlier = await createUpdateRunAsync({ trigger: "cli" });
+    if (pending) {
+      await writeTrial({
+        v: 2,
+        runId: earlier.runId,
+        phase: "pending",
+        target: path.relative(fixture.prefix, fixture.updater),
+        previous: path.relative(fixture.prefix, fixture.serving),
+        version: targetVersion,
+        createdAt: 0,
+        attempts: 0,
+      });
+    }
+    const trial = await readTrial();
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.serving,
+      runningVersion: servingVersion,
+      channel: "dev",
+      sha: fixture.servingSha,
+      node,
+    });
+    expect(outcome).toMatchObject({
+      status: "current",
+      pluginsChanged: true,
+      restartRequired: !pending,
+    });
+    expect(await readTrial()).toEqual(trial);
+    expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
+    if (pending) {
+      expect((await getUpdateRunAsync(earlier.runId))?.status).toBe("running");
+      expect((await getUpdateRunAsync(runId))?.origin.nextAction).toContain("pending release");
+    }
+  },
+);
+
+it.each(["current", "failed"] as const)(
+  "owns an explicit local channel change through %s preparation",
+  async (result) => {
+    const fixture = await selectedRelease();
+    const configPath = path.join(root, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+    vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async () => {
+      expect((await readUpdateLock())?.runId).toBe(runId);
+      expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("dev");
+      return { ok: false, reason: "fixture-build-stopped", stderrTail: "expected stop" };
+    });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.serving,
+      runningVersion: servingVersion,
+      channel: "dev",
+      requestedChannel: "dev",
+      sha: result === "current" ? fixture.servingSha : fixture.targetSha,
+      node,
+    });
+    expect(outcome).toMatchObject(
+      result === "current"
+        ? { status: "current" }
+        : { status: "failed", reason: "fixture-build-stopped" },
+    );
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe(
+      result === "current" ? "dev" : "stable",
+    );
+  },
+);
+
 it.each([true, false])(
   "keeps loaded commit identity only for the current process (self=%s)",
   async (self) => {

@@ -98,6 +98,24 @@ it("continues Doctor without offering an unsafe resident source update", async (
   expect(mocks.note).toHaveBeenCalledWith(expect.stringContaining("Continuing Doctor"), "Update");
 });
 
+it.each([new SyntaxError("invalid trial"), Object.assign(new Error("denied"), { code: "EACCES" })])(
+  "continues Doctor when release ownership cannot be inspected (%s)",
+  async (error) => {
+    mocks.releaseOwner.mockRejectedValueOnce(error);
+    await expectSkipped();
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("ownership could not be verified"),
+      "Update",
+    );
+  },
+);
+
+it("preserves an error from the requested source update", async () => {
+  const error = new Error("source update failed");
+  mocks.updateCommand.mockRejectedValueOnce(error);
+  await expect(offer()).rejects.toBe(error);
+});
+
 it.each(["external", "nonInteractive", "non-TTY", "declined"] as const)(
   "leaves updating to the owner when %s",
   async (gate) => {

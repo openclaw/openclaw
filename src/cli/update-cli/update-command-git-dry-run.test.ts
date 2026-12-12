@@ -297,6 +297,15 @@ it.each([
     risk: false,
   },
   { channel: "stable", target: "sha", tracked: true, selected: true, version: null, risk: null },
+  {
+    channel: "stable",
+    target: "sha",
+    tracked: true,
+    selected: true,
+    version: "2026.9.2",
+    unknownCurrent: true,
+    risk: null,
+  },
   { channel: "stable", target: "tag-sha", tracked: false, selected: true },
   { channel: "dev", target: "implicit", tracked: true, selected: true },
   { channel: "stable", target: "implicit", tracked: true, selected: false },
@@ -310,6 +319,8 @@ it.each([
     const releasedVersion =
       "version" in scenario ? scenario.version : legacy ? "2026.9.1-2" : "2026.9.1";
     const currentVersion = legacy ? "2026.9.1.beta.1" : "2026.9.3";
+    const observedCurrentVersion =
+      "unknownCurrent" in scenario ? null : selected ? currentVersion : VERSION;
     if (legacy || "version" in scenario) {
       commitFile(
         source,
@@ -417,7 +428,7 @@ it.each([
       managedServiceNodeRunner: undefined,
       packageUpdateNodeRunner: undefined,
       devTarget: undefined,
-      gitUpdateInstallation: { root: checkout, version: selected ? currentVersion : VERSION },
+      gitUpdateInstallation: { root: checkout, version: observedCurrentVersion },
     };
     const preflight = await preflightUpdateCommandSchemas({
       ...target,
@@ -447,7 +458,7 @@ it.each([
     const refused = !legacy && channel !== "dev" && !opts.sha && !opts.tag;
     expect(output).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        currentVersion: selected ? currentVersion : VERSION,
+        currentVersion: observedCurrentVersion,
         targetVersion: channel === "dev" ? null : releasedVersion,
         downgradeRisk:
           "risk" in scenario ? scenario.risk : legacy ? false : channel === "dev" ? null : true,
@@ -473,6 +484,12 @@ it.each([
       await previewUpdateCommand({ ...preview, opts: { ...opts, json: false } });
       const printed = log.mock.calls.map(([line]) => line).join("\n");
       expect(printed).not.toMatch(/confirmation|would be required/iu);
+      if ("unknownCurrent" in scenario) {
+        expect(printed).toContain("Current version: unknown");
+        expect(printed).toContain(`Target version: ${releasedVersion}`);
+        expect(printed).toContain("versions cannot be compared");
+        expect(printed).not.toContain("until a target version is available");
+      }
     }
     expect(refuseUpdate).not.toHaveBeenCalled();
     expect(git(checkout, "show-ref")).toBe(refs);

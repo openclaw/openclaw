@@ -97,14 +97,26 @@ export function writeUpdateChannel(channel: UpdateChannel | undefined) {
     base: "source",
     afterWrite: { mode: "auto" },
     mutate: (next) => {
+      const previousChannel = next.update?.channel;
       next.update = { ...next.update, channel };
+      return previousChannel;
     },
   });
 }
 
 export type UpdateRunOutcome =
-  | { status: "pending"; record?: UpdateRunRecord }
-  | { status: "current"; version: string; pluginsChanged: boolean }
+  | {
+      status: "pending";
+      record?: UpdateRunRecord;
+      channelChange?: { previous: UpdateChannel | undefined };
+    }
+  | {
+      status: "current";
+      version: string;
+      pluginsChanged: boolean;
+      restartRequired: boolean;
+      restartDeferred?: string;
+    }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
 /**
@@ -117,7 +129,7 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
-  gitPin?: { tag: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
+  gitPin?: { tag: string; yes?: boolean; json: boolean };
   /** The CLI's explicit channel, distinct from the effective saved/default channel above. */
   requestedChannel?: UpdateChannel;
   sha?: string;
@@ -142,24 +154,8 @@ export async function prepareUpdate(params: {
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
-  let undoPinChannel = false;
-  // Already current: plugins are still maintained, by the running core; the caller restarts
-  // a running Gateway only when they changed.
-  const current = async (version: string): Promise<UpdateRunOutcome> => {
-    await verifyServingRelease(serving);
-    const { plugins, step } = await runPluginMaintenance({
-      root: serving.root,
-      node,
-      env,
-      channel: params.channel,
-      timeoutMs: remainingMs(),
-      acceptCapabilities: params.acceptCapabilities,
-    });
-    await recordStep(step);
-    await finishRun({ status: "skipped", reason: "already-current" });
-    undoPinChannel = false;
-    return { status: "current", version, pluginsChanged: plugins?.changed === true };
-  };
+  let undoChannel = false;
+  let previousChannel: UpdateChannel | undefined;
   const fail = async (
     reason: string,
     message: string,
@@ -296,6 +292,40 @@ export async function prepareUpdate(params: {
           );
         }
       }
+      // Already current: plugins are still maintained, by the running core; the caller restarts
+      // a running Gateway only when they changed.
+      const current = async (version: string): Promise<UpdateRunOutcome> => {
+        await verifyServingRelease(serving);
+        const { plugins, step } = await runPluginMaintenance({
+          root: serving.root,
+          node,
+          env,
+          channel: params.channel,
+          timeoutMs: remainingMs(),
+          acceptCapabilities: params.acceptCapabilities,
+        });
+        await recordStep(step);
+        const pluginsChanged = plugins?.changed === true;
+        // A plugin restart must not activate the trial already pending under this lock.
+        // Publication after this decision is a separate restart-lifetime race (#219025).
+        const restartDeferred =
+          pluginsChanged && trial?.phase === "pending"
+            ? "Plugin changes are ready, but their restart was deferred to preserve a pending release. Run `openclaw update status` before restarting the Gateway."
+            : undefined;
+        await finishRun({
+          status: "skipped",
+          reason: "already-current",
+          ...(restartDeferred ? { nextAction: restartDeferred } : {}),
+        });
+        undoChannel = false;
+        return {
+          status: "current",
+          version,
+          pluginsChanged,
+          restartRequired: pluginsChanged && trial?.phase !== "pending",
+          ...(restartDeferred ? { restartDeferred } : {}),
+        };
+      };
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
         timeoutMs: Math.min(10_000, remainingMs()),
       });
@@ -368,14 +398,16 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      if (pin && params.requestedChannel) {
+      if (params.requestedChannel) {
         if (Date.now() >= deadline) {
           return await timedOut();
         }
-        await writeUpdateChannel(params.requestedChannel);
-        undoPinChannel = true;
+        // Capture the source value in the same mutation that changes it, under the
+        // preparation lock. Failed local preparation restores this value before release.
+        previousChannel = (await writeUpdateChannel(params.requestedChannel)).result;
+        undoChannel = true;
       }
-      if (pin && Date.now() >= deadline) {
+      if (Date.now() >= deadline) {
         return await timedOut();
       }
       staging = await allocateStaging({}, prefix);
@@ -712,7 +744,7 @@ export async function prepareUpdate(params: {
           throw error;
         }
       }
-      undoPinChannel = false;
+      undoChannel = false;
       // An app-published trial has no ledger run to retire.
       if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
         await finishUpdateRunAsync(
@@ -726,6 +758,7 @@ export async function prepareUpdate(params: {
       return {
         status: "pending",
         record,
+        ...(params.requestedChannel ? { channelChange: { previous: previousChannel } } : {}),
       };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {
@@ -751,8 +784,8 @@ export async function prepareUpdate(params: {
           .catch(() => undefined);
       }
       try {
-        if (undoPinChannel) {
-          await writeUpdateChannel(params.gitPin?.previousChannel);
+        if (undoChannel) {
+          await writeUpdateChannel(previousChannel);
         }
       } finally {
         await lock.release().catch(() => undefined);

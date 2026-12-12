@@ -149,10 +149,19 @@ describe("automatic release campaigns", () => {
     expect(restart).toHaveBeenCalledExactlyOnceWith({ reason: "update.auto", updateRunId: runId });
   });
 
-  it.each([false, true])(
-    "restarts an already-current release only when plugin maintenance changed it (%s)",
-    async (pluginsChanged) => {
-      prepare.mockResolvedValueOnce({ status: "current", version: "1.0.0", pluginsChanged });
+  it.each([
+    { pluginsChanged: false, restartRequired: false },
+    { pluginsChanged: true, restartRequired: true },
+    { pluginsChanged: true, restartRequired: false },
+  ])(
+    "restarts an already-current release only when preparation permits it (%j)",
+    async ({ pluginsChanged, restartRequired }) => {
+      prepare.mockResolvedValueOnce({
+        status: "current",
+        version: "1.0.0",
+        pluginsChanged,
+        restartRequired,
+      });
       const { runId } = createUpdateRun({ trigger: "campaign" });
 
       await expect(runAdmittedUpdate(runId)).resolves.toMatchObject({
@@ -160,7 +169,7 @@ describe("automatic release campaigns", () => {
         result: { status: "skipped", reason: "already-current" },
       });
 
-      if (pluginsChanged) {
+      if (restartRequired) {
         expect(restart).toHaveBeenCalledExactlyOnceWith({
           reason: "update.auto",
           updateRunId: runId,

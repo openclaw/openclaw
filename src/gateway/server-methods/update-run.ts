@@ -239,7 +239,7 @@ async function runUpdateInBackground(
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
   // Core activation and changed plugins use the same process-replacing restart.
-  if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
+  if (outcome.status === "pending" || (outcome.status === "current" && outcome.restartRequired)) {
     scheduleGatewayRestart(restart);
     if (outcome.status === "pending") {
       await recordUpdateRunPhaseAsync(runId, "restarting");

@@ -407,35 +407,50 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : undefined;
   requireUpdateBudget(deadline);
   let channelWritten = false;
+  let previousChannel: UpdateChannel | undefined;
   const saveChannel = async () => {
     if (channel) {
-      await writeUpdateChannel(channel);
+      previousChannel = (await writeUpdateChannel(channel)).result;
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch && !opts.gitTag) {
+  if (opts.restart && !prepareLocally) {
     await saveChannel();
   }
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
+  const requestOpts = channelWritten ? { ...opts, storedChannel: previousChannel } : opts;
   let request =
-    opts.restart && !prepareLocally ? await requestGatewayUpdate(target, opts, deadline) : null;
+    opts.restart && !prepareLocally
+      ? await requestGatewayUpdate(target, requestOpts, deadline)
+      : null;
+  if (!request && channelWritten) {
+    // Only a definite RPC fallback reaches here. Uncertain dispatched requests throw
+    // above and retain their channel; local preparation captures its own value under lock.
+    await writeUpdateChannel(previousChannel);
+    channelWritten = false;
+  }
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   try {
     let restartConnection: RestartConnection | null | undefined;
-    const result = request
-      ? await followRun(request.runId, request.connection, opts.json, deadline)
+    const { record: result, channelChange } = request
+      ? {
+          record: await followRun(request.runId, request.connection, opts.json, deadline),
+          channelChange: undefined,
+        }
       : await updateWithoutGateway(opts, deadline, async () => {
           if (opts.restart) {
             // Capture configuration and auth while the original schema is still readable.
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
           }
-          await saveChannel();
         });
     record = result;
+    if (channelChange) {
+      previousChannel = channelChange.previous;
+      channelWritten = true;
+    }
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(opts.gitTag && channel);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
@@ -459,7 +474,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
     // A later consent failure does not undo a successful core update.
     if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
-      await writeUpdateChannel(opts.storedChannel);
+      await writeUpdateChannel(previousChannel);
     }
     if (
       request &&
@@ -743,7 +758,10 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   beforeFirstSwitch: () => Promise<void>,
-) {
+): Promise<{
+  record: UpdateRunRecord | undefined;
+  channelChange?: { previous: UpdateChannel | undefined };
+}> {
   requireUpdateBudget(deadline);
   if (opts.firstDevSwitch) {
     opts.firstDevSwitch.assertOptions?.();
@@ -787,9 +805,7 @@ async function updateWithoutGateway(
       requestedChannel: opts.channel,
       sha: opts.sha,
       tag: opts.tag,
-      gitPin: opts.gitTag
-        ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
-        : undefined,
+      gitPin: opts.gitTag ? { tag: opts.gitTag, yes: opts.yes, json: opts.json } : undefined,
       timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       acceptCapabilities: opts.acceptCapabilities,
     });
@@ -809,10 +825,13 @@ async function updateWithoutGateway(
   }
   // Preparation hands a published trial to its successor. Later observation or restart
   // failures must not settle that successor's run from this CLI.
-  if (outcome.status === "failed" || outcome.status === "pending") {
-    return outcome.record;
+  if (outcome.status === "failed") {
+    return { record: outcome.record };
   }
-  if ((opts.tag || opts.gitTag || opts.sha) && opts.restart && outcome.pluginsChanged) {
+  if (outcome.status === "pending") {
+    return { record: outcome.record, channelChange: outcome.channelChange };
+  }
+  if ((opts.tag || opts.gitTag || opts.sha) && opts.restart && outcome.restartRequired) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(
@@ -822,7 +841,7 @@ async function updateWithoutGateway(
       throw error;
     });
   }
-  return await getUpdateRunAsync(runId);
+  return { record: await getUpdateRunAsync(runId) };
 }
 
 function isPendingActivation(record: UpdateRunRecord | undefined) {

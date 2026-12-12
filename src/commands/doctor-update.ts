@@ -67,7 +67,17 @@ export async function maybeOfferUpdateBeforeDoctor(params: {
       );
       return false;
     }
-    if (await hasReleaseUpdateOwner()) {
+    let releaseOwned: boolean;
+    try {
+      releaseOwned = await hasReleaseUpdateOwner();
+    } catch {
+      note(
+        "Release ownership could not be verified. Continuing Doctor without a source update.",
+        "Update",
+      );
+      return false;
+    }
+    if (releaseOwned) {
       note(
         `Prepared releases own this installation. Run \`${formatCliCommand("openclaw update")}\` to update it. Continuing Doctor without a source update.`,
         "Update",

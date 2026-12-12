@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as nodeService from "../daemon/node-service.js";
@@ -512,6 +512,12 @@ if (args[0] === 'pack') {
 });
 
 describe("package release conversion", () => {
+  beforeEach(() => {
+    // Conversion fixtures include a Gateway; the node-only case overrides this owner.
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+      createMockGatewayService({ hasInstalledDefinition: async () => true }),
+    );
+  });
   const gitTargets = [true, false, "unreadable"] as const;
   it.each(gitTargets)("admits a Git target with release support %s", async (releaseAware) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));

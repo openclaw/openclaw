@@ -210,8 +210,9 @@ it.each([
 });
 
 it.each([
-  { outcome: { status: "current", pluginsChanged: true }, restart: true },
-  { outcome: { status: "current", pluginsChanged: false }, restart: false },
+  { outcome: { status: "current", pluginsChanged: true, restartRequired: true }, restart: true },
+  { outcome: { status: "current", pluginsChanged: false, restartRequired: false }, restart: false },
+  { outcome: { status: "current", pluginsChanged: true, restartRequired: false }, restart: false },
   { outcome: { status: "failed" }, restart: false },
 ])("restarts only a changed prepared runtime: $outcome", async ({ outcome, restart }) => {
   prepareUpdate.mockResolvedValueOnce(outcome as never);

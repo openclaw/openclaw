@@ -99,12 +99,12 @@ export async function runAutoUpdateCommand(
     });
     if (outcome.status === "current") {
       // Changed plugins load in a new process, as after a core update.
-      if (outcome.pluginsChanged) {
+      if (outcome.restartRequired) {
         scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
       }
       return failure(
         "already-current",
-        `OpenClaw ${outcome.version} is already current.`,
+        outcome.restartDeferred ?? `OpenClaw ${outcome.version} is already current.`,
         "skipped",
       );
     }

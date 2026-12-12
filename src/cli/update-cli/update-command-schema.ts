@@ -290,7 +290,7 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
       defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
       defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preflight.releaseTag && !preview.currentVersion) {
+      if (target.updateInstallKind === "git" && !preview.currentVersion) {
         defaultRuntime.log("  Current version: unknown");
       } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
@@ -304,7 +304,7 @@ export async function previewUpdateCommand(params: {
         defaultRuntime.log(
           theme.warn(
             target.updateInstallKind === "git" && !preflight.releaseTag
-              ? "  Downgrade risk is unknown until a target version is available."
+              ? "  Downgrade risk is unknown because the versions cannot be compared."
               : "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
           ),
         );
