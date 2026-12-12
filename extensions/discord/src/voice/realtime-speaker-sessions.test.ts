@@ -159,6 +159,32 @@ defineDiscordVoiceTests(
       }
     });
 
+    it("does not invent an empty-result warning while a promoted final is pending", async () => {
+      useNativeDelegation();
+      agentCommandMock.mockImplementationOnce(async (options?: unknown) => {
+        const requesterFinal = (
+          options as
+            | {
+                requesterFinal?: { onPromoted?: () => void };
+              }
+            | undefined
+        )?.requesterFinal;
+        requesterFinal?.onPromoted?.();
+        return { payloads: [] };
+      });
+      const { entry, manager, bridgeParams } = await createJoinedAgentProxyFixture();
+      try {
+        beginSpeakerTurn(entry).close();
+        const runner = bridgeParams.runAgentConsult;
+        expect(runner).toBeTypeOf("function");
+        await expect(
+          runner!({ prompt: "Run this delegated task", signal: new AbortController().signal }),
+        ).resolves.toEqual({ text: "" });
+      } finally {
+        await manager.destroy();
+      }
+    });
+
     it.each([{ requireWakeName: true }, { consultPolicy: "always" as const }])(
       "rejects unsupported host turn policy for native Live: %j",
       async (realtime) => {
