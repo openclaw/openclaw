@@ -44,6 +44,10 @@ import type {
   TerminationReason,
 } from "./types.js";
 
+function isConfirmedExtinction(outcome: ProcessExtinctionResult): boolean {
+  return !outcome || outcome.status === "confirmed";
+}
+
 function createRunResultWaiter(result: Promise<RunExit>): ManagedRun["wait"] {
   return () => result;
 }
@@ -784,7 +788,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       if (!run.waitForExtinction || externalCleanup) {
         return false;
       }
-      return run.waitForExtinction().then((outcome) => !outcome || outcome.status === "confirmed");
+      return run.waitForExtinction().then(isConfirmedExtinction);
     });
     void executionSettled.then(finishExecution, finishExecution.bind(undefined, false));
     starting?.runs.add(pending);

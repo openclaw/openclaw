@@ -513,6 +513,7 @@ it.each(["uncertain", "rejected"] as const)(
 );
 
 it("retires naturally confirmed cleanup without enumerating process output registries", async () => {
+  vi.useFakeTimers();
   const extinction = createDeferred<ProcessExtinctionResult>();
   const session = makeSession({ id: "natural-cleanup" });
   adoptExecSurvivors(session, [], {
@@ -527,7 +528,8 @@ it("retires naturally confirmed cleanup without enumerating process output regis
   using running = vi.spyOn(registry, "listRunningSessions");
   using finished = vi.spyOn(registry, "listFinishedSessions");
   extinction.resolve();
-  await vi.waitFor(() => expect(session.requestCleanup!.active).toBe(false));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(session.requestCleanup!.active).toBe(false);
   expect(running).not.toHaveBeenCalled();
   expect(finished).not.toHaveBeenCalled();
   expect(

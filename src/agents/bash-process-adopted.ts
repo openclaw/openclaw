@@ -273,7 +273,9 @@ export function adoptExecSurvivors(
     void extinction
       .then(
         (result) => {
-          setUncertain(result?.status === "uncertain");
+          if (uncertain || result?.status === "uncertain") {
+            setUncertain(result?.status === "uncertain");
+          }
         },
         () => setUncertain(true),
       )
