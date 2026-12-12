@@ -31,6 +31,11 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  isCompletionReportInputProvenance,
+  isHostGeneratedInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
@@ -395,7 +400,16 @@ async function readPlan(
     .findLast((item) => item.type === "message" && item.message.role === "user");
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
   const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
-  if (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000)) {
+  // A scheduled job or another session can run soon after the person's last interaction. A
+  // child's completion report still counts: it continues the person's delegated work.
+  const inputProvenance =
+    handoff && turnInput?.type === "message"
+      ? normalizeInputProvenance(Reflect.get(turnInput.message, "provenance"))
+      : undefined;
+  const hostInput =
+    isHostGeneratedInputProvenance(inputProvenance) &&
+    !isCompletionReportInputProvenance(inputProvenance);
+  if (hostInput || (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000))) {
     return "not interactive";
   }
   const { pings, pingedAt } = readStoredPromptCacheKeepWarm(entry, last.id, route);

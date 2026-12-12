@@ -255,6 +255,8 @@ describe("keep-warm eligibility", () => {
     tail?: "handoff" | "declined" | "running";
     /** Automation started the last turn: the row's last human interaction is an hour older. */
     automation?: true;
+    /** Input provenance of the last turn's user message. */
+    inputProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
@@ -318,6 +320,7 @@ describe("keep-warm eligibility", () => {
       role: "user",
       content: "hello",
       timestamp: inputAt,
+      ...(params.inputProvenance ? { provenance: params.inputProvenance } : {}),
     });
     const usage = {
       input: 10,
@@ -409,6 +412,18 @@ describe("keep-warm eligibility", () => {
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
     { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
     { name: "an automation turn waiting on its children", tail: "handoff", automation: true },
+    // A person used the chat a moment before the job ran, inside the interaction tolerance.
+    {
+      name: "a scheduled job's turn waiting on its children",
+      tail: "handoff",
+      inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+    },
+    {
+      name: "a child's completion that waits on the remaining children",
+      tail: "handoff",
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+      slot: "ping",
+    },
   ] as const)("gives $name its slot", async (row) => {
     await withSessionState("keep-warm-handoff", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;
@@ -426,6 +441,7 @@ describe("keep-warm eligibility", () => {
           pings: 2,
           tail: row.tail,
           ...("automation" in row ? { automation: true as const } : {}),
+          ...("inputProvenance" in row ? { inputProvenance: row.inputProvenance } : {}),
         });
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },

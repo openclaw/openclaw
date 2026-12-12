@@ -340,18 +340,20 @@ A session gets prewarms only when all of these hold:
   such as Codex or Agents API get none).
 - Fast mode is not `auto`: auto mode picks the service tier from each run's own
   clock, so a prewarm cannot match the tier of the session's last request.
-- The request would not carry OpenAI's `ultrafast` service tier: OpenAI rejects a
-  prewarm on that tier, so such a session is skipped before any request is sent
-  and other sessions on the provider keep their prewarms. Routes that send no
-  OpenAI service tier, such as Anthropic, still get prewarms in ultrafast mode.
+- The request would not ask for OpenAI's `ultrafast` service tier: OpenAI rejects
+  a prewarm on that tier, and a model without Ultrafast refuses the request
+  rather than sending Fast, so such a session is skipped before any request is
+  sent and other sessions on the provider keep their prewarms. Routes that send
+  no OpenAI service tier, such as Anthropic, still get prewarms in ultrafast mode.
 - The last reply settled on the session's current route, with no compaction,
   reset or model change after it, its prompt was at least 50,000 tokens, and it
   still has headroom below the model's compaction threshold. A turn that handed
   off to subagents with `sessions_yield` also counts as settled once the yield
   succeeded and every tool call in that batch has its result (a yield that found
   nothing to wait on, deferred or failed does not count), so the cache stays warm while the parent
-  waits for its children. A handoff gets prewarms only, never an idle summary.
-  A tool call that is still running gets none.
+  waits for its children. A handoff gets prewarms only, never an idle summary,
+  and none when a scheduled job or another session started the turn (a child's
+  completion report still counts). A tool call that is still running gets none.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none. With
   [idle summaries](#idle-summary) turned on, sessions that get one are the
