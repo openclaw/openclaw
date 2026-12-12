@@ -7,12 +7,7 @@ import type { WizardPrompter } from "../../wizard/prompts.js";
 import { whenAdmittedWizardSessionSettled } from "./setup-admission.js";
 import { callWizardNext, makeContext } from "./system-agent-setup.test-support.js";
 import { systemAgentHandlers } from "./system-agent.js";
-import type {
-  GatewayClient,
-  GatewayRequestContext,
-  GatewayRequestHandlerOptions,
-  RespondFn,
-} from "./types.js";
+import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 import { wizardHandlers } from "./wizard.js";
 
 const setupInferenceMocks = vi.hoisted(() => ({ activateSetupInference: vi.fn() }));
@@ -38,7 +33,6 @@ function authFixture() {
     sessionId: string,
     overrides: Partial<SystemAgentSetupAuthStartParams> = {},
     client: GatewayClient = authClient,
-    authority: Pick<GatewayRequestHandlerOptions, "sessionMutationCommitGuard"> = {},
   ) => {
     const respond = vi.fn<RespondFn>();
     const pending = Promise.resolve(
@@ -50,7 +44,6 @@ function authFixture() {
         client,
         context,
         respond,
-        ...authority,
       } as never),
     );
     // Rejections remain available to the test while cleanup joins their settlement.
