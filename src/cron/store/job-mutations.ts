@@ -377,7 +377,8 @@ export function planCronJobMutation(
     }
     if (
       previousJob?.pluginCommand !== undefined ||
-      (pauseOnly && !options.requireOwnerReauthorization)
+      (!options.requireOwnerReauthorization &&
+        (pauseOnly || (previousJob?.ownerTransferPending && options.bindSourceConversation)))
     ) {
       // Disable preserves the original envelope, requester authority, and attempt count.
       plan.job = nextJob;

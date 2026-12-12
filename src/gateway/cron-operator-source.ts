@@ -192,7 +192,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
   const previous = params.job.operatorSource;
   const fresh = params.capture.operatorSource;
-  if (!previous) {
+  if (
+    !previous ||
+    (params.job.ownerTransferPending &&
+      fresh?.kind === "gateway" &&
+      fresh.snapshot.profileId === params.job.ownerProfileId)
+  ) {
     return params.capture;
   }
   const controlOnly =
@@ -201,7 +206,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       resolveCronOperatorExecutionRevision(params.job);
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
-    !participantControl &&
+    !controlOnly &&
     previous.source.kind !== "gateway" &&
     (!fresh || !previous.source.snapshot.openclawIdPrincipal)
   ) {
