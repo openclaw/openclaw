@@ -479,7 +479,17 @@ export function loadWorkspaceSkillSourceEntries(
     addPluginRead(generated);
   }
   if (pluginFiles.length) {
+    const owners = new Map(roots.map((root) => [pluginOrders.get(root.dir), root.pluginId]));
     const plugins = selectPluginEntries(pluginFiles, confirmedLinks);
+    for (const entry of plugins) {
+      const pluginId =
+        entry.sourceOrder === undefined || entry.sourceOrder < 0
+          ? undefined
+          : owners.get(entry.sourceOrder);
+      if (pluginId) {
+        entry.skill = { ...entry.skill, pluginId };
+      }
+    }
     const extras = grouped.get("extra");
     grouped.set(
       "extra",

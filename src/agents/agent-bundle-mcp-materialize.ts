@@ -224,6 +224,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
         safeServerName: tool.safeServerName,
         toolName: tool.toolName,
         operation: "tool",
+        ...(server?.pluginId && { ownerPluginId: server.pluginId }),
         ...(instructions ? { instructions } : {}),
         ...(tool.oauthConnectBootstrap ? { oauthConnectBootstrap: true } : {}),
         ...(tool.excludedFromOpenClawCatalog || appOnly
@@ -634,6 +635,7 @@ export async function materializeBundleMcpToolsForRun(params: {
           safeServerName: tool.safeServerName,
           toolName: tool.toolName,
           operation: "tool",
+          ...(server?.pluginId && { ownerPluginId: server.pluginId }),
           codexApproval: {
             mode: server?.codexApprovalMode,
             ...(tool.codexAnnotations ? { annotations: tool.codexAnnotations } : {}),

@@ -37,6 +37,7 @@ import {
   updateScribe,
 } from "./scribes-actions.js";
 import {
+  SUPPLIED_DESCRIPTION,
   hasEditableSettings,
   scribeById,
   scribeLabel,
@@ -353,7 +354,7 @@ async function setUpDraft(
 ) {
   const { scribe } = snapshot;
   const { drafted } = scribe;
-  if (!drafted) {
+  if (!drafted || drafted.agentId !== ui.viewedAgent()) {
     return;
   }
   const host = ui.s.context.host;
@@ -375,11 +376,17 @@ async function setUpDraft(
         };
       }),
     );
+    if (ui.viewedAgent() !== agentId || !control.isConnected) {
+      return;
+    }
     const answer = await ui.base.invoke("scribe_assess", {
       source: drafted.source,
       skills,
       tools: [...drafted.tools],
     });
+    if (ui.viewedAgent() !== agentId || !control.isConnected) {
+      return;
+    }
     if (answer.worth && answer.recipe) {
       start(
         ui,
@@ -785,13 +792,16 @@ function detail(
     ],
     [t("knowledge.scribes.facts.store"), storeName],
   );
-  const plugin = scribe.supplied?.plugin ?? scribe.unavailable?.plugin;
-  if (scribe.skill) {
+  const saved =
+    scribe.supplied && job?.description ? SUPPLIED_DESCRIPTION.exec(job.description) : undefined;
+  const skill = saved?.[1] ?? scribe.skill;
+  const plugin = saved?.[2] ?? scribe.supplied?.plugin ?? scribe.unavailable?.plugin;
+  if (skill) {
     facts.push([
       t("knowledge.scribes.facts.follows"),
       plugin
-        ? t("knowledge.scribes.suppliedSkill", { skill: scribe.skill, plugin })
-        : t("knowledge.scribes.skill", { skill: scribe.skill }),
+        ? t("knowledge.scribes.suppliedSkill", { skill, plugin })
+        : t("knowledge.scribes.skill", { skill }),
     ]);
   }
   if (scribe.supplied && Array.isArray(job?.payload?.toolsAllow)) {

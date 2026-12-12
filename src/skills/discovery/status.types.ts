@@ -10,6 +10,7 @@ export type SkillInstallOption = {
 };
 
 export type SkillStatusEntry = {
+  pluginId?: string;
   name: string;
   description: string;
   source: string;

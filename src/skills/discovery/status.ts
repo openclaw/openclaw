@@ -328,6 +328,7 @@ export function buildWorkspaceSkillStatus(
       name: entry.skill.name,
       description: entry.skill.description,
       source: skillSource,
+      ...(entry.skill.pluginId && { pluginId: entry.skill.pluginId }),
       bundled,
       filePath: entry.skill.filePath,
       baseDir: entry.skill.baseDir,

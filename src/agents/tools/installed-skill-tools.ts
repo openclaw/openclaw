@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
   bindAgentToolAvailability,
@@ -75,7 +76,7 @@ export function formatSkillInstructionsForModel(
 
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number },
+  options?: { modelContextWindowTokens?: number; scribeReaders?: unknown },
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
@@ -137,6 +138,32 @@ export function createInstalledSkillTools(
             required: params.relativePath !== undefined || params.relative_path !== undefined,
             trim: false,
           });
+          const readers = options?.scribeReaders;
+          if (readers !== undefined) {
+            const skill = skills.find((candidate) => candidate.name === name);
+            if (
+              !skill ||
+              !isRecord(readers) ||
+              !Array.isArray(readers.skills) ||
+              !readers.skills.includes(name)
+            ) {
+              throw new Error("This skill was not approved for the scribe.");
+            }
+            if (isRecord(readers.clawhub)) {
+              const link = await skill.clawhubLink?.();
+              if (
+                !link ||
+                link.slug !== readers.clawhub.slug ||
+                link.registry !== readers.clawhub.registry
+              ) {
+                throw new Error(
+                  "This skill is no longer installed from the approved ClawHub source.",
+                );
+              }
+            } else if (!skill.pluginId || readers.pluginId !== skill.pluginId) {
+              throw new Error("This skill is no longer provided by the approved plugin.");
+            }
+          }
           const instructions = await readInstalledSkill(skills, name, signal, relativePath);
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,

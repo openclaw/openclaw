@@ -140,6 +140,16 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("slack", `${optedRun}\nSkip #random.`)).toEqual({ state: "custom" });
   });
 
+  it("keeps Mail settings separated by a blank line when proposing a replacement", () => {
+    const current = runPrompt(
+      scribeSetup("mail", "ongoing", { since: "today", sent: false }, "UTC"),
+    );
+    const edited = current
+      .replace(/\n- Each run: [^\n]+/, "")
+      .replace("\n- Sent mail:", "\n\n- Sent mail:");
+    expect(checkRunMessage("mail", edited)).toEqual({ state: "differs", current });
+  });
+
   it("writes a Mail prompt that names the account, sent mail, run amounts and the read-only reader", () => {
     const runMessage = runPrompt(
       scribeSetup("mail", "ongoing", defaultOptions("mail"), "America/Los_Angeles"),

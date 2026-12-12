@@ -407,9 +407,10 @@ Once you edit it by hand, changing a choice no longer regenerates it (the dialog
 says which it is), and **Use generated prompt** discards your edits. Switching
 between once and ongoing also discards them. Start uses the text shown.
 
-1. Knowledge creates a session titled `Scribe · <title>` for the viewed
-   agent, or reuses the scribe's existing session (restoring it if it was
-   archived).
+1. Knowledge creates a conversation for the viewed agent or reuses the
+   scribe's conversation, restoring it if archived. Built-in scribes use
+   `Scribe · <title>`. Supplied and drafted scribes include their qualified
+   recipe ID so that matching titles cannot share a conversation.
 2. A once scribe gets the prompt in that session, does its work, and
    reports back. Nothing is scheduled. No vault content is included.
 3. For an ongoing scribe, the page creates its automation, named
@@ -540,11 +541,16 @@ and the prompt its runs get before anything is saved or run.
   with their evidence and records progress for an item only after verifying
   the result. Incomplete items stay pending for the next run.
   Its automation allows only
-  `skills_read`, which can't open a file outside a skill's folder, the source's
+  `skills_read` for the approved skills and files in their folders, the source's
   read-only MCP tools, and Knowledge's tools other than `knowledge_attach_file`, so a run cannot open
   other files, change the source, run commands, or use other plugins' tools.
   It runs daily at 7:00 AM.
   Its detail shows it follows `knowledge-source-ingest` from Knowledge.
+- Knowledge uses the installed reader's owner to match skills and connections.
+  A same-named workspace skill or a server you configured separately cannot
+  stand in for a plugin's reader. Connections without a verified plugin owner
+  do not appear as suggestions. A connection-only draft gets no skill access.
+  Switching agents during setup discards the assessment.
 - A plugin's MCP server tools count when the server marks them read-only
   (MCP `readOnlyHint`). The drafted scribe's automation allows those tools and
   none of the server's other tools, so a plugin that offers only MCP servers
@@ -771,7 +777,7 @@ error, and reopening the scribe shows its current state.
   for an ongoing scribe from the last 20 messages of its latest run’s chat history.
 - An ongoing scribe's session is the one its automation belongs to (the
   `current` job's session key, or the session an earlier `session:<key>` job
-  targets), read by session key, so renaming it is safe. A scribe without an automation is found by
+  targets), read by session key, so renaming it is safe. A built-in scribe without an automation is found by
   its `Scribe · <title>` name; renaming that session means the scribe starts a
   new one next time.
 - Notion's search returns at most 50 results and does not say when it left some

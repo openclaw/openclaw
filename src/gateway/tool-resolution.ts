@@ -22,6 +22,7 @@ import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
 import { prepareInstalledSkillCatalog } from "../agents/installed-skill-runtime.js";
+import { scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
@@ -660,7 +661,9 @@ export async function resolveGatewayScopedTools(
 
   const coreToolNames = new Set(allTools.map((tool) => normalizeToolPolicyName(tool.name)));
   const bundledTools = (params.bundledTools ?? []).filter(
-    (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
+    (tool) =>
+      !coreToolNames.has(normalizeToolPolicyName(tool.name)) &&
+      scribeMcpToolAllowed(params.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
   );
   const toolsForMessageProvider = filterToolsByMessageProvider(
     bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools,

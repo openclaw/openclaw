@@ -174,7 +174,7 @@ export function resolvePluginSkillRootsFromContributions(params: {
       for (const target of targets) {
         if (!seen.has(target.dir)) {
           seen.add(target.dir);
-          resolved.push(target);
+          resolved.push({ ...target, pluginId: record.id });
         }
       }
     }

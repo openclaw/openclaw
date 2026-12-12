@@ -33,9 +33,25 @@ const label = (value: unknown) =>
 
 type Skill = { name: string; file: string };
 type Tool = { id: string; description: string };
-type Source = { id: string; name: string; skills: Skill[]; tools: Tool[] };
+type Source = {
+  id: string;
+  name: string;
+  skills: Skill[];
+  tools: Tool[];
+  agentId: string;
+  pluginId?: string;
+  clawhub?: { slug: string; registry: string };
+};
 
-function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
+function draftScribe({
+  id,
+  name,
+  skills,
+  tools,
+  agentId,
+  pluginId,
+  clawhub,
+}: Source): ScribeDefinition {
   const selectedSkills = skills.slice(0, limits.skills);
   const selectedTools = tools.slice(0, limits.tools);
   return {
@@ -45,7 +61,14 @@ function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
     icon: "box",
     tone: "teal",
     modes: ["ongoing"],
-    drafted: { source: name, skills: selectedSkills, tools: selectedTools },
+    drafted: {
+      source: name,
+      agentId,
+      pluginId,
+      clawhub,
+      skills: selectedSkills,
+      tools: selectedTools,
+    },
     supplied: {
       plugin: "Knowledge",
       blurb: t("knowledge.scribes.suggested.blurb", { source: name }),
@@ -53,7 +76,11 @@ function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
       counts: "items read, already in Knowledge, saved, pages and claims written",
       schedule: DRAFTED_SCHEDULE,
       settings: [],
-      tools: [...DRAFTED_TOOLS, ...selectedTools.map((tool) => tool.id)],
+      tools: [
+        ...(selectedSkills.length ? ["skills_read"] : []),
+        ...DRAFTED_TOOLS,
+        ...selectedTools.map((tool) => tool.id),
+      ],
     },
   };
 }
@@ -113,93 +140,85 @@ export async function suggestScribes(
       skill.blockedByAgentFilter !== true &&
       skill.modelVisible !== false,
   );
-  const visible = new Map(
-    usable.flatMap((skill) =>
-      typeof skill.filePath === "string" ? [[skill.name, skill.filePath] as const] : [],
-    ),
-  );
-  let effective: Promise<unknown[]> | undefined;
-  const readOnlyTools = async (pluginId: string, servers: readonly unknown[]) => {
-    effective ??= host
+  const sources = new Map<string, Source>();
+  for (const plugin of installed ?? []) {
+    if (
+      !isRecord(plugin) ||
+      typeof plugin.id !== "string" ||
+      plugin.origin === "bundled" ||
+      plugin.installed === false ||
+      plugin.enabled !== true ||
+      covered.has(plugin.id) ||
+      plugin.id === "bundle-mcp"
+    ) {
+      continue;
+    }
+    const id = draftId("p", plugin.id);
+    const name = label(plugin.name);
+    if (id && name) {
+      sources.set(plugin.id, { id, name, agentId, pluginId: plugin.id, skills: [], tools: [] });
+    }
+  }
+  if (sources.size) {
+    const effective = await host
       .request<{ groups?: { tools?: unknown[] }[] }>("tools.effective", {
         agentId,
         sessionKey: `agent:${agentId}:main`,
       })
-      .then((answer) => (answer.groups ?? []).flatMap((group) => group.tools ?? []))
-      .catch(() => []);
-    return (await effective).flatMap((tool) =>
-      isRecord(tool) &&
-      tool.source === "mcp" &&
-      tool.mcpReadOnly === true &&
-      tool.deniedBySession !== true &&
-      typeof tool.id === "string" &&
-      tool.id.length > 0 &&
-      tool.id.length <= limits.toolIdChars &&
-      (tool.pluginId === pluginId || servers.includes(tool.mcpServer))
-        ? [
-            {
-              id: tool.id,
-              description:
-                typeof tool.description === "string"
-                  ? truncateUtf16Safe(tool.description, limits.descriptionChars)
-                  : "",
-            },
-          ]
-        : [],
-    );
-  };
-  const fromPlugins = await Promise.all(
-    (installed ?? []).flatMap((plugin) => {
-      const pluginId = isRecord(plugin) && typeof plugin.id === "string" ? plugin.id : undefined;
-      const name = isRecord(plugin) ? label(plugin.name) : undefined;
-      const id =
-        pluginId &&
-        isRecord(plugin) &&
-        plugin.enabled === true &&
-        plugin.origin !== "bundled" &&
-        !covered.has(pluginId)
-          ? draftId("p", pluginId)
-          : undefined;
-      return pluginId && name && id
-        ? [
-            host
-              .request<{ components?: { skills?: unknown; mcpServers?: unknown } }>(
-                "plugins.inspect",
-                { pluginId },
-              )
-              .then(async ({ components }) => ({
-                id,
-                name,
-                skills: Array.isArray(components?.skills)
-                  ? components.skills.flatMap((skill) =>
-                      typeof skill === "string" && visible.has(skill)
-                        ? [{ name: skill, file: visible.get(skill)! }]
-                        : [],
-                    )
-                  : [],
-                tools: Array.isArray(components?.mcpServers)
-                  ? await readOnlyTools(pluginId, components.mcpServers)
-                  : [],
-              }))
-              .catch(() => undefined),
-          ]
-        : [];
-    }),
-  );
-  const fromClawHub = usable.flatMap((skill) => {
-    const id =
-      isRecord(skill.clawhub) && skill.clawhub.valid === true
-        ? draftId("s", skill.name)
-        : undefined;
-    const file = visible.get(skill.name);
-    return id && file
-      ? [{ id, name: skill.name, skills: [{ name: skill.name, file }], tools: [] }]
-      : [];
-  });
+      .catch(() => undefined);
+    for (const tool of effective?.groups?.flatMap((group) => group.tools ?? []) ?? []) {
+      if (
+        !isRecord(tool) ||
+        tool.source !== "mcp" ||
+        tool.mcpReadOnly !== true ||
+        tool.deniedBySession === true ||
+        typeof tool.pluginId !== "string" ||
+        typeof tool.id !== "string" ||
+        !tool.id ||
+        tool.id.length > limits.toolIdChars
+      ) {
+        continue;
+      }
+      sources.get(tool.pluginId)?.tools.push({
+        id: tool.id,
+        description:
+          typeof tool.description === "string"
+            ? truncateUtf16Safe(tool.description, limits.descriptionChars)
+            : "",
+      });
+    }
+  }
+  const fromClawHub: Source[] = [];
+  for (const skill of usable) {
+    if (typeof skill.filePath !== "string") {
+      continue;
+    }
+    const reader = { name: skill.name, file: skill.filePath };
+    if (typeof skill.pluginId === "string") {
+      sources.get(skill.pluginId)?.skills.push(reader);
+      continue;
+    }
+    const id = draftId("s", skill.name);
+    const link = skill.clawhub;
+    if (
+      id &&
+      isRecord(link) &&
+      link.valid === true &&
+      typeof link.slug === "string" &&
+      typeof link.registry === "string"
+    ) {
+      fromClawHub.push({
+        id,
+        agentId,
+        name: skill.name,
+        skills: [reader],
+        tools: [],
+        clawhub: { slug: link.slug, registry: link.registry },
+      });
+    }
+  }
   return {
-    drafts: [...fromPlugins, ...fromClawHub].flatMap((source) =>
-      source ? [draftScribe(source)] : [],
-    ),
+    drafts: [...sources.values(), ...fromClawHub].map(draftScribe),
     isRetiredDraft: (id: string): boolean => {
       if (id.startsWith(`${DRAFTED_PREFIX}p-`)) {
         return (
@@ -207,6 +226,7 @@ export async function suggestScribes(
           !installed.some(
             (plugin) =>
               isRecord(plugin) &&
+              plugin.installed !== false &&
               typeof plugin.id === "string" &&
               draftId("p", plugin.id) === id &&
               !covered.has(plugin.id),
@@ -218,7 +238,11 @@ export async function suggestScribes(
         skills !== undefined &&
         !skills.some(
           (skill) =>
-            isRecord(skill) && typeof skill.name === "string" && draftId("s", skill.name) === id,
+            isRecord(skill) &&
+            isRecord(skill.clawhub) &&
+            skill.clawhub.valid === true &&
+            typeof skill.name === "string" &&
+            draftId("s", skill.name) === id,
         )
       );
     },
