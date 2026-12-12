@@ -313,6 +313,13 @@ it("uses all retained legacy citations and preserves withdrawals and distinct da
   expect(ids).not.toContain(pref.id);
 });
 
+it("keeps ambiguous month labels as separate entries without guessing the month", () => {
+  const quote = "The gate stuck.";
+  const source = `*Ju 1, 2026*\n${quote}\n*Ju 2, 2026*\n${quote}`;
+  const batch = verifyDiaryBatch(source, sha(source), [review(1, quote), review(2, quote)], true);
+  expect(batch.entries.map((entry) => entry.heading)).toEqual(["Ju 1, 2026", "Ju 2, 2026"]);
+});
+
 it("distinguishes a dated backfill from an identical timed entry on the same day", async () => {
   const { diaryPath, progress } = selectDiary(await registered());
   const quote = "The gate stuck.";
