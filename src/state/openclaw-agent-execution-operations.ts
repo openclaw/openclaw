@@ -8,12 +8,14 @@ import type {
   SessionEntryReadWorkerInput,
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   deferSqliteWorkerCommitReceipt,
   takeSqliteWorkerOperationAdmissionAttachment,
 } from "../infra/sqlite-worker-operation-admission.js";
 import { readTrajectoryRuntimeRetentionLease } from "../trajectory/runtime-retention.contract.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
+import { loadAgentToolUsageOperations } from "./openclaw-agent-execution-tool-usage.worker.js";
 import {
   initializeReplacementTranscript,
   loadAgentTranscriptOperations,
@@ -31,14 +33,23 @@ import type {
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
 
 async function loadAgentReplacementOperations() {
-  const [kernel, { sealSessionEntryPublicationSource }, nativeBindings, transfers, predicates] =
-    await Promise.all([
-      import("../config/sessions/session-accessor.sqlite-replacement-state.js"),
-      import("../config/sessions/session-entry-publication-source.js"),
-      import("../config/sessions/session-native-binding.worker.js"),
-      import("../config/sessions/session-entry-patch.worker.js"),
-      import("../config/sessions/session-source-predicate.worker.js"),
-    ]);
+  const [
+    kernel,
+    publications,
+    { sealSessionEntryPublicationSource },
+    nativeBindings,
+    transfers,
+    predicates,
+    { importPendingInputMemberRoleSources },
+  ] = await Promise.all([
+    import("../config/sessions/session-accessor.sqlite-replacement-state.js"),
+    import("../config/sessions/session-accessor.sqlite-replacement-publication.js"),
+    import("../config/sessions/session-entry-publication-source.js"),
+    import("../config/sessions/session-native-binding.worker.js"),
+    import("../config/sessions/session-entry-patch.worker.js"),
+    import("../config/sessions/session-source-predicate.worker.js"),
+    import("../config/sessions/session-pending-input-member-role-import.worker.js"),
+  ]);
   return {
     "session.entries.replace": (
       input: SessionEntryReplacementCommit & { initializeTranscript?: TranscriptInitialization },
@@ -69,15 +80,28 @@ async function loadAgentReplacementOperations() {
           undefined,
           postimages,
         );
-        const publication = kernel.prepareSessionEntryReplacementPublication(result, current, {
-          captureFullFacts: true,
-          postimages,
-        });
-        const candidate = { ...result, publication };
+        if (input.memberSourceRoleImport) {
+          for (const [sessionKey, entry] of result.current) {
+            importPendingInputMemberRoleSources(
+              current,
+              { sessionKey, sessionId: entry.sessionId },
+              input.memberSourceRoleImport,
+            );
+          }
+        }
+        const publication = publications.prepareSessionEntryReplacementPublication(
+          result,
+          current,
+          {
+            captureFullFacts: true,
+            postimages,
+          },
+        );
+        const candidate = { maintenancePlans: result.maintenancePlans, publication };
         if (publication.source && publication.fullEntries?.size) {
           sealSessionEntryPublicationSource(publication.source);
         }
-        kernel.boundSessionEntryReplacementPublication(publication, candidate);
+        publications.boundSessionEntryReplacementPublication(publication, candidate);
         return candidate;
       };
       if (input.nativeBindings) {
@@ -117,25 +141,6 @@ async function loadAgentReplacementOperations() {
   } satisfies Handlers;
 }
 
-async function loadAgentRestartRecoveryOperations() {
-  const kernel = await import("../config/sessions/session-accessor.sqlite-recovery.worker.js");
-  return {
-    "session.restart.recover": (
-      input: Parameters<typeof kernel.recoverRestartTombstoneInDatabase>[1],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("session.lifecycle.recover-tombstone", "Session recovery", (current) => {
-        const result = kernel.recoverRestartTombstoneInDatabase(current, input);
-        deferSqliteWorkerCommitReceipt(
-          current.db,
-          result.publication ?? { kind: "session-restart-recovery-unchanged" },
-        );
-        admit("commit", result.publication);
-        return result;
-      }),
-  } satisfies Handlers;
-}
-
 async function loadAgentEntryReadOperations() {
   const kernel = await import("../config/sessions/session-entry-read.worker.js");
   const result = await import("../config/sessions/session-entry-read-result.worker.js");
@@ -172,8 +177,6 @@ async function loadAgentCompoundOperations() {
   const turn = await import("../config/sessions/session-turn.worker.js");
   const reset = await import("../config/sessions/session-reset.worker.js");
   const lifecycle = await import("../config/sessions/session-lifecycle-projection.worker.js");
-  const predicates = await import("../config/sessions/session-turn-predicate.js");
-  await predicates.prepareSessionTurnPredicates();
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
@@ -212,7 +215,10 @@ async function loadAgentMaintenanceFinalizationOperations() {
 
 async function loadAgentMessageCutOperations() {
   const kernel = await import("../config/sessions/session-message-cut.worker.js");
-  return { "session.messageCut.commit": kernel.commitSessionMessageCut } satisfies Handlers;
+  return {
+    "session.messageCut.commit": kernel.commitSessionMessageCut,
+    "session.messageCut.preflight": kernel.preflightSessionMessageCut,
+  } satisfies Handlers;
 }
 
 async function loadAgentNativeBindingOperations() {
@@ -233,7 +239,34 @@ export async function prepareAgentNativeBindingOperation(
 async function loadAgentTrajectoryOperations() {
   const kernel = await import("../trajectory/runtime-store.sqlite.js");
   const retention = await import("../trajectory/runtime-retention.sqlite.js");
+  const archive = await import("../trajectory/runtime-archive.sqlite.js");
   return {
+    "trajectory.archive.advance": (input: { now: number }, { writeTransaction, admit }) =>
+      writeTransaction(
+        "trajectory.archive.advance",
+        "Trajectory archive registration",
+        ({ db }) => {
+          if (isPostgresSqlConnection(db)) {
+            throw new Error("Trajectory archive registration requires SQLite.");
+          }
+          const result = archive.advanceTrajectoryArchive(db, input.now);
+          const status = archive.readTrajectoryArchiveStatusInDatabase(db, input.now);
+          admit("commit");
+          return { ...status, ...result };
+        },
+      ),
+    "trajectory.archive.ack": (
+      input: { cursor: number; now: number },
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("trajectory.archive.ack", "Trajectory archive acknowledgement", ({ db }) => {
+        if (isPostgresSqlConnection(db)) {
+          throw new Error("Trajectory archive acknowledgement requires SQLite.");
+        }
+        const result = archive.acknowledgeTrajectoryArchive(db, input.cursor, input.now);
+        admit("commit");
+        return result;
+      }),
     "trajectory.events.append": (
       input: Parameters<typeof kernel.appendSqliteTrajectoryRuntimeEventsWithWriter>[0],
       { open, writeTransaction, admit },
@@ -320,6 +353,25 @@ async function loadAgentArchiveOperations() {
   } satisfies Handlers;
 }
 
+async function loadSessionColdOperations() {
+  const { sweepSessionColdInTransaction } =
+    await import("../config/sessions/session-cold-storage-worker.js");
+  return {
+    "session.cold.sweep": (
+      input: { sessionId: string; afterSeq?: number; maxRows: number },
+      { writeTransaction, admit },
+    ) => {
+      const startedAt = performance.now();
+      const rows = writeTransaction("session.cold.sweep", "Cold transcript cleanup", (database) => {
+        const deleted = sweepSessionColdInTransaction(database, input);
+        admit("commit");
+        return deleted;
+      });
+      return { ...rows, elapsedMs: performance.now() - startedAt };
+    },
+  } satisfies Handlers;
+}
+
 async function loadAgentAcpOperations() {
   const kernel = await import("../acp/runtime/session-meta-entry.worker.js");
   return {
@@ -361,7 +413,6 @@ async function loadAgentReactionOperations() {
 async function loadAgentPendingInputOperations() {
   const pending = await import("../config/sessions/session-pending-input-operations.kernel.js");
   const kernel = await import("../config/sessions/session-pending-input-withdrawal.worker.js");
-  const history = await import("../config/sessions/session-pending-input-history-reconcile.js");
   return {
     "session.pendingInputs.read": (
       input: Parameters<typeof pending.readPendingInput>[1],
@@ -370,20 +421,7 @@ async function loadAgentPendingInputOperations() {
     "session.pendingInputs.mutate": (
       input: Parameters<typeof pending.mutatePendingInput>[0],
       context,
-    ) => pending.mutatePendingInput(input, context, deferSqliteWorkerCommitReceipt),
-    "session.pendingInputs.interruptHistory": (
-      input: Parameters<typeof history.interruptPendingInputHistoryInDatabase>[2],
-      { open, options, admit },
-    ) => {
-      const database = open();
-      return history.interruptPendingInputHistoryInDatabase(
-        database,
-        options,
-        input,
-        admit,
-        (receipt) => deferSqliteWorkerCommitReceipt(database.db, receipt),
-      );
-    },
+    ) => void pending.mutatePendingInput(input, context, deferSqliteWorkerCommitReceipt),
     "session.pendingInputs.withdraw": (
       input: Parameters<typeof kernel.discardSessionPendingInputInWorker>[2],
       { open, options, admit },
@@ -539,20 +577,24 @@ export function createAgentWorkerOperationLoaders(
     "session.maintenance.size": loadAgentMaintenanceFinalizationOperations,
     "session.nativeBindings.delete": loadAgentNativeBindingOperations,
     "session.messageCut.commit": loadAgentMessageCutOperations,
+    "session.messageCut.preflight": loadAgentMessageCutOperations,
     "trajectory.events.append": loadAgentTrajectoryOperations,
+    "trajectory.archive.advance": loadAgentTrajectoryOperations,
+    "trajectory.archive.ack": loadAgentTrajectoryOperations,
     "trajectory.retention.begin": loadAgentTrajectoryOperations,
     "trajectory.retention.delete": loadAgentTrajectoryOperations,
     "session.archives.preparePublication": loadAgentArchiveOperations,
     "session.archives.recordPublication": loadAgentArchiveOperations,
+    "session.cold.sweep": loadSessionColdOperations,
     "session.transcript.initialize": loadAgentTranscriptOperations,
     "session.transcript.rawDelta.read": loadAgentTranscriptReadOperations,
     "session.transcript.watermark.read": loadAgentTranscriptReadOperations,
     "session.transcript.visibleDelta.read": loadAgentTranscriptReadOperations,
+    "session.transcript.replayGroups.read": loadAgentTranscriptReadOperations,
     "session.transcript.memoryCapture.read": loadAgentTranscriptReadOperations,
     "session.transcript.anchors.read": loadAgentTranscriptReadOperations,
     "session.transcript.coldMetadata.read": loadAgentTranscriptReadOperations,
     "session.entries.replace": loadAgentReplacementOperations,
-    "session.restart.recover": loadAgentRestartRecoveryOperations,
     "session.entry.acp": loadAgentAcpOperations,
     "session.providerReview.compare": loadAgentProviderReviewOperations,
     "session.reaction.set": loadAgentReactionOperations,
@@ -563,14 +605,19 @@ export function createAgentWorkerOperationLoaders(
     "session.pendingInputs.withdraw": loadAgentPendingInputOperations,
     "session.pendingInputs.read": loadAgentPendingInputOperations,
     "session.pendingInputs.mutate": loadAgentPendingInputOperations,
-    "session.pendingInputs.interruptHistory": loadAgentPendingInputOperations,
     "session.archivePruning.deletePublished": loadAgentArchivePruningOperations,
     "session.archivePruning.pruneRetention": loadAgentArchivePruningOperations,
     "session.archivePruning.removeLegacy": loadAgentArchivePruningOperations,
     "session.archivePruning.reclaimPages": loadAgentArchivePruningOperations,
     "session.maintenance.prepare": loadMaintenanceOperations,
     "session.maintenance.metadata": loadMaintenanceOperations,
+    "toolUsage.prune": loadAgentToolUsageOperations,
+    "toolUsage.flush": loadAgentToolUsageOperations,
+    "toolUsage.firstSeen": loadAgentToolUsageOperations,
+    "toolUsage.reset": loadAgentToolUsageOperations,
+    "toolUsage.import": loadAgentToolUsageOperations,
     "usageCache.writeRollup": loadUsageCacheOperations,
+    "usageCache.writeQuarters": loadUsageCacheOperations,
     "usageCache.prune": loadUsageCacheOperations,
     "usageCache.retireLegacy": loadUsageCacheOperations,
     "session.rowTranscript.backfill": loadSessionRowBackfillOperations,

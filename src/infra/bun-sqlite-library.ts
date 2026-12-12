@@ -6,6 +6,7 @@ import { resolveStandaloneSidecarRoot } from "../../cli-invocation.mjs";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { probeSqliteNativeClose } from "./bun-sqlite-close-probe.js";
 import { probeBunSqliteLibrary } from "./bun-sqlite-library-probe.js";
+import { PROCESS_MACHINE_IDENTITY_KEY } from "./current-machine-identity.js";
 import { parseDiagnosticEnvFlags } from "./diagnostic-flags-env.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
 import { isSqliteWalResetSafeVersion } from "./sqlite-runtime-version.js";
@@ -235,13 +236,31 @@ function selectionError(path: string, error: unknown, bundled = false): Error {
   );
 }
 
+function readPublishedSqliteLibrarySelection(): SqliteLibrarySelection | undefined {
+  // SAFETY: The runtime selector publishes this fact for the process and its worker threads.
+  return getEnvironmentData(WORKER_SELECTION_KEY) as SqliteLibrarySelection | undefined;
+}
+
+/** Carry SQLite admission into a new process, including launches with a projected environment. */
+export function withSelectedSqliteLibraryEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!process.versions.bun || process.platform !== "darwin") {
+    return env;
+  }
+  // File-only worker operations can run before SQLite admission.
+  const selection = readPublishedSqliteLibrarySelection();
+  return selection &&
+    selection.source !== "runtime" &&
+    env.OPENCLAW_SQLITE_LIBRARY !== selection.path
+    ? { ...env, OPENCLAW_SQLITE_LIBRARY: selection.path }
+    : env;
+}
+
 function createRuntimeSelector(): ReturnType<typeof createSelector> {
   const isBun = Boolean(process.versions.bun);
   const sharedLibrary = isBun && process.platform === "darwin";
   let inherited: SqliteLibrarySelection | undefined;
   if (sharedLibrary && !isMainThread) {
-    // SAFETY: Only this selector publishes the chosen fact; workers inherit Node's structured clone.
-    inherited = getEnvironmentData(WORKER_SELECTION_KEY) as SqliteLibrarySelection | undefined;
+    inherited = readPublishedSqliteLibrarySelection();
   }
   const select = createSelector();
   let published = false;
@@ -290,6 +309,7 @@ export function captureSqliteWorkerEnvironmentData(
     // Opaque owner facts include absence, which clears a retained carrier's previous snapshot.
     [SQLITE_NATIVE_RUNTIME_ADMISSION_KEY, getEnvironmentData(SQLITE_NATIVE_RUNTIME_ADMISSION_KEY)],
     [SQLITE_DATABASE_ADMISSIONS_KEY, databaseAdmissions],
+    [PROCESS_MACHINE_IDENTITY_KEY, getEnvironmentData(PROCESS_MACHINE_IDENTITY_KEY)],
   ];
 }
 

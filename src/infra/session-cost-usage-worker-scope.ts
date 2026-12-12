@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import type { SessionCostWorkerLane } from "../config/sessions/session-transcript-read-pools.js";
 import {
   acquireHistoryDatabaseResource,
   armDatabaseWorkerIdleRetirement,
@@ -11,7 +12,6 @@ import {
   releaseRetiredDatabaseCustody,
   rotateDatabaseWorkers,
   type HistoryDatabaseResource,
-  type SessionCostWorkerLane,
   type SessionDatabaseCleanup,
 } from "../config/sessions/session-transcript-worker-resources.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -177,7 +177,7 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                 signal,
                 onExecutionSettled: ({ retired }) => {
                   executionSettled = true;
-                  if (retired && dispatched) {
+                  if (retired && dispatched && lane.pool.getSnapshot().maxWorkers === 1) {
                     custody.native = false;
                     releaseRetiredDatabaseCustody(lane);
                   }
@@ -208,6 +208,8 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                   : undefined,
               },
             ),
+          [],
+          signal,
         );
         if (!reply.ok) {
           throw new UsageCostWorkerReplyError(reply.error);

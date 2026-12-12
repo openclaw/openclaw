@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawChatUI
 import OpenClawIPC
+import OpenClawKit
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
@@ -8,6 +9,10 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct QuickChatModelTests {
+    private static let screenshotPNG = Data(
+        base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAA" +
+            "C0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
     @Test(arguments: ["started", "ok", "in_flight"])
     func `accepted send clears text`(_ status: String) async {
         let model = self.makeModel(sendStatus: status)
@@ -56,7 +61,11 @@ struct QuickChatModelTests {
         #expect(model.text == "hello")
     }
 
-    @Test func `unchanged draft reuses idempotency key after transport failure`() async {
+    @Test(arguments: [(false, false), (true, true), (true, false)])
+    func `reopened draft reuses its key only in the original conversation`(
+        sentToRecent: Bool, retryInRecent: Bool) async throws
+    {
+        let recent = QuickChatSessionTargetOverride(key: "agent:main:recent", displayName: "Recent")
         var keys: [String] = []
         let model = self.makeModel(sendHandler: { _, _, _, _, idempotencyKey, _ in
             keys.append(idempotencyKey)
@@ -64,12 +73,23 @@ struct QuickChatModelTests {
             return "started"
         })
         await self.prepare(model)
+        if sentToRecent { model.selectSessionOverride(recent) }
         model.text = "hello"
 
         #expect(await !(model.send()))
+        model.endPresentation()
+        await self.prepare(model)
+        if retryInRecent {
+            model.text = "Unsent draft in main"
+            model.selectSessionOverride(recent)
+        }
+        if sentToRecent != retryInRecent {
+            #expect(model.text.isEmpty)
+            model.text = "hello"
+        }
         #expect(await model.send())
-        #expect(keys.count == 2)
-        #expect(keys[0] == keys[1])
+        try #require(keys.count == 2)
+        #expect((keys[0] == keys[1]) == (sentToRecent == retryInRecent))
     }
 
     @Test func `no-op reasoning selection preserves idempotent retry`() async {
@@ -335,15 +355,125 @@ struct QuickChatModelTests {
         #expect(model.messagePlaceholder == "Message work")
     }
 
-    @Test func `recent override resets on hide`() async {
-        let model = self.makeModel()
+    @Test func `dismissed reply returns only in its own conversation`() async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "test")
+        var sent: [String] = []
+        let model = self.makeModel(
+            draftStore: store,
+            sendHandler: { key, _, text, _, _, _ in
+                sent.append("\(key): \(text)")
+                return "ok"
+            })
+        let recent = QuickChatSessionTargetOverride(key: "agent:main:notes", displayName: "Notes")
         await self.prepare(model)
-        model.selectSessionOverride(QuickChatSessionTargetOverride(key: "agent:main:other", displayName: "Other"))
-
+        model.text = "Main draft"
+        await model.persistDrafts()
+        #expect(await store.quickChatDraft(for: .init(sessionKey: "agent:main:main", agentID: nil)) == "Main draft")
+        model.selectSessionOverride(recent)
+        model.text = "Notes reply"
+        #expect(!model.canSend) // The stored reply has not finished loading.
         model.endPresentation()
+        await self.prepare(model)
 
         #expect(model.targetSessionOverride == nil)
-        #expect(model.sessionKey.isEmpty)
+        try await TestWait.observed("main draft is ready") { model.canCaptureWindow }
+        #expect(await model.send())
+        model.selectSessionOverride(recent)
+        try await TestWait.observed("reply is ready") { model.canCaptureWindow }
+        #expect(await model.send())
+        #expect(sent == ["agent:main:main: Main draft", "agent:main:notes: Notes reply"])
+        let parkedReply = await store.quickChatDraft(for: .init(sessionKey: recent.key, agentID: nil))
+        #expect(parkedReply == "")
+    }
+
+    @Test(arguments: [false, true])
+    func `offline main draft follows the resolved default conversation`(_ sending: Bool) async {
+        var online = false
+        let latch = SendLatch()
+        let model = self.makeModel(
+            fallbackKey: "main",
+            agentsProvider: {
+                guard online else { throw FakeSendError.rejected }
+                return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
+            },
+            sendHandler: { _, _, _, _, _, _ in try await latch.wait() })
+        await self.prepare(model)
+        model.text = "Offline draft"
+        let send = sending ? Task { await model.send() } : nil
+        if sending {
+            while !latch.started {
+                await Task.yield()
+            }
+        }
+        model.endPresentation()
+        online = true
+        await self.prepare(model)
+        if let send {
+            latch.finish(with: "started")
+            #expect(await send.value)
+        }
+        #expect(model.sessionKey == "agent:work:main")
+        #expect(model.text == (sending ? "" : "Offline draft"))
+    }
+
+    @Test(.testWaitLimit, arguments: [false, true])
+    func `quit saves the next edit while a send is pending for offline reopening`(screenshot: Bool) async throws {
+        let directory = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "test")
+        let latch = SendLatch()
+        var pendingCaptionEdit: (() -> Void)?
+        func connectionGate() -> QuickChatConnectionGate {
+            pendingCaptionEdit?()
+            pendingCaptionEdit = nil
+            return .available
+        }
+        let model = self.makeModel(draftStore: store, gate: connectionGate(), sendHandler: { _, _, message, _, _, _ in
+            #expect(message == "First message")
+            return try await latch.wait()
+        })
+        await self.prepare(model)
+        model.text = "First message"
+        try await TestWait.observed("first draft ready") { model.canSend }
+        let send = Task {
+            if screenshot {
+                let id = try #require(model.beginCapturePipeline())
+                let png = try #require(Self.screenshotPNG)
+                // Deliver the edit when the encoded screenshot checks its connection for dispatch.
+                pendingCaptionEdit = { model.text = "Follow-up" }
+                return await model.sendCapturedImage(pipelineID: id, data: png, label: "Window", fileName: "window.jpg")
+            }
+            return await model.send()
+        }
+        try await TestWait.state("pending send") { latch.started }
+        if !screenshot { model.text = "Follow-up" }
+        await model.persistDrafts()
+        let parked = await store.quickChatDraft(for: .init(sessionKey: "agent:main:main", agentID: nil))
+        latch.finish(with: "started")
+        #expect(try await send.value)
+        #expect(parked == "Follow-up")
+
+        var online = false
+        let reopened = self.makeModel(
+            fallbackKey: "main", draftStore: store, gate: online ? .available : .disconnected,
+            agentsProvider: {
+                guard online else { throw FakeSendError.rejected }
+                return Self.agentsResult(defaultID: "work", agentIDs: ["work"])
+            })
+        await self.prepare(reopened)
+        await reopened.persistDrafts()
+        #expect(reopened.text == "Follow-up")
+        online = true
+        #expect(!reopened.canUseModelControls)
+        #expect(await !reopened.send())
+        #expect(reopened.sessionKey == "agent:work:main")
+        #expect(reopened.canUseModelControls)
     }
 
     @Test func `agent switch clears recent override`() async {
@@ -457,33 +587,82 @@ struct QuickChatModelTests {
             agentID: nil))
     }
 
-    @Test func `edits during a screenshot send survive and keep their draft`() async throws {
+    @Test(.testWaitLimit, arguments: ["accepted", "startup", "replaced-gateway"])
+    func `pending screenshot keeps its payload and draft without crossing gateway replacement`(
+        scenario: String) async throws
+    {
         let latch = SendLatch()
-        var receivedMessage: String?
-        let model = self.makeModel(sendHandler: { _, _, message, _, _, _ in
-            receivedMessage = message
-            return try await latch.wait()
+        let source = try GatewayConnectionEndpointSource(url: #require(URL(string: "ws://quickchat-test.invalid")))
+        var sends: [Data] = []
+        let recordSend: @MainActor @Sendable (Data) -> Int = { params in
+            sends.append(params)
+            return sends.count
+        }
+        let sockets = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, index in
+                guard index > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: Data()
+                }
+                let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                try #require(frame["method"] as? String == "chat.send")
+                let params = try #require(frame["params"] as? [String: Any])
+                let attempt = try await recordSend(JSONSerialization.data(withJSONObject: params, options: .sortedKeys))
+                var response: [String: Any] = try [
+                    "type": "res", "id": #require(frame["id"] as? String), "ok": true,
+                    "payload": ["runId": #require(params["idempotencyKey"] as? String), "status": "started"],
+                ]
+                if attempt == 1 {
+                    _ = try await latch.wait()
+                    if scenario != "accepted" {
+                        response["ok"] = false
+                        response["error"] = [
+                            "code": "UNAVAILABLE", "message": "Agent is preparing", "retryable": true,
+                            "retryAfterMs": 1,
+                            "details": ["reason": "startup-sidecars", "method": "chat.send"],
+                        ]
+                    }
+                }
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: response)))
+            })
         })
+        let gateway = GatewayConnection(
+            configProvider: { source.snapshot().config },
+            sessionBox: WebSocketSessionBox(session: sockets))
+        let model = self.makeModel(sendHandler: QuickChatModel.gatewaySendProvider(gateway: gateway))
         await self.prepare(model)
-        let png =
-            try #require(
-                Data(
-                    base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let png = try #require(Self.screenshotPNG)
         let pipelineID = try #require(model.beginCapturePipeline())
         let send = Task { await model.sendCapturedImage(
-            pipelineID: pipelineID,
-            data: png,
-            label: "Safari — Docs",
-            fileName: "window-safari.jpg") }
+            pipelineID: pipelineID, data: png, label: "Synthetic window", fileName: "window.jpg") }
+        defer {
+            model.cancelAllTasks()
+            latch.finish(with: "started")
+        }
         while !latch.started {
+            try Task.checkCancellation()
             await Task.yield()
         }
-        // The screenshot send is suspended in flight; edits made now must survive it.
         model.text = "typed while sending"
+        #expect(model.sendState == .sending)
+        if scenario == "replaced-gateway" {
+            try source.setURL(#require(URL(string: "ws://replacement-test.invalid")))
+        }
         latch.finish(with: "started")
+        let accepted = await send.value
+        await gateway.shutdown()
 
-        #expect(await send.value)
-        #expect(receivedMessage == "Screenshot: Safari — Docs")
+        #expect(accepted == (scenario != "replaced-gateway"))
+        try #require(sends.count == (scenario == "startup" ? 2 : 1))
+        let first = try #require(JSONSerialization.jsonObject(with: sends[0]) as? [String: Any])
+        #expect(first["message"] as? String == "Screenshot: Synthetic window")
+        #expect(first["sessionKey"] as? String == "agent:main:main")
+        #expect((first["attachments"] as? [[String: Any]])?.count == 1)
+        if accepted { #expect(model.lastAcceptedIdempotencyKey == first["idempotencyKey"] as? String) }
+        if scenario == "startup" { #expect(sends[0] == sends[1]) }
+        #expect(sockets.snapshotMakeCount() == 1)
         #expect(model.text == "typed while sending")
         #expect(model.sendState == .idle)
     }
@@ -526,32 +705,71 @@ struct QuickChatModelTests {
         #expect(model.sendState == .idle)
     }
 
-    @Test func `window screenshot sends attachment and default caption`() async throws {
-        var receivedMessage: String?
-        var receivedAttachments: [OpenClawChatAttachmentPayload] = []
-        let model = self.makeModel(sendHandler: { _, _, message, _, _, attachments in
-            receivedMessage = message
-            receivedAttachments = attachments
+    @Test(arguments: [
+        ("", "retry"), ("", "cancelled"),
+        ("Explain this", "retry"), ("Explain this", "edit"), ("Explain this", "target"),
+    ])
+    func `rejected screenshot keeps its payload for an unchanged retry`(
+        _ draft: String,
+        _ action: String) async throws
+    {
+        var sentMessages: [String] = []
+        var sentAttachments: [[OpenClawChatAttachmentPayload]] = []
+        var sentKeys: [String] = []
+        var sentSessions: [String] = []
+        let model = self.makeModel(sendHandler: { session, _, message, _, key, attachments in
+            sentSessions.append(session)
+            sentMessages.append(message)
+            sentAttachments.append(attachments)
+            sentKeys.append(key)
+            if sentKeys.count == 1 {
+                if action == "cancelled" {
+                    throw GatewayResponseError(
+                        method: "chat.send",
+                        code: "INVALID_REQUEST",
+                        message: "Cancelled",
+                        details: ["reason": AnyCodable("chat-input-cancelled")])
+                }
+                throw GatewayResponseError(
+                    method: "chat.send",
+                    code: "UNAVAILABLE",
+                    message: "Synthetic startup refusal",
+                    details: [
+                        "reason": AnyCodable("startup-sidecars"),
+                        "retryable": AnyCodable(true),
+                        "method": AnyCodable("chat.send"),
+                    ])
+            }
             return "started"
         })
         await self.prepare(model)
-        let png =
-            try #require(
-                Data(
-                    base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
-
+        model.text = draft
+        let png = try #require(Self.screenshotPNG)
         let pipelineID = try #require(model.beginCapturePipeline())
-        #expect(await model.sendCapturedImage(
-            pipelineID: pipelineID,
-            data: png,
-            label: "Safari — Docs",
-            fileName: "window-safari.jpg"))
-        #expect(receivedMessage == "Screenshot: Safari — Docs")
-        #expect(receivedAttachments.count == 1)
-        #expect(receivedAttachments[0].type == "file")
-        #expect(receivedAttachments[0].mimeType == "image/jpeg")
-        #expect(receivedAttachments[0].fileName == "window-safari.jpg")
-        #expect(!receivedAttachments[0].content.hasPrefix("data:"))
+        #expect(await !(model.sendCapturedImage(
+            pipelineID: pipelineID, data: png, label: "Synthetic window", fileName: "window.jpg")))
+        guard case .failed = model.sendState else {
+            Issue.record("expected visible screenshot send failure")
+            return
+        }
+        #expect(sentMessages[0] == (draft.isEmpty ? "Screenshot: Synthetic window" : draft))
+        let attachment = try #require(sentAttachments[0].first)
+        #expect(attachment.type == "file" && attachment.mimeType == "image/jpeg")
+        #expect(attachment.fileName == "window.jpg" && !attachment.content.hasPrefix("data:"))
+        if action == "edit" { model.text = "Replacement" }
+        if action == "target" {
+            model.selectSessionOverride(.init(key: "agent:main:other", displayName: "Other"))
+            #expect(!model.canSend)
+            model.selectSessionOverride(nil)
+            #expect(model.text == draft)
+        }
+        #expect(model.canSend)
+        #expect(await model.send())
+        try #require(sentKeys.count == 2)
+        #expect((sentKeys[0] == sentKeys[1]) == (action == "retry"))
+        #expect(sentMessages[1] == (action == "edit" ? "Replacement" : sentMessages[0]))
+        #expect(sentAttachments[1] == (action == "retry" || action == "cancelled" ? [attachment] : []))
+        #expect(sentSessions[1] == "agent:main:main")
     }
 
     @Test func `message assembly appends context block`() {
@@ -627,7 +845,9 @@ struct QuickChatModelTests {
     }
 
     private func makeModel(
-        gate: QuickChatConnectionGate = .available,
+        fallbackKey: String = "agent:main:main",
+        draftStore: OpenClawChatSQLiteTranscriptCache? = nil,
+        gate: @autoclosure @escaping @MainActor () -> QuickChatConnectionGate = .available,
         sendStatus: String = "ok",
         sendError: Error? = nil,
         permissionStatus: [Capability: Bool]? = nil,
@@ -635,7 +855,9 @@ struct QuickChatModelTests {
         sendHandler: QuickChatModel.SendProvider? = nil) -> QuickChatModel
     {
         QuickChatModel(
-            sessionKeyProvider: { "agent:main:main" },
+            gatewayID: { draftStore?.gatewayID },
+            draftStore: { _ in draftStore },
+            sessionKeyProvider: { fallbackKey },
             agentsProvider: agentsProvider ?? {
                 Self.agentsResult(defaultID: "main", agentIDs: ["main"], names: ["Molty"])
             },
@@ -652,8 +874,10 @@ struct QuickChatModelTests {
             permissionGrantProvider: { capabilities in
                 Dictionary(uniqueKeysWithValues: capabilities.map { ($0, true) })
             },
-            connectionGateProvider: { gate },
+            connectionGateProvider: gate,
+            frontmostAppNameProvider: { "Finder" },
             modelControlsProvider: { _ in .testFixture },
+            modelCatalogEventsProvider: { AsyncStream { $0.finish() } },
             settingsPatchProvider: { _, _ in nil })
     }
 

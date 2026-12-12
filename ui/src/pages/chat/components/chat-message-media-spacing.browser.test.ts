@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { en } from "../../../i18n/locales/en.ts";
-import { prepareChatMessageRender } from "./chat-message-markdown-view.tsx";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { managedSource } from "./chat-message-media.test-helpers.ts";
 import { createGroupedMessageHarness } from "./chat-message-native.test-support.tsx";
 import baseCss from "../../../styles/base.css?inline";
@@ -84,8 +84,6 @@ function blocks(container: HTMLElement) {
   return all(container, ".chat-text > p, .chat-image-frame, .chat-assistant-attachment-card");
 }
 const rect = (element: Element) => element.getBoundingClientRect();
-const expectMargins = (element: Element, marginTop: string) =>
-  expect(getComputedStyle(element)).toMatchObject({ marginTop, marginBottom: "0px" });
 const geometry = (container: HTMLElement) =>
   blocks(container).map((element) => rect(element).toJSON());
 function expectRhythm(container: HTMLElement, count: number) {
@@ -182,23 +180,20 @@ it.each(["assistant", "user"])("separates all heading levels in %s messages", (r
   const { container, draw } = mount(390, "light");
   for (const textSize of [14, 20]) {
     document.documentElement.style.setProperty("--chat-text-size", `${textSize}px`);
-    for (const level of [1, 2, 3, 4]) {
+    for (const level of [1, 2, 3, 4, 5, 6]) {
       const heading = "#".repeat(level);
-      const markdown = `${heading} First\n\nFirst paragraph.\n\nSecond paragraph.\n\n${heading} Section\n\nFollowing paragraph.\n\n- Item\n\n> Quote\n\n\`\`\`text\nCode\n\`\`\``;
+      const markdown = `${heading} First\n\nFirst paragraph.\n\nSecond paragraph.\n\n${heading} Section\n\n${heading} Subsection\n\nFollowing paragraph.\n\n- Item\n\n> Quote\n\n\`\`\`text\nCode\n\`\`\``;
       draw(markdown, false, role);
       const root = container.querySelector(".chat-text")!;
       const headings = root.querySelectorAll(`h${level}`);
-      expect(headings).toHaveLength(2);
-      expectMargins(headings[0]!, "0px");
-      expectMargins(headings[1]!, `${textSize * 1.5}px`);
-      const previous = headings[1]!.previousElementSibling!;
-      expect(
-        Math.abs(rect(headings[1]!).top - rect(previous).bottom - textSize * 1.5),
-      ).toBeLessThanOrEqual(0.5);
-      for (const block of root.querySelectorAll(
-        ":scope > p, :scope > ul, :scope > blockquote, :scope > .code-block-wrapper",
-      )) {
-        expectMargins(block, `${textSize}px`);
+      expect(headings).toHaveLength(3);
+      expect(rect(headings[0]!).top).toBeCloseTo(rect(root).top, 0);
+      for (const block of Array.from(root.children).slice(1)) {
+        const previous = block.previousElementSibling!;
+        const headingTags = "h1, h2, h3, h4, h5, h6";
+        const scale = previous.matches(headingTags) ? 0.4 : block.matches(headingTags) ? 1.5 : 1;
+        const gap = rect(block).top - rect(previous).bottom;
+        expect(Math.abs(gap - textSize * scale)).toBeLessThanOrEqual(0.5);
       }
     }
   }

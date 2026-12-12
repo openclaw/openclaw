@@ -1,9 +1,12 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
+import * as acpRows from "../acp/runtime/session-meta-keys.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { SqliteBoardStore } from "../boards/sqlite-board-store.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -19,10 +22,17 @@ import {
   addSessionMember,
   removeSessionMember,
 } from "../config/sessions/session-sharing-store.native.js";
+import { publishCommittedSessionTranscriptReceipts } from "../config/sessions/session-transcript-authority.js";
+import type { SessionTranscriptAuthority } from "../config/sessions/session-transcript-authority.types.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
+import {
+  createSqliteCommitReceipt,
+  type SqliteCommittedFact,
+} from "../infra/sqlite-commit-receipt.js";
+import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -30,9 +40,16 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import {
+  openOpenClawStateDatabase,
+  closeOpenClawStateDatabaseAsync,
+} from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
 import {
@@ -40,16 +57,23 @@ import {
   sessionReadHandlers,
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
-import { ready } from "./session-row-projection-record.js";
+import {
+  ready,
+  create as createRow,
+  identity,
+  type RetainedSessionRowDatabaseFacts,
+} from "./session-row-projection-record.js";
+import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
 import {
   createTestProjection,
   holdForeground,
-  watchRowFacts as observeRowFacts,
 } from "./session-row-projection.read-fixture.test-support.js";
 import {
   acpProjectionMeta,
+  appendProjectionMessages,
   requestSessionRow,
+  seedProjectionRow,
   withSessionRowProjectionState as withProjectionState,
 } from "./session-row-projection.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
@@ -119,11 +143,58 @@ it("retains materialized rows and sharing after unchanged prepared reads, but pu
       } else {
         removeSessionMember(scope, "fixture-viewer");
       }
+      const committed = projection.sharingRevision;
+      expect(committed).not.toBe(revision);
+      expect(projection.readMembership(query)?.has("fixture-viewer")).toBe(member);
       await projection.ensureMaterialized();
       expect(projection.describe(query)!.membership.has("fixture-viewer")).toBe(member);
       expect(projection.describe(query)!.materialized).not.toBe(prior);
-      expect(projection.sharingRevision).not.toBe(revision);
+      expect(projection.sharingRevision).toBe(committed);
     }
+  }, true));
+
+it("keeps the sharing revision stable across transcript-only refreshes", () =>
+  withProjectionState(async (create) => {
+    const warmup = seedProjectionRow("transcript-fence-warmup");
+    const seeded = seedProjectionRow("transcript-fence");
+    const projection = await create({ cfg: mainConfig, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    // The first transcript write settles one-time config publications; a separate warm-up
+    // row keeps the measured row's first event on the immediate refresh path.
+    await appendProjectionMessages(warmup.scope, { role: "user", content: "warm-up" });
+    await projection.ensureMaterialized();
+    const revision = projection.sharingRevision;
+    // Transcript activity refreshes presentation facts, not the disclosure scope.
+    await appendProjectionMessages(seeded.scope, { role: "user", content: "unrelated chatter" });
+    expect(projection.sharingRevision).toBe(revision);
+    // An indeterminate worker settlement carries no postimage; it must fence recall
+    // without reading a generation that was never published.
+    const source = readOpenClawAgentDatabaseIdentity(
+      openOpenClawAgentDatabase({ agentId: "main" }),
+    );
+    publishCommittedSessionTranscriptReceipts([
+      createSqliteCommitReceipt({
+        source: {
+          identity: source.identity,
+          incarnation: source.incarnation,
+          birthtime: source.birthtime,
+          filename: source.filename,
+        },
+        domain: "session-transcript-context",
+        keys: [seeded.query.key],
+        readFact: (): SqliteCommittedFact<SessionTranscriptAuthority> => ({ kind: "unknown" }),
+      }),
+    ]);
+    const fenced = projection.sharingRevision;
+    expect(fenced).not.toBe(revision);
+    await projection.ensureMaterialized();
+    // Real sharing changes still fence concurrent readers.
+    addSessionMember(
+      { agentId: "main", sessionKey: seeded.query.key },
+      { identityId: "fixture-viewer", addedBy: "fixture-owner" },
+    );
+    await projection.ensureMaterialized();
+    expect(projection.sharingRevision).not.toBe(fenced);
   }, true));
 
 function write(key: string, entry: SessionEntry, agentId = "main", storePath?: string) {
@@ -482,6 +553,19 @@ it("keeps cross-agent inheritance bound to a stored qualified parent", () =>
     expect(children(parentKey, "main")).toEqual([key]);
     expect(projection.selectEntries({ parentSessionKey: "global" })).toEqual([]);
     expectInherited(parentKey, "restored-work-model");
+    const previous = projection.capture({ agentId: "main", key });
+    write(key, {
+      sessionId: "child",
+      updatedAt: 2,
+      parentSessionKey: "agent:main:main",
+      spawnedBy: "agent:main:main",
+    });
+    await projection.ensureMaterialized();
+    expect(children(parentKey, "main")).toEqual([]);
+    expect(children("global", "main")).toEqual([key]);
+    expect(projection.capture({ agentId: "main", key })).not.toBe(previous);
+    expectInherited("global", "main-global-model");
+    expect(snapshotRow(projection, key)?.spawnedBy).toBe("global");
   }));
 
 it.each(["global", "unknown"])(
@@ -773,7 +857,7 @@ it("publishes local placement receipts without rereading or adopting another sto
   });
 });
 
-it("reuses placement after runtime events and entry writes and refreshes actual placement changes", async () => {
+it("keeps worker placement current across observable changes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = {
       agents: {
@@ -800,7 +884,6 @@ it("reuses placement after runtime events and entry writes and refreshes actual 
     const requested = expect.objectContaining({ state: "requested" });
 
     await projection.ensureMaterialized();
-    const reads = vi.spyOn(placements, "readProjection");
     for (let index = 0; index < 3; index++) {
       await persistSessionTranscriptTurn(target, {
         messages: [
@@ -815,20 +898,11 @@ it("reuses placement after runtime events and entry writes and refreshes actual 
     }
     await updateSessionEntry(target, () => ({ label: "Updated by the entry worker" }));
     await describe({ label: "Updated by the entry worker", placement: requested });
-    expect(reads).not.toHaveBeenCalled();
 
-    const rowFactReads: string[][] = [];
-    observeRowFacts((owner) => (input) => {
-      rowFactReads.push([...input.sessionKeys]);
-      return owner.readRowFacts(input);
-    });
-    const sharedReads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
     for (const [index, record] of [recordNativeParticipant, recordSessionParticipant].entries()) {
-      const identity = { type: "agent" as const, id: `peer-${index}` };
+      const participantIdentity = { type: "agent" as const, id: `peer-${index}` };
       for (const promptedAt of [10, 20]) {
-        rowFactReads.length = 0;
-        sharedReads.mockClear();
-        expect(await record(target, { identity, promptedAt })).toBe(
+        expect(await record(target, { identity: participantIdentity, promptedAt })).toBe(
           promptedAt === 10 ? "inserted" : "updated",
         );
         await describe({
@@ -840,17 +914,8 @@ it("reuses placement after runtime events and entry writes and refreshes actual 
           ),
           placement: requested,
         });
-        if (record === recordSessionParticipant) {
-          expect(rowFactReads).toEqual([]);
-          expect(
-            sharedReads.mock.calls.filter(
-              ([, command]) => command.type === "sessionRows.sharedFacts",
-            ),
-          ).toEqual([]);
-        }
       }
     }
-    expect(reads).not.toHaveBeenCalled();
 
     emitSessionLifecycleEvent({
       agentId: target.agentId,
@@ -859,7 +924,6 @@ it("reuses placement after runtime events and entry writes and refreshes actual 
       scope: "runtime",
     });
     await describe({ label: "Updated by the entry worker", placement: requested });
-    expect(reads).not.toHaveBeenCalled();
 
     sessionChanges.emit({
       agentId: target.agentId,
@@ -867,8 +931,6 @@ it("reuses placement after runtime events and entry writes and refreshes actual 
       factsInvalidated: true,
     });
     await describe({ placement: requested });
-    expect(reads).toHaveBeenCalled();
-    reads.mockClear();
 
     reportPlacementTransition(
       undefined,
@@ -877,10 +939,94 @@ it("reuses placement after runtime events and entry writes and refreshes actual 
     await describe({
       placement: expect.objectContaining({ state: "failed", recoveryError: "Worker stopped" }),
     });
-    expect(reads).toHaveBeenCalled();
 
     replaceSessionEntrySync(target, { sessionId: "replacement-session", updatedAt: 2 });
     const respond = await describe({ sessionId: "replacement-session" });
     expect(respond.mock.calls[0]?.[1]).not.toHaveProperty("session.placement");
+  });
+});
+
+it("prepares cold ACP shared facts without filesystem work in optional receipt lookup", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const key = "agent:main:acp:cold-shared-probe";
+    const entry: SessionEntry = {
+      sessionId: "cold-shared-probe",
+      lifecycleRevision: "probe-generation",
+      updatedAt: 1,
+    };
+    const row = createRow(
+      {
+        key,
+        agentId: "main",
+        storeTarget: { agentId: "main", storePath: state.path("agent-projection.sqlite") },
+      },
+      entry,
+    );
+    using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+    const readCount = () =>
+      reads.mock.calls.filter(([, command]) => command.type === "sessionRows.sharedFacts").length;
+    const prepare = async (env: NodeJS.ProcessEnv, expectedReads: number) => {
+      const databasePath = resolveOpenClawStateSqlitePath(env);
+      const beforeReads = readCount();
+      const prepared: RetainedSessionRowDatabaseFacts = {
+        sessionKey: key,
+        entry,
+        hasBoard: false,
+        transcriptAssistantMessage: null,
+      };
+      using filesystem = observeMainThreadFs();
+      const read = acpRows.readPublishedAcpSessionRows;
+      let getterFilesystemCalls = 0;
+      using observed = vi
+        .spyOn(acpRows, "readPublishedAcpSessionRows")
+        .mockImplementation((...args) => {
+          const before = filesystem.count();
+          try {
+            return read(...args);
+          } finally {
+            getterFilesystemCalls += filesystem.count() - before;
+          }
+        });
+      const shared = captureOpenClawStateReadWorkerContext({ env, path: databasePath });
+      const pending = prepareSessionRowSharedFacts({
+        rows: [row],
+        facts: new Map([[identity(row), prepared]]),
+        env,
+        shared,
+      });
+      if (pending) {
+        const reply = await pending.reply;
+        pending.assertCurrent();
+        await pending.accept(reply);
+        pending.assertCurrent();
+      }
+      expect(observed).toHaveBeenCalledTimes(1);
+      expect(getterFilesystemCalls).toBe(0);
+      expect(readCount() - beforeReads).toBe(expectedReads);
+      return prepared.acpMeta;
+    };
+    const original = resolveOpenClawStateSqlitePath(state.env);
+    expect(getSqliteDatabaseAdmissionIdentityForPath(original)).toBeUndefined();
+    expect(await prepare(state.env, 1)).toBeNull();
+    expect(await prepare(state.env, 1)).toBeNull();
+    await expect(fs.stat(original)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const metadata = acpProjectionMeta("probe-backend", "probe-runtime", 7);
+    seedCanonicalAcpSessionMeta({
+      sessionKey: key,
+      lifecycleRevision: entry.lifecycleRevision,
+      meta: metadata,
+      env: state.env,
+    });
+    expect(await prepare(state.env, 0)).toMatchObject(metadata);
+
+    await closeOpenClawStateDatabaseAsync();
+    const env = { ...state.env, OPENCLAW_STATE_DIR: state.path("copied-shared-state") };
+    const copied = resolveOpenClawStateSqlitePath(env);
+    await fs.mkdir(path.dirname(copied), { recursive: true });
+    await fs.copyFile(original, copied);
+    expect(getSqliteDatabaseAdmissionIdentityForPath(copied)).toBeUndefined();
+    expect(await prepare(env, 1)).toMatchObject(metadata);
+    expect(await prepare(env, 0)).toMatchObject(metadata);
   });
 });

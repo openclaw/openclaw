@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.js";
 import { ensureDevicePairSetupBootstrapToken } from "../../infra/device-bootstrap.js";
 import { decodePairingSetupCode } from "../../pairing/setup-code.js";
+import { loadBundledPluginPublicArtifactModuleSync } from "../../plugins/public-surface-loader.js";
 import * as processExec from "../../process/exec.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -25,6 +26,7 @@ import {
   handleArtifactTransferHttpRequest,
 } from "./artifact-transfer-http.js";
 import { useNodeBootstrapArtifactFixtures } from "./node-bootstrap-artifact.test-support.js";
+import * as installLocks from "./node-bootstrap-install-lock.js";
 import { createWorkerNodeEnrollmentManager } from "./node-enrollment.js";
 import { createWorkerEnvironmentStore, type WorkerEnvironmentStore } from "./store.js";
 import { createWorkerBootstrapArtifactTransferService } from "./worker-bootstrap-artifact-transfer-service.js";
@@ -141,6 +143,7 @@ describe("worker node enrollment", () => {
 
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-node-enrollment-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
     database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
     store = await createWorkerEnvironmentStore({ database, now: () => 1_000 });
     transfer = createWorkerBootstrapArtifactTransferService();
@@ -154,6 +157,7 @@ describe("worker node enrollment", () => {
       manager.stop();
     }
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     await fs.rm(root, { recursive: true, force: true });
@@ -169,6 +173,101 @@ describe("worker node enrollment", () => {
       "Cloud node bootstrap resolved a Gateway address that a cloud worker cannot reach (ws://localhost:19821, from plugins.entries.device-pair.config.publicUrl)",
     );
     expect(prepareArtifact).not.toHaveBeenCalled();
+  });
+
+  it.each(["codex", "runtime-plugin"])(
+    "scopes private Codex inputs to the selected %s runtime at enrollment",
+    async (pluginId) => {
+      const directory = path.join(root, "worker-provisioning", "codex");
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      const configPath = path.join(directory, "config.toml");
+      const helperPath = path.join(directory, "token.mjs");
+      const configToml =
+        'model_provider = "worker"\n[model_providers.worker]\nwire_api = "responses"\nauth = { command = "node", args = [' +
+        JSON.stringify(helperPath) +
+        "] }\n";
+      const helperScript = 'process.stdout.write("synthetic-worker-token")\n';
+      await fs.writeFile(configPath, configToml, { mode: 0o600 });
+      await fs.writeFile(helperPath, helperScript, { mode: 0o600 });
+      vi.stubEnv("OPENAI_API_KEY", "synthetic-gateway-only-token");
+      const record = await createProvisioning();
+      const manager = createManager({
+        prepareArtifact: async () => ({ ...artifact(), enabledPluginIds: [pluginId] }),
+      });
+      const runtime = await manager.prepareRuntime(record, bundle());
+      expect(runtime).not.toHaveProperty("workerCodex");
+      const enrollment = await manager.begin(record);
+      if (pluginId !== "codex") {
+        expect(enrollment).not.toHaveProperty("workerCodex");
+        return;
+      }
+      expect(enrollment.workerCodex).toEqual({
+        configToml,
+        helperScript,
+        helperPath,
+        configVersion: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+      const { resolveCodexWorkerAppServerCommand } = loadBundledPluginPublicArtifactModuleSync<{
+        resolveCodexWorkerAppServerCommand: (env: NodeJS.ProcessEnv, required: boolean) => string;
+      }>({ dirName: "codex", artifactBasename: "worker-provisioning-api.js" });
+      const command = resolveCodexWorkerAppServerCommand(process.env, true);
+      expect(command).toBe("codex.app-server.stdio.v1." + enrollment.workerCodex!.configVersion);
+      await fs.writeFile(helperPath, helperScript + "// changed\n");
+      const changed = await manager.begin(record);
+      expect(changed.workerCodex!.configVersion).not.toBe(enrollment.workerCodex!.configVersion);
+      expect(resolveCodexWorkerAppServerCommand(process.env, true)).toBe(
+        "codex.app-server.stdio.v1." + changed.workerCodex!.configVersion,
+      );
+      expect(JSON.stringify(enrollment.nodeBootstrap)).not.toContain("synthetic-worker-token");
+      expect(JSON.stringify(enrollment)).not.toContain("synthetic-gateway-only-token");
+    },
+  );
+
+  it.each([
+    "incomplete",
+    "malformed",
+    "outside helper",
+    "empty",
+    "oversized",
+    "public file",
+    "symlink",
+  ])("rejects %s private Codex bundle without issuing pairing credentials", async (invalid) => {
+    const directory = path.join(root, "worker-provisioning", "codex");
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    const helperPath = path.join(directory, "token.mjs");
+    const selectedHelper =
+      invalid === "outside helper" ? path.join(root, "outside.mjs") : helperPath;
+    const config =
+      'model_provider = "worker"\n[model_providers.worker]\nwire_api = "responses"\nauth = { command = "node", args = [' +
+      JSON.stringify(selectedHelper) +
+      "] }\n";
+    await fs.writeFile(
+      path.join(directory, "config.toml"),
+      invalid === "empty" ? "" : invalid === "malformed" ? "invalid [" : config,
+      { mode: 0o600 },
+    );
+    if (invalid !== "incomplete") {
+      await fs.writeFile(
+        helperPath,
+        invalid === "oversized" ? "x".repeat(16 * 1024 + 1) : "// private helper\n",
+        { mode: 0o600 },
+      );
+      if (invalid === "public file") {
+        await fs.chmod(helperPath, 0o644);
+      }
+    }
+    if (invalid === "symlink") {
+      await fs.rename(helperPath, path.join(root, "actual.mjs"));
+      await fs.symlink(path.join(root, "actual.mjs"), helperPath);
+    }
+    const manager = createManager({
+      prepareArtifact: async () => ({ ...artifact(), enabledPluginIds: ["codex"] }),
+    });
+    vi.mocked(ensureDevicePairSetupBootstrapToken).mockClear();
+    await expect(manager.begin(await createProvisioning())).rejects.toThrow(
+      /Worker Codex|Cloud worker Codex/,
+    );
+    expect(ensureDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
   });
 
   it("prepares requested-state artifacts without enrollment or transfer grants", async () => {
@@ -190,6 +289,51 @@ describe("worker node enrollment", () => {
       nodeDeviceId: null,
     });
     await provider.close();
+  });
+
+  it("overlaps a slow runtime lock with allocation and boot before granting installation", async () => {
+    const record = await createProvisioning();
+    const { provider } = await bootstrapArtifacts.fixture();
+    const entered = createDeferredCore();
+    const produceLock = vi
+      .spyOn(installLocks, "prepareNodeBootstrapInstallLock")
+      .mockImplementation(async () => {
+        entered.resolve();
+        await new Promise((resolve) => {
+          setTimeout(resolve, 96_600);
+        });
+        return bundle();
+      });
+    const manager = createManager({
+      prepareArtifact: async (_record, signal) => await provider.prepare(signal),
+    });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    const startedAt = Date.now();
+    let allocationReadyMs: number | undefined;
+    let installReadyMs: number | undefined;
+    const pending = manager.prepare(record).then(async () => {
+      allocationReadyMs = Date.now() - startedAt;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 88_000);
+      });
+      const runtime = await manager.prepareRuntime(record, bundle());
+      installReadyMs = Date.now() - startedAt;
+      return runtime;
+    });
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(200_000);
+      const runtime = await pending;
+      expect(runtime.nodeBootstrap.installLock?.sha256).toBe(bundle().tarballSha256);
+      expect(produceLock).toHaveBeenCalledTimes(1);
+      expect({ allocationReadyMs, installReadyMs }).toEqual({
+        allocationReadyMs: 0,
+        installReadyMs: 96_600,
+      });
+    } finally {
+      vi.useRealTimers();
+      await provider.close();
+    }
   });
 
   it.each(["caller", "shutdown"] as const)(
@@ -257,7 +401,7 @@ describe("worker node enrollment", () => {
   it("transfers the prepared project lock under the runtime's revocable authority", async () => {
     const record = await createProvisioning();
     const manager = createManager({
-      prepareArtifact: async () => ({ ...artifact(), installLock: bundle() }),
+      prepareArtifact: async () => ({ ...artifact(), installLock: Promise.resolve(bundle()) }),
     });
     const runtime = await manager.prepareRuntime(record, bundle());
     const lock = runtime.nodeBootstrap.installLock!;

@@ -1,10 +1,28 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import { BatchInput } from "./ingestion-contract.js";
-import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
+import type { AttachOutput } from "./attachment-contract.js";
+import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
+import { isOccurrencePeriod } from "./claim-occurrence.js";
+import { contradictsCitedPassage } from "./claim-polarity.js";
+import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import { referenceIds } from "./merge.js";
+import {
+  SavePage,
+  ClaimInput,
+  RelationshipInput,
+  type Receipt,
+  type WriteInput,
+  type WriteKind,
+} from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
   RelinkInput,
@@ -16,12 +34,28 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  NOTHING_SAVED,
+  UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
 } from "./remember-contract.js";
-import { planRemember, claimPayload } from "./remember.js";
+import {
+  planRemember,
+  claimPayload,
+  legacyRememberRepeatKey,
+  rememberOutput,
+  type PlannedItem,
+} from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
 import { StorageLifecycle } from "./storage-lifecycle.js";
-import { canonical, scopeKey, type Prepared } from "./storage-types.js";
+import type { StorageTables } from "./storage-tables.js";
+import {
+  blocked,
+  canonical,
+  scopeKey,
+  type DuplicateRememberPlan,
+  type Plan,
+  type Prepared,
+} from "./storage-types.js";
 import { digest } from "./vault.js";
 
 /** Why relink chose a subject, recorded as the annotation reason. */
@@ -30,12 +64,232 @@ const RELINK_BASIS = {
   hint: "page named by the saver's subject hint",
   mention: "only entity named in the claim text",
 } as const;
+/** Older batch receipts identify only the inserted records. Reconstruct exactly that digest. */
+function legacyRememberBatchIntent(
+  input: RememberInput,
+  requestId: string,
+  vaultId: string,
+  receipt: Receipt,
+  records: NonNullable<Plan["records"]>,
+): string | undefined {
+  const attribution = input.attribution;
+  if (typeof attribution !== "string") {
+    return undefined;
+  }
+  const items = (receipt.items ?? []).flatMap(({ key, id }) => {
+    const item = /^i\d+$/.test(key) ? input.items[Number(key.slice(1))] : undefined,
+      record = records.find((r) => r.id === id),
+      evidence = record?.metadata.evidence?.[0];
+    return item && record && evidence
+      ? [
+          {
+            key,
+            kind: "claim" as const,
+            input: claimPayload(
+              item,
+              {
+                subject: "none",
+                subjectId: record.metadata.entities?.[0],
+              },
+              {
+                ...evidence,
+                sha256: digest(input.excerpt),
+                end_line: input.excerpt.split(/\r?\n/).length,
+              },
+              attribution,
+            ),
+          },
+        ]
+      : [];
+  });
+  return digest(
+    canonical({
+      operation: "batch",
+      input: {
+        requestId,
+        expectedVaultId: vaultId,
+        expectedOntologyFingerprint: receipt.ontologyFingerprint,
+        items,
+      },
+    }),
+  );
+}
+
+/** Restore the original remember decisions from the claims this receipt inserted. */
+function recordedRememberPlan(
+  input: RememberInput,
+  receipt: Receipt,
+  records: NonNullable<Plan["records"]>,
+): PlannedItem[] | undefined {
+  const decisions: PlannedItem[] = [];
+  const inserted = new Map<string, number>();
+  for (const [n, item] of input.items.entries()) {
+    const key = legacyRememberRepeatKey(item);
+    const entry = receipt.items?.find((row) => row.key === `i${n}`);
+    if (!entry) {
+      const first = inserted.get(key);
+      if (first === undefined) {
+        return undefined;
+      }
+      decisions.push({ ...decisions[first]!, sameAs: first });
+      continue;
+    }
+    const record = records.find((row) => row.id === entry.id);
+    if (!record) {
+      return undefined;
+    }
+    const subjectId = record.metadata.entities?.[0];
+    const named = Boolean(item.subject?.trim());
+    // An unlinked named subject could have been missing or ambiguous.
+    if (named && !subjectId) {
+      return undefined;
+    }
+    decisions.push(
+      subjectId ? { subject: named ? "attached" : "inferred", subjectId } : { subject: "none" },
+    );
+    inserted.set(key, n);
+    // A caller that disables inference necessarily repeats the unlinked insert.
+    if (!subjectId && item.infer_subject !== false) {
+      inserted.set(legacyRememberRepeatKey({ ...item, infer_subject: false }), n);
+    }
+  }
+  return decisions;
+}
+
+// The journal retains structured records, serialized records, and their file changes.
+const CLAIM_GROUP_INPUT_MIB = 32;
+
+type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
+
 /** Multi-record ingestion: batches, remembered claims and subject relinking. */
 export class StorageIngestion extends StorageLifecycle {
-  async batch(input: BatchInput, access: VaultAccess, actor: string): Promise<Receipt> {
-    if (!Check(BatchInput, input) || Buffer.byteLength(canonical(input)) > 1024 * 1024) {
+  /** Import literal claims into private Knowledge with an independently replayable request per source. */
+  async createClaims(inputs: ClaimInput[], access: VaultAccess, actor: string): Promise<Receipt[]> {
+    access.assertCurrent();
+    if (!this.config.writesEnabled) {
+      throw new Error("Knowledge writes are disabled.");
+    }
+    const scope = access.scope.visibility;
+    if (scope !== "private") {
+      throw new Error("Bulk claim imports require the agent's private Knowledge.");
+    }
+    if (!inputs.length) {
+      return [];
+    }
+    const claims = new Map<string, { input: ClaimInput; intent: string; bytes: number }>();
+    for (const input of inputs) {
+      if (
+        !Check(ClaimInput, input) ||
+        (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId)
+      ) {
+        throw new Error("Invalid claim or connected vault changed.");
+      }
+      const payload = canonical({ operation: "claim", input });
+      const intent = digest(payload);
+      const other = claims.get(input.requestId);
+      if (other && other.intent !== intent) {
+        throw new Error("Duplicate request ID with different claim payloads.");
+      }
+      claims.set(input.requestId, { input, intent, bytes: Buffer.byteLength(payload) });
+    }
+    await this.initialize(access);
+    const read = (recover = false): Map<string, Receipt> => {
+      let pending: string | undefined;
+      const saved = this.store.withDatabase((db) => {
+        const receipts = new Map<string, Receipt>();
+        const query = db.prepare(
+          "SELECT intent,receipt,state FROM mutations WHERE scope=? AND request=?",
+        );
+        for (const [request, { intent }] of claims) {
+          const row = query.get(scope, request);
+          if (!row) {
+            continue;
+          }
+          if (row.intent !== intent) {
+            throw new Error("Request ID already belongs to a different payload.");
+          }
+          if (row.state === "published") {
+            receipts.set(request, this.sourceReceipt(db, scope, String(row.receipt)));
+          } else {
+            pending = request;
+          }
+        }
+        if (!pending) {
+          this.assertNoPendingPublication(db);
+          this.identity(db, new PublicationFiles(this.config.root));
+        }
+        return receipts;
+      });
+      if (!pending) {
+        return saved;
+      }
+      // Check every submitted intent before resuming through any member's ID.
+      if (recover && this.resume(access, pending).state === "published") {
+        return read();
+      }
+      throw blocked();
+    };
+    let saved = read(true);
+    const fresh = [...claims.values()].filter(({ input }) => !saved.has(input.requestId));
+    if (fresh.length) {
+      if (
+        fresh.reduce((total, claim) => total + claim.bytes, 0) >
+        CLAIM_GROUP_INPUT_MIB * 1024 * 1024
+      ) {
+        throw new Error(
+          `The new claims exceed ${CLAIM_GROUP_INPUT_MIB} MiB in one publication. Split them into smaller groups and keep their request IDs.`,
+        );
+      }
+      const prepared = await this.prepareGroup(
+        fresh.map(({ input }) => ({
+          id: randomUUID(),
+          key: input.requestId,
+          input,
+          kind: "claim",
+        })),
+        access,
+        actor,
+      );
+      prepared.claims = fresh.map(({ input, intent }) => ({ request: input.requestId, intent }));
+      const first = fresh[0]!;
+      if (
+        this.accept(first.input.requestId, first.intent, prepared, access, actor).state !==
+        "published"
+      ) {
+        throw blocked();
+      }
+      saved = read();
+    } else if (
+      [...saved.values()].some((receipt) => receipt.git && receipt.git.state !== "committed")
+    ) {
+      this.flushGit(access);
+      saved = read();
+    }
+    access.assertCurrent();
+    return inputs.map((input) => saved.get(input.requestId)!);
+  }
+  async batch(
+    input: BatchInput,
+    access: VaultAccess,
+    actor: string,
+    publication?: BatchPublication,
+  ): Promise<Receipt> {
+    return (await this.publishBatch(input, access, actor, publication)).receipt;
+  }
+
+  private async publishBatch(
+    input: BatchInput,
+    access: VaultAccess,
+    actor: string,
+    publication?: BatchPublication,
+    remember?: { plan: PlannedItem[]; excerpt?: { path: string; text: string } },
+  ): Promise<{ receipt: Receipt; preparedRecordId?: string }> {
+    if (!Check(BatchInput, input)) {
+      throw new Error(`Invalid batch input: ${batchInputErrors(input).slice(0, 5).join("; ")}`);
+    }
+    if (Buffer.byteLength(canonical(input)) > 1024 * 1024) {
       throw new Error(
-        "Invalid batch input or batch exceeds 1 MiB. Use at most 25 records; retain originals with knowledge_attach.",
+        "Batch exceeds 1 MiB. Use at most 25 records; retain originals with knowledge_attach.",
       );
     }
     access.assertCurrent();
@@ -43,17 +297,17 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Writes disabled or connected vault changed; no batch accepted.");
     }
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "batch", input }));
+      intent = publication?.intent ?? digest(canonical({ operation: "batch", input }));
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
       this.checkReplay(prior, intent);
-      return this.resume(access, input.requestId);
+      return { receipt: this.resume(access, input.requestId) };
     }
     if (input.source) {
       const existing = await this.sourceCheck(input.source, access);
       if (existing.state === "unchanged") {
-        return existing.receipt!;
+        return { receipt: existing.receipt! };
       }
       if (existing.receipt?.requestId !== input.expectedPreviousRequestId) {
         throw new Error(
@@ -89,152 +343,183 @@ export class StorageIngestion extends StorageLifecycle {
       }
       return id;
     };
-    const prepared = await this.real.run(access, async (vault) => {
-      const snapshot = new PublicationFiles(this.config.root).snapshot(scope),
-        data = await vault.scan();
-      const parts: Prepared[] = [];
-      for (const item of input.items) {
-        const value: Record<string, unknown> = structuredClone(item.input);
-        for (const field of ["source_page", "owner", "from", "to"]) {
-          if (value[field] !== undefined) {
-            value[field] = resolve(value[field]);
-          }
+    const drafts = input.items.map((item) => {
+      const value: Record<string, unknown> = structuredClone(item.input);
+      for (const field of ["source_page", "owner", "from", "to"]) {
+        if (value[field] !== undefined) {
+          value[field] = resolve(value[field]);
         }
-        for (const field of ["entities", "dependencies"]) {
-          if (Array.isArray(value[field])) {
-            value[field] = value[field].map(resolve);
-          }
+      }
+      for (const field of ["entities", "dependencies"]) {
+        if (Array.isArray(value[field])) {
+          value[field] = value[field].map(resolve);
         }
-        if (Array.isArray(value.continuity)) {
-          value.continuity = value.continuity.map((c) => ({ ...c, id: resolve(c.id) }));
-        }
-        if (value.identity && typeof value.identity === "object") {
-          // SAFETY: identity is a non-null object, checked above; Check validates the resolved payload.
-          const identity = value.identity as { candidates?: { id: string }[] };
-          if (identity.candidates) {
-            identity.candidates = identity.candidates.map((c) =>
-              // SAFETY: batch references resolve to record IDs, which are strings.
-              Object.assign(c, { id: resolve(c.id) as string }),
-            );
-          }
-        }
-        // Explicit template token, opt-in in authored body only; never rewrite retained evidence.
-        if (typeof value.body === "string") {
-          value.body = value.body.replace(
-            /\[\[@([a-z][a-z0-9_-]{0,39})(\|[^\]\n]+)?\]\]/g,
+      }
+      if (Array.isArray(value.continuity)) {
+        value.continuity = value.continuity.map((c) => ({ ...c, id: resolve(c.id) }));
+      }
+      if (value.identity && typeof value.identity === "object") {
+        // SAFETY: identity is a non-null object, checked above; Check validates the resolved payload.
+        const identity = value.identity as { candidates?: { id: string }[] };
+        if (identity.candidates) {
+          identity.candidates = identity.candidates.map((c) =>
             // SAFETY: batch references resolve to record IDs, which are strings.
-            (_, key, label) => `[[${resolve("@" + key) as string}${label ?? ""}]]`,
+            Object.assign(c, { id: resolve(c.id) as string }),
           );
         }
-        const payload = {
-          ...value,
-          requestId: input.requestId,
-          expectedVaultId: input.expectedVaultId,
-          expectedOntologyFingerprint: input.expectedOntologyFingerprint,
-        };
-        const schema =
-          item.kind === "page" ? SavePage : item.kind === "claim" ? ClaimInput : RelationshipInput;
-        if (!Check(schema, payload)) {
-          throw new Error("Invalid resolved payload for batch item " + item.key);
-        }
-        // SAFETY: Check above validated the payload against this item's operation schema.
-        const write = payload as SavePage & ClaimInput & RelationshipInput;
-        if (
-          Boolean(write.id) !== Boolean(write.expectedHash && write.expectedRevision) ||
-          (!write.id && (write.expectedHash || write.expectedRevision))
-        ) {
-          throw new Error(
-            "Page edits require id, expectedHash and expectedRevision; creates omit all three.",
-          );
-        }
-        parts.push(
-          await this.prepare(vault, write, item.kind, access, actor, undefined, undefined, {
-            id: keys.get(item.key)!,
-            data,
-            snapshot,
-          }),
+      }
+      // Explicit template token, opt-in in authored body only; never rewrite retained evidence.
+      if (typeof value.body === "string") {
+        value.body = value.body.replace(
+          /\[\[@([a-z][a-z0-9_-]{0,39})(\|[^\]\n]+)?\]\]/g,
+          // SAFETY: batch references resolve to record IDs, which are strings.
+          (_, key, label) => `[[${resolve("@" + key) as string}${label ?? ""}]]`,
         );
       }
-      const records = parts.map((p) => p.record);
-      if (new Set(records.map((r) => r.path)).size !== records.length) {
+      const payload = {
+        ...value,
+        requestId: input.requestId,
+        expectedVaultId: input.expectedVaultId,
+        expectedOntologyFingerprint: input.expectedOntologyFingerprint,
+      };
+      const schema =
+        item.kind === "page" ? SavePage : item.kind === "claim" ? ClaimInput : RelationshipInput;
+      if (!Check(schema, payload)) {
+        throw new Error("Invalid resolved payload for batch item " + item.key);
+      }
+      // SAFETY: Check above validated the payload against this item's operation schema.
+      const write = payload as SavePage & ClaimInput & RelationshipInput;
+      if (
+        Boolean(write.id) !== Boolean(write.expectedHash && write.expectedRevision) ||
+        (!write.id && (write.expectedHash || write.expectedRevision))
+      ) {
+        throw new Error(
+          "Page edits require id, expectedHash and expectedRevision; creates omit all three.",
+        );
+      }
+      return { id: keys.get(item.key)!, key: item.key, input: write, kind: item.kind };
+    });
+    const prepared = await this.prepareGroup(drafts, access, actor, remember?.excerpt);
+    const records = [prepared.record, ...(prepared.additional ?? []).map((part) => part.after)];
+    if (
+      input.source &&
+      !records.some((r) => r.metadata.evidence?.some((e) => e.sha256 === input.source!.sha256))
+    ) {
+      throw new Error("Source hash must match retained evidence on a batch record.");
+    }
+    prepared.batch = {
+      items: records.map((r, n) => ({
+        key: input.items[n]!.key,
+        id: r.id,
+        path: r.path,
+        revision: r.revision,
+        hash: r.hash,
+      })),
+      source: input.source,
+      conversationWindow: publication?.conversationWindow,
+      rememberPlan: remember?.plan,
+      expectedPreviousRequestId: input.expectedPreviousRequestId,
+    };
+    return {
+      receipt: this.accept(input.requestId, intent, prepared, access, actor),
+      preparedRecordId: prepared.record.id,
+    };
+  }
+  private prepareGroup(
+    drafts: { id: string; key: string; input: WriteInput; kind: WriteKind }[],
+    access: VaultAccess,
+    actor: string,
+    excerpt?: { path: string; text: string },
+  ): Promise<Prepared> {
+    return this.real.run(access, async (vault) => {
+      const snapshot = new PublicationFiles(this.config.root).snapshot(scopeKey(access.scope));
+      const data = await vault.scan();
+      // Reserve case-equivalent names while their destination files do not yet exist.
+      const pathKey = (file: string) => file.normalize("NFKD").toUpperCase().normalize("NFD");
+      const paths = new Set<string>();
+      const parts: Prepared[] = [];
+      const artifacts: Record<string, string> = {};
+      const requiredDescriptors: Record<string, string> = {};
+      for (const draft of drafts) {
+        const part = await this.prepare(
+          vault,
+          draft.input,
+          draft.kind,
+          access,
+          actor,
+          undefined,
+          undefined,
+          {
+            id: draft.id,
+            snapshot,
+            data,
+            occupied: (candidate) => paths.has(pathKey(candidate)),
+          },
+        );
+        paths.add(pathKey(part.record.path));
+        parts.push(part);
+        Object.assign(artifacts, part.artifacts);
+        Object.assign(requiredDescriptors, part.requiredDescriptors);
+      }
+      if (excerpt) {
+        artifacts[excerpt.path] = excerpt.text;
+      }
+      const records = parts.map((part) => part.record);
+      if (new Set(records.map((record) => record.path)).size !== records.length) {
         throw new Error("Batch record path collision.");
       }
-      // SAFETY: every part's artifacts are a record of file contents keyed by path.
-      const artifacts = Object.assign({}, ...parts.map((p) => p.artifacts)) as Record<
-        string,
-        string
-      >;
       const preview = await vault.scan({ records, artifacts });
-      const active = this.store.withDatabase((db) =>
-        eligible(preview, withdrawnIds(db, this.retrievalBinding(access)), false),
+      const active = this.store.withDatabase(
+        (db) =>
+          new Set(
+            eligible(preview, withdrawnIds(db, this.retrievalBinding(access)), false).map(
+              (r) => r.id,
+            ),
+          ),
       );
-      for (const record of records) {
+      for (const [i, record] of records.entries()) {
         if (!record.valid) {
           throw new Error(
             "Batch validation failed for " +
-              input.items[records.indexOf(record)]!.key +
+              drafts[i]!.key +
               ": " +
               preview.issues
-                .filter((i) => i.path === record.path)
-                .map((i) => i.code)
+                .filter((issue) => issue.path === record.path)
+                .map((issue) => issue.code)
                 .join(", "),
           );
         }
-        const m = record.metadata,
-          refs = [
-            ...(m.dependencies ?? []),
-            ...(m.entities ?? []),
-            ...[m.from, m.to, m.owner].filter((v): v is string => Boolean(v)),
-          ];
-        if (refs.some((id) => !active.some((r) => r.id === id))) {
+        if (referenceIds(record.metadata).some((id) => !active.has(id))) {
           throw new Error("Batch reference unavailable or inactive in this scope.");
         }
-      }
-      if (
-        input.source &&
-        !records.some((r) => r.metadata.evidence?.some((e) => e.sha256 === input.source!.sha256))
-      ) {
-        throw new Error("Source hash must match retained evidence on a batch record.");
-      }
-      if (new PublicationFiles(this.config.root).snapshot(scope) !== snapshot) {
-        throw new Error("Edit conflict: vault changed during batch validation.");
       }
       return {
         ...parts[0]!,
         artifacts,
-        requiredDescriptors: Object.assign({}, ...parts.map((p) => p.requiredDescriptors ?? {})),
+        requiredDescriptors,
         additional: parts.slice(1).map((p) => ({ before: p.previous, after: p.record })),
-        batch: {
-          items: records.map((r, n) => ({
-            key: input.items[n]!.key,
-            id: r.id,
-            path: r.path,
-            revision: r.revision,
-            hash: r.hash,
-          })),
-          source: input.source,
-          expectedPreviousRequestId: input.expectedPreviousRequestId,
-        },
       };
     });
-    return this.accept(input.requestId, intent, prepared, access, actor);
   }
   /**
    * Save 1–20 conversation-derived claims in one call. Named subjects resolve
    * by exact ID/title/alias, omitted ones are inferred from one named entity
-   * page; exact repeats return the saved claim; pages are never created. The excerpt is retained once through the attachment service and
-   * every inserted claim cites it; inserts publish as one journaled batch.
+   * page. Exact repeats return the saved claim. Inserted claims and their shared
+   * excerpt publish in the same batch; all-duplicate saves retain no excerpt.
    */
   async remember(
     input: RememberInput,
     access: VaultAccess,
     actor: string,
+    legacyFlushRequestId?: string,
+    authoredExcerpt?: string | null,
+    workspace?: string,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
       !input.requestId ||
       Buffer.byteLength(input.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
-      !input.attribution.trim() ||
+      (typeof input.attribution === "string" && !input.attribution.trim()) ||
       input.items.some((i) => !i.text.trim())
     ) {
       throw new Error(
@@ -246,59 +531,209 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Knowledge writes are disabled.");
     }
     if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
-      throw new Error("Connected vault changed; nothing was remembered.");
+      throw new Error(
+        "Connected vault changed; nothing was remembered. Check expectedVaultId before making a new save.",
+      );
     }
     await this.initialize(access);
-    const requestId = input.requestId,
-      scope = scopeKey(access.scope);
-    const { plan, fingerprint } = await this.run(access, async (vault) => {
-      const data = await vault.scan(),
-        withdrawn = this.store.withDatabase((db) =>
-          withdrawnIds(db, this.retrievalBinding(access)),
-        );
-      return {
-        plan: planRemember(data, eligible(data, withdrawn, false), input, withdrawn),
-        fingerprint: data.ontology?.fingerprint,
-      };
-    });
-    const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
-    const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
-    let receipt: Receipt | null = null;
+    const requestId = input.requestId;
+    const scope = scopeKey(access.scope);
+    const intent = digest(canonical({ operation: "remember", input }));
+    const prior = this.store.withDatabase(
+      (db) =>
+        this.row(db, scope, requestId) ??
+        (legacyFlushRequestId ? this.row(db, scope, legacyFlushRequestId) : undefined),
+    );
     if (prior) {
-      // A replay finds its own published claims as duplicates; keys map them back.
-      receipt = this.resume(access, requestId);
-      for (const item of receipt.items ?? []) {
-        const n = Number(item.key.slice(1));
-        if (!/^i\d+$/.test(item.key) || plan[n]?.duplicateOf !== item.id) {
+      const legacyFlush = prior.request !== requestId;
+      const fullIntent = legacyFlush
+        ? digest(
+            canonical({ operation: "remember", input: { ...input, requestId: prior.request } }),
+          )
+        : intent;
+      const prefixed = prior.intent.startsWith("remember:");
+      const expected = prefixed ? "remember:" + fullIntent : fullIntent;
+      const receipt: Receipt = JSON.parse(prior.receipt);
+      const publication: Plan | DuplicateRememberPlan = JSON.parse(prior.plan);
+      const records = publication.records ?? ("record" in publication ? [publication.record] : []);
+      const fullMatch = prior.intent === expected;
+      const partialDate = input.items.some((item) => isOccurrencePeriod(item.occurred_at));
+      const batchMatch =
+        !fullMatch &&
+        !partialDate &&
+        !prefixed &&
+        !publication.rememberPlan &&
+        Boolean(receipt.items?.length) &&
+        prior.intent ===
+          legacyRememberBatchIntent(input, prior.request, this.config.vaultId, receipt, records);
+      if (!fullMatch && !batchMatch) {
+        // The old shared flush key may belong to a page or to different assertions.
+        // A caller-supplied or current request ID must retain its exact payload fence.
+        if (!legacyFlush) {
+          this.checkReplay(prior, expected);
+        }
+      } else {
+        // The batch digest cannot attest the caller's original subject. Only the explicit
+        // resume operation may publish such a pending plan.
+        if (batchMatch && prior.state === "accepted") {
           throw new Error(
-            "Request ID already belongs to a different payload. Use the original payload for retries.",
+            `Request ${prior.request} has an accepted batch. Its journal cannot verify the complete remember input. Inspect it with knowledge_mutation. To publish the original accepted batch, use knowledge_resume with this ID.`,
           );
         }
-        delete plan[n]!.duplicateOf;
+        if (
+          batchMatch &&
+          prior.state === "published" &&
+          (legacyFlush || receipt.items?.length !== input.items.length)
+        ) {
+          throw new Error(
+            `Older receipt ${prior.request} records only its published batch. It cannot verify the complete remember input. To recover that publication, use knowledge_resume with this ID. For a deliberate new save, supply a fresh requestId.`,
+          );
+        }
+        const restored = this.resume(access, prior.request);
+        if (restored.state !== "published" || publication.rememberPlan) {
+          return rememberOutput(
+            publication.rememberPlan ?? [],
+            restored,
+            "duplicateOnly" in publication,
+          );
+        }
+        // An older month- or year-only receipt did not certify which passage matched.
+        if (fullMatch && !partialDate) {
+          const decisions = recordedRememberPlan(input, receipt, records);
+          if (decisions) {
+            return rememberOutput(decisions, restored);
+          }
+        }
+        return {
+          items: [],
+          receipt: restored,
+          message: `Recovered published receipt ${restored.requestId}. It lists the inserted records. Original per-claim decisions were not recorded. Inspect it with knowledge_mutation. Use a fresh requestId for a new save.`,
+        };
       }
-    } else if (inserts.length) {
+    }
+    if (authoredExcerpt === null) {
+      throw new Error(UNVERIFIED_USER_EXCERPT);
+    }
+    const sourceExcerpt =
+      typeof input.attribution === "string" ? (authoredExcerpt ?? input.excerpt) : input.excerpt;
+    if (
+      sourceExcerpt !== input.excerpt &&
+      Buffer.byteLength(sourceExcerpt) > REMEMBER_EXCERPT_MAX_BYTES
+    ) {
+      throw new Error("The source passage exceeds 16 KiB. Cite a shorter passage.");
+    }
+    if (typeof input.attribution === "string" && authoredExcerpt) {
+      const index = input.items.findIndex((item) =>
+        contradictsCitedPassage(item.text, authoredExcerpt),
+      );
+      if (index !== -1) {
+        throw new Error(
+          `${NOTHING_SAVED} Claim ${index + 1} reverses the cited passage. Resubmit the supported claims.`,
+        );
+      }
+    }
+    const { plan, fingerprint, documentEvidence, attribution } = await this.run(
+      access,
+      async (vault) => {
+        let document;
+        let sourceLabel: string;
+        if (typeof input.attribution === "string") {
+          sourceLabel = input.attribution;
+        } else {
+          const { retainRememberDocument } = await import("./attachment-file.js");
+          document = await retainRememberDocument(
+            input.attribution,
+            input.excerpt,
+            path.join(this.config.root, scope),
+            workspace,
+            access.assertCurrent,
+            (chunk) => this.attach(chunk, access),
+          );
+          sourceLabel = document.evidence.attribution;
+        }
+        const data = await vault.scan(),
+          withdrawn = this.store.withDatabase((db) =>
+            withdrawnIds(db, this.retrievalBinding(access)),
+          );
+        return {
+          attribution: sourceLabel,
+          documentEvidence: document?.evidence,
+          plan: planRemember(
+            data,
+            eligible(data, withdrawn, false),
+            {
+              items: input.items,
+              attribution: sourceLabel,
+              excerpt: document ? document.passage : sourceExcerpt,
+            },
+            withdrawn,
+          ),
+          fingerprint: data.ontology?.fingerprint,
+        };
+      },
+    );
+    const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
+    const uploadId = this.store.withDatabase((db) => {
+      const find = (id: string) =>
+        executeSqliteQueryTakeFirstSync(
+          db,
+          getNodeSqliteKysely<StorageTables>(db)
+            .selectFrom("attachment_uploads")
+            .select("request")
+            .where("scope", "=", scope)
+            .where("request", "=", id),
+        )?.request;
+      return (
+        find(requestId) ?? (!prior && legacyFlushRequestId ? find(legacyFlushRequestId) : undefined)
+      );
+    });
+    // Released writers retained the excerpt before accepting the claims. The attachment
+    // owner verifies its metadata and chunks. The old title-only key can also identify
+    // a different flush payload, which has a distinct current request ID.
+    const filename = "excerpt.txt";
+    const mediaType = "text/plain";
+    let recovered: AttachOutput | undefined;
+    if (uploadId) {
+      try {
+        const upload = {
+          requestId: uploadId,
+          filename,
+          mediaType,
+          attribution,
+          offset: 0,
+          data: Buffer.from(sourceExcerpt).toString("base64"),
+          final: true,
+        };
+        if (inserts.length) {
+          recovered = await this.attach(upload, access);
+        } else {
+          this.store.withDatabase((db) => verifyRetainedChunk(db, scope, upload));
+        }
+      } catch (error) {
+        if (uploadId === requestId || !(error instanceof AttachmentReplayMismatch)) {
+          throw error;
+        }
+      }
+    }
+    if (inserts.length) {
       if (!fingerprint) {
         throw new Error("The ontology is unavailable; nothing was remembered.");
       }
-      const upload = await this.attach(
-        {
-          requestId,
-          expectedVaultId: this.config.vaultId,
-          filename: "excerpt.txt",
-          mediaType: "text/plain",
-          attribution: input.attribution,
-          offset: 0,
-          data: Buffer.from(input.excerpt).toString("base64"),
-          final: true,
-        },
-        access,
-      );
-      const evidence = {
-        ...upload.evidence!,
+      const bytes = Buffer.from(sourceExcerpt);
+      const excerpt = bytes.toString("utf8");
+      const evidence = documentEvidence ?? {
+        ...(recovered?.evidence ?? {
+          path: `artifacts/${requestId}/${filename}`,
+          sha256: digest(excerpt),
+          filename,
+          mediaType,
+          attribution,
+          size: bytes.length,
+        }),
         start_line: 1,
-        end_line: input.excerpt.split(/\r?\n/).length,
+        end_line: excerpt.split(/\r?\n/).length,
       };
-      receipt = await this.batch(
+      const { receipt, preparedRecordId } = await this.publishBatch(
         {
           requestId,
           expectedVaultId: this.config.vaultId,
@@ -306,35 +741,73 @@ export class StorageIngestion extends StorageLifecycle {
           items: inserts.map((n) => ({
             key: `i${n}`,
             kind: "claim" as const,
-            input: claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution),
+            input: claimPayload(input.items[n]!, plan[n]!, evidence, attribution),
           })),
         },
         access,
         actor,
-      );
-    }
-    const inserted = new Map((receipt?.items ?? []).map((i) => [Number(i.key.slice(1)), i.id]));
-    const items = plan.map((p, n) => {
-      const first = p.sameAs ?? n,
-        saved = inserted.get(first);
-      const { duplicateOf, sameAs: _sameAs, ...subject } = p;
-      return Object.assign(
+        { intent },
         {
-          status: saved && first === n ? ("inserted" as const) : ("duplicate" as const),
-          id: saved ?? duplicateOf ?? plan[first]!.duplicateOf!,
+          plan,
+          excerpt:
+            documentEvidence || recovered ? undefined : { path: evidence.path, text: excerpt },
         },
-        subject,
       );
-    });
-    const unlinked = items.filter(
-        (i) => i.subject === "ambiguous" || i.subject === "missing",
-      ).length,
-      inferred = items.filter((i) => i.subject === "inferred").length;
-    return {
-      items,
-      receipt,
-      message: `${items.filter((i) => i.status === "inserted").length} saved, ${items.filter((i) => i.status === "duplicate").length} already saved${inferred ? `, ${inferred} linked by inference from the text` : ""}${unlinked ? `, ${unlinked} unlinked because the subject did not match exactly one page` : ""}. A published receipt is a completed save.`,
-    };
+      // Remember creates claims. Only this preparation can have allocated the
+      // first claim ID in the accepted receipt.
+      if (receipt.id === preparedRecordId) {
+        return rememberOutput(plan, receipt);
+      }
+    } else {
+      const observed: DuplicateRememberPlan = {
+        duplicateOnly: true,
+        scope,
+        changes: [{ path: "vault.json" }],
+        records: [],
+        rememberPlan: plan,
+      };
+      const noChange: Receipt = {
+        requestId,
+        state: "published",
+        id: "",
+        path: "",
+        revision: 0,
+        hash: "",
+        at: new Date().toISOString(),
+        indexed: false,
+        message: "All claims were already saved; no files changed.",
+        items: [],
+      };
+      const inserted = this.store.withDatabase(
+        (db) =>
+          executeSqliteQuerySync(
+            db,
+            getNodeSqliteKysely<StorageTables>(db)
+              .insertInto("mutations")
+              .values({
+                scope,
+                request: requestId,
+                intent,
+                state: "published",
+                plan: JSON.stringify(observed),
+                receipt: JSON.stringify(noChange),
+              })
+              .onConflict((oc) => oc.columns(["scope", "request"]).doNothing()),
+          ).numAffectedRows === 1n,
+      );
+      if (inserted) {
+        return rememberOutput(plan, noChange, true);
+      }
+    }
+    // A racing publisher can win the request ID. Return its accepted decisions.
+    const row = this.store.withDatabase((db) => this.row(db, scope, requestId))!;
+    this.checkReplay(row, intent);
+    const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
+    return rememberOutput(
+      accepted.rememberPlan ?? plan,
+      row.state === "accepted" ? this.resume(access, requestId) : JSON.parse(row.receipt),
+      "duplicateOnly" in accepted,
+    );
   }
   /** Partitions present in this store: private and each conversation directory. */
   partitions(): import("./access.js").Partition[] {
@@ -429,11 +902,11 @@ export class StorageIngestion extends StorageLifecycle {
       shown[outcome] = (shown[outcome] ?? 0) + 1;
       examples.push({
         id: plan.record.id,
-        title: plan.record.title.slice(0, 200),
+        title: truncateUtf16Safe(plan.record.title, 200),
         outcome,
         ...(plan.tier ? { tier: plan.tier } : {}),
         ...(plan.subject
-          ? { subject: { id: plan.subject.id, title: plan.subject.title.slice(0, 200) } }
+          ? { subject: { id: plan.subject.id, title: truncateUtf16Safe(plan.subject.title, 200) } }
           : {}),
         ...(plan.reason ? { reason: plan.reason } : {}),
       });

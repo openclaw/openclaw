@@ -45,6 +45,28 @@ function receiveHello(connection: Connection): void {
   assert(frame);
   respond(connection, frame.id, { type: "hello-ok" });
 }
+
+it("rejects an oversized connect using the shared pre-auth limit before transport", async () => {
+  const onConnectFailure = vi.fn(() => ({
+    closeCode: 1008,
+    closeReason: "connect failed",
+    keepOpen: true,
+  }));
+  const { connection } = startProtocolHarness({
+    buildConnectParams: () => ({ pathEnv: "x".repeat(65_536) }),
+    onConnectFailure,
+  });
+  receiveConnectChallenge(connection);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onConnectFailure).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: expect.stringMatching(/payload limit.*\(\d+ > 65536 bytes\)/),
+    }),
+    expect.anything(),
+  );
+  expect(connection.frames).toEqual([]);
+  expect(connection.close).not.toHaveBeenCalled();
+});
 const errorMessage = (message: unknown) => expect.objectContaining({ message });
 async function expectCountAfter(ms: number, items: readonly unknown[], count: number) {
   await vi.advanceTimersByTimeAsync(ms);
@@ -210,6 +232,19 @@ it.each([{ nonce: "legacy-nonce" }, { nonce: "malformed-nonce", ts: "not-a-numbe
     );
   },
 );
+it("accepts a delayed hello within the handshake budget despite a shorter RPC deadline", async () => {
+  const onHello = vi.fn();
+  const { connection } = startProtocolHarness({
+    connectTimeoutMs: 60_000,
+    requestTimeoutMs: 30_000,
+    onHello,
+  });
+  receiveConnectChallenge(connection);
+  await vi.advanceTimersByTimeAsync(35_000);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledExactlyOnceWith({ type: "hello-ok" });
+});
 it("retires device preparation that outlives the connect handshake", async () => {
   const plan = createDeferred<Record<string, never>>();
   const { first: connection } = createHandshakeClient(() => plan.promise);
@@ -326,6 +361,9 @@ it("retires requests and authority before a synchronous close callback restarts 
   await expectCountAfter(100, connections, 2);
   const replacement = connections[1];
   assert(replacement);
+  receiveConnectChallenge(replacement);
+  receiveHello(replacement);
+  await vi.advanceTimersByTimeAsync(0);
   respond(replacement, lastFrame(replacement).id, { healthy: true });
   await expect(recoveredRequest).resolves.toEqual({ healthy: true });
   expect(client.hasPendingRequests).toBe(false);

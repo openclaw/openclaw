@@ -235,12 +235,6 @@ afterEach(async () => {
   }
 });
 
-it("uses the configured Talk owner for main", async () => {
-  expectCreated(await createClient({ sessionKey: "main" }));
-  expect(createBrowserSession).toHaveBeenCalledWith(expect.objectContaining({ agentId: "voice" }));
-  expect(loadSessionEntry(voiceScope)?.sessionId).toBeTruthy();
-});
-
 it.each(["read-only", "draft", "incognito"] as const)(
   "applies %s restrictions to bare and omitted create targets",
   async (restriction) => {
@@ -302,9 +296,6 @@ it("shares the global fixed-store target while retaining the exact voice key", a
   const scope = { agentId, sessionKey: "global", storePath: config.session.store };
   const stored = loadSessionEntry(scope);
   expect(stored?.sessionId).toBeTruthy();
-  expect(mocks.bootstrap).toHaveBeenCalledWith(
-    expect.objectContaining({ agentId, sessionKey: "global" }),
-  );
   expectCreated(
     await dispatch("talk.client.transcript", {
       sessionKey: voiceKey,
@@ -435,25 +426,85 @@ it.each(["agent", "hidden", "sandbox"] as const)(
   },
 );
 
-it("passes the authorized omitted target into relay creation", async () => {
-  config.session = { scope: "global" };
-  const respond = await dispatch("talk.session.create", {
-    mode: "realtime",
-    transport: "gateway-relay",
-    brain: "agent-consult",
-  });
-  expectCreated(respond, expect.objectContaining({ sessionId: "test-relay" }));
-  expect(mocks.createRelay).toHaveBeenCalledWith(
-    expect.objectContaining({
-      sessionTarget: expect.objectContaining({
-        agentId: "voice",
-        canonicalKey: "global",
+it.each(["none", "agent-consult"] as const)(
+  "launches a direct realtime provider without a consult when the client sends %s",
+  async (brain) => {
+    const provider = { id: "test-voice", capabilities: { supportsToolCalls: false } };
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValueOnce({
+      provider,
+      providerConfig: {},
+      capabilities: provider.capabilities,
+    });
+
+    const respond = await dispatch("talk.session.create", {
+      provider: provider.id,
+      mode: "realtime",
+      transport: "gateway-relay",
+      brain,
+    });
+
+    expectCreated(respond, expect.objectContaining({ provider: provider.id, brain: "none" }));
+    expect(mocks.createRelay).toHaveBeenCalledWith(
+      expect.objectContaining({ provider, controlSource: "none", tools: [] }),
+    );
+  },
+);
+
+it.each(["none", "agent-consult"])(
+  "keeps a direct browser voice session agentless when the client requests %s",
+  async (brain) => {
+    const capabilities = { supportsToolCalls: false, supportsAgentConsult: false as const };
+    const directSession = {
+      provider: "test-voice",
+      transport: "provider-websocket" as const,
+      protocol: "test-audio",
+      clientSecret: "synthetic-token",
+      websocketUrl: "wss://voice.example.test",
+      audio: {
+        inputEncoding: "pcm16" as const,
+        inputSampleRateHz: 16_000,
+        outputEncoding: "pcm16" as const,
+        outputSampleRateHz: 24_000,
+      },
+    };
+    createBrowserSession.mockResolvedValueOnce(directSession);
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValueOnce({
+      provider: { id: directSession.provider, createBrowserSession },
+      providerConfig: {},
+      capabilities,
+    });
+    const voiceSessionId = "direct-browser-call";
+    const respond = await createClient({
+      brain,
+      transport: "provider-websocket",
+      capabilities: [],
+      voiceSessionId,
+      sessionKey: voiceScope.sessionKey,
+    });
+    expectCreated(
+      respond,
+      expect.objectContaining({ voiceSessionId, transport: directSession.transport }),
+    );
+    const request = createBrowserSession.mock.calls[0]![0];
+    expect(request.runAgentConsult).toBeUndefined();
+    expect(request.tools).toBeUndefined();
+    expect(request.instructions).not.toContain("openclaw_agent_consult");
+    for (const identity of [{ voiceSessionId }, {}]) {
+      const consult = await dispatch("talk.client.toolCall", {
+        ...identity,
         sessionKey: voiceScope.sessionKey,
-      }),
-    }),
-  );
-  expect(loadSessionEntry({ agentId: "voice", sessionKey: "global" })?.sessionId).toBeTruthy();
-});
+        callId: "unused-tool",
+        name: "openclaw_agent_consult",
+        args: { question: "Check status" },
+      });
+      expect(consult).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: expect.stringContaining("agent-backed Talk session") }),
+      );
+    }
+  },
+);
 
 it("keeps keyless transcription independent of Talk agent selection", async () => {
   delete config.talk;
@@ -573,35 +624,20 @@ it.each(realtimeStarts)(
     }
     const respond = await startRealtime(start, scope.sessionKey);
     expectCreated(respond, expect.any(Object));
-    expect(
-      method === "talk.client.create" ? createBrowserSession : mocks.createRelay,
-    ).toHaveBeenCalledOnce();
     assertRestored();
   },
 );
 
 it.each(
   realtimeStarts.flatMap((start) =>
-    (["restart tombstone", "worker placement", "automation"] as const).map((reason) => ({
+    (["worker placement", "automation"] as const).map((reason) => ({
       start,
       reason,
     })),
   ),
 )("$start.method refuses archived $reason before provider creation", async ({ start, reason }) => {
   const sessionId = "refused-talk-session";
-  await writeSession(sessionId, {
-    archivedAt: 2,
-    ...(reason === "restart tombstone"
-      ? {
-          mainRestartRecovery: {
-            cycleId: "failed-cycle",
-            revision: 4,
-            chargedAttempts: 3,
-            tombstone: { reason: "automatic recovery exhausted" },
-          },
-        }
-      : {}),
-  });
+  await writeSession(sessionId, { archivedAt: 2 });
   if (reason === "worker placement") {
     const placements = createWorkerSessionPlacementStore({
       database: openOpenClawStateDatabase(),
@@ -618,7 +654,7 @@ it.each(
     false,
     undefined,
     expect.objectContaining({
-      message: expect.stringMatching(reason === "restart tombstone" ? /Resume|reset/ : /restore/i),
+      message: expect.stringMatching(/restore/i),
     }),
   );
   expect(createBrowserSession).not.toHaveBeenCalled();

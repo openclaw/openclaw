@@ -42,10 +42,31 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
   return {
     async open({ agentId, context, purpose }) {
       // A lease keeps the principal and service incarnation it was opened with.
-      const incarnation = stores.incarnation,
-        pinned = pinPrincipal(
-          memoryPrincipal(context, agentId, stores.policy.operatorRead, purpose),
-        );
+      // Grants load with the registry, so a cold lease waits for it before
+      // pinning; otherwise a granted conversation would pin its own partition.
+      const incarnation = stores.incarnation;
+      const resolvePrincipal = memoryPrincipal(
+        context,
+        agentId,
+        stores.policy.operatorRead,
+        purpose,
+        stores.grantFor,
+      );
+      const releaseCode =
+        context.authority.kind === "session" &&
+        !context.authority.sandboxed &&
+        context.authority.audience?.kind === "owner-private"
+          ? stores.prepareStorageCode()
+          : undefined;
+      let pinned: ReturnType<typeof pinPrincipal<ReturnType<typeof resolvePrincipal>>>;
+      try {
+        await stores.ensure();
+        stores.assertLive(incarnation);
+        pinned = pinPrincipal(resolvePrincipal);
+      } catch (error) {
+        await releaseCode?.();
+        throw error;
+      }
       // Host readiness leases may validate storage but never release its content.
       const assertContentAccess = () => {
         if (pinned.principal.healthOnly) {
@@ -116,7 +137,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
             run(true, async ({ client: storage, vaultId }, guarded) => {
               if (request.sources && !request.sources.includes("memory")) {
                 throw new Error(
-                  "Knowledge does not search session transcripts; use conversation-history tools.",
+                  "Knowledge does not search chat history; use conversation-history tools.",
                 );
               }
               if (request.activeProjectKeys?.length) {
@@ -183,6 +204,15 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                       }),
                     ).toString("base64url");
               const omittedSessions = request.sources?.includes("sessions");
+              const warnings = [result.coverage.message];
+              if (result.queryMode === "any") {
+                warnings.push(
+                  "No record matched every search word; retried with any non-stopword.",
+                );
+              }
+              if (omittedSessions) {
+                warnings.push("Chat history was not searched.");
+              }
               return {
                 hits: result.hits
                   .filter(
@@ -197,7 +227,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                           { id: h.record.id, revision: h.citation.revision, hash: h.citation.hash },
                           vaultId,
                         ),
-                        excerpt: `${h.record.title}\n${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
+                        excerpt: `${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
                       },
                       h.score === null ? {} : { score: h.score },
                       {
@@ -218,7 +248,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   result.coverage.complete && !nextCursor && !omittedSessions
                     ? ("complete" as const)
                     : ("partial" as const),
-                warning: `${result.coverage.message}${omittedSessions ? " Session transcripts were not searched." : ""}`,
+                warning: warnings.join(" "),
               };
             }),
           get: (request) =>
@@ -278,8 +308,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     warning: "Automatic recall uses only owner-approved private records.",
                   };
                 }
-                if (!pinned.principal.ownerPrivate) {
-                  throw new Error("Automatic recall requires an owner-private memory audience.");
+                if (!pinned.principal.sessionPrivate) {
+                  throw new Error(
+                    "Automatic recall requires an owner-private memory audience or an owner read grant.",
+                  );
                 }
                 if (request.kind !== "trigger" && request.kind !== "project") {
                   throw new Error("Knowledge candidates kind must be trigger or project.");
@@ -390,6 +422,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           },
           async close() {
             closed = true;
+            await releaseCode?.();
           },
         },
       };

@@ -2,11 +2,7 @@ import type { SqliteIntegrityCheckOptions } from "../infra/sqlite-integrity.js";
 import { SCHEMA_MIGRATION_BACKUP_TABLES } from "./schema-migration-backup-tables.js";
 import { resolveSchemaMigrationIntegrityTables } from "./schema-migration-integrity-tables.js";
 
-type SchemaMigration = {
-  kind: "agent" | "state";
-  foundVersion: number;
-  supportedVersion: number;
-};
+type SchemaMigration = Parameters<typeof resolveSchemaMigrationIntegrityTables>[0];
 
 /** Missing steps and same-version repairs retain the full-file recovery contract. */
 export function resolveSchemaMigrationBackupTables(
@@ -40,5 +36,15 @@ export function resolveSchemaMigrationIntegrityCheck(
   if (check === "full") {
     return { check: "full" };
   }
-  return { check, tables: resolveSchemaMigrationIntegrityTables(migration) };
+  return {
+    check,
+    tables: resolveSchemaMigrationIntegrityTables(migration),
+    // An agent version step reads and writes only its declared tables. A large store must
+    // not stay offline for a whole-file scan; the next Gateway start owes that check.
+    ...(migration.kind === "agent" &&
+    migration.foundVersion > 0 &&
+    migration.foundVersion < migration.supportedVersion
+      ? { schemaOnly: true as const }
+      : {}),
+  };
 }

@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_DOWNLOAD_CHUNK_BYTES } from "./attachment-contract.js";
@@ -7,11 +8,11 @@ import { claimCard } from "./claim-card.js";
 import { EvidenceInspector, inspectEvidence, withEvidenceFile } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { readEvidence } from "./evidence-read.js";
-import { resolveLinks } from "./markdown-links.js";
 import { mergeDetail } from "./merge-view.js";
 import { linkTargets, mergeRedirects } from "./merge.js";
 import type { Evidence } from "./model.js";
 import { expandTypes } from "./ontology.js";
+import { documentLinkReader } from "./page-citations.js";
 import { queryFreshness } from "./query-freshness.js";
 import { recordSummary as summary, sourceCount } from "./record-summary.js";
 import { withinBudget, compactSummary } from "./response-budget.js";
@@ -36,7 +37,7 @@ export class SampleVault extends VaultScanner {
     },
   ) {
     const data = await this.scan();
-    const query = input.query?.toLowerCase().trim();
+    const query = input.query?.toLowerCase().trim().normalize("NFC");
     const timeMatches = temporalPredicate(input);
     const types = input.type ? expandTypes(data.ontology, input.type) : null;
     const current = eligible(data, undefined, false);
@@ -62,7 +63,7 @@ export class SampleVault extends VaultScanner {
             r.title,
             ...(r.kind === "claim" ? [r.body] : []),
             ...(r.metadata.aliases ?? []),
-          ].some((v) => v.toLowerCase().includes(query))),
+          ].some((v) => v.toLowerCase().normalize("NFC").includes(query))),
     );
     matched.sort(
       (a, b) =>
@@ -205,43 +206,30 @@ export class SampleVault extends VaultScanner {
           other.metadata.owner === id,
       )
       .map(summary);
-    const evidence = [],
-      inspector = new EvidenceInspector(this.root);
-    for (const e of (r.metadata.evidence ?? []).slice(
-      evidenceOffset,
-      evidenceOffset + evidenceLimit,
-    )) {
-      let excerpt = "",
-        verified = false,
-        excerptTruncated = false;
+    const inspector = new EvidenceInspector(this.root);
+    const inspect = (citation: Evidence, limit: number) => {
       try {
-        if (!e.path.startsWith("artifacts/")) {
+        if (!citation.path.startsWith("artifacts/")) {
           throw new Error("Unsafe evidence");
         }
-        const inspected = inspector.inspect(e, 20000);
-        excerpt = inspected.excerpt;
-        excerptTruncated = inspected.excerptTruncated;
-        verified = true;
+        return { ...inspector.inspect(citation, limit), verified: true };
       } catch {
-        /* The diagnostic is attached to the record; no raw filesystem error escapes. */
-      }
-      evidence.push({ ...e, excerpt: verified ? excerpt : "", verified, excerptTruncated });
-    }
-    const current = eligible(data, undefined, false);
-    const inspect = (e: Evidence) => {
-      try {
-        if (!e.path.startsWith("artifacts/")) {
-          throw new Error("Unsafe evidence");
-        }
-        const result = inspector.inspect(e, 4000);
-        return { ...e, ...result, verified: true };
-      } catch {
-        return { ...e, excerpt: "", excerptTruncated: false, verified: false };
+        return { excerpt: "", excerptTruncated: false, verified: false };
       }
     };
+    // Inspection may measure a file whose descriptor deliberately omits its size.
+    // Only preview fields supplement a writable citation.
+    const inspectCitation = (citation: Evidence, limit: number) => {
+      const { excerpt, excerptTruncated, verified } = inspect(citation, limit);
+      return { ...citation, excerpt, excerptTruncated, verified };
+    };
+    const evidence = (r.metadata.evidence ?? [])
+      .slice(evidenceOffset, evidenceOffset + evidenceLimit)
+      .map((citation) => inspectCitation(citation, 20000));
+    const current = eligible(data, undefined, false);
     const identityEvidence = (r.metadata.identity?.candidates ?? []).map((candidate) => ({
       id: candidate.id,
-      evidence: candidate.evidence.map(inspect),
+      evidence: candidate.evidence.map((citation) => inspectCitation(citation, 4000)),
     }));
     const files = new Map<string, { evidence: Evidence; citations: Set<string> }>();
     if (r.kind === "page") {
@@ -264,9 +252,10 @@ export class SampleVault extends VaultScanner {
         }
       }
     }
-    const sourceFiles = [...files.values()]
-      .slice(0, 100)
-      .map((file) => ({ evidence: inspect(file.evidence), citations: file.citations.size }));
+    const sourceFiles = [...files.values()].slice(0, 100).map((file) => ({
+      evidence: Object.assign({}, file.evidence, inspect(file.evidence, 4000)),
+      citations: file.citations.size,
+    }));
     const relatedStatements = current
       .flatMap((other) => {
         const outgoing = (r.metadata.continuity ?? [])
@@ -278,7 +267,7 @@ export class SampleVault extends VaultScanner {
         return [...outgoing, ...incoming].map(({ link, incoming: isIncoming }) => {
           const source = current.find((record) => record.id === other.metadata.source_page);
           return Object.assign(
-            { record: summary(other), text: other.body.slice(0, 4000) },
+            { record: summary(other), text: truncateUtf16Safe(other.body, 4000) },
             other.metadata.attribution ? { attribution: other.metadata.attribution } : {},
             other.metadata.assertion_origin
               ? { assertionOrigin: other.metadata.assertion_origin }
@@ -289,7 +278,7 @@ export class SampleVault extends VaultScanner {
         });
       })
       .slice(0, 100);
-    const targets = linkTargets(data.records, current);
+    const readLinks = documentLinkReader(linkTargets(data.records, current), data);
     return {
       sourceFiles,
       sourceFilesTotal: files.size,
@@ -305,7 +294,7 @@ export class SampleVault extends VaultScanner {
       issues: data.issues.filter((i) => i.path === r.path),
       references,
       ...mergeDetail(data.records, current, r),
-      links: resolveLinks(r, targets.candidates, targets.canonical),
+      links: readLinks(r),
       evidence,
       evidenceTotal: r.metadata.evidence?.length ?? 0,
       evidenceSourceTotal: sourceCount(r.metadata.evidence),
@@ -334,13 +323,13 @@ export class SampleVault extends VaultScanner {
   }
   async attachment(input: { id: string; path: string; sha256: string; offset?: number }) {
     const data = await this.scan(),
-      records = data.records.filter((r) => r.id === input.id);
-    const evidence =
-      records.length === 1
-        ? records[0]!.metadata.evidence?.find(
-            (e) => e.path === input.path && e.sha256 === input.sha256,
-          )
-        : undefined;
+      records = data.records.filter((r) => r.id === input.id),
+      record = records.length === 1 ? records[0] : undefined;
+    const evidence = record
+      ? [...(record.metadata.evidence ?? []), ...annotationEvidence(record.metadata)].find(
+          (e) => e.path === input.path && e.sha256 === input.sha256,
+        )
+      : undefined;
     if (!evidence) {
       throw new Error("Attachment unavailable in this record and scope");
     }

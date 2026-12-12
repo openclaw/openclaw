@@ -46,33 +46,25 @@ export function createMinimaxThinkingDisabledWrapper(
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
-    if (!isMinimaxAnthropicMessagesModel(model)) {
+    if (!isMinimaxAnthropicMessagesModel(model) || !isMinimaxM3Model(model)) {
       return underlying(model, context, options);
     }
-    const isM3 = isMinimaxM3Model(model);
 
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
-      if (isM3) {
-        const thinkingType = asOptionalRecord(payload.thinking)?.type;
-        if (thinkingLevel === undefined && thinkingType === "disabled") {
-          // Leave an omitted control with the provider default; explicit off stays disabled.
-          delete payload.thinking;
-        } else if (
-          thinkingLevel !== "off" &&
-          (thinkingType === "enabled" || thinkingType === "disabled")
-        ) {
-          // M3 uses adaptive thinking; restore the caller's output cap after budget expansion.
-          payload.thinking = { type: "adaptive" };
-          const maxTokens = floorPositiveFiniteNumber(options?.maxTokens);
-          if (maxTokens !== undefined) {
-            payload.max_tokens = maxTokens;
-          }
+      const thinkingType = asOptionalRecord(payload.thinking)?.type;
+      if (thinkingLevel === undefined && thinkingType === "disabled") {
+        // Leave an omitted control with the provider default; explicit off stays disabled.
+        delete payload.thinking;
+      } else if (
+        thinkingLevel !== "off" &&
+        (thinkingType === "enabled" || thinkingType === "disabled")
+      ) {
+        // M3 uses adaptive thinking; restore the caller's output cap after budget expansion.
+        payload.thinking = { type: "adaptive" };
+        const maxTokens = floorPositiveFiniteNumber(options?.maxTokens);
+        if (maxTokens !== undefined) {
+          payload.max_tokens = maxTokens;
         }
-      }
-      // M2.x only needs the shim when no earlier wrapper set thinking.
-      // Downstream payload hooks still run after this wrapper.
-      if (!isM3 && payload.thinking === undefined) {
-        payload.thinking = { type: "disabled" };
       }
     });
   };

@@ -1,5 +1,13 @@
+import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
+import {
+  createPluginRuntimeMock,
+  expectPairingReplyText,
+} from "openclaw/plugin-sdk/channel-test-helpers";
+import { buildPairingReply } from "openclaw/plugin-sdk/conversation-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
-import { expect, it, vi } from "vitest";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(),
@@ -31,7 +39,8 @@ vi.mock("./model-picker.js", async (importOriginal) => ({
   resolveMattermostModelPickerCurrentModel: async () => "openai/gpt-5.4",
 }));
 
-vi.mock("./monitor-auth.js", () => ({
+vi.mock("./monitor-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./monitor-auth.js")>()),
   authorizeMattermostCommandInvocation: mocks.authorize,
 }));
 
@@ -48,7 +57,10 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
   buildPreparedModelsProviderData: mocks.buildPreparedModelsProviderData,
 }));
 
+import { resolveMattermostAccount } from "./accounts.js";
+import { createMattermostClient } from "./client.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
+import { createMattermostMonitorResources } from "./monitor-resources.js";
 import type { MattermostMonitorContext } from "./monitor-types.js";
 
 const scenarios = [
@@ -85,7 +97,8 @@ it.each(scenarios)(
       route: { agentId: "main", dmScope: "per-peer", sessionKey: "agent:main:mm" },
       thread: { sessionKey: "agent:main:mm", effectiveReplyToId: undefined },
       to: "channel:channel-1",
-      finalizeContext: (context: Record<string, unknown>) => context,
+      turn: () => ({}),
+      buildContext: (turn: Record<string, unknown>) => turn,
       createReplyPlan: () => ({
         replyOptions: {},
         replyPipeline: {},
@@ -236,3 +249,126 @@ it.each(scenarios)(
     });
   },
 );
+
+it.each([
+  { code: "PAIR1234", pairing: true },
+  { code: "", pairing: false },
+])("answers a DM pairing picker action with code=$code", async ({ code, pairing }) => {
+  vi.clearAllMocks();
+  mocks.parseContext.mockReturnValue({ action: "providers", ownerUserId: "user-1" });
+  mocks.authorize.mockResolvedValue({ ok: false, denyReason: "dm-pairing" });
+  mocks.buildEventPlan.mockResolvedValue({ turn: () => ({}) });
+  const buildReply = vi.fn(buildPairingReply);
+  const monitor = {
+    account: { accountId: "default", config: {} },
+    cfg: {},
+    core: {
+      channel: {
+        commands: { shouldHandleTextCommands: vi.fn(() => true) },
+        pairing: { buildPairingReply: buildReply },
+        text: { hasControlCommand: vi.fn(() => true) },
+      },
+    },
+    pairing: {
+      readAllowFromStore: vi.fn(async () => []),
+      upsertPairingRequest: vi.fn(async () => ({ code, created: false })),
+    },
+    resources: {
+      resolveChannelInfo: vi.fn(async () => ({ id: "channel-1", type: "D" })),
+      updateModelPickerPost: vi.fn(),
+    },
+    runtime: { error: vi.fn() },
+  } as unknown as MattermostMonitorContext;
+
+  const response = await createMattermostModelPickerInteractionHandler(monitor)({
+    payload: {
+      channel_id: "channel-1",
+      post_id: "picker-post-1",
+      user_id: "user-1",
+    },
+    userName: "tester",
+    context: {},
+    post: { id: "picker-post-1", channel_id: "channel-1", message: "picker" },
+  });
+
+  if (pairing) {
+    expectPairingReplyText(response?.ephemeral_text ?? "", {
+      channel: "mattermost",
+      idLine: "Your Mattermost user id: user-1",
+      code,
+    });
+    expect(buildReply).toHaveBeenCalledOnce();
+  } else {
+    expect(response?.ephemeral_text).toContain("DM pairing is full");
+    expect(response?.ephemeral_text).toContain("no pairing request was saved");
+    expect(response?.ephemeral_text).not.toContain("pairing approve");
+    expect(buildReply).not.toHaveBeenCalled();
+  }
+  expect(mocks.dispatch).not.toHaveBeenCalled();
+});
+
+it("records a DM picker against its conversation's agent", async () => {
+  vi.clearAllMocks();
+  const state = await createOpenClawTestState({
+    label: "mattermost-picker-route",
+    applyEnv: false,
+  });
+  onTestFinished(() => state.cleanup());
+  const cfg: MattermostMonitorContext["cfg"] = {
+    agents: { ownership: "explicit", entries: { chat: {}, ops: {} } },
+    session: { store: state.path("{agentId}", "sessions.json") },
+    bindings: [
+      { agentId: "chat", match: { channel: "mattermost", accountId: "default" } },
+      { agentId: "ops", match: { channel: "mattermost", teamId: "team-1" } },
+    ],
+  };
+  const core = createPluginRuntimeMock();
+  core.channel.routing.resolveAgentRoute = resolveAgentRoute;
+  const client = createMattermostClient({
+    baseUrl: "https://mattermost.example",
+    botToken: "fixture-token",
+  });
+  const resources = createMattermostMonitorResources({
+    accountId: "default",
+    callbackUrl: "https://gateway.example/callback",
+    client,
+    logger: {},
+    mediaMaxBytes: 1024,
+    saveRemoteMedia: async () => ({ path: state.path("media") }),
+    mediaKindFromMime: () => null,
+  });
+  resources.resolveChannelInfo = async () => ({ id: "dm-1", type: "D" });
+  resources.updateModelPickerPost = async () => ({});
+  const monitor: MattermostMonitorContext = {
+    account: resolveMattermostAccount({ cfg }),
+    cfg,
+    core,
+    client,
+    resources,
+    pairing: createChannelPairingController({ core, channel: "mattermost", accountId: "default" }),
+    botUserId: "bot-1",
+    groupPolicy: "allowlist",
+    runtime: { log: () => {}, error: () => {}, exit: () => {} },
+    logDebugMessage: () => {},
+    logVerboseMessage: () => {},
+  };
+  mocks.parseContext.mockReturnValue({ action: "providers", ownerUserId: "user-1" });
+  mocks.authorize.mockResolvedValue({ ok: true, commandAuthorized: true });
+  const { buildMattermostEventPlan } =
+    await vi.importActual<typeof import("./monitor-event-plan.js")>("./monitor-event-plan.js");
+  mocks.buildEventPlan.mockImplementationOnce(buildMattermostEventPlan);
+  mocks.buildPreparedModelsProviderData.mockResolvedValueOnce({ providers: [] });
+  await createMattermostModelPickerInteractionHandler(monitor)({
+    payload: { channel_id: "dm-1", post_id: "picker-1", team_id: "team-1", user_id: "user-1" },
+    userName: "tester",
+    context: {},
+    post: { id: "picker-1", channel_id: "dm-1", message: "picker" },
+  });
+  expect(mocks.recordDeliveredCommandExchange).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agentId: "chat",
+      sessionKey: "agent:chat:main",
+      replyText: "No models available.",
+    }),
+  );
+});

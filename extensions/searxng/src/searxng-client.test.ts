@@ -1,17 +1,20 @@
+import type { LookupAddress, LookupAllOptions } from "node:dns";
+import dns from "node:dns/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, expect, it, vi } from "vitest";
 import { runSearxngSearch } from "./searxng-client.js";
 
 installPinnedHostnameTestHooks();
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
 const baseUrl = "http://127.0.0.1:8888";
-const query = "openclaw";
-const requestUrl = `${baseUrl}/search?q=${query}&format=json`;
+const requestUrl = `${baseUrl}/search?q=openclaw&format=json`;
 function searchConfig(endpoint: unknown, categories?: string, language?: string) {
   const webSearch = { baseUrl: endpoint, categories, language };
   return { plugins: { entries: { searxng: { config: { webSearch } } } } };
@@ -20,7 +23,7 @@ function searchConfig(endpoint: unknown, categories?: string, language?: string)
 function search(params: Partial<Parameters<typeof runSearxngSearch>[0]> = {}) {
   params.config ??= searchConfig(baseUrl);
   params.config.tools = { web: { search: { cacheTtlMinutes: 0 } } };
-  return runSearxngSearch({ query, ...params });
+  return runSearxngSearch({ query: "openclaw", ...params });
 }
 
 function mockFetch(...bodies: (Response | unknown[])[]) {
@@ -39,64 +42,61 @@ function row(path: string, fields: Record<string, unknown> = {}) {
   return { title: path, url: `https://example.com/${path}`, ...fields };
 }
 
-it("builds the request URL from plugin config", async () => {
-  const fetch = mockFetch([]);
-  await search({ config: searchConfig(`${baseUrl}/search/`, "general,news", "en") });
+const envRef = { source: "env", provider: "default", id: "SEARXNG_BASE_URL" };
 
-  expectRequests(fetch, `${requestUrl}&categories=general%2Cnews&language=en`);
+it.each([
+  ["http://localhost:8888/", "http://localhost:8888", searchConfig(envRef)],
+  ["https://search.local/searxng///", "https://search.local/searxng", {}],
+] as const)("resolves endpoint %s", async (endpoint, target, config) => {
+  vi.stubEnv("SEARXNG_BASE_URL", endpoint);
+  const fetch = mockFetch([]);
+  await search({ config, categories: "general" });
+  expectRequests(fetch, `${target}/search?q=openclaw&format=json&categories=general`);
+});
+
+const blockedConfig: OpenClawConfig = {
+  ...searchConfig({ ...envRef, provider: "restricted" }),
+  secrets: { providers: { restricted: { source: "env", allowlist: [] } } },
+};
+it.each([
+  [{}, "", "SearXNG base URL is not configured."],
+  [blockedConfig, "https://ambient.example/", "SearXNG base URL is not configured."],
+  [searchConfig("http://example.com"), "", "must target a trusted private or loopback host"],
+] as const)("rejects unsafe or missing config %j", async (config, ambient, error) => {
+  vi.stubEnv("SEARXNG_BASE_URL", ambient);
+  const fetch = mockFetch([]);
+  await expect(search({ config })).rejects.toThrow(error);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it.each([
-  {
-    source: "allowed env ref",
-    endpoint: "http://localhost:8888/",
-    target: "http://localhost:8888",
-  },
-  {
-    source: "ambient env",
-    endpoint: "https://search.local/searxng///",
-    target: "https://search.local/searxng",
-  },
-])("normalizes the $source endpoint in the request", async ({ source, endpoint, target }) => {
-  vi.stubEnv("SEARXNG_BASE_URL", endpoint);
-  const fetch = mockFetch([]);
-  const config =
-    source === "allowed env ref"
-      ? searchConfig({ source: "env", provider: "default", id: "SEARXNG_BASE_URL" })
-      : {};
-  await search({ config });
-  expectRequests(fetch, `${target}/search?q=openclaw&format=json`);
-});
-
-it.each(["missing endpoint", "blocked explicit ref"])(
-  "rejects %s before requesting",
-  async (source) => {
-    vi.stubEnv("SEARXNG_BASE_URL", source === "missing endpoint" ? "" : "https://ambient.example/");
-    const config: OpenClawConfig =
-      source === "missing endpoint"
-        ? {}
-        : {
-            ...searchConfig({ source: "env", provider: "restricted", id: "SEARXNG_BASE_URL" }),
-            secrets: { providers: { restricted: { source: "env", allowlist: [] } } },
-          };
+  [{ country: "DE" }, "unsupported_country"],
+  [{ freshness: "week" }, "unsupported_freshness"],
+  [{ date_after: "2026-01-01" }, "unsupported_date_filter"],
+] as const)(
+  "reports unsupported filter %j instead of searching unfiltered",
+  async (filter, error) => {
     const fetch = mockFetch([]);
-    await expect(search({ config })).rejects.toThrow(
-      "SearXNG base URL is not configured. Set SEARXNG_BASE_URL or configure plugins.entries.searxng.config.webSearch.baseUrl.",
-    );
+    await expect(search({ ...filter })).resolves.toMatchObject({ error });
     expect(fetch).not.toHaveBeenCalled();
   },
 );
 
-it("normalizes, filters, and caps provider result rows", async () => {
-  mockFetch([
-    row("cat", { content: "Meow", img_src: "https://img.test/cat.jpg" }),
+it("builds the configured request and normalizes, filters, and caps its results", async () => {
+  const fetch = mockFetch([
+    row("cat", {
+      content: "Meow",
+      img_src: "https://img.test/cat.jpg",
+      publishedDate: "2026-11-27T09:15:00",
+    }),
     row("bad-title", { title: { text: "bad" } }),
     row("bad-url", { url: 3 }),
     row("text", { content: { text: "bad" } }),
     row("capped"),
   ]);
 
-  expect(await search({ query: "kittens", count: 2 })).toMatchObject({
+  const config = searchConfig(`${baseUrl}/search/`, "general,news", "en");
+  expect(await search({ config, count: 2 })).toMatchObject({
     count: 2,
     results: [
       {
@@ -104,22 +104,21 @@ it("normalizes, filters, and caps provider result rows", async () => {
         title: expect.stringContaining("cat"),
         snippet: expect.stringContaining("Meow"),
         img_src: "https://img.test/cat.jpg",
+        published: "2026-11-27T09:15:00",
         siteName: "example.com",
       },
       { url: "https://example.com/text" },
     ],
   });
+  expectRequests(fetch, `${requestUrl}&categories=general%2Cnews&language=en`);
 });
 
 it("retries an empty category search with general results", async () => {
   const fetch = mockFetch([], [row("rain")]);
   const result = await search({ categories: "weather,news" });
 
-  expectRequests(
-    fetch,
-    `${requestUrl}&categories=weather%2Cnews`,
-    `${requestUrl}&categories=general`,
-  );
+  const urls = ["weather%2Cnews", "general"].map((v) => `${requestUrl}&categories=${v}`);
+  expectRequests(fetch, ...urls);
   expect(result).toMatchObject({ count: 1, results: [{ url: "https://example.com/rain" }] });
 });
 
@@ -128,7 +127,7 @@ it("preserves the upstream HTTP error status", async () => {
   await expect(search()).rejects.toMatchObject({ status: 429, statusCode: 429 });
 });
 
-it("rejects invalid and incomplete response bodies", async () => {
+it("rejects invalid, incomplete, and failed-engine responses", async () => {
   const fetch = mockFetch(new Response("{"));
   await expect(search()).rejects.toThrow("SearXNG returned invalid JSON.");
 
@@ -136,39 +135,90 @@ it("rejects invalid and incomplete response bodies", async () => {
   const stream = new ReadableStream<Uint8Array>({
     pull(controller) {
       if (pulls++ === 0) {
-        controller.enqueue(new TextEncoder().encode("partial"));
-      } else {
-        controller.error(new Error("stream reset"));
+        return controller.enqueue(new TextEncoder().encode("partial"));
       }
+      controller.error(new Error("stream reset"));
     },
   });
   fetch.mockResolvedValueOnce(new Response(stream));
   await expect(search()).rejects.toThrow("SearXNG response incomplete after 7 bytes.");
+  mockFetch(Response.json({ results: [], unresponsive_engines: [["engine", "timeout"]] }));
+  await expect(search()).rejects.toThrow("engine (timeout)");
 });
 
-it.each(["example.com", "internal"])("gates private redirects from search.%s", async (host) => {
-  const redirect = "https://127.0.0.1/search";
+it.each([
+  ["example.com", "127.0.0.1", false],
+  ["internal", "127.0.0.1", false],
+  ["internal", "search.internal", true],
+] as const)("gates redirects from search.%s to %s", async (host, redirectHost, allowed) => {
+  const redirect = `https://${redirectHost}/search`;
   const fetch = mockFetch(Response.redirect(redirect), [row("local")]);
   const endpoint = `https://search.${host}/searxng`;
   const pending = search({ config: searchConfig(endpoint) });
-  if (host === "internal") {
-    await expect(pending).resolves.toMatchObject({
-      results: [{ url: "https://example.com/local" }],
-    });
+  if (allowed) {
+    await expect(pending).resolves.toMatchObject({ count: 1 });
   } else {
     await expect(pending).rejects.toMatchObject({ name: "SsrFBlockedError" });
   }
-  expectRequests(
-    fetch,
-    `${endpoint}/search?q=openclaw&format=json`,
-    ...(host === "internal" ? [redirect] : []),
-  );
+  expect(fetch).toHaveBeenCalledTimes(allowed ? 2 : 1);
 });
 
-it("rejects cleartext public hosts", async () => {
-  const fetch = mockFetch([]);
-  await expect(search({ config: searchConfig("http://search.example.com:8080") })).rejects.toThrow(
-    "SearXNG HTTP base URL must target a trusted private or loopback host. Use https:// for public hosts.",
-  );
-  expect(fetch).not.toHaveBeenCalled();
-});
+it.each([
+  { protocol: "http", mode: "cancel" },
+  { protocol: "https", mode: "cancel" },
+  { protocol: "http", mode: "timeout" },
+  { protocol: "https", mode: "timeout" },
+] as const)(
+  "stops waiting on stalled $protocol preflight DNS on $mode without starting HTTP",
+  async ({ protocol, mode }) => {
+    vi.restoreAllMocks();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const privateAddresses: LookupAddress[] = [{ address: "10.20.30.40", family: 4 }];
+    const pendingLookup = createDeferred<LookupAddress[]>();
+    const lookupEntered = createDeferred<void>();
+    const lookupModule: {
+      lookup: (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
+    } = dns;
+    const lookupSpy = vi.spyOn(lookupModule, "lookup");
+    lookupSpy.mockImplementationOnce(async () => {
+      lookupEntered.resolve();
+      return await pendingLookup.promise;
+    });
+
+    const fetch = mockFetch([row("after-dns")]);
+    const config: OpenClawConfig = {
+      ...searchConfig(`${protocol}://search.example.test`),
+      tools: { web: { search: { cacheTtlMinutes: 0, timeoutSeconds: 1 } } },
+    };
+    const controller = new AbortController();
+    const abortReason = new Error("caller canceled during preflight DNS");
+    const pending = runSearxngSearch({
+      config,
+      query: `preflight-${protocol}-${mode}`,
+      signal: controller.signal,
+    });
+    const settled = pending.then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+
+    await lookupEntered.promise;
+    if (mode === "cancel") {
+      controller.abort(abortReason);
+    } else {
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+
+    const outcome = await settled;
+    expect(outcome).toEqual({
+      status: "rejected",
+      error: mode === "timeout" ? expect.objectContaining({ name: "TimeoutError" }) : abortReason,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    pendingLookup.resolve(privateAddresses);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);

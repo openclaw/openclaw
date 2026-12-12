@@ -1,5 +1,7 @@
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { getCommandPositionalsWithRootOptions, getFlagValue, hasFlag } from "./argv.js";
+import { formatCliCommand } from "./command-format.js";
 import { resolveCliDatabaseProcessRole } from "./database-process-role.js";
 
 const OWNED_DATABASE_SELECTION = new Set([
@@ -75,16 +77,17 @@ const OWNED_DATABASE_SELECTION = new Set([
   // QA and database tooling select explicit fixtures or storage paths.
   "qa *",
   "database *",
-  // Agent execution selects its own backend; package authoring selects a target package.
+  // Exec selects configured retained storage under its lock, or SQLite for temporary/isolated runs.
   "agent exec",
+  // Package authoring selects a target package.
   "plugins build",
   "plugins validate",
   "plugins lint",
   "plugins init",
-  "claws create",
-  "claws validate",
-  "claws build",
-  "claws dev",
+  "templates create",
+  "templates validate",
+  "templates build",
+  "templates dev",
   // Mutation parsing preserves DSN-only repair; other edits select under offline custody.
   "config set",
   "config patch",
@@ -146,7 +149,10 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     command = "uninstall service";
   }
   if (invocation.primary === "doctor" && !invocation.hasHelpOrVersion) {
-    if (hasFlag(argv, "--session-sqlite-store") || hasFlag(argv, "--client-credentials")) {
+    if (
+      hasFlag(argv, "--session-sqlite-store") ||
+      getFlagValue(argv, "--client-credentials") !== undefined
+    ) {
       command = "doctor explicit-store";
     } else if (process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH?.trim()) {
       command = "doctor update";
@@ -160,8 +166,7 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
   ) {
     return false;
   }
-  const { readConfigSnapshotBeforeEngineSelection } =
-    await import("../commands/config-preflight-snapshot.js");
+  const { readConfigSnapshotBeforeEngineSelection } = await import("../config/io.factory.js");
   const readSnapshot = () =>
     readConfigSnapshotBeforeEngineSelection(process.env, { isolateEnv: false });
   let snapshot = await readSnapshot();
@@ -248,11 +253,27 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
       return true;
     }
   }
+  if (command === "backup create" && getFlagValue(argv, "--to") === undefined) {
+    const parseErrorPath = snapshot.issues.find(
+      (issue) => issue.errorCode === "CONFIG_SOURCE_INVALID",
+    )?.source;
+    if (parseErrorPath) {
+      const details = formatInvalidConfigDetails(snapshot.issues);
+      throw createInvalidConfigError(
+        snapshot.path,
+        `${details}\nCopy \`${sanitizeTerminalText(parseErrorPath)}\` to a private location outside the state directory before editing it, then run \`${formatCliCommand("openclaw config validate")}\` and retry the backup.`,
+      );
+    }
+  }
   if (isConfigReadFailure(snapshot)) {
     throw createConfigReadError(snapshot);
   }
-  // Keep malformed source classified so the root CLI prints its unreported diagnostics.
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
+    if (command === "config schema") {
+      // Schema inspection can fall back to bundled metadata without a selected engine.
+      return false;
+    }
+    // Keep malformed source classified so the root CLI prints its unreported diagnostics.
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
   const [{ resolveDatabaseEngineSelection }, { installDatabaseEngineSelection }] =

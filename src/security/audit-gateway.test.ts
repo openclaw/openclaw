@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { createConfigIO } from "../config/io.js";
 import { collectGatewayConfigFindings } from "./audit-gateway-config.js";
+import { collectSecretsInConfigFindings } from "./audit-secrets.js";
 import { runSecurityAuditCore } from "./audit.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -18,6 +19,7 @@ function finding(checkId: string, severity?: string) {
 function lan(auth: NonNullable<OpenClawConfig["gateway"]>["auth"]): OpenClawConfig {
   return { gateway: { bind: "lan", auth } };
 }
+const secretRef = (id: string) => ({ source: "env", provider: "default", id }) as const;
 
 describe("security audit gateway config findings", () => {
   it.each([
@@ -58,66 +60,100 @@ describe("security audit gateway config findings", () => {
       "config.secrets.hooks_token_in_config",
     ]) {
       expect(report.findings.some((entry) => entry.checkId === checkId)).toBe(stored);
+      expect(
+        collectSecretsInConfigFindings(snapshot.config).some((entry) => entry.checkId === checkId),
+      ).toBe(stored);
     }
   });
 
   it("does not allow Tailscale auth outside loopback", () => {
     const cfg: OpenClawConfig = {
       gateway: {
-        bind: "lan",
-        auth: { allowTailscale: true },
+        ...lan({ allowTailscale: true }).gateway,
         tailscale: { mode: "serve" },
       },
     };
     expect(collect(cfg)).toContainEqual(finding("gateway.bind_no_auth", "critical"));
   });
 
-  describe.each(["token", "password"] as const)("%s strength", (credential) => {
-    it.each(["  "])('flags a stringified nullish gateway secret as critical: "%s"', (secret) => {
-      const cfg: OpenClawConfig = {
-        gateway: {
-          bind: "loopback",
-          auth: { mode: credential, [credential]: secret },
-        },
-      };
-      const findings = collect(cfg);
-      expect(findings).toContainEqual(
-        finding(`gateway.${credential}_placeholder_value`, "critical"),
-      );
-      // The placeholder finding replaces the misleading length-only warning.
-      expect(findings).not.toContainEqual(finding(`gateway.${credential}_too_short`));
-    });
+  it.each(["token", "password"] as const)("flags a blank %s as critical", (credential) => {
+    const cfg: OpenClawConfig = {
+      gateway: {
+        bind: "loopback",
+        auth: { mode: credential, [credential]: "  " },
+      },
+    };
+    const findings = collect(cfg);
+    expect(findings).toContainEqual(finding(`gateway.${credential}_placeholder_value`, "critical"));
+    // The placeholder finding replaces the misleading length-only warning.
+    expect(findings).not.toContainEqual(finding(`gateway.${credential}_too_short`));
   });
 
-  it("evaluates gateway auth presence and rate-limit guardrails", () => {
+  it("evaluates gateway auth presence", () => {
     const noAuth = finding("gateway.bind_no_auth");
-    expect(collect({ gateway: { bind: "lan", auth: {} } })).toContainEqual(
-      finding("gateway.bind_no_auth", "critical"),
-    );
+    expect(collect(lan({}))).toContainEqual(finding("gateway.bind_no_auth", "critical"));
 
-    const passwordConfig = lan({
-      password: { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_PASSWORD" },
-    });
-    expect(collect(passwordConfig)).not.toContainEqual(noAuth);
+    expect(collect(lan({ password: secretRef("OPENCLAW_GATEWAY_PASSWORD") }))).not.toContainEqual(
+      noAuth,
+    );
 
     const sourceConfig: OpenClawConfig = {
-      ...lan({ token: { source: "env", provider: "default", id: "OPENCLAW_GATEWAY_TOKEN" } }),
+      ...lan({ token: secretRef("OPENCLAW_GATEWAY_TOKEN") }),
       secrets: { providers: { default: { source: "env" } } },
     };
-    const resolvedConfig: OpenClawConfig = {
-      ...lan({}),
-      secrets: sourceConfig.secrets,
-    };
+    const resolvedConfig = { ...lan({}), secrets: sourceConfig.secrets };
     expect(collect(resolvedConfig, sourceConfig)).not.toContainEqual(noAuth);
+  });
 
-    expect(collect({ gateway: { bind: "lan", auth: { token: "secret" } } })).toContainEqual(
-      finding("gateway.auth_no_rate_limit", "warn"),
+  it.each([
+    undefined,
+    {},
+    { maxAttempts: 10, windowMs: 60_000, lockoutMs: 300_000 },
+    { maxAttempts: 5 },
+    { windowMs: 120_000 },
+    { lockoutMs: 600_000 },
+  ])("accepts effective auth rate limits at least as strict as defaults: %j", (rateLimit) => {
+    expect(collect(lan({ token: "secret", rateLimit }))).not.toContainEqual(
+      finding("gateway.auth_no_rate_limit"),
     );
-    const rateLimitedConfig = lan({
-      token: "secret",
-      rateLimit: { maxAttempts: 10, windowMs: 60_000, lockoutMs: 300_000 },
-    });
-    expect(collect(rateLimitedConfig)).not.toContainEqual(finding("gateway.auth_no_rate_limit"));
+  });
+
+  it.each([
+    [{ maxAttempts: 11 }, ["maxAttempts"]],
+    [{ windowMs: 59_999 }, ["windowMs"]],
+    [{ lockoutMs: 299_999 }, ["lockoutMs"]],
+    [
+      { maxAttempts: 1_000_000, windowMs: 1_000, lockoutMs: 1 },
+      ["maxAttempts", "windowMs", "lockoutMs"],
+    ],
+  ] as const)("names weakened effective auth rate limits: %j", (rateLimit, weakenedFields) => {
+    const result = collect(lan({ token: "secret", rateLimit })).find(
+      (entry) => entry.checkId === "gateway.auth_no_rate_limit",
+    );
+    expect(result).toMatchObject({ severity: "warn" });
+    for (const field of ["maxAttempts", "windowMs", "lockoutMs"]) {
+      expect(result?.detail.includes(field)).toBe(weakenedFields.some((weak) => weak === field));
+    }
+  });
+
+  it.each([
+    { bind: "loopback", auth: { mode: "token", token: "secret" } },
+    {
+      bind: "lan",
+      auth: { mode: "trusted-proxy", trustedProxy: { userHeader: "x-forwarded-user" } },
+    },
+  ] as const)("preserves auth rate-limit exemptions: %j", (gateway) => {
+    expect(
+      collect({
+        gateway: {
+          ...gateway,
+          auth: {
+            ...gateway.auth,
+            rateLimit: { maxAttempts: 1_000_000, windowMs: 1_000, lockoutMs: 1 },
+          },
+        },
+      }),
+    ).not.toContainEqual(finding("gateway.auth_no_rate_limit"));
   });
 
   it("warns when OPENCLAW_GATEWAY_TOKEN shadows a different configured token source", () => {

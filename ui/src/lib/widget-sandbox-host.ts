@@ -12,11 +12,16 @@ type WidgetSandboxHostOptions = {
   frame: HTMLIFrameElement;
   sandboxOrigin: string;
   sandboxUrl: string;
+  sandboxShellHtml?: string;
   documentKey: string;
+  /** Source URL behind loadDocument; a terminal rejection blocks refetching it. */
+  documentUrl?: string;
   /** Restricts the untrusted inner document, not the trusted transport shell. */
   allowScripts?: boolean;
+  fitToSlot?: boolean;
   loadDocument: (signal: AbortSignal) => Promise<string>;
   onLoaded: () => void;
+  onProxyReload?: () => void;
   onRendered?: () => void;
   onError: (error: unknown) => void;
   onReadyTimeout: () => void;
@@ -35,6 +40,7 @@ export class WidgetSandboxHost {
   private documentLoaded = false;
   private renderId: string | null = null;
   private pendingDocument: string | null = null;
+  private rejectedUrl: string | null = null;
   private activeLoad: { controller: AbortController; timeout: number; notice: number } | null =
     null;
 
@@ -53,6 +59,10 @@ export class WidgetSandboxHost {
 
   get loaded(): boolean {
     return this.documentLoaded;
+  }
+
+  get rendered(): boolean {
+    return this.loaded && this.renderId === null;
   }
 
   update(options: WidgetSandboxHostOptions): void {
@@ -91,6 +101,7 @@ export class WidgetSandboxHost {
     this.renderId = null;
     this.documentLoaded = false;
     this.pendingDocument = null;
+    this.rejectedUrl = null;
   }
 
   dispose(): void {
@@ -101,6 +112,21 @@ export class WidgetSandboxHost {
 
   handleMessage(event: MessageEvent): void {
     if (event.source !== this.frame.contentWindow || event.origin !== this.options.sandboxOrigin) {
+      return;
+    }
+    if (
+      event.data?.method === "ui/notifications/sandbox-bootstrap-ready" &&
+      event.data?.params?.version === 1 &&
+      this.options.sandboxShellHtml !== undefined
+    ) {
+      this.frame.contentWindow?.postMessage(
+        {
+          jsonrpc: "2.0",
+          method: "ui/notifications/sandbox-bootstrap-shell",
+          params: { html: this.options.sandboxShellHtml },
+        },
+        this.options.sandboxOrigin,
+      );
       return;
     }
     if (event.data?.method === "ui/notifications/sandbox-resource-loaded") {
@@ -117,7 +143,12 @@ export class WidgetSandboxHost {
     ) {
       return;
     }
-    // Readiness is one-shot, so retain it even while a mounted widget is hidden.
+    // Some browsers recreate the browsing context when chat moves an iframe.
+    // A new proxy has no inner document and cannot use the old bridge.
+    if (this.loaded && this.options.onProxyReload) {
+      this.reset();
+      this.options.onProxyReload();
+    }
     this.proxyReady = true;
     this.clearRetry();
     this.clearReadyTimeout();
@@ -220,12 +251,12 @@ export class WidgetSandboxHost {
   }
 
   private async loadDocument(): Promise<void> {
-    const { loadDocument } = this.options;
+    const { loadDocument, documentUrl } = this.options;
     if (
       this.loaded ||
       this.pendingDocument !== null ||
       this.activeLoad !== null ||
-      !this.frame.contentWindow
+      (documentUrl !== undefined && this.rejectedUrl === documentUrl)
     ) {
       return;
     }
@@ -261,6 +292,11 @@ export class WidgetSandboxHost {
         this.options.onError(failure);
         if (this.options.retryDocument?.(failure)) {
           this.scheduleRetry(() => this.start());
+        } else {
+          // A terminally rejected URL (e.g. a stale view ticket) stays rejected
+          // until the owner supplies a new URL or resets; ordinary updates must
+          // not spend it again.
+          this.rejectedUrl = documentUrl ?? null;
         }
       }
     } finally {
@@ -286,6 +322,7 @@ export class WidgetSandboxHost {
         params: {
           html: document,
           renderId: this.renderId,
+          ...(this.options.fitToSlot ? { slotWidth: this.frame.clientWidth } : {}),
           ...(this.options.allowScripts === false ? { allowScripts: false } : {}),
         },
       },

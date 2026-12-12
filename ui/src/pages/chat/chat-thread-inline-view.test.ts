@@ -1,10 +1,12 @@
 // @vitest-environment node
+
 import { expect, it } from "vitest";
 import type { PluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 const block = (id: string): PluginInlineViewBlock => ({
   type: "plugin_view",
@@ -32,9 +34,9 @@ const liveResult = (id: string, timestamp: number, runId = "run") => ({
   runId,
   content: [{ type: "toolresult", name: "show_incident", details: { pluginView: block(id) } }],
 });
-const savedResult = (id: string, timestamp: number, runId = "run") => ({
+const savedResult = (id: string, timestamp: number) => ({
   ...result(id, timestamp),
-  __openclaw: { id: "saved-" + id, runId },
+  __openclaw: { id: "saved-" + id, runId: "run" },
 });
 function inlineRows(props: Props) {
   return buildChatItems(createProps({ showToolCalls: false, ...props }))
@@ -61,12 +63,12 @@ function expectDistinct(rows: ReturnType<typeof inlineRows>) {
 it.each([false, true])(
   "searches derived history and live summaries with tool details visible=%s",
   (showToolCalls) => {
-    const saved = ["one", "two"].map((id, index) =>
+    const saved = ["Cafe\u0301-one", "Café-two"].map((id, index) =>
       Object.assign(savedResult(id, index + 2), {
         content: [{ type: "text", text: "Tool metadata received." }],
       }),
     );
-    const live = ["one", "two"].map((id, index) => liveResult(id, index + 2));
+    const live = ["Cafe\u0301-one", "Café-two"].map((id, index) => liveResult(id, index + 2));
     for (const source of ["history", "live", "settled"]) {
       const props = createProps({
         showToolCalls,
@@ -75,23 +77,27 @@ it.each([false, true])(
       });
       const unfiltered = inlineRows(props);
       expect(unfiltered).toHaveLength(2);
-      expect(unfiltered.map(({ message }) => normalizeMessage(message).content[1])).toEqual([
-        block("one"),
-        block("two"),
+      expect(unfiltered.map(({ message }) => normalizeMessage(message).content)).toEqual([
+        [block("Cafe\u0301-one")],
+        [block("Café-two")],
       ]);
       for (const [searchOpen, searchQuery, indexes] of [
-        [true, " SHOWING ONE ", [0]],
+        [true, " SHOWING CAFÉ-ONE ", [0]],
+        [true, "showing cafe\u0301-two", [1]],
         [true, "showing", [0, 1]],
-        [true, "unrelated", []],
         [true, "Tool metadata received", []],
         [true, "   ", [0, 1]],
         [false, "unrelated", [0, 1]],
       ] as const) {
-        const rows = inlineRows({ ...props, searchOpen, searchQuery });
+        const rows = inlineRows({
+          ...props,
+          searchOpen,
+          searchQuery: compileTranscriptSearch(searchQuery),
+        });
         expect(
           rows.map(({ message }) => extractTextCached(message)),
           source + ": " + searchQuery,
-        ).toEqual(indexes.map((index) => ["Showing one", "Showing two"][index]));
+        ).toEqual(indexes.map((index) => ["Showing Cafe\u0301-one", "Showing Café-two"][index]));
         expect(keys(rows)).toEqual(indexes.map((index) => unfiltered[index]!.key));
       }
     }

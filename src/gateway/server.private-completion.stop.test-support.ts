@@ -86,7 +86,7 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
           (run) => run.runId === descendantRunId,
         );
       const abort = (key = sessionKey, id = runId) =>
-        f.kernel.gatewayInstanceRuntime.recovery.dispatchSessionMethod("chat.abort", {
+        f.kernel.gatewayInstanceRuntime.lifecycle.dispatchSessionMethod("chat.abort", {
           sessionKey: key,
           runId: id,
         });
@@ -274,7 +274,7 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
     "preserves executing private timeout facts (%s)",
     async (kind) => {
       const f = getFixture();
-      const { kernel, sessionKey, runId } = f;
+      const { kernel, runId } = f;
       const consumed = createDeferred<UserTurnTranscriptRecorder>();
       const release = createDeferred();
       let producerReturned = false;
@@ -327,8 +327,8 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
           : undefined;
       expect(
         chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+          diagnosticReason: "timeout",
           runId,
-          sessionKey,
           expectedEntry: expectDefined(f.source(runId), "private source"),
           stopReason: "timeout",
         }),

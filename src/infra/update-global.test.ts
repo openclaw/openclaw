@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { bundledDistPluginFile } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { BUNDLED_RUNTIME_SIDECAR_PATHS } from "../plugins/runtime-sidecar-paths.js";
 import * as exec from "../process/exec.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -26,6 +28,7 @@ import {
 import { commandResult, resolveTarget } from "./update-global.test-support.js";
 import { resolvePnpmGlobalDirFromGlobalRoot } from "./update-native-package-owner.js";
 import {
+  probeNpmGlobalPrefix,
   resolveNpmGlobalPrefixLayoutFromGlobalRoot,
   resolveNpmGlobalPrefixLayoutFromPrefix,
 } from "./update-npm-prefix.js";
@@ -136,7 +139,8 @@ describe("update global helpers", () => {
   });
 
   it.each([
-    ["main", "github:openclaw/openclaw#main"],
+    ["latest", "openclaw@latest"],
+    ["./candidate.tar", "./candidate.tar"],
     ["github:openclaw/openclaw#feature/my-branch", "github:openclaw/openclaw#feature/my-branch"],
   ] as const)("maps package target %s to its install spec", (tag, expected) => {
     expect(resolveGlobalInstallSpec({ packageName: "openclaw", tag })).toBe(expected);
@@ -146,6 +150,8 @@ describe("update global helpers", () => {
     { spec: "other@1.2.3", expected: null },
     { spec: "openclaw@^1.2.3", expected: null },
     { spec: "openclaw@=v1.2.3", expected: "1.2.3" },
+    { spec: "openclaw@1.2.3-a.tar", expected: null },
+    { spec: "openclaw@1.2.3+a.TAR.GZ", expected: null },
   ])("derives an exact installed version from $spec", ({ spec, expected }) => {
     expect(resolveExpectedInstalledVersionFromSpec("openclaw", spec)).toBe(expected);
   });
@@ -219,6 +225,83 @@ describe("update global helpers", () => {
 
     const explicitEnv = await createGlobalInstallEnv({ COREPACK_ENABLE_DOWNLOAD_PROMPT: "1" });
     expect(explicitEnv?.COREPACK_ENABLE_DOWNLOAD_PROMPT).toBe("1");
+  });
+
+  it("keeps global package-manager probes outside the invoking project", async () => {
+    const base = dirs.make("openclaw-update-probe-policy-");
+    const binDir = path.join(base, "bin");
+    const globalRoot = path.join(base, "global", "node_modules");
+    const captureFile = path.join(base, "probe.json");
+    await fs.mkdir(path.join(globalRoot, "openclaw"), { recursive: true });
+    await fs.mkdir(binDir, { recursive: true });
+    // A launcher that needs Corepack's download confirmation exits when the
+    // probe does not suppress the prompt, matching the reported stall.
+    const probeScript = path.join(base, "corepack-pnpm-probe.cjs");
+    await fs.writeFile(
+      probeScript,
+      `const fs = require("node:fs");
+const prompt = process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT ?? null;
+const probe = { prompt, cwd: fs.realpathSync(process.cwd()), projectSpec: process.env.COREPACK_ENABLE_PROJECT_SPEC, envFile: process.env.COREPACK_ENV_FILE, home: process.env.COREPACK_HOME };
+fs.writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(probe));
+if (prompt !== "0") {
+  console.error("corepack download confirmation cannot be answered");
+  process.exit(3);
+}
+console.log(process.argv.includes("--version") ? "12.1.0" : process.argv.includes("prefix") ? ${JSON.stringify(base)} : ${JSON.stringify(globalRoot)});
+`,
+    );
+    const executable = process.platform === "win32" ? ".cmd" : "";
+    await fs.writeFile(
+      path.join(binDir, `pnpm${executable}`),
+      process.platform === "win32"
+        ? `@echo off\r\n"${process.execPath}" "${probeScript}" %*\r\n`
+        : `#!/bin/sh\nexec ${quoteCliArg(process.execPath)} ${quoteCliArg(probeScript)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    await fs.writeFile(
+      path.join(binDir, `npm${executable}`),
+      process.platform === "win32" ? "@echo off\r\nexit /b 1\r\n" : "#!/bin/sh\nexit 1\n",
+      { mode: 0o755 },
+    );
+
+    envSnapshot = captureEnv(["COREPACK_ENABLE_DOWNLOAD_PROMPT", "COREPACK_HOME", "PATH"]);
+    delete process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT;
+    process.env.COREPACK_HOME = path.join(base, "operator-corepack");
+    process.env.PATH = [binDir, process.env.PATH ?? ""].join(path.delimiter);
+    const runCommand: CommandRunner = vi.fn(exec.runCommandWithTimeout);
+
+    await expect(detectGlobalInstallManagerByPresence(runCommand, 10_000)).resolves.toBe("pnpm");
+
+    const probes = vi.mocked(runCommand).mock.calls;
+    expect(probes.map(([argv]) => argv)).toEqual([
+      ["npm", "root", "-g"],
+      ["pnpm", "root", "-g"],
+    ]);
+    for (const [, options] of probes) {
+      expect(options.env).toMatchObject({ COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" });
+      // Corepack prompts only on a TTY; a probe must never wait for terminal input.
+      expect(options.input).toBe("");
+    }
+    const expectedProbe = {
+      prompt: "0",
+      cwd: await fs.realpath(os.homedir()),
+      projectSpec: "0",
+      envFile: "0",
+      home: process.env.COREPACK_HOME,
+    };
+    expect(JSON.parse(await fs.readFile(captureFile, "utf8"))).toEqual(expectedProbe);
+
+    // npm may also be a Corepack shim. Its prefix and version checks must use
+    // the same global context, including when an explicit command is selected.
+    const command = path.join(binDir, `pnpm${executable}`);
+    await expect(probeNpmGlobalPrefix(runCommand, 10_000, command)).resolves.toEqual(
+      resolveNpmGlobalPrefixLayoutFromPrefix(base),
+    );
+    expect(JSON.parse(await fs.readFile(captureFile, "utf8"))).toEqual(expectedProbe);
+    await expect(
+      resolveTarget(runCommand, undefined, { manager: { manager: "npm", command } }),
+    ).resolves.toMatchObject({ npmOwner: { version: "12.1.0", lifecyclePolicy: "allow-scripts" } });
+    expect(JSON.parse(await fs.readFile(captureFile, "utf8"))).toEqual(expectedProbe);
   });
 
   it("sets the package launcher under Bun", async () => {

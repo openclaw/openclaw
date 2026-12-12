@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import * as hostMemory from "../infra/host-memory.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -69,13 +70,19 @@ export async function startPluginGateway(options: Parameters<typeof startTestGat
 // Manual reloads must wait for post-ready maintenance to release the lifecycle lease.
 export async function observePostReadyStartupMaintenance() {
   const startupPlugins = await import("./server-startup-plugins.js");
+  // Reload fixtures need maintenance to acquire and release its lifecycle lease.
+  const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  onTestFinished(() => memoryPressure.mockRestore());
   const run = startupPlugins.runGatewayPostReadyStartupMaintenance;
   const settled = createDeferredCore();
+  // Callers join startup first; preserve rejection for their later await.
+  void settled.promise.catch(() => {});
   const observer = vi
     .spyOn(startupPlugins, "runGatewayPostReadyStartupMaintenance")
     .mockImplementation((params) => {
+      memoryPressure.mockRestore();
       const maintenance = run(params);
-      maintenance.then(settled.resolve, settled.resolve);
+      settled.resolve(maintenance);
       return maintenance;
     });
   onTestFinished(() => observer.mockRestore());
@@ -215,17 +222,38 @@ export function installInstanceBindingConfigIo() {
 }
 
 export async function requireBoundRuntime(
-  runtimes: readonly PluginRuntime[],
-  label: string,
+  coordinator: InstanceBindingProbeCoordinator,
+  since = 0,
 ): Promise<{ runtime: PluginRuntime }> {
-  for (const runtime of runtimes) {
-    if (await runtime.gateway.isAvailable()) {
-      // Plugin runtimes are proxies. Keep the async result non-thenable so
-      // Promise assimilation does not materialize the broad runtime graph.
-      return { runtime };
-    }
-  }
-  throw new Error(`${label} Gateway did not register an instance-bound plugin runtime`);
+  return await vi.waitUntil(
+    async () => {
+      for (let index = since; index < coordinator.runtimes.length; index++) {
+        const runtime = coordinator.runtimes[index]!;
+        if (
+          coordinator.registrationModes[index] !== "full" ||
+          !(await runtime.gateway.isAvailable())
+        ) {
+          continue;
+        }
+        try {
+          // Host availability also covers retired/prepared registrations; exercise admission.
+          await requestInstanceBindingProbe(runtime);
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.message !== 'Plugin "instance-binding-probe" runtime is no longer active.'
+          ) {
+            throw error;
+          }
+          continue;
+        }
+        // Keep the proxy inside a non-thenable result; later assertions retain this exact owner.
+        return { runtime };
+      }
+      return false;
+    },
+    { timeout: 30_000 },
+  );
 }
 
 export function requestInstanceBindingProbe(runtime: PluginRuntime) {

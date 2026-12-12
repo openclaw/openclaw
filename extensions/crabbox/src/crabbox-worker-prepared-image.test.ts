@@ -52,6 +52,61 @@ const noteDemand = (
   provider.notePreparedDemand!({ leaseId: lease.leaseId, profile }, { preparationKey, demandAtMs });
 
 describe("Crabbox prepared image demand and custody", () => {
+  it.each(["configured", "placement"] as const)(
+    "prepares a selected Linux Sandbox disk with %s sizing before enrollment without snapshots",
+    async (sizing) => {
+      const events: string[] = [];
+      const preparation = createPreparation("reserve");
+      const current = projectOptions(events, new AbortController(), preparation);
+      const { provider, calls } = createWarmProvider(current.observe);
+      const machineClass = sizing === "placement" ? PROFILE.class : undefined;
+      const profile = {
+        ...(sizing === "configured" ? PROFILE : CLASSLESS_PROFILE),
+        provider: "azure-sandbox",
+        azureSandboxDiskId: "synthetic-private-disk",
+        warmImage: false,
+      };
+      expect(provider.supportsProjectPreparation?.(profile, machineClass)).toBe(true);
+      expect(provider.resolvePreparationTarget?.(profile, machineClass)).toMatchObject({
+        machineClass: PROFILE.class,
+        platform: "linux",
+      });
+      expect(provider.resolvePreparedIdleTimeoutMs?.(profile)).toBe(3_600_000);
+      expect(
+        provider.resolvePreparationTarget?.(
+          { ...profile, azureSandboxDiskId: "other-disk" },
+          machineClass,
+        )?.profileKey,
+      ).not.toBe(provider.resolvePreparationTarget?.(profile, machineClass)?.profileKey);
+      for (const other of [
+        Object.fromEntries(Object.entries(profile).filter(([key]) => key !== "azureSandboxDiskId")),
+        Object.fromEntries(Object.entries(profile).filter(([key]) => key !== "class")),
+        { ...profile, target: "windows/wsl2" },
+      ]) {
+        expect(provider.supportsProjectPreparation?.(other)).toBe(false);
+        expect(provider.resolvePreparationTarget?.(other)).toBeUndefined();
+      }
+      const lease = await provider.provision(profile, "private-disk-reserve", {
+        ...current.options,
+        recordResourceReceipt: async () => {},
+        machineClass,
+      });
+      const allocation = calls.find(({ argv }) => argv[1] === "warmup")!.argv;
+      expect(allocation[allocation.indexOf("--azure-sandbox-disk-id") + 1]).toBe(
+        "synthetic-private-disk",
+      );
+      expect(events).toContain("project-prepared");
+      expect(events.indexOf("project-prepared")).toBeLessThan(events.indexOf("enrollment-begun"));
+      await provider.notePreparedDemand!(
+        { leaseId: lease.leaseId, profile },
+        { preparationKey: preparation.key, demandAtMs: preparation.demandAtMs },
+      );
+      await destroyAndWait(provider, { ...lease, profile, assertCurrent() {} });
+      expect(calls.some(({ argv }) => argv[1] === "checkpoint")).toBe(false);
+      expect(await listCrabboxWarmImages(crabboxState)).toEqual([]);
+    },
+  );
+
   it.each([0, 1] as const)(
     "keeps demand on its own generation with keepPrevious=%s",
     async (keepPrevious) => {
@@ -127,6 +182,12 @@ describe("Crabbox prepared image demand and custody", () => {
     });
     current.options.project.baseCommit = "a".repeat(40);
     const source = await provider.provision(profile, "prepared-source", current.options);
+    expect(await provider.resolvePreparedRepositorySnapshot?.(source.leaseId, "a".repeat(40))).toBe(
+      CHECKPOINT_ID,
+    );
+    expect(
+      await provider.resolvePreparedRepositorySnapshot?.(source.leaseId, BASE_COMMIT),
+    ).toBeUndefined();
     expect(events.indexOf("capture")).toBeLessThan(events.indexOf("enrollment-begun"));
     await noteDemand(provider, source, preparation.key, now, profile);
     await stop(provider, source, profile);
@@ -135,6 +196,9 @@ describe("Crabbox prepared image demand and custody", () => {
     current.options.project.prepare.mockResolvedValueOnce(preparedCapture);
     calls.length = 0;
     const changed = await provider.provision(profile, "prepared-changed", current.options);
+    expect(
+      await provider.resolvePreparedRepositorySnapshot?.(changed.leaseId, BASE_COMMIT),
+    ).toBeUndefined();
     expect(captures).toBe(1);
     expect(await warmImage()).toMatchObject({
       checkpointId: CHECKPOINT_ID,
@@ -162,6 +226,12 @@ describe("Crabbox prepared image demand and custody", () => {
     });
     current.options.project.prepare.mockResolvedValueOnce(preparedCapture);
     const reserve = await provider.provision(profile, "prepared-reserve", current.options);
+    expect(await provider.resolvePreparedRepositorySnapshot?.(reserve.leaseId, BASE_COMMIT)).toBe(
+      "chk_commit_b",
+    );
+    expect(await provider.listPreparedRepositorySnapshots?.()).toEqual(
+      expect.arrayContaining([CHECKPOINT_ID, "chk_commit_b"]),
+    );
     expect(captures).toBe(2);
     expect(await warmImage()).toMatchObject({
       checkpointId: "chk_commit_b",
@@ -219,8 +289,15 @@ describe("Crabbox prepared image demand and custody", () => {
       calls.length = 0;
       await provider.provision(PROFILE, "runtime-next", current.options);
       expect(calls.find(({ argv }) => argv[2] === "fork")?.argv[3]).toBe("chk_runtime_1");
-      expect(current.options.prepareNodeRuntime).toHaveBeenCalledOnce();
-      expect(events.indexOf("runtime-install")).toBeLessThan(events.indexOf("enrollment-begun"));
+      expect(current.options.prepareNodeRuntime).toHaveBeenCalledTimes(
+        scenario === "session" ? 0 : 1,
+      );
+      if (scenario === "session") {
+        // The completion inspection is separate from the one node enrollment command.
+        expect(calls.filter(({ argv }) => argv[1] === "run")).toHaveLength(2);
+      } else {
+        expect(events.indexOf("runtime-install")).toBeLessThan(events.indexOf("enrollment-begun"));
+      }
       expect(current.options.beginNodeEnrollment).toHaveBeenCalledOnce();
       expect(events).toContain("enrollment-install");
       expect(captures).toBe(scenario === "session" ? 1 : 2);

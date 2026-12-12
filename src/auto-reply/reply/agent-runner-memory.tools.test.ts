@@ -6,13 +6,17 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import {
   assertMemoryFlushPersistenceToolAvailable,
   projectMemoryFlushTools,
+  resolveMemoryFlushToolSetup,
 } from "../../agents/agent-tools.memory-flush.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
-import type { ModelFallbackAttemptProvenance } from "../../agents/model-fallback.types.js";
+import { resolveOpenClawPluginToolInputs } from "../../agents/openclaw-tools.plugin-context.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
-import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
+import {
+  SESSION_TOTAL_TOKENS_VERSION,
+  type InternalSessionEntry as SessionEntry,
+} from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
 import {
   loadSessionEntry,
@@ -25,9 +29,12 @@ import { clearMemoryPluginState } from "../../plugins/memory-state.test-fixtures
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import {
   createMemoryRunEntryMockImplementation,
+  modelRoutingProvenance,
+  runSelectedMemoryModel,
   type EmbeddedAgentParams,
   type ModelFallbackParams,
 } from "./agent-runner-memory.test-support.js";
@@ -52,14 +59,6 @@ vi.mock("../../infra/agent-run-registry.js", async (importOriginal) => ({
   registerAgentRunContext: vi.fn(),
   clearAgentRunContext: vi.fn(),
 }));
-
-function modelRoutingProvenance(
-  requestedProvider: string,
-  requestedModel: string,
-  stage: ModelFallbackAttemptProvenance["stage"] = "initial",
-): ModelFallbackAttemptProvenance {
-  return { requestedProvider, requestedModel, stage };
-}
 
 function requireEmbeddedAgentCall(index = 0) {
   const call = runEmbeddedAgentMock.mock.calls[index]?.[0] as EmbeddedAgentParams | undefined;
@@ -98,14 +97,7 @@ describe("provider-owned memory flush", () => {
 
   beforeEach(() => {
     rootDir = tempDirs.make("openclaw-memory-tools-");
-    runWithModelFallbackMock.mockReset().mockImplementation(async ({ provider, model, run }) => ({
-      result: await run(provider, model, {
-        modelRoutingProvenance: modelRoutingProvenance(provider, model),
-      }),
-      provider,
-      model,
-      attempts: [],
-    }));
+    runWithModelFallbackMock.mockReset().mockImplementation(runSelectedMemoryModel);
     runEmbeddedAgentEntryMock.mockReset().mockImplementation(
       createMemoryRunEntryMockImplementation({
         runWithModelFallback: runWithModelFallbackMock,
@@ -163,7 +155,7 @@ describe("provider-owned memory flush", () => {
       updatedAt: Date.now(),
       totalTokens: 80_000,
       totalTokensFresh: true,
-      totalTokensVersion: 1,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       compactionCount: 1,
       sessionId: "10000000-0000-4000-8000-000000000001",
       lifecycleRevision: "incarnation-1",
@@ -280,6 +272,23 @@ describe("provider-owned memory flush", () => {
   it("delegates the source audience and active model to detached tools flushes with source sandbox policy", async () => {
     registerToolsFlushPlan(false, "fixture/obsolete");
     const { entry, overrides } = await createToolsFlushFixture();
+    const target = {
+      agentId: "main",
+      sessionId: entry.sessionId,
+      sessionKey: overrides.sessionKey,
+      storePath: overrides.storePath,
+    };
+    const retained = "Keep the Cedar project receipt.";
+    const pending = "Waiting to change the project name.";
+    await createUserTurnTranscriptRecorder({
+      input: { text: retained },
+      target: { ...target, sessionEntry: entry },
+    }).persistApproved();
+    const waiting = createUserTurnTranscriptRecorder({
+      input: { text: pending },
+      target: { ...target, sessionEntry: entry },
+    });
+    await waiting.persistApproved();
     const run = overrides.followupRun.run;
     run.provider = "fixture";
     run.model = "active";
@@ -298,6 +307,13 @@ describe("provider-owned memory flush", () => {
           flushId: expect.any(String),
         },
       });
+      const { memoryFlush } = resolveMemoryFlushToolSetup({
+        trigger: "memory",
+        memoryFlushTools: params.memoryFlushTools,
+      });
+      const { context } = resolveOpenClawPluginToolInputs({ options: { memoryFlush } });
+      expect(context.resolveUserMessageExcerpt?.(retained)).toBe(retained);
+      expect(context.resolveUserMessageExcerpt?.(pending)).toBeUndefined();
       expect(params.sessionId).not.toBe(entry.sessionId);
       expect(isInternalSessionEffectsKey(params.sessionKey ?? "")).toBe(true);
       expect(params.memoryFlushWritePath).toBeUndefined();
@@ -315,7 +331,11 @@ describe("provider-owned memory flush", () => {
 
     const result = await runDefaultMemoryFlush(entry, {
       ...overrides,
-      cfg: { agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "ro" } } } },
+      preflightAdmission: waiting.getAdmissionReceipt(),
+      cfg: {
+        agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "ro" } } },
+        tools: { sandbox: { tools: { alsoAllow: ["knowledge"] } } },
+      },
     });
 
     expect(result.outcome).toBe("completed");
@@ -432,4 +452,35 @@ describe("provider-owned memory flush", () => {
     expect((await runDefaultMemoryFlush(entry, overrides)).outcome).toBe("skipped");
     expect(loadSessionEntry(overrides)?.memoryFlush).toBeUndefined();
   });
+
+  it.each([
+    { tools: { deny: ["knowledge_save_page"] } },
+    { agents: { defaults: { sandbox: { mode: "all" as const } } } },
+  ])("does not dispatch a provider flush whose persistence tools are denied (%j)", async (cfg) => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const result = await runDefaultMemoryFlush(entry, {
+      ...overrides,
+      cfg,
+    });
+
+    expect(result.outcome).toBe("skipped");
+    expect(runEmbeddedAgentEntryMock).not.toHaveBeenCalled();
+    expect(loadSessionEntry(overrides)?.memoryFlush).toBeUndefined();
+  });
+
+  it.each([undefined, "node"])(
+    "keeps provider flushes admitted by their manifest tool profile (%s)",
+    async (messageProvider) => {
+      const { entry, overrides } = await createToolsFlushFixture();
+      overrides.followupRun.run.messageProvider = messageProvider;
+      runEmbeddedAgentMock.mockImplementationOnce(persist);
+
+      const result = await runDefaultMemoryFlush(entry, {
+        ...overrides,
+        cfg: { tools: { profile: "coding" } },
+      });
+      expect(result.outcome).toBe("completed");
+      expect(runEmbeddedAgentEntryMock).toHaveBeenCalledOnce();
+    },
+  );
 });

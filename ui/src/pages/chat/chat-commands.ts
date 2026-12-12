@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -12,7 +13,7 @@ import {
   type UiSessionDefaultsHost,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import type { clearChatHistory } from "./chat-history-actions.ts";
+import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -39,6 +40,7 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
     sessions: SessionCapability;
     chatModelCatalog: ModelCatalogEntry[];
     createChatSession?: () => Promise<boolean>;
+    forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
     confirmConversationReset?: () => Promise<boolean>;
     exportCurrentChat?: () => Promise<ChatExportResult> | ChatExportResult;
   } & UiSessionDefaultsHost &
@@ -119,7 +121,7 @@ export function readChatResetTargetAccess(
 }
 
 export function shouldQueueLocalSlashCommand(name: string): boolean {
-  return !["stop", "export-session", "steer", "redirect", "new"].includes(name);
+  return !["stop", "export-session", "steer", "redirect", "new", "fork"].includes(name);
 }
 
 export async function confirmConversationResetForCurrentSession(
@@ -189,7 +191,12 @@ export async function dispatchChatSlashCommand(
       : undefined;
   let runtimeOwnsRequest = false;
   try {
-    const { dispatchCapturedChatSlashCommand } = await import("./chat-command-dispatch.runtime.ts");
+    const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
+      await Promise.all([
+        retryControlUiImport(() => import("./chat-command-dispatch.runtime.ts")),
+        retryControlUiImport(() => import("../../i18n/locales/en-chat-command-results.ts")),
+      ]);
+    registerChatCommandResultsEnglish();
     if (!isCurrent() || request?.signal.aborted) {
       return "cancelled";
     }

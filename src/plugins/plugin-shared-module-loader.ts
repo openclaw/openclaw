@@ -1,16 +1,16 @@
-import path from "node:path";
-import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
-import { safeRealpathSync } from "./path-safety.js";
 import type { PluginModuleLoader } from "./plugin-cache-artifacts.js";
 import { withPluginCache, type PluginCache } from "./plugin-cache.js";
 import type {
   PluginModuleLoaderOwner,
   PluginModuleLoaderRecovery,
 } from "./plugin-instance.types.js";
-import { fingerprintPluginRuntimeArtifact } from "./plugin-runtime-artifact-identity.js";
+import {
+  captureBundledPluginRuntimeIdentity,
+  type BundledPluginRuntimeIdentity,
+} from "./plugin-runtime-artifact-fingerprint.js";
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sharedPluginModuleIdentity"), () => ({
   sources: new WeakMap<object, Map<string, string | undefined>>(),
@@ -22,6 +22,7 @@ const log = createSubsystemLogger("plugins");
 export function bindSharedPluginModuleLoader(params: {
   instance: PluginModuleLoaderOwner;
   rootDir: string;
+  preparedIdentity?: BundledPluginRuntimeIdentity;
   cache: PluginCache;
   loader: PluginModuleLoader;
   source?: {
@@ -30,21 +31,13 @@ export function bindSharedPluginModuleLoader(params: {
   };
 }): void {
   const { instance, cache, loader } = params;
-  const root = safeRealpathSync(params.rootDir) ?? path.resolve(params.rootDir);
-  let currentIdentity: string | undefined;
-  try {
-    currentIdentity = fingerprintPluginRuntimeArtifact({
-      pluginId: instance.pluginId,
-      origin: "bundled",
-      rootDir: root,
-    });
-  } catch (error) {
-    // Observability must not prevent an otherwise valid plugin from starting.
-    log.warn(
-      `Bundled plugin ${instance.pluginId} identity unavailable: ${formatErrorMessage(error)}`,
-    );
+  const { root, digest, warning } =
+    params.preparedIdentity ??
+    captureBundledPluginRuntimeIdentity(instance.pluginId, params.rootDir);
+  if (warning !== undefined) {
+    log.warn(`Bundled plugin ${instance.pluginId} identity unavailable: ${warning}`);
   }
-  createSharedModuleBinding(cache, loader, root, currentIdentity, params.source)(instance);
+  createSharedModuleBinding(cache, loader, root, digest, params.source)(instance);
 }
 
 // Recovery keeps loader facts, never the predecessor instance or its invocation frame.
@@ -53,10 +46,7 @@ function createSharedModuleBinding(
   loader: PluginModuleLoader,
   root: string,
   currentIdentity: string | undefined,
-  sourceCustody?: {
-    bind(instance: PluginModuleLoaderOwner): void;
-    capture(): PluginModuleLoaderRecovery;
-  },
+  sourceCustody?: Parameters<typeof bindSharedPluginModuleLoader>[0]["source"],
 ) {
   const load = (source: string) => withPluginCache(cache, () => loader(toSafeImportPath(source)));
   const bind = (target: PluginModuleLoaderOwner, recovery?: PluginModuleLoaderRecovery) => {

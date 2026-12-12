@@ -258,6 +258,7 @@ export function createContext(
   const subscribe = () => () => undefined;
   return {
     basePath: "",
+    router: { getState: () => ({ matches: [] }) },
     gateway,
     navigation: createNavigationPreferencesFixture(),
     sessions,
@@ -270,7 +271,6 @@ export function createContext(
       setScope: () => undefined,
       subscribe,
     },
-    channels: { subscribe },
     plugins: { registrations: vi.fn(() => []), reportError: vi.fn(), subscribe },
     navigate: vi.fn(),
     preload: vi.fn(),
@@ -281,7 +281,7 @@ export async function createRenderedPage(
   context: ApplicationContext,
   result: SessionsListResult,
   statusFilter: "active" | "archived" | "all" = "active",
-  expandedSessionKey: string | null = null,
+  linkedSessionKey: string | null = null,
 ): Promise<TestSessionsPage> {
   const query = buildSessionsListQuery(
     context.agentSelection.state.scopeId,
@@ -291,7 +291,7 @@ export async function createRenderedPage(
       includeUnknown: false,
       statusFilter,
     },
-    expandedSessionKey,
+    linkedSessionKey,
   );
   const publish = managedListPublishers.get(context.sessions);
   if (publish) {
@@ -299,7 +299,7 @@ export async function createRenderedPage(
   } else {
     await context.sessions.refreshList(query);
   }
-  return createPage(context, { expandedSessionKey, statusFilter });
+  return createPage(context, { linkedSessionKey, statusFilter });
 }
 
 export const sessionRow = (

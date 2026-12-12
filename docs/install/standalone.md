@@ -53,6 +53,11 @@ JIT, bytecode, and AOT compilation pass the module inventory through a build
 driver, so large plugin selections do not hit the operating system's
 command-line argument limit.
 
+Native package exports are captured after bundling in a fresh process using the
+same compiler. This keeps export discovery independent of the bundler's resolver
+cache. Unexpected resolution failures stop the build before an incomplete
+export map or executable can be published.
+
 On macOS, the builder uses `scripts/build-mac-sqlite.sh` and the pin in
 `scripts/lib/sqlite-macos.json` to include `runtime/lib/libsqlite3.dylib` for the
 target architecture. It respects `OPENCLAW_MACOS_DEPLOYMENT_TARGET` (default
@@ -91,7 +96,16 @@ module-resolution context.
 ```
 
 The production-pinned Bun supports JIT and bytecode. It does not provide the
-experimental AOT compiler. Selecting `--compile-aot` with a Bun that lacks that
+experimental AOT compiler, which ships in the current
+[Bun canary](https://github.com/oven-sh/bun/releases/tag/canary). Download the
+canary for the build host and run the builder with it:
+
+```bash
+./bun-darwin-aarch64/bun scripts/build-bun-standalone.mjs ./standalone-aot --compile-aot
+```
+
+Canary builds change daily and can rename or remove compiler options; the builder
+follows the current canary and keeps no support for older ones. Selecting `--compile-aot` with a Bun that lacks that
 capability stops with a diagnostic; it does not silently fall back to JIT or
 bytecode. An AOT artifact needs its own runtime and signing qualification.
 
@@ -102,6 +116,7 @@ use a JIT build for full speed. Fetched CJS/TypeScript plugins load from disk
 through the normal loader against the compiled SDK in both emitted-JavaScript
 and original-TypeScript AOT builds. The loader transfers compiled SDK exports to
 interpreted plugins; virtual SDK paths do not contain readable source files.
+AOT builds enable `compile.allowCodeFromDisk` so installed plugins, their disk workers, and dynamic sibling imports can run interpreted.
 Missing runtime modules and
 builds with `--disallow-code-generation-from-strings=strict` still report actionable
 guidance. Guest runtimes keep their own qualification requirements; OpenClaw
@@ -110,8 +125,8 @@ does not silently switch executors.
 The sidecar retains the canonical worker deployment archive for transfer to paired
 nodes. It does not retain loose host worker modules. A standalone node uses the
 same executable's generic Bun runner to prewarm and execute a transferred worker
-bundle, preserving its normal bundle and protocol checks. In a run-only AOT build,
-that portable worker graph runs interpreted; embedded host worker threads still
+bundle, preserving its normal bundle and protocol checks. In an AOT build, that
+portable worker graph runs interpreted; embedded host worker threads still
 execute their compiled entries. Worker repository synchronization and project-setup
 Git commands are generated from configuration data without requiring retained
 function bodies. Qualify this child path on the exact signed artifact without
@@ -157,19 +172,22 @@ do not match their declared types. Type errors still stop compilation.
 
 AOT-only options apply to either input mode:
 
-- `--trim` removes unused compiler/runtime features. `--trim-locales <locale,...>`
-  requires `--trim` or `--trim-allow` and retains the selected locales.
-- `--trim-allow run[,jit]` enables trimming while retaining Bun's subprocess runner
-  and, optionally, its JIT. Both AOT modes pass these retention options through
-  the compiler's build API. The JIT support companion does not inherit AOT options.
+- Every AOT build keeps Bun's script runner, its interpreter, and the password,
+  TOML, YAML, JSON5, and JSONC APIs. OpenClaw re-runs its own executable for the
+  SQLite check, npm, and transferred workers, and Bun leaves that runner out of AOT
+  executables unless it is named in `compile.trim.allow`. Code loaded after
+  compilation, such as fetched plugins, cannot keep these features itself. Bun
+  still removes developer commands such as `bun install` and `bun test`.
+- `--trim-allow jit` also keeps the JIT compilers. The manifest still declares no
+  JIT entitlement for AOT, so qualify macOS signing separately. The JIT support
+  companion does not inherit AOT options.
+- `--trim-locales <locale,...>` keeps only the selected locales.
 - `--no-compile-function-source` omits function source text. Source serialization
   consumers need their own qualification with this option.
 - `--disallow-code-generation-from-strings` denies ordinary string evaluation;
   `=strict` also denies VM string execution. The strict option breaks host NodeVM
   execution. These settings do not prohibit every guest interpreter.
 - `--explain[=<report>]` writes compiler diagnostics. It can be repeated.
-- `--aot-log-type-mismatches` inventories mismatches and changes generated code;
-  rebuild without it for performance measurements.
 
 A hardened compiler can additionally omit ShadowRealm. Keep WebAssembly and FFI
 when qualifying the compatible hardened variant; disabling either is a different
@@ -313,8 +331,10 @@ this same option.
 
 Omitted plugins contribute no entrypoints, plugin assets, or sidecar metadata.
 Their exclusively owned chunks and dependencies are removed; dependencies needed
-by retained code stay. Discovery sees only the selected set as bundled. Official
-channel and provider catalogs keep offering omitted plugins for installation,
+by retained code stay. Discovery sees only the selected set as bundled.
+Chunk selection resolves relative references against the declared package files,
+so unrelated files on the build host do not change the selected graph.
+Official channel and provider catalogs keep offering omitted plugins for installation,
 and configuration references receive the normal `openclaw plugins install`
 guidance. On-demand installs use the normal plugin installer and configured state
 directory; they do not modify the executable or its sidecar. Cached help for the
@@ -400,6 +420,48 @@ through the functional campaign below; a successful `--version` probe does not
 exercise native plugin loading. See [macOS signing](/platforms/mac/signing).
 
 ## Update the complete artifact
+
+### Desktop app artifacts
+
+The Tauri companion in `apps/linux` can embed a prebuilt AOT standalone artifact
+on glibc Linux x64/arm64 or Apple silicon macOS. Its build input defaults to
+`OPENCLAW_DESKTOP_RUNTIME=jit`; select AOT explicitly:
+
+```sh
+cd apps/linux/src-tauri
+OPENCLAW_DESKTOP_RUNTIME=aot \
+OPENCLAW_DESKTOP_AOT_ARTIFACT=/absolute/path/to/standalone-aot \
+  pnpm dlx @tauri-apps/cli@2.11.4 build --bundles app \
+  --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+This command packages a macOS Tauri app. Linux builds use `--bundles deb,appimage`
+with the [AppImage preparation steps](https://github.com/openclaw/openclaw/blob/main/apps/linux/README.md#packaging).
+The normal app workflow never builds the AOT compiler. Produce and qualify the
+standalone artifact separately, then supply the directory containing its
+`manifest.json`, executable, and `runtime/` sidecar. Its OpenClaw version and
+target must match the app build. Keep the recorded source and compiler identity;
+a matching version number alone does not establish qualification.
+
+The desktop manifest embeds the standalone facts alongside `runtime.flavor` and
+an inventory of the staged files. Seeding verifies those bytes; launch selection,
+CLI installation, and Gateway activation follow that manifest. Changing the
+input back to `jit` packages the pinned Bun and matching OpenClaw package. After
+updating an existing app, use **Use bundled runtime…** to activate its runtime.
+The service and CLI retain their current selection until that action succeeds.
+
+AOT remains experimental. Qualify native addons, fetched plugins, and child
+processes against the exact signed executable and sidecar. Linux payloads must
+meet the app's glibc 2.35 and GLIBCXX_3.4.30 floor; packaging cannot lower a
+payload's ABI requirement. macOS Tauri builds require macOS 26.2 or later, with
+hardened runtime and no `allow-jit` or unsigned executable-memory entitlement
+for AOT. macOS Intel uses JIT.
+
+The native macOS app is not switched by this Tauri input. A future native adapter
+can consume the same standalone executable, sidecar, target, source/compiler
+identity, and hashes: select AOT for `darwin-arm64`, keep JIT for `darwin-x64`,
+and let its existing runtime owner handle seeding, launch, and updates. That
+adoption is a separate reviewed app change; all current app defaults remain JIT.
 
 ### Managed Gateway service
 
@@ -508,19 +570,23 @@ executable metadata supplies bundled plugin source checks and Doctor contract
 hashes. Installed plugins keep their normal filesystem admission and loading
 rules and live in the configured state directory.
 
-Standalone builds retain native plugin loading, Jiti, and its lazy Babel transformer
-in one host-owned package under
+Standalone builds retain Jiti and its lazy Babel transformer in one host-owned package under
 `runtime/node_modules/@openclaw/plugin-loader/`. The package loads only when a
-plugin needs source transformation or an AOT host loads an external module.
+plugin needs source transformation.
 Native plugin loading leaves Jiti and Babel uninitialized. The `pluginLoader`
 resource category includes the bundle, package metadata, and license.
 
 AOT builds keep bundled plugins and the host SDK in the compiled image. Fetched
-plugins load through the declared external loader and run interpreted against
-that same SDK; installing one does not change the executable. Existing plugin
+plugins run interpreted and receive the compiled SDK's exports through the
+existing module resolver. Disk code never imports the image's virtual files,
+and the host and plugins share the same SDK instances. Installing a plugin does
+not change the executable. Existing plugin
 admission and generation ownership still apply. A paired AOT/JIT build keeps the
 same loader resource snapshot in both sidecars. Strict code-generation policies
 can still reject interpreted plugins with runtime execution guidance.
+
+Due to a compiler limitation, query or fragment imports of disk modules in AOT
+builds do not create separate module instances.
 
 On-demand plugin installs use the declared npm runtime in `runtime/npm/` through
 the standalone executable's Bun mode. This preserves npm registry authentication,

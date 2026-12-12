@@ -9,6 +9,7 @@ import { loadPatternListFromEnv } from "../test/vitest/vitest.pattern-file.ts";
 import { formatMs } from "./lib/check-timing-summary.mts";
 import { isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
   prepareVitestRuntime,
@@ -23,13 +24,14 @@ import {
   resolveLocalFullSuiteProfile,
   shouldContinueVitestFailures,
 } from "./lib/vitest-local-scheduling.mts";
+import { resolveVitestNodeArgs } from "./lib/vitest-node-args.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
   mergeVitestExitCodes,
   vitestInfrastructureExitCode,
 } from "./lib/vitest-outcome.mts";
 import { resolveCiVitestPlanConcurrency, runVitestPlans } from "./lib/vitest-plan-scheduling.mts";
-import { resolveVitestNodeArgs, resolveVitestProcessEnv } from "./lib/vitest-process-env.mts";
+import { resolveVitestProcessEnv } from "./lib/vitest-process-env.mts";
 import type { exitVitestBySignal } from "./lib/vitest-process.mts";
 import {
   createVitestReportOwner,
@@ -39,6 +41,9 @@ import {
 import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
+  selectVitestWorkerPreset,
+  shouldUseRuntimeOnlyVitestWorkers,
+  shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
   createShardTimingSample,
@@ -54,6 +59,7 @@ import {
   applyFullExtensionsHeapBudget,
   applyParallelVitestCachePaths,
   buildFullSuiteVitestRunPlans,
+  createVitestArgs,
   createVitestPreflightPnpmArgs,
   createVitestRunSpecs,
   findUnmatchedExplicitTestTargets,
@@ -371,16 +377,7 @@ export async function runTestProjects(
           env: baseEnv,
           includeFilePath: null,
           includePatterns: null,
-          pnpmArgs: [
-            "exec",
-            "node",
-            ...resolveVitestNodeArgs(baseEnv),
-            resolveVitestCliEntry(),
-            ...(plan.watchMode ? [] : ["run"]),
-            "--config",
-            plan.config,
-            ...plan.forwardedArgs,
-          ],
+          pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
           preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
           watchMode: plan.watchMode,
         }))
@@ -415,6 +412,11 @@ export async function runTestProjects(
     return;
   }
 
+  const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
+  prepareProtocolValidators(
+    "available",
+    findRepoRoot(process.cwd()) ?? resolveRepoRoot(import.meta.url),
+  );
   const { parseCLI } = await import("vitest/node");
   let exactTargetRun = false;
   const selectedTargets = changedTargetArgs ?? targetArgs;
@@ -506,9 +508,18 @@ export async function runTestProjects(
         spec.env = { ...spec.env, ...preparedEnv };
       }
     }
+    const compiled = runnable.filter(
+      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
+    );
     const code = await prepareVitestRuntime(
-      runnable.flatMap(({ spec, cliArgs }) => {
-        const selections = resolveVitestRuntimeCliSelections(spec.config, cliArgs, spec.env);
+      runnable.flatMap((entry) => {
+        const { spec, cliArgs } = entry;
+        const selections = resolveVitestRuntimeCliSelections(
+          spec.config,
+          cliArgs,
+          spec.env,
+          !compiled.includes(entry),
+        );
         // These selections are invocation-owned; their include files are not written yet.
         for (const selection of selections) {
           selection.includePatterns = spec.includePatterns;
@@ -527,11 +538,32 @@ export async function runTestProjects(
     if (termination.signal) {
       return;
     }
-    const compiled = runnable.filter(
-      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
-    );
     if (compiled.length) {
-      workers = createVitestWorkerRun(baseEnv, getVitestWorkerDescriptor());
+      const supportsPreset = (selection: typeof shouldUseRuntimeOnlyVitestWorkers) =>
+        compiled.every(
+          ({ spec, cliArgs, execution }) =>
+            execution &&
+            execution.options.root === undefined &&
+            execution.options.dir === undefined &&
+            execution.options.project === undefined &&
+            execution.options.run !== false &&
+            selection(
+              spec.config,
+              cliArgs,
+              spec.env,
+              execution.options.testNamePattern,
+              spec.includePatterns ?? undefined,
+            ),
+        );
+      workers = createVitestWorkerRun(
+        baseEnv,
+        getVitestWorkerDescriptor(),
+        selectVitestWorkerPreset(
+          supportsPreset(shouldUseRuntimeOnlyVitestWorkers),
+          supportsPreset(shouldUseToolingOnlyVitestWorkers),
+          getVitestWorkerDescriptor()?.preset,
+        ),
+      );
       for (const { spec } of compiled) {
         spec.workerRun = workers;
       }

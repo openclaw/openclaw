@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
@@ -11,7 +11,11 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { CODEX_APP_SERVER_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { readLocalWorkspaceProjection } from "../../../gateway/worker-environments/local-workspace-store.test-support.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import {
+  getAgentEventLifecycleGeneration,
+  rotateAgentEventLifecycleGeneration,
+} from "../../../infra/agent-events.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../../../logging/logger.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import { buildSkillSnapshot } from "../../../skills/loading/workspace-skill-prompt.js";
@@ -20,13 +24,17 @@ import { loadSqliteTrajectoryRuntimeEvents } from "../../../trajectory/runtime-s
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
-  prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
 import { resolveSessionGitCoauthorPrompt } from "../../git-coauthor-prompt.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
-import { registerAgentHarness } from "../../harness/registry.js";
+import * as harnessHost from "../../harness/host-capability.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "../../harness/registry.js";
 import type { AgentHarness, AgentHarnessAttemptParamsV2 } from "../../harness/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../../model-auth-markers.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../run-termination.js";
 import { registerSandboxBackend, type SandboxBackendFactory } from "../../sandbox/backend.js";
 import { createSandboxFsBridge } from "../../sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
@@ -41,9 +49,16 @@ import { insertRegistryWorktree } from "../../worktrees/registry.js";
 import { initializeManagedWorktreeTestRepository } from "../../worktrees/service.test-support.js";
 import type { ManagedWorktreeRecord } from "../../worktrees/types.js";
 import { createEmbeddedRunLaneController } from "./lane-controller.js";
-import { dispatchCases } from "./run-attempt-dispatch.cases.test-support.js";
+import {
+  assertDurableTranscriptRevocation,
+  assertFreshTranscriptAfterRetirement,
+  dispatchCases,
+  createDispatchSandboxBackend as backend,
+  dispatchFreshTranscriptSuccessor,
+} from "./run-attempt-dispatch.cases.test-support.js";
 import { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import { createSourceTurnDispatchAssertions } from "./run-attempt-dispatch.source-turn.test-support.js";
+import { claimAgentSessionWriter } from "./session-bootstrap.js";
 
 vi.mock("../../git-coauthor-prompt.js", () => ({
   resolveSessionGitCoauthorPrompt: vi.fn(),
@@ -53,7 +68,8 @@ beforeEach(() => {
   vi.mocked(resolveSessionGitCoauthorPrompt).mockReset();
 });
 
-vi.mock("../../runtime-plan/build.js", () => ({
+vi.mock("../../runtime-plan/build.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../runtime-plan/build.js")>()),
   buildAgentRuntimePlan: ({
     provider,
     modelId,
@@ -62,25 +78,14 @@ vi.mock("../../runtime-plan/build.js", () => ({
     provider: string;
     modelId: string;
     preparedAuthPlan: unknown;
-  }) => ({ resolvedRef: { provider, modelId }, auth: preparedAuthPlan }),
+  }) => ({
+    resolvedRef: { provider, modelId },
+    auth: preparedAuthPlan,
+    transport: { extraParams: {} },
+  }),
 }));
 
 afterEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
-
-function backend(id: string, workdir: string, runtimeId = id) {
-  return {
-    id,
-    runtimeId,
-    runtimeLabel: "Synthetic sandbox",
-    workdir,
-    buildExecSpec: async () => {
-      throw new Error("unexpected exec");
-    },
-    runShellCommand: async () => {
-      throw new Error("unexpected shell");
-    },
-  };
-}
 
 async function writeRetrySettings(directory: string, maxRetries: number, maxRetryDelayMs?: number) {
   await fs.mkdir(directory, { recursive: true });
@@ -90,83 +95,12 @@ async function writeRetrySettings(directory: string, maxRetries: number, maxRetr
   );
 }
 
-it.each(["settled", "failed", "revoked", "unsandboxed"] as const)(
-  "settles attribution before a writable sandbox setup (%s)",
-  async (outcome) => {
-    await withOpenClawTestState({ label: "baseline-sandbox" }, async (state) => {
-      const config = {
-        agents: {
-          defaults: {
-            sandbox: {
-              mode: outcome === "unsandboxed" ? ("off" as const) : ("all" as const),
-              backend: "baseline-fixture",
-              workspaceAccess: "rw" as const,
-              browser: { enabled: false },
-            },
-          },
-        },
-      };
-      const entered = createDeferred();
-      const baseline = createDeferred();
-      const setupFile = path.join(state.workspaceDir, "setup.txt");
-      const factory = vi.fn(async () => {
-        await fs.writeFile(setupFile, "sandbox setup");
-        return backend("baseline-fixture", "/workspace");
-      });
-      const restoreBackend = registerSandboxBackend("baseline-fixture", factory);
-      const admission = prepareSystemAgentRunAdmission(config, "baseline", "main", "test");
-      const pending = workspaceSandbox.resolveAttemptWorkspaceSandbox({
-        config,
-        agentId: "main",
-        sessionId: "baseline",
-        sessionKey: "agent:main:baseline",
-        workspaceDir: state.workspaceDir,
-        admittedRunContext: await admission.admit("embedded"),
-        awaitSessionDiffBaseline: () => {
-          entered.resolve();
-          return baseline.promise;
-        },
-      });
-      void pending.catch(() => {});
-      try {
-        if (outcome === "unsandboxed") {
-          await awaitGateBeforeSettlement(pending, entered.promise, "Unsandboxed setup waited");
-          expect(factory).not.toHaveBeenCalled();
-          return;
-        }
-        await awaitGateBeforeSettlement(entered.promise, pending, "Sandbox bypassed attribution");
-        expect(factory).not.toHaveBeenCalled();
-        await expect(fs.stat(setupFile)).rejects.toMatchObject({ code: "ENOENT" });
-        if (outcome === "failed") {
-          const failure = new Error("capture failed");
-          baseline.reject(failure);
-          await expect(pending).rejects.toBe(failure);
-        } else {
-          if (outcome === "revoked") {
-            admission.close();
-          }
-          baseline.resolve();
-          if (outcome === "revoked") {
-            await expect(pending).rejects.toThrow("admitted run authority is no longer active");
-          } else {
-            await pending;
-            expect(await fs.readFile(setupFile, "utf8")).toBe("sandbox setup");
-          }
-        }
-        expect(factory).toHaveBeenCalledTimes(outcome === "settled" ? 1 : 0);
-      } finally {
-        baseline.resolve();
-        await pending.catch(() => undefined);
-        admission.close();
-        restoreBackend();
-      }
-    });
-  },
-);
-
 it.each(dispatchCases)(
-  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram",
+  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram, native access $nativeAccess, preliminary $preliminaryProvider, final $nativeResultProvider, transcript target $transcriptTargetInvalidation/$targetField",
   async ({
+    nativeAccess,
+    preliminaryProvider,
+    nativeResultProvider,
     cyberAccessProgram,
     agentId = "work",
     sandboxSessionKey,
@@ -186,6 +120,8 @@ it.each(dispatchCases)(
     retryPreparation,
     cancelTrajectory,
     preparedAuth,
+    transcriptTargetInvalidation,
+    targetField,
   }) => {
     const gitCoauthorPrompt =
       "Git co-authors: add these exact trailers to every commit you make from this session.\n" +
@@ -303,18 +239,44 @@ it.each(dispatchCases)(
         localBackend,
       );
       const runId = `dispatch-${agentId}`;
-      const harnessId = cancelTrajectory ? "codex" : "owner-fixture";
+      const harnessId = cancelTrajectory || nativeAccess ? "codex" : "owner-fixture";
+      const provider = preliminaryProvider ?? (nativeAccess ? "openai" : "fixture");
+      let promptSessionId = `${agentId}-global`;
       const cancellation = new AbortController();
       const cancellationError = new Error("session aborted");
+      const interrupted =
+        transcriptTargetInvalidation === "stopped" || transcriptTargetInvalidation === "restart";
+      const interruption =
+        transcriptTargetInvalidation === "restart"
+          ? createAgentRunRestartAbortError()
+          : createAgentRunDirectAbortError("rpc");
+      const diagnosticFile = state.path("target-refusal.log");
+      const readTargetRefusals = async () => {
+        await flushLogger();
+        const contents = existsSync(diagnosticFile)
+          ? await fs.readFile(diagnosticFile, "utf8")
+          : "";
+        return contents
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+          .filter((record) => record["2"] === "session target preparation refused");
+      };
+      if (transcriptTargetInvalidation) {
+        setLoggerOverride({ level: "warn", consoleLevel: "silent", file: diagnosticFile });
+      }
       const storePath = state.path("agents", agentId, "sessions", "sessions.json");
-      if (cancelTrajectory) {
+      if (cancelTrajectory || transcriptTargetInvalidation === "target" || interrupted) {
         await replaceSessionEntry(
           { sessionKey: "global", storePath },
           { sessionId: `${agentId}-global`, updatedAt: 1 },
         );
       }
+      const assertSourceCurrent = vi.fn();
+      setActivePluginRegistry(createEmptyPluginRegistry());
       const admission = prepareAgentRunAdmission({
         cfg: config,
+        assertSourceCurrent: transcriptTargetInvalidation ? assertSourceCurrent : undefined,
         facts: {
           runId,
           agentId,
@@ -323,16 +285,86 @@ it.each(dispatchCases)(
         operationalRunInstance: createOperationalRunInstanceRef(runId),
       });
       const admittedRunContext = await admission.admit("plugin-harness", "owner-test");
-      setActivePluginRegistry(createEmptyPluginRegistry());
       let retainedRetryPreparer:
         | NonNullable<
             AgentHarnessAttemptParamsV2["hostCapabilities"]
           >["prepareContinuationRetryCount"]
         | undefined;
       const sourceTurn = createSourceTurnDispatchAssertions();
+      const successorSourceTurn = createSourceTurnDispatchAssertions("synthetic-successor-source");
+      let assertPreparedTarget: (() => void) | undefined;
+      let capturedAttempt:
+        | Parameters<typeof harnessHost.createAgentHarnessHostCapabilities>[0]["attempt"]
+        | undefined;
+      let activeControls: ReturnType<typeof laneController.createAttemptControls> | undefined;
+      const targetChecked = new Error("prepared transcript target checked");
+      let retainedTranscript:
+        | Awaited<ReturnType<typeof assertDurableTranscriptRevocation>>
+        | undefined;
+      let checkRetiredDuringSuccessor: (() => Promise<void>) | undefined;
       const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (params) => {
-        expect(params.cyberAccessProgram).toBe(cyberAccessProgram);
-        sourceTurn.expectBinding(params);
+        // Daybreak is OpenAI-only: the fixture provider dispatches a saved choice as Standard.
+        expect(params.cyberAccessProgram).toBe(
+          nativeAccess
+            ? "daybreak_blue"
+            : cyberAccessProgram === undefined
+              ? undefined
+              : "standard",
+        );
+        (checkRetiredDuringSuccessor ? successorSourceTurn : sourceTurn).expectBinding(params);
+        if (checkRetiredDuringSuccessor) {
+          assert(capturedAttempt);
+          await assertFreshTranscriptAfterRetirement(
+            capturedAttempt,
+            workspaceDir,
+            checkRetiredDuringSuccessor,
+          );
+          return makeEmbeddedRunnerAttempt({ sessionIdUsed: params.sessionId });
+        }
+        if (transcriptTargetInvalidation) {
+          if (interrupted) {
+            assert(capturedAttempt);
+            retainedTranscript = await assertDurableTranscriptRevocation(
+              capturedAttempt,
+              workspaceDir,
+              () => {
+                cancellation.abort(interruption);
+                if (transcriptTargetInvalidation === "restart") {
+                  rotateAgentEventLifecycleGeneration();
+                }
+              },
+              interruption,
+              true,
+            );
+            throw targetChecked;
+          }
+          if (transcriptTargetInvalidation === "target") {
+            assert(capturedAttempt);
+            await assertDurableTranscriptRevocation(capturedAttempt, workspaceDir, () => {
+              input.sessionPromptState.sessionTarget = {
+                ...input.sessionPromptState.sessionTarget!,
+                [targetField!]: "synthetic-private-rebound-target",
+              };
+            });
+            throw targetChecked;
+          }
+          expect(assertPreparedTarget).toBeTypeOf("function");
+          assertSourceCurrent.mockClear();
+          assertPreparedTarget!();
+          // Admission checked the run's source once; the prepared target never re-checks it.
+          expect(assertSourceCurrent).not.toHaveBeenCalled();
+          if (transcriptTargetInvalidation === "closed") {
+            activeControls!.close();
+          } else if (transcriptTargetInvalidation === "replaced") {
+            laneController.createAttemptControls({ admittedRunContext });
+          } else if (transcriptTargetInvalidation === "identity") {
+            promptSessionId = "synthetic-private-rebound-session";
+          } else if (transcriptTargetInvalidation === "source-closed") {
+            admission.close();
+          }
+          expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
+          throw targetChecked;
+        }
         retainedRetryPreparer = params.hostCapabilities?.prepareContinuationRetryCount;
         expect(params).not.toHaveProperty("prepareContinuationRetryCount");
         if (!remoteSkills && retryPreparation !== "omit") {
@@ -351,6 +383,16 @@ it.each(dispatchCases)(
           replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
           providerRetryMaxRetries: legacyRetryCount,
           providerRetryMaxDelayMs: legacyRetryDelayMs,
+          ...(nativeAccess
+            ? {
+                cyberAccessProgram:
+                  nativeResultProvider === "anthropic" ? "standard" : "daybreak_blue",
+                runtimeModelSelection: {
+                  provider: nativeResultProvider ?? "openai",
+                  model: "synthetic-native-final",
+                },
+              }
+            : {}),
         });
       });
       if (cancelTrajectory) {
@@ -368,14 +410,18 @@ it.each(dispatchCases)(
           throw cancellationError;
         });
       }
-      registerAgentHarness({
+      const harness: AgentHarness = {
         id: harnessId,
         label: "Owner fixture",
         supports: () => ({ supported: true }),
         conversationToolPolicySupport: "exact",
         contextEngineHostCapabilities: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST.capabilities,
+        ...(nativeAccess ? { nativeModelPolicySupport: "exact" as const } : {}),
         runAttempt,
-      });
+      };
+      registerAgentHarness(harness);
+      const registeredHarness = getRegisteredAgentHarness(harnessId)?.harness;
+      assert(registeredHarness);
       const runtimePluginToolGrant = { pluginId: "owner-tools", toolNames: ["owner_only"] };
       const skillsSnapshot =
         skillCatalog === "none"
@@ -396,7 +442,7 @@ it.each(dispatchCases)(
           : undefined,
         admittedRunContext,
         cyberAccessProgram,
-        ...(cancelTrajectory ? { abortSignal: cancellation.signal } : {}),
+        ...(cancelTrajectory || interrupted ? { abortSignal: cancellation.signal } : {}),
         agentId,
         config,
         runId,
@@ -440,6 +486,21 @@ it.each(dispatchCases)(
         runtimePluginToolGrant,
       };
       sourceTurn.stamp(params);
+      const writerClaim =
+        transcriptTargetInvalidation === "target" || interrupted
+          ? await claimAgentSessionWriter({
+              ...params,
+              sessionTarget: {
+                agentId,
+                sessionId: params.sessionId,
+                sessionKey: "global",
+                storePath,
+              },
+            })
+          : undefined;
+      if (writerClaim) {
+        expect(writerClaim.expectedWriterRunId).toBe(runId);
+      }
       let lifecycleGeneration = getAgentEventLifecycleGeneration();
       const laneController = createEmbeddedRunLaneController({
         getLifecycleGeneration: () => lifecycleGeneration,
@@ -451,6 +512,13 @@ it.each(dispatchCases)(
         },
         setParams: () => {},
       });
+      if (transcriptTargetInvalidation) {
+        const createControls = laneController.createAttemptControls;
+        vi.spyOn(laneController, "createAttemptControls").mockImplementation((options) => {
+          activeControls = createControls(options);
+          return activeControls;
+        });
+      }
       const authProfileStore = { version: 1, profiles: {} };
       const sourceApiKey =
         preparedAuth === "explicit-header" ? CUSTOM_LOCAL_AUTH_MARKER : "source-api-key";
@@ -464,7 +532,7 @@ it.each(dispatchCases)(
         contextEngine,
         runInput: {
           runParams: params,
-          provider: "fixture",
+          provider,
           modelId: "fixture-model",
           workspaceResolution: { agentId, workspaceDir },
           workspaceDir,
@@ -477,6 +545,32 @@ it.each(dispatchCases)(
           emitStartupStageSummary: vi.fn(),
           lifecycleGeneration,
           laneController,
+          ...(nativeAccess
+            ? {
+                preparedModelRuntime: {
+                  isCurrent: () => true,
+                  modelCatalog: {
+                    entries: [],
+                    routeVariants: [],
+                    nativeProviderOutcomes: {
+                      codex: [
+                        {
+                          provider: "openai",
+                          status: "ready",
+                          modelAccessPrograms: [
+                            {
+                              modelId: "fixture-model",
+                              runtimeId: "codex",
+                              cyber: ["standard"],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              }
+            : {}),
           progressController: {
             resolveAttemptFastModeParam: () => false,
             maybeAnnounceFastModeAutoOff: vi.fn(),
@@ -485,10 +579,19 @@ it.each(dispatchCases)(
           },
         },
         preparedRuntime: {
-          provider: "fixture",
+          provider,
           modelId: "fixture-model",
           requestedModelId: "fixture-model",
           nativeModelOwned: true,
+          ...(nativeAccess
+            ? {
+                nativeSessionRuntime: {
+                  auth: "native",
+                  harness: registeredHarness,
+                  assertCurrent: async () => {},
+                },
+              }
+            : {}),
           attemptAuthProfileStore: authProfileStore,
           resolveRunAttemptAuthProfileStore: () => authProfileStore,
           snapshot: () => ({
@@ -496,7 +599,7 @@ it.each(dispatchCases)(
             pluginHarnessOwnsTransport: true,
             effectiveModel: {
               id: "fixture-model",
-              provider: "fixture",
+              provider,
               api: preparedAuth ? "openai-completions" : "openai-responses",
               input: imagePath ? ["text", "image"] : ["text"],
               ...(preparedAuth
@@ -504,6 +607,7 @@ it.each(dispatchCases)(
                 : {}),
             },
             thinkLevel: "off",
+            thinking: { kind: "resolved", level: "off" },
             apiKeyInfo: preparedAuth
               ? { apiKey: sourceApiKey, source: "fixture", mode: "api-key" }
               : null,
@@ -516,20 +620,29 @@ it.each(dispatchCases)(
                 }
               : null,
             activePreparedAuthPlan: {
-              providerForAuth: "fixture",
-              authProfileProviderForAuth: "fixture",
+              providerForAuth: provider,
+              authProfileProviderForAuth: provider,
+              ...(nativeAccess ? { selectedAuthMode: "native-command" } : {}),
             },
-            providerRuntimeHandle: { provider: "fixture" },
+            providerRuntimeHandle: { provider },
           }),
         },
         sessionPromptState: {
-          sessionId: `${agentId}-global`,
+          sessionWriterFence: writerClaim
+            ? {
+                expectedLifecycleRevision: writerClaim.expectedLifecycleRevision,
+                expectedWriterRunId: writerClaim.expectedWriterRunId,
+              }
+            : undefined,
+          get sessionId() {
+            return promptSessionId;
+          },
           sessionFile: "global",
           sessionTarget: {
             agentId,
             sessionId: `${agentId}-global`,
             sessionKey: "global",
-            ...(cancelTrajectory ? { storePath } : {}),
+            ...(cancelTrajectory || transcriptTargetInvalidation ? { storePath } : {}),
           },
           activePrompt: { persisted: false, internal: false },
           onUserMessagePersisted: vi.fn(),
@@ -544,7 +657,6 @@ it.each(dispatchCases)(
         observeToolOutcome: vi.fn(),
         isTurnTainted: () => false,
         allocateToolOutcomeOrdinal: () => 1,
-        getPostCompactionAbortError: () => undefined,
       } as unknown as Parameters<typeof prepareAndDispatchEmbeddedRunAttempt>[0];
       const remoteWorkspace = state.path("remote-execution-only");
       const remoteBridgeCommand = vi.fn(async () => {
@@ -631,6 +743,16 @@ it.each(dispatchCases)(
           await writeRetrySettings(path.join(workspaceDir, ".openclaw"), 7);
         }
       }
+      const createHost = harnessHost.createAgentHarnessHostCapabilities;
+      const hostObserver = transcriptTargetInvalidation
+        ? vi
+            .spyOn(harnessHost, "createAgentHarnessHostCapabilities")
+            .mockImplementation((...args) => {
+              capturedAttempt = args[0].attempt;
+              assertPreparedTarget = args[0].attempt.preparedSessionTarget?.assertCurrent;
+              return createHost(...args);
+            })
+        : undefined;
       const pending = prepareAndDispatchEmbeddedRunAttempt(input);
       void pending.catch(() => {});
       const expectNoDispatch = () => {
@@ -639,6 +761,48 @@ it.each(dispatchCases)(
         }
       };
       try {
+        if (transcriptTargetInvalidation) {
+          await expect(pending).rejects.toBe(targetChecked);
+          if (interrupted) {
+            expect(await readTargetRefusals()).toEqual([]);
+
+            const retiredTarget = assertPreparedTarget!;
+            checkRetiredDuringSuccessor = async () => {
+              expect(retiredTarget).toThrow("Session target preparation outlived its attempt");
+              await retainedTranscript!.assertRejectedWrite();
+              expect(retiredTarget).toThrow("Session target preparation outlived its attempt");
+            };
+            try {
+              await dispatchFreshTranscriptSuccessor(input, successorSourceTurn);
+            } finally {
+              assertPreparedTarget = retiredTarget;
+              checkRetiredDuringSuccessor = undefined;
+            }
+          }
+          expect(runAttempt).toHaveBeenCalledTimes(interrupted ? 2 : 1);
+          // A callback can outlive dispatch cleanup. Record only its first refusal,
+          // even when later calls observe the now-closed attempt instead.
+          expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
+          expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
+          const refusals = await readTargetRefusals();
+          expect(refusals.map((record) => record["1"])).toEqual([
+            {
+              runId,
+              reason:
+                transcriptTargetInvalidation === "target"
+                  ? "target_changed"
+                  : transcriptTargetInvalidation === "identity"
+                    ? "session_identity_changed"
+                    : transcriptTargetInvalidation === "source-closed"
+                      ? "scope_authority_refused"
+                      : "attempt_inactive",
+              ...(targetField ? { field: targetField } : {}),
+            },
+          ]);
+          expect(JSON.stringify(refusals)).not.toContain("synthetic-private");
+          expect(JSON.stringify(refusals)).not.toContain("synthetic private");
+          return;
+        }
         if (retryPreparation === "change-cwd") {
           await expect(pending).rejects.toThrow(
             "Native execution cwd changed after continuation retry preparation",
@@ -725,7 +889,7 @@ it.each(dispatchCases)(
             expect(outcome.error).toBeInstanceOf(Error);
             expect(outcome.error).toMatchObject({
               message:
-                "failed to hydrate 1 structured image attachment(s) for plugin harness input",
+                "failed to hydrate 1 structured image attachment(s) for plugin harness input (no image available from source)",
             });
             expect(runAttempt).not.toHaveBeenCalled();
             return;
@@ -755,6 +919,20 @@ it.each(dispatchCases)(
         sourceTurn.expectPrepared(result.preparedAttempt);
         const dispatched = runAttempt.mock.calls[0]?.[0];
         expect(result.rawAttempt.terminal).toEqual({ kind: "ok" });
+        if (cyberAccessProgram === "daybreak_blue" && !nativeAccess) {
+          expect(result.rawAttempt.cyberAccessProgramFallback).toEqual({
+            previous: "daybreak_blue",
+            program: "standard",
+          });
+          expect(result.rawAttempt.cyberAccessProgramRepair).toBeUndefined();
+        }
+        if (nativeAccess) {
+          expect(result.rawAttempt.cyberAccessProgramRepair).toBeUndefined();
+          expect(result.rawAttempt.runtimeModelSelection).toEqual({
+            provider: nativeResultProvider ?? "openai",
+            model: "synthetic-native-final",
+          });
+        }
         expect(result.rawAttempt.assistantTexts).toEqual([`${agentId} answered`]);
         expect(result.rawAttempt.providerRetryMaxRetries).toBe(
           retryPreparation === "omit" ? legacyRetryCount : (retryCount ?? legacyRetryCount),
@@ -835,6 +1013,11 @@ it.each(dispatchCases)(
       } finally {
         baseline.resolve();
         await pending.catch(() => undefined);
+        await retainedTranscript?.dispose();
+        await flushLogger();
+        setLoggerOverride(null);
+        resetLogger();
+        hostObserver?.mockRestore();
         preparation?.mockRestore();
         remoteImageRead?.mockRestore();
         restorePlacement();

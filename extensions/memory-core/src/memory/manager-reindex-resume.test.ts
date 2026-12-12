@@ -1,10 +1,15 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { json } from "node:stream/consumers";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { EmbeddingBatchUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
@@ -30,6 +35,49 @@ const { activity } = await vi.hoisted(() => import("./agent-activity.test-suppor
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
 
+async function startRecoveryEmbeddingServer() {
+  const held = createDeferred<{ response: ServerResponse; reply: () => void }>();
+  let holdNext = false;
+  const server = createServer((request, response) => {
+    void json(request)
+      .then((body: unknown) => {
+        if (!body || typeof body !== "object" || !("input" in body) || !Array.isArray(body.input)) {
+          response.writeHead(400).end();
+          return;
+        }
+        const inputs = body.input;
+        const reply = () => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({ data: inputs.map((_, index) => ({ index, embedding: [1, 0] })) }),
+          );
+        };
+        if (holdNext) {
+          holdNext = false;
+          held.resolve({ response, reply });
+        } else {
+          reply();
+        }
+      })
+      .catch(() => response.destroy());
+  });
+  const port = await listenOnLoopback(server);
+  onTestFinished(() => server[Symbol.asyncDispose]());
+  // The imported manager fixture registers its provider mock before this lookup.
+  const embeddings = await import("./embeddings.js");
+  const actual = await vi.importActual<typeof embeddings>("./embeddings.js");
+  vi.spyOn(embeddings, "createEmbeddingProvider").mockImplementation((options) =>
+    actual.createEmbeddingProvider({
+      ...options,
+      remote: { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "fixture-token" },
+    }),
+  );
+  return () => {
+    holdNext = true;
+    return held.promise;
+  };
+}
+
 describe("background reindex resumption", () => {
   const fixture = createManagerIndexFixture({
     getMemorySearchManager,
@@ -42,6 +90,8 @@ describe("background reindex resumption", () => {
     "idle",
     "watch",
     "joined",
+    "recovery-close",
+    "recovery-unadopted-close",
     "bootstrap",
     "changed",
     "targeted",
@@ -53,7 +103,7 @@ describe("background reindex resumption", () => {
     "settles a background reindex interrupted by a foreground turn: %s",
     { timeout: 30_000 },
     async (resume, { signal }) => {
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       onTestFinished(() => {
         vi.useRealTimers();
       });
@@ -62,6 +112,8 @@ describe("background reindex resumption", () => {
           false,
         );
       }
+      const recoveryClose = resume === "recovery-close" || resume === "recovery-unadopted-close";
+      const holdEmbedding = recoveryClose ? await startRecoveryEmbeddingServer() : undefined;
       const mixedSources =
         resume === "idle" ||
         resume === "changed" ||
@@ -109,7 +161,7 @@ describe("background reindex resumption", () => {
                 role: "user",
                 timestamp: Date.now(),
                 content:
-                  resume === "close"
+                  resume === "close" || recoveryClose
                     ? `resumeproof alpha ${session.sessionId}`
                     : "resumeproof alpha",
               },
@@ -117,21 +169,22 @@ describe("background reindex resumption", () => {
           });
         }
       }
-      const manager = await fixture.getFreshManager(
-        fixture.createConfig({
-          provider: mixedSources
+      const config = fixture.createConfig({
+        provider: recoveryClose
+          ? "openai-compatible"
+          : mixedSources
             ? "batch-wide-test"
             : resume === "fallback" || resume === "close"
               ? "openai"
               : "none",
-          fallback: resume === "fallback" ? "fallback-provider" : undefined,
-          batchEnabled: mixedSources,
-          cacheEnabled: resume === "close",
-          sources: mixedSources ? ["memory", "sessions"] : ["sessions"],
-          sessionMemory: true,
-          vectorEnabled: false,
-        }),
-      );
+        fallback: resume === "fallback" ? "fallback-provider" : undefined,
+        batchEnabled: mixedSources,
+        cacheEnabled: resume === "close",
+        sources: mixedSources ? ["memory", "sessions"] : ["sessions"],
+        sessionMemory: true,
+        vectorEnabled: false,
+      });
+      const manager = await fixture.getFreshManager(config);
       onTestFinished(() => manager.close());
       if (resume === "close") {
         (manager as unknown as { cache: { maxEntries?: number } }).cache.maxEntries = 2;
@@ -246,6 +299,45 @@ describe("background reindex resumption", () => {
           }
         }
 
+        if (holdEmbedding) {
+          const databasePath = database.location()!;
+          // Keep the shadow suspended until recovery is due before the next quiet-period pass.
+          await vi.advanceTimersByTimeAsync(5 * 60_000 - 30_000 - 1);
+          const held = holdEmbedding();
+          release();
+          await vi.advanceTimersByTimeAsync(1);
+          const { response, reply } = await Promise.race([
+            held,
+            idle().then(() => {
+              throw new Error("Recovery settled before issuing the held embedding request");
+            }),
+          ]);
+          expect(response.destroyed || response.writableEnded).toBe(false);
+          const closedResponse = once(response, "close", { signal: AbortSignal.timeout(5_000) });
+          const foreground =
+            resume === "recovery-close" ? manager.sync({ reason: "cli" }) : undefined;
+          activity.listener?.(true);
+          const closing = manager.close();
+          try {
+            if (foreground) {
+              reply();
+            }
+            await closedResponse;
+            await Promise.all([foreground, closing]);
+            expect(response.writableEnded).toBe(Boolean(foreground));
+            using reopened = new DatabaseSync(databasePath, { readOnly: true });
+            expect(
+              reopened.prepare("SELECT path FROM memory_index_sources ORDER BY path").all(),
+            ).toEqual(foreground ? sessionPaths.map((pathname) => ({ path: pathname })) : []);
+          } finally {
+            if (!response.destroyed && !response.writableEnded) {
+              reply();
+            }
+            await Promise.allSettled([foreground, closing]);
+          }
+          return;
+        }
+
         if (resume === "close") {
           const databasePath = database.location()!;
           expect(
@@ -259,12 +351,20 @@ describe("background reindex resumption", () => {
           for (const pathname of shadowPaths) {
             expect((await fs.stat(pathname)).isFile()).toBe(true);
           }
-          await manager.close();
+          const published = Reflect.get(manager, "publishedDatabase") as MemoryIndexDatabase;
+          const prune = vi
+            .spyOn(published, "pruneEmbeddingCache")
+            .mockRejectedValue(new Error("Cache write admission is closed"));
+          await expect(manager.close()).resolves.toBeUndefined();
+          expect(prune).not.toHaveBeenCalled();
           const reopened = new DatabaseSync(databasePath, { readOnly: true });
           try {
             expect(
               reopened.prepare("SELECT count(*) AS n FROM memory_embedding_cache").get(),
-            ).toEqual({ n: 2 });
+            ).toEqual({ n: 4 });
+            expect(
+              reopened.prepare("SELECT count(*) AS n FROM memory_index_sources").get(),
+            ).toEqual({ n: 0 });
           } finally {
             reopened.close();
           }
@@ -275,6 +375,14 @@ describe("background reindex resumption", () => {
           for (const pathname of shadowPaths) {
             await expect(fs.stat(pathname)).rejects.toMatchObject({ code: "ENOENT" });
           }
+          release();
+          const restarted = await fixture.getFreshManager(config);
+          (restarted as unknown as { cache: { maxEntries?: number } }).cache.maxEntries = 2;
+          await restarted.sync({ reason: "cli" });
+          const restartedDatabase = Reflect.get(restarted, "db") as DatabaseSync;
+          expect(
+            restartedDatabase.prepare("SELECT count(*) AS n FROM memory_embedding_cache").get(),
+          ).toEqual({ n: 2 });
           return;
         }
         const expectedPaths = [...sessionPaths];

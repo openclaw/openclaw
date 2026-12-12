@@ -7,7 +7,6 @@ import { createShadowStyles } from "../lib/reactive/shadow-styles.ts";
 import { activeElementFor, createTabFocus, createTabList, type TabFocus } from "../lib/tabs.ts";
 import type { PanelTabStripTab } from "./panel-tab-strip-types.ts";
 import { Icon } from "./solid/icon.tsx";
-import "./tooltip.ts";
 import "../styles/tabs.css";
 import "./panel-tab-strip.css";
 import tabsStyles from "../styles/tabs.css?inline";
@@ -29,7 +28,7 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
   renderIcon?: (tab: Accessor<T>) => SolidJSX.Element;
   activeId: string | null;
   ariaControls: string | ((tab: T) => string);
-  onSelect: (id: string) => void;
+  onSelect: (id: string, event: MouseEvent | KeyboardEvent) => void;
   focusOwner?: TabFocus;
   onClose: (id: string) => void | Promise<void>;
   onNew: () => void;
@@ -65,11 +64,10 @@ function NewControl<T extends SolidPanelTabStripTab>(props: {
           <button
             id={id()}
             slot={props.slotted ? "nav" : undefined}
-            class="rail-header__action tabstrip-new"
+            class="oc-icon-button oc-icon-button--28 rail-header__action tabstrip-new"
             type="button"
             data-new-tab-action={props.strip.newTabAction ? "" : undefined}
             disabled={props.strip.newDisabled}
-            title={props.strip.newLabel}
             aria-label={props.strip.newLabel}
             onClick={() => props.strip.onNew()}
           >
@@ -98,7 +96,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
   const tabs = createTabList(
     () => ({
       active: props.activeId,
-      onSelect: (value) => props.onSelect(value),
+      onSelect: (value, _tab, event) => props.onSelect(value, event),
       onActivate: (value) => {
         const tab = props.tabs.find((entry) => entry.id === value);
         if (tab?.onActivate) {
@@ -323,13 +321,8 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
                   onDrop={handleDrag}
                   onDragEnd={finishDrag}
                 >
-                  <Show when={tab().labelTooltip} fallback={content()}>
-                    <openclaw-tooltip
-                      class="tabstrip-tab__label-tooltip"
-                      prop:content={tab().labelTooltip ?? ""}
-                    >
-                      <span class="tabstrip-tab__tooltip-trigger">{content()}</span>
-                    </openclaw-tooltip>
+                  <Show when={props.presentation} fallback={content()}>
+                    <span class="tabstrip-tab__tooltip-trigger">{content()}</span>
                   </Show>
                 </button>
                 <Show when={tab().closable !== false}>

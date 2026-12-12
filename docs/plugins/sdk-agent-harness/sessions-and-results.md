@@ -18,6 +18,11 @@ token. Keep that binding explicitly associated with the OpenClaw session, and
 keep mirroring user-visible assistant/tool output into the OpenClaw
 transcript.
 
+`resolveActiveEmbeddedRunSessionId(sessionKey, target?, { executionStartedOnly: true })`
+from `openclaw/plugin-sdk/agent-harness-runtime` excludes queued admission when
+checking for active execution. Execution remains started during later lane waits;
+omitting the option retains the default observation of all active ownership.
+
 The OpenClaw transcript remains the compatibility layer for:
 
 - channel-visible session history
@@ -52,7 +57,9 @@ Core logs reset-hook failures once per harness ID per process, including across
 plugin reloads. Later resets still invoke the hook so it can recover.
 
 ACPX automatically migrates sessions from its former `<workspace>/state` default
-to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty. Set
+to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty and the old
+directory contains only recognizable ACPX session records. Mixed directories
+stay in place so other workspace tools can still read their files. Set
 `plugins.entries.acpx.config.stateDir` only to keep a different location; explicit
 values are never relocated. Failed adoption warns and retains the old location
 for the process so an update does not silently hide existing sessions.
@@ -309,6 +316,14 @@ The callback is a separate capability, not another ordinary attempt. It must:
 - refuse to run if its selected transcript/isolation strategy cannot enforce
   those restrictions.
 
+The built-in runtime reopens the session for finalization within the same
+replay byte bound as ordinary attempts (eight bytes per context token), with
+`toolResultOverflow: "omit"`: when large tool results such as screenshots would
+push the turn's request out of that bound, their bodies are replaced with an
+omission notice before older messages are dropped. If the notices alone exceed
+the bound, older messages can still be dropped. The stored transcript is
+unchanged.
+
 OpenClaw invokes the callback once as a terminal sub-operation, outside the
 ordinary attempt and retry loop. A failure ends the run with the
 side-effect-aware incomplete-turn warning; it cannot enter ordinary
@@ -317,11 +332,11 @@ continuation, or hook-requested revision paths. Finalization also skips plugin
 prompt mutation, `before_agent_run`, LLM input/output, terminal revision, and
 `agent_end` hooks. Core diagnostics still record the operation and its failure.
 
-When the settled turn stopped at the model's output token limit, the
-finalization prompt tells the model it was cut off and must say what was not
-finished. OpenClaw also adds a host notice under the recovered answer saying
-that the turn was cut off and some work may be unfinished, because a tool-free
-summary cannot show that the interrupted work completed.
+When the settled turn reports a `length` stop, the finalization prompt tells
+the model to say what it did not finish. The stop reason alone does not say
+whether the context window was full or the model hit its output limit.
+OpenClaw also warns the user that a tool-free summary cannot confirm that
+the interrupted work finished.
 
 An answered finalizer after a non-visible `length` stop preserves that original
 stop reason in terminal and completion metadata and records an `incomplete_turn`

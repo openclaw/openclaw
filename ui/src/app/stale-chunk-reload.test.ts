@@ -3,8 +3,13 @@ import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { i18n } from "../i18n/index.ts";
-import * as storageAccess from "../local-storage.ts";
+import { bindBrowserHttpFailures, notifyBrowserAuthRestored } from "./browser-http.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
+import {
+  dispatchPreloadError,
+  memoryStorage,
+  stubDocumentNavigation,
+} from "./stale-chunk-reload.test-support.ts";
 import {
   cancelStaleChunkRecovery,
   installMissingStylesheetRecovery,
@@ -51,42 +56,6 @@ function stubHangingDocumentFetch() {
   return fetchMock;
 }
 
-function memoryStorage(initial: Record<string, string> = {}): Storage {
-  const store = new Map(Object.entries(initial));
-  return {
-    get length() {
-      return store.size;
-    },
-    clear: () => store.clear(),
-    key: (index: number) => [...store.keys()][index] ?? null,
-    removeItem: (key: string) => {
-      store.delete(key);
-    },
-    getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => void store.set(key, value),
-  };
-}
-
-function stubDocumentNavigation() {
-  vi.useFakeTimers();
-  const target = window;
-  const replace = vi.fn();
-  vi.stubGlobal("window", {
-    location: { href: target.location.href, replace },
-    addEventListener: target.addEventListener.bind(target),
-    removeEventListener: target.removeEventListener.bind(target),
-    dispatchEvent: target.dispatchEvent.bind(target),
-  });
-  vi.spyOn(storageAccess, "getSafeSessionStorage").mockReturnValue(memoryStorage());
-  return replace;
-}
-
-function dispatchPreloadError(payload: unknown) {
-  const event = new Event("vite:preloadError", { cancelable: true });
-  Object.defineProperty(event, "payload", { value: payload });
-  window.dispatchEvent(event);
-}
-
 beforeEach(() => {
   vi.useFakeTimers({ now: 1_000 });
   vi.spyOn(Math, "random").mockReturnValue(0);
@@ -105,6 +74,15 @@ afterEach(async () => {
 });
 
 describe("isStaleChunkImportError", () => {
+  it.each([
+    ["Importing a module script failed.", true],
+    ["Failed to fetch dynamically imported module: /assets/lazy.js", true],
+    ["error loading dynamically imported module: /assets/lazy.js", true],
+    ["Load failed", false],
+  ])("classifies the browser TypeError %s", (message, expected) => {
+    expect(isStaleChunkImportError(new TypeError(message))).toBe(expected);
+  });
+
   it.each([false, true])(
     "leaves route recovery to its retry owner (persistent failure: %s)",
     async (persistent) => {
@@ -131,7 +109,14 @@ describe("isStaleChunkImportError", () => {
         expect(reload).not.toHaveBeenCalled();
         expect(replace).not.toHaveBeenCalled();
         expect(load).toHaveBeenCalledOnce();
-        probe.mockResolvedValue(new Response(null, { status: 200 }));
+        probe.mockImplementation(
+          async (_input, init) =>
+            new Response(
+              init?.method === "HEAD"
+                ? null
+                : `<script>globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO=${JSON.stringify(CONTROL_UI_BUILD_INFO)};</script>`,
+            ),
+        );
         window.dispatchEvent(new Event("online"));
         await vi.advanceTimersByTimeAsync(1);
         await expect(completion).resolves.toBe(persistent ? true : "loaded");
@@ -143,6 +128,56 @@ describe("isStaleChunkImportError", () => {
       }
     },
   );
+  it("refetches cached asset errors before retrying the import", async () => {
+    let observe: PerformanceObserverCallback | undefined;
+    const failed = {
+      name: `${location.origin}/assets/dependency-AbCd1234.js`,
+      initiatorType: "script",
+      responseStatus: 404,
+    };
+    vi.stubGlobal(
+      "PerformanceObserver",
+      class {
+        constructor(callback: PerformanceObserverCallback) {
+          observe = callback;
+        }
+        observe() {}
+        disconnect() {}
+        takeRecords() {
+          return [];
+        }
+      },
+    );
+    const uninstall = installStaleChunkReloadListener();
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        requests.push(`${init?.cache} ${input instanceof Request ? input.url : input.toString()}`);
+        return new Response(null, { status: 200 });
+      }),
+    );
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(async () => {
+        observe?.(
+          { getEntries: () => [failed] } as unknown as PerformanceObserverEntryList,
+          {} as PerformanceObserver,
+        );
+        throw new TypeError("Failed to fetch dynamically imported module");
+      })
+      .mockResolvedValue("loaded");
+    try {
+      const pending = retryControlUiImport(load);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(pending).resolves.toBe("loaded");
+      expect(requests).toContain(`reload ${failed.name}`);
+      expect(requests.indexOf(`reload ${failed.name}`)).toBeGreaterThan(0);
+    } finally {
+      uninstall();
+    }
+  });
+
   it("does not retry a failed CSS preload without its styles after reachability returns", async () => {
     const probe = vi.fn().mockRejectedValue(new TypeError("offline"));
     vi.stubGlobal("fetch", probe);
@@ -763,7 +798,10 @@ describe("retryStaleChunkReloadWhenReachable single-shot", () => {
 
       expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
         `${location.origin}${resourceBase}/index.html`,
-        expect.objectContaining({ method: "HEAD", cache: "no-store" }),
+        expect.objectContaining({
+          cache: "no-store",
+          headers: { "X-OpenClaw-Reachability-Probe": "1" },
+        }),
       );
       expect(replace).toHaveBeenCalledOnce();
       const destination = new URL(replace.mock.calls[0]![0]);
@@ -807,24 +845,6 @@ describe("retryStaleChunkReloadWhenReachable", () => {
     expect(probe).toHaveBeenCalledOnce();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(storage.getItem(GUARD_KEY)).toBe(guard(CONTROL_UI_BUILD_INFO.buildId));
-  });
-});
-
-describe("installStaleChunkReloadListener", () => {
-  it("recovers caught lazy-surface failures when the document is reachable, not evaluation errors", async () => {
-    const replace = stubDocumentNavigation();
-    const fetchMock = stubDocumentFetch(new Response(null, { status: 200 }));
-    const uninstall = installStaleChunkReloadListener();
-    try {
-      dispatchPreloadError(new Error("boom in module evaluation"));
-      expect(fetchMock).not.toHaveBeenCalled();
-      dispatchPreloadError(new Error("Importing a module script failed."));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(replace).toHaveBeenCalledOnce();
-      expect(fetchMock).toHaveBeenCalledOnce();
-    } finally {
-      uninstall();
-    }
   });
 });
 
@@ -988,15 +1008,87 @@ describe("retryStaleChunkReloadWhenReachable deadline enforcement", () => {
   });
 });
 
-it("never starts another probe once the wait carried past the deadline", async () => {
+it("keeps probing past a wall-clock step before the wait deadline", async () => {
   const reload = vi.fn();
   const probe = stubDocumentFetch(new Response(null, { status: 503 }));
   const pending = retryStaleChunkReloadWhenReachable({ reload, timeoutMs: 5_000 });
   await vi.advanceTimersByTimeAsync(0);
+  expect(probe).toHaveBeenCalledOnce();
   // Wall time can move ahead while the tab is suspended, before its scheduled retry runs.
+  // The process-local wait window must survive the step; only its own deadline ends it.
   vi.setSystemTime(Date.now() + 10_000);
   await vi.advanceTimersByTimeAsync(1_000);
+  expect(probe.mock.calls.length).toBeGreaterThan(1);
+  await vi.advanceTimersByTimeAsync(5_000);
   await expect(pending).resolves.toBe(false);
-  expect(probe).toHaveBeenCalledOnce();
   expect(reload).not.toHaveBeenCalled();
+});
+
+describe("proxy access refusal during chunk recovery", () => {
+  it.each([
+    [
+      "opaqueredirect",
+      () =>
+        Object.defineProperty(new Response(null, { status: 302 }), "type", {
+          value: "opaqueredirect",
+        }),
+    ],
+    ["401", () => new Response(null, { status: 401 })],
+    ["403", () => new Response(null, { status: 403 })],
+  ])(
+    "hands %s document probes to browser auth recovery without reloading",
+    async (_kind, makeResponse) => {
+      const failures: Array<string | null> = [];
+      const stop = bindBrowserHttpFailures((url) => failures.push(url));
+      const fetchMock = vi.fn<typeof fetch>(async () => makeResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      const reload = vi.fn();
+      try {
+        await expect(retryStaleChunkReloadWhenReachable({ reload, timeoutMs: 0 })).resolves.toBe(
+          false,
+        );
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringMatching(/\/index\.html$/),
+          expect.objectContaining({ redirect: "manual" }),
+        );
+        expect(failures).toEqual([null]);
+        expect(reload).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  it("wakes retryControlUiImport immediately when browser auth is restored", async () => {
+    const failures: Array<string | null> = [];
+    const stop = bindBrowserHttpFailures((url) => failures.push(url));
+    let authenticated = false;
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      authenticated
+        ? new Response(
+            `<script>globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO=${JSON.stringify(CONTROL_UI_BUILD_INFO)};</script>`,
+          )
+        : Object.defineProperty(new Response(null, { status: 302 }), "type", {
+            value: "opaqueredirect",
+          }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch dynamically imported module"))
+      .mockResolvedValueOnce("loaded-after-auth");
+    try {
+      const pending = retryControlUiImport(load);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failures).toEqual([null]);
+      expect(load).toHaveBeenCalledOnce();
+      authenticated = true;
+      notifyBrowserAuthRestored();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(pending).resolves.toBe("loaded-after-auth");
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
 });

@@ -34,13 +34,18 @@ export function validateRemoteControlUiFrameAncestors(
 }
 
 const SCRIPT_ATTRIBUTE_NAME_RE = /\s([^\s=/>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g;
+const SANDBOX_SCRIPT_HASHES_RE = /<meta name="openclaw-sandbox-script-hashes" content="([^"]*)">/;
+const SCRIPT_HASH_RE = /^sha256-[A-Za-z0-9+/]{43}=$/;
 
 /**
  * Compute SHA-256 CSP hashes for inline `<script>` blocks in an HTML string.
  * Only scripts without a `src` attribute are considered inline.
  */
 export function computeInlineScriptHashes(html: string): string[] {
-  const hashes: string[] = [];
+  const hashes =
+    SANDBOX_SCRIPT_HASHES_RE.exec(html)?.[1]
+      ?.split(" ")
+      .filter((hash) => SCRIPT_HASH_RE.test(hash)) ?? [];
   const re = /<script(?:\s[^>]*)?>([^]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(html)) !== null) {
@@ -122,6 +127,21 @@ export function buildControlUiCspHeader(opts?: {
     "font-src 'self' https://fonts.gstatic.com",
     "worker-src 'self'",
     `connect-src ${connectTokens.join(" ")}`,
+  ].join("; ");
+}
+
+/** The PDF creator is a fixed, no-network worker, not an application document. */
+export function buildPdfPreviewWorkerCspHeader(remote?: RemoteControlUiIngressContext): string {
+  return [
+    "default-src 'none'",
+    "base-uri 'none'",
+    "object-src 'none'",
+    "frame-ancestors " +
+      (remote ? [remote.publicOrigin, ...remote.frameAncestors].join(" ") : "'self'"),
+    "script-src 'none'",
+    "connect-src 'none'",
+    "worker-src 'none'",
+    "form-action 'none'",
   ].join("; ");
 }
 

@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { BUNDLED_PLUGIN_PATH_PREFIX } from "openclaw/plugin-sdk/test-fixtures";
 import type { SourceFile } from "typescript/ast";
 import { afterAll, describe, expect, it } from "vitest";
+import { BUNDLED_PLUGIN_PATH_PREFIX } from "../scripts/lib/bundled-plugin-paths.mjs";
 import { getChangedPathFacts } from "../scripts/lib/changed-path-facts.mjs";
 import { collectModuleReferencesFromSource } from "../scripts/lib/guard-inventory-utils.mjs";
-import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.mts";
+import {
+  createNativeTypeScriptParser,
+  type NativeTypeScriptSource,
+} from "../scripts/lib/native-typescript.mts";
 import { GUARDED_EXTENSION_PUBLIC_SURFACE_BASENAMES } from "../src/plugin-sdk/test-helpers/public-artifacts.js";
 import { expectNoReaddirSyncDuring } from "../src/test-utils/fs-scan-assertions.js";
 import { listGitTrackedFiles, toRepoRelativePath } from "../src/test-utils/repo-files.js";
@@ -65,6 +68,15 @@ function findExtensionImports(source: SourceFile): string[] {
       .filter(({ kind }) => kind !== "import-meta-url")
       .map(({ specifier }) => specifier)
   );
+}
+
+function isExtensionImportSource({ text }: NativeTypeScriptSource): boolean {
+  // Escapes can spell an extension path without the literal substring.
+  return text.includes("extensions") || text.includes("\\");
+}
+
+function parseExtensionImportSources(sources: readonly NativeTypeScriptSource[]) {
+  return parser.parseSourceFiles(sources.filter(isExtensionImportSource));
 }
 
 function isAllowedExtensionPublicImport(specifier: string): boolean {
@@ -164,6 +176,15 @@ describe("non-extension test boundaries", () => {
     ).toEqual([]);
   });
 
+  it.each([
+    'import value from "../../extensions/example/private.js";',
+    String.raw`import value from "../../extens\u0069ons/example/private.js";`,
+  ])("retains extension imports through the syntax screen: %s", (text) => {
+    const [source] = parseExtensionImportSources([{ fileName: "source.ts", text }]);
+    expect(source).toBeDefined();
+    expect(findExtensionImports(source!)).toEqual(["../../extensions/example/private.js"]);
+  });
+
   it("lists boundary scan files from git without walking repo roots", () => {
     expectNoReaddirSyncDuring(() => {
       const srcTests = walk(path.join(repoRoot, "src"));
@@ -180,14 +201,11 @@ describe("non-extension test boundaries", () => {
     const testFiles = coreTests();
 
     const offenders: { file: string; imports: string[] }[] = [];
-    // Batch project reloads without retaining syntax trees for the entire repository.
+    // Batch only relevant sources so sparse matches do not trigger small project reloads.
     const batchSize = 128;
-    for (let offset = 0; offset < testFiles.length; offset += batchSize) {
-      const sources = testFiles.slice(offset, offset + batchSize).map((fileName) => ({
-        fileName,
-        text: fs.readFileSync(path.join(repoRoot, fileName), "utf8"),
-      }));
-      for (const source of parser.parseSourceFiles(sources)) {
+    const sources: NativeTypeScriptSource[] = [];
+    const inspectSources = () => {
+      for (const source of parseExtensionImportSources(sources)) {
         const file = toRepoRelativePath(repoRoot, source.fileName);
         const imports = findExtensionImports(source).filter(
           (specifier) => !isAllowedExtensionPublicImport(specifier),
@@ -197,6 +215,20 @@ describe("non-extension test boundaries", () => {
         }
         offenders.push({ file, imports });
       }
+      sources.length = 0;
+    };
+    for (const fileName of testFiles) {
+      const source = { fileName, text: readSource(fileName) };
+      if (!isExtensionImportSource(source)) {
+        continue;
+      }
+      sources.push(source);
+      if (sources.length === batchSize) {
+        inspectSources();
+      }
+    }
+    if (sources.length > 0) {
+      inspectSources();
     }
 
     expect(offenders).toStrictEqual([]);

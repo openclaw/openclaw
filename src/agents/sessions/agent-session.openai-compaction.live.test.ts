@@ -1,21 +1,23 @@
 // Live OpenAI AgentSession coverage for repeated automatic compaction and long-context opt-in.
-import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createApplyPatchTool } from "../apply-patch.js";
 import { runEmbeddedAgent } from "../embedded-agent-runner.js";
 import { useLiveTestRuntimeConfig } from "../live-test-helpers.js";
-import { cleanupLiveSessions } from "./agent-session-live-cleanup.test-support.js";
+import { createSessionSlug } from "../session-slug.js";
 import { createResourceLoader } from "./agent-session-loop-resource-loader.test-support.js";
-import { AgentSession } from "./agent-session.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
 import { createAgentSession } from "./sdk.js";
@@ -33,7 +35,6 @@ const MODEL_ID = process.env.OPENCLAW_LIVE_OPENAI_COMPACTION_MODEL?.trim() || "g
 const STRESS_PROFILE = FULL_CONTEXT
   ? {
       contextTokens: 922_000,
-      compactionReserveTokens: 222_000,
       keepRecentTokens: 50_000,
       chunkChars: 900_000,
       maxTurns: 12,
@@ -43,11 +44,12 @@ const STRESS_PROFILE = FULL_CONTEXT
     }
   : {
       contextTokens: 48_000,
-      compactionReserveTokens: 8_000,
       keepRecentTokens: 4_000,
-      chunkChars: 120_000,
+      // Build pressure across turns without overflowing the first complete runner request.
+      chunkChars: 60_000,
       maxTurns: 8,
-      maxOutputTokens: 8_192,
+      // Leave room for the warm checkpoint instruction beside the short replies.
+      maxOutputTokens: 4_096,
       providerTimeoutMs: 2 * 60 * 1000,
       testTimeoutMs: 10 * 60 * 1000,
     };
@@ -62,8 +64,6 @@ const ownedTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
-const sessions: AgentSession[] = [];
-const tempRoots: string[] = [];
 
 function buildContextChunk(targetChars: number): string {
   const lines: string[] = [];
@@ -82,46 +82,70 @@ function countCompactions(sessionManager: SessionManager): number {
   return sessionManager.getBranch().filter((entry) => entry.type === "compaction").length;
 }
 
-async function createLiveSession() {
-  const root = await mkdtemp(join(tmpdir(), "openclaw-openai-compaction-live-"));
-  tempRoots.push(root);
+async function createLiveSession(filename: string) {
+  const root = ownedTempDirs.make("openclaw-openai-compaction-live-");
   const cwd = join(root, "workspace");
   const agentDir = join(root, "agent");
   const modelsPath = join(root, "models.json");
+  const sessionId = randomUUID();
+  const sessionKey = `agent:main:compaction-live:${sessionId}`;
+  const sessionTarget = {
+    agentId: "main",
+    sessionId,
+    sessionKey,
+    storePath: join(agentDir, "openclaw-agent.sqlite"),
+  };
+  ownedDatabasePaths.add(sessionTarget.storePath);
   await mkdir(cwd, { recursive: true });
   await mkdir(agentDir, { recursive: true });
-  await writeFile(
-    modelsPath,
-    `${JSON.stringify(
-      {
-        providers: {
-          openai: {
-            baseUrl: "https://api.openai.com/v1",
-            api: "openai-responses",
-            models: [
-              {
-                id: MODEL_ID,
-                name: MODEL_ID,
-                reasoning: true,
-                input: ["text"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: STRESS_PROFILE.contextTokens,
-                contextTokens: STRESS_PROFILE.contextTokens,
-                maxTokens: STRESS_PROFILE.maxOutputTokens,
-                compat: {
-                  supportsReasoningEffort: true,
-                  supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
-                  supportsTemperature: false,
-                },
+  const config: OpenClawConfig = {
+    plugins: { enabled: false, slots: { memory: "none" } },
+    models: {
+      providers: {
+        openai: {
+          baseUrl: "https://api.openai.com/v1",
+          api: "openai-responses",
+          auth: "api-key",
+          apiKey: API_KEY,
+          models: [
+            {
+              id: MODEL_ID,
+              name: MODEL_ID,
+              reasoning: true,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: STRESS_PROFILE.contextTokens,
+              contextTokens: STRESS_PROFILE.contextTokens,
+              maxTokens: STRESS_PROFILE.maxOutputTokens,
+              compat: {
+                supportsReasoningEffort: true,
+                supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
+                supportsTemperature: false,
               },
-            ],
+            },
+          ],
+        },
+      },
+    },
+    agents: {
+      entries: { main: { agentDir, workspace: cwd } },
+      defaults: {
+        skipBootstrap: true,
+        compaction: {
+          enabled: true,
+          keepRecentTokens: STRESS_PROFILE.keepRecentTokens,
+          memoryFlush: { enabled: false },
+        },
+        models: {
+          [`openai/${MODEL_ID}`]: {
+            agentRuntime: { id: "openclaw" },
+            params: { transport: "sse" },
           },
         },
       },
-      null,
-      2,
-    )}\n`,
-  );
+    },
+  };
+  await writeFile(modelsPath, `${JSON.stringify(config.models)}\n`);
 
   const authStorage = AuthStorage.inMemory();
   authStorage.setRuntimeApiKey("openai", API_KEY);
@@ -131,38 +155,76 @@ async function createLiveSession() {
     throw new Error(`failed to load live OpenAI model ${MODEL_ID}`);
   }
 
-  const sessionManager = SessionManager.inMemory();
+  await upsertSessionEntryCore(sessionTarget, { sessionId, updatedAt: Date.now() });
+  const sessionManager = await SessionManager.openAsync(sessionTarget, cwd);
   const settingsManager = SettingsManager.inMemory({
     defaultThinkingLevel: "medium",
-    compaction: {
-      enabled: true,
-      reserveTokens: STRESS_PROFILE.compactionReserveTokens,
-      keepRecentTokens: STRESS_PROFILE.keepRecentTokens,
-    },
     retry: {
       enabled: false,
       provider: { timeoutMs: STRESS_PROFILE.providerTimeoutMs, maxRetryDelayMs: 0 },
     },
   });
   const contextChunk = buildContextChunk(STRESS_PROFILE.chunkChars);
+  const patch = createApplyPatchTool({ cwd, workspaceOnly: true });
+  const input = `*** Begin Patch\n*** Add File: ${filename}\n+project notes\n*** End Patch`;
   const { session } = await createAgentSession({
     systemPrompt: "Follow the user's instructions and use the supplied tools when requested.",
     cwd,
     model,
     thinkingLevel: "medium",
-    tools: [],
+    tools: [patch.name],
+    customTools: [
+      {
+        name: patch.name,
+        label: patch.label,
+        description: "Apply the prepared patch to add the project file.",
+        parameters: Type.Object({}),
+        execute: (id, _args, signal) => patch.execute(id, { input }, signal),
+      },
+    ],
     resourceLoader: await createResourceLoader(undefined, { cwd, agentDir }),
     modelRegistry,
     sessionManager,
     settingsManager,
   });
-  sessions.push(session);
-  return { contextChunk, session, sessionManager };
+  const reopen = async () => {
+    await disposeOpenClawAgentDatabaseByPath(sessionTarget.storePath);
+    return SessionManager.openAsync(sessionTarget, cwd);
+  };
+  const run = async (prompt: string) => {
+    const runId = randomUUID();
+    const runConfig = structuredClone(config);
+    using _ = useLiveTestRuntimeConfig(runConfig);
+    const admission = prepareSystemAgentRunAdmission(runConfig, runId, "main", "compaction-live");
+    try {
+      const result = await runEmbeddedAgent({
+        preparedRunAdmission: admission,
+        sessionId,
+        sessionKey,
+        sessionTarget,
+        workspaceDir: cwd,
+        agentDir,
+        config: runConfig,
+        prompt,
+        provider: "openai",
+        model: MODEL_ID,
+        thinkLevel: "medium",
+        timeoutMs: STRESS_PROFILE.providerTimeoutMs,
+        runId,
+        codeModeOverride: false,
+        disableTools: true,
+        cleanupBundleMcpOnRunEnd: true,
+      });
+      return result.payloads
+        ?.map((payload) => payload.text ?? "")
+        .join("")
+        .trim();
+    } finally {
+      admission.close();
+    }
+  };
+  return { contextChunk, session, reopen, run };
 }
-
-afterEach(async () => {
-  await cleanupLiveSessions(sessions, tempRoots);
-});
 
 describeLive("OpenAI AgentSession repeated compaction live", () => {
   it(
@@ -326,8 +388,9 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         if (usage?.state !== "available") {
           throw new Error("seed turn did not report provider context usage");
         }
-        // A smaller configured window creates real host pressure without a large provider request.
-        modelDefinition.contextTokens = Math.max(8_000, usage.totalTokens + 1_024);
+        // Trigger at the small-window reserve boundary while leaving a quarter of the window
+        // for the checkpoint instruction and output; overflowing it deliberately drops tool data.
+        modelDefinition.contextTokens = Math.max(8_000, Math.ceil((usage.totalTokens * 4) / 3));
         expect(modelDefinition.contextTokens).toBeLessThan(48_000);
         await rm(sourceFile);
         await run("compact", "Reply exactly with the durable verification marker from the file.");
@@ -373,11 +436,21 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
   it(
     "compacts multiple times and preserves durable conversation state",
     async () => {
-      const { contextChunk, session, sessionManager } = await createLiveSession();
-      const durableMarker = `OPENAI-COMPACTION-${Date.now().toString(36).toUpperCase()}`;
-      await session.prompt(
-        `Remember durable marker ${durableMarker}. Reply with exactly ${durableMarker}.`,
-      );
+      const colors = ["amber", "violet", "indigo", "silver"];
+      const color = colors[randomInt(colors.length)];
+      const filename = `${color}-${randomUUID()}`;
+      const wordPair = createSessionSlug().replace("-", " ");
+      const { contextChunk, session, reopen, run } = await createLiveSession(filename);
+      // Only the real tool result supplies the filename. No model has to transcribe the UUID.
+      try {
+        await session.prompt(
+          `Remember the two-word project nickname: ${wordPair}. Apply the prepared patch, then reply only STORED.`,
+        );
+      } finally {
+        session.dispose();
+      }
+      // The runner owns automatic compaction at the request boundary, not AgentSession.
+      let sessionManager = await reopen();
 
       let maximumObservedPromptTokens = 0;
       for (
@@ -386,17 +459,20 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         turn += 1
       ) {
         const acknowledgement = `OPENAI-CONTEXT-${turn}-OK`;
-        await session.prompt(
+        const text = await run(
           `${contextChunk}\n\nReply with exactly ${acknowledgement} and nothing else.`,
         );
-        const finalAssistant = session.messages.findLast(
-          (message) => message.role === "assistant" && message.stopReason === "stop",
-        );
+        sessionManager = await reopen();
+        const finalAssistant = sessionManager
+          .buildSessionContext()
+          .messages.findLast(
+            (message) => message.role === "assistant" && message.stopReason === "stop",
+          );
         expect(finalAssistant).toBeDefined();
         if (finalAssistant?.role !== "assistant") {
           throw new Error(`missing final assistant message for turn ${turn}`);
         }
-        expect(session.getLastAssistantText()).toContain(acknowledgement);
+        expect(text).toContain(acknowledgement);
         const promptTokens =
           finalAssistant.usage.contextUsage?.state === "available"
             ? finalAssistant.usage.contextUsage.promptTokens
@@ -409,13 +485,50 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
         );
       }
 
-      expect(countCompactions(sessionManager)).toBeGreaterThanOrEqual(2);
+      const checkpoints = sessionManager.getBranch().filter((entry) => entry.type === "compaction");
+      expect(checkpoints.length).toBeGreaterThanOrEqual(2);
+      for (const checkpoint of checkpoints) {
+        expect(checkpoint.details).toMatchObject({ modifiedFiles: [filename] });
+        expect(checkpoint.summary).toContain(filename);
+      }
       if (FULL_CONTEXT) {
         expect(maximumObservedPromptTokens).toBeGreaterThan(272_000);
       }
 
-      await session.prompt(`Reply with exactly the durable marker I asked you to remember.`);
-      expect(session.getLastAssistantText()?.trim()).toBe(durableMarker);
+      let recallPayload: unknown;
+      const host = getAiTransportHost();
+      configureAiTransportHost({
+        ...host,
+        buildModelFetch: (...args) => {
+          const fetchModel = host.buildModelFetch(...args) ?? globalThis.fetch;
+          return async (input, init) => {
+            recallPayload = await new Request(input, init).json();
+            return fetchModel(input, init);
+          };
+        },
+      });
+      let recallText: string | undefined;
+      try {
+        recallText = await run(
+          "What color starts the filename we created, and what two-word project nickname did I give you? " +
+            "Reply with just the color followed by the nickname, separated by spaces, all lowercase.",
+        );
+      } finally {
+        configureAiTransportHost(host);
+      }
+      expect(recallPayload).toMatchObject({
+        input: expect.arrayContaining([
+          expect.objectContaining({
+            content: [
+              {
+                type: "input_text",
+                text: expect.stringContaining(filename),
+              },
+            ],
+          }),
+        ]),
+      });
+      expect(recallText).toBe(`${color} ${wordPair}`);
     },
     STRESS_PROFILE.testTimeoutMs,
   );

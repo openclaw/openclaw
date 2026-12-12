@@ -3,7 +3,6 @@ import { sanitizeUserFacingText } from "../../agents/embedded-agent-helpers/sani
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { logVerbose } from "../../globals.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { hasCommittedReplyOperationOutcome } from "../../sessions/session-controller.js";
@@ -17,11 +16,6 @@ import { isAudioPayload } from "./agent-runner-helpers.js";
 import { buildReplyMediaContextParams } from "./agent-runner-media-context.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import { resolveEffectiveBlockStreamingConfig } from "./block-streaming.js";
-import {
-  createCompactionNoticePayload,
-  shouldNotifyUserAboutCompaction,
-  type CompactionNoticePhase,
-} from "./compaction-notice.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { createBlockReplyDeliveryHandler, type DirectBlockDelivery } from "./reply-delivery.js";
 import { createReplyMediaContext } from "./reply-media-paths.js";
@@ -76,6 +70,7 @@ export function createAgentTurnPresentation(params: {
   const sanitizeStreamingText = (
     text: string | undefined,
     errorContext: boolean,
+    preserveLeadingSourceBoundary = false,
   ): { text?: string; skip: boolean } => {
     if (!text) {
       return { skip: true };
@@ -84,7 +79,11 @@ export function createAgentTurnPresentation(params: {
       params.turn.sessionCtx.agentText ?? params.turn.sessionCtx.BodyForAgent;
     const sanitized = errorContext
       ? renderUserFacingText(text, { errorContext: true, conversationContext, streaming: true })
-      : sanitizeUserFacingText(text, { conversationContext, streaming: true });
+      : sanitizeUserFacingText(text, {
+          conversationContext,
+          streaming: true,
+          preserveLeadingSourceBoundary,
+        });
     return sanitized.trim() ? { text: sanitized, skip: false } : { skip: true };
   };
 
@@ -93,7 +92,11 @@ export function createAgentTurnPresentation(params: {
     if (classified.skip || !classified.text) {
       return classified;
     }
-    return sanitizeStreamingText(classified.text, Boolean(payload.isError));
+    return sanitizeStreamingText(
+      classified.text,
+      Boolean(payload.isError),
+      getReplyPayloadMetadata(payload)?.streamedSourceBoundary === true,
+    );
   };
 
   const preserveProgressCallbackStartOrder =
@@ -276,7 +279,6 @@ export function prepareReplyRunPresentation(
     | "blockReplyChunking"
   >,
   cfg: OpenClawConfig,
-  pendingCompactionNotices: ReplyPayload[],
   blockReplyTimeoutMs: number,
 ) {
   const { followupRun, sessionCtx, sessionKey, opts, blockStreamingEnabled, blockReplyChunking } =
@@ -292,31 +294,6 @@ export function prepareReplyRunPresentation(
   const replyMediaContext = createReplyMediaContext(
     buildReplyMediaContextParams(followupRun, sessionKey, cfg),
   );
-  const compactionNoticeMessageId = sessionCtx.MessageSidFull ?? sessionCtx.MessageSid;
-  const sendDirectCompactionNotice = async (phase: CompactionNoticePhase, text?: string) => {
-    if (
-      phase !== "context_bounded" &&
-      phase !== "degraded" &&
-      !shouldNotifyUserAboutCompaction(cfg)
-    ) {
-      return;
-    }
-    const noticePayload = createCompactionNoticePayload({
-      phase,
-      text,
-      currentMessageId: compactionNoticeMessageId,
-      applyReplyToMode,
-    });
-    try {
-      if (opts?.onBlockReply) {
-        await opts.onBlockReply(noticePayload);
-      } else {
-        pendingCompactionNotices.push(noticePayload);
-      }
-    } catch (err) {
-      logVerbose(`context maintenance notice delivery failed: ${String(err)}`);
-    }
-  };
   const blockReplyPipeline =
     blockStreamingEnabled && (opts?.onPreparedBlockReply || opts?.onBlockReply)
       ? createBlockReplyPipeline({
@@ -338,6 +315,5 @@ export function prepareReplyRunPresentation(
     applyReplyToMode,
     replyMediaContext,
     blockReplyPipeline,
-    sendDirectCompactionNotice,
   };
 }

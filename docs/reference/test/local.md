@@ -92,7 +92,7 @@ reconcile dependencies before the remote wrapper starts.
 
 ## Core commands
 
-Node 24.16+ or Node 26.1+ is required for orchestration and build preparation.
+Node 24.22.1+ or Node 26.12.1+ is required for orchestration and build preparation.
 Older Node bindings can truncate SQLite TEXT values at embedded NUL characters.
 
 ### OpenClaw Bun fork
@@ -484,8 +484,8 @@ The full local commands remain available for an explicitly needed investigation:
 - `pnpm test`
 - `pnpm check:docs`
 
-`pnpm check --base <ref>` pins the line-cap, max-lines suppression, and assertion
-safety ratchets to the merge base of `HEAD` and that ref. Native PR gates pass
+`pnpm check --base <ref>` pins ratchets such as the environment-variable count
+and assertion safety checks to the merge base of `HEAD` and that ref. Native PR gates pass
 their candidate's fork from the captured main snapshot, so inherited main
 changes retain their allowance even when the shared `origin/main` ref is stale.
 Other check stages still run normally.

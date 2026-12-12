@@ -451,6 +451,11 @@ export async function resolvePreferredNodePath(
   return undefined;
 }
 
+/** A stale service Node should prefer the supported Node running the CLI, even under nvm. */
+export function resolveReplacementServiceNode(env: NodeJS.ProcessEnv) {
+  return resolvePreferredNodePath({ env, runtime: "node", preferCurrentExecPath: true });
+}
+
 export async function resolvePreferredBunPath(
   params: Pick<RuntimePathOptions, "env" | "runtime">,
 ): Promise<string | undefined> {
@@ -553,7 +558,7 @@ export async function resolvePinnedDaemonRuntimePath(
       info.capabilityError ??
       (runtime === "node"
         ? `Node ${SUPPORTED_NODE_VERSIONS} with WAL-reset-safe SQLite is required.`
-        : "Bun 1.4.3+ with WAL-reset-safe node:sqlite is required.");
+        : "Bun 1.4.4+ with WAL-reset-safe node:sqlite is required.");
     throw new Error(`Pinned runtime ${runtimePath} is unsupported: ${detail}`);
   }
   return runtimePath;

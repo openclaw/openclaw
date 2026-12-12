@@ -46,7 +46,9 @@ import { createWorkerSessionPlacementStore } from "./worker-environments/placeme
 const { createSessionStoreDir, createArchiveWorktreeFixture, initializeRemoteBackedGitWorkspace } =
   setupGatewaySessionsWorktreeTestHarness();
 type Worktree = { id: string; path: string; branch: string };
-const defaultAdminClient = { connect: { scopes: ["operator.admin"] } } as never;
+const defaultAdminClient = {
+  connect: { scopes: ["operator.admin"], client: { id: "test" } },
+} as never;
 const createWorktree = (params: Partial<SessionsCreateParams>, client = defaultAdminClient) =>
   directSessionReq<{ key: string; sessionId: string; worktree: Worktree }>(
     "sessions.create",
@@ -112,8 +114,8 @@ async function expectWorktreePresent(worktree: Worktree, present = true) {
   }
 }
 
-test.each(["restore-failed", "placement-changed"] as const)(
-  "inbound admission restores the archived worktree before opening its session (failure=%s)",
+test.each(["removed", "placement-changed"] as const)(
+  "inbound admission requires explicit worktree restore and current placement (failure=%s)",
   async (failure) => {
     const fixture = await createArchiveWorktreeFixture();
     const { key, sessionId, storePath, worktree, workspace } = fixture;
@@ -163,14 +165,12 @@ test.each(["restore-failed", "placement-changed"] as const)(
         : {},
       resolveOperationExpectedSessionId: () => sessionId,
     });
-    const restore =
-      failure === "restore-failed"
-        ? vi
-            .spyOn(ManagedWorktreeService.prototype, "restore")
-            .mockRejectedValueOnce(new Error("worktree checkout unavailable"))
-        : undefined;
-    const worktreeLifecycle = await import("../sessions/session-worktree-lifecycle.js");
-    const synchronize = worktreeLifecycle.restoreSessionWorktree;
+    if (failure === "placement-changed") {
+      await managedWorktrees.restore({ id: worktree.id });
+    }
+    using restore = vi.spyOn(ManagedWorktreeService.prototype, "restore");
+    const worktreeLifecycle = await import("../agents/worktrees/session-lifecycle.js");
+    const synchronize = worktreeLifecycle.resolveSessionWorktree;
     const sqliteScope = resolveSqliteScope({ storePath, sessionKey: key });
     const writerQueuePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(sqliteScope));
     const writer = createStartupGate();
@@ -178,7 +178,7 @@ test.each(["restore-failed", "placement-changed"] as const)(
     let admission: ReturnType<typeof coordinator.ensureDispatchReplyOperation> | undefined;
     const placementChange = placements
       ? vi
-          .spyOn(worktreeLifecycle, "restoreSessionWorktree")
+          .spyOn(worktreeLifecycle, "resolveSessionWorktree")
           .mockImplementationOnce(async (params) => {
             const assertCurrent = await synchronize(params);
             heldWriter = runExclusiveSqliteSessionWrite(
@@ -194,7 +194,7 @@ test.each(["restore-failed", "placement-changed"] as const)(
       admission = coordinator.ensureDispatchReplyOperation("pre_dispatch");
       void admission.catch(() => {});
       if (failure === "placement-changed") {
-        // Advance placement only after the restored session waits behind a real SQLite writer.
+        // Advance placement only after the explicitly restored session waits behind a writer.
         await Promise.race([writer.entered, admission]);
         expect(heldWriter).toBeDefined();
         await vi.waitFor(() => {
@@ -223,6 +223,7 @@ test.each(["restore-failed", "placement-changed"] as const)(
         await expect(admission).rejects.toThrow(/worktree/i);
         await expect(fs.access(worktree.path)).rejects.toThrow();
       }
+      expect(restore).not.toHaveBeenCalled();
       expect(loadSessionEntry({ storePath, sessionKey: key })?.archivedAt).toBe(1);
       await expect(loadSeededTranscriptEvents(fixture.transcriptScope)).resolves.toEqual(
         transcript,
@@ -232,7 +233,6 @@ test.each(["restore-failed", "placement-changed"] as const)(
       await heldWriter;
       await admission?.catch(() => {});
       placementChange?.mockRestore();
-      restore?.mockRestore();
       coordinator.completeDispatchReplyOperation();
       await coordinator.releasePreDispatchLifecycleAdmission();
       expect(isSessionMutationActive(storePath, [key, sessionId])).toBe(false);
@@ -276,14 +276,14 @@ test("sessions.create only allocates worktrees for lifecycle-manageable agent ow
   }
 });
 
-test("sessions.delete snapshots dirty work before admitting same-key successor worktree creation", async () => {
+test("archived deletion replies before snapshotting while fencing same-key successor creation", async () => {
   await using fixture = await createDeletionFixture();
   const { workspace, storePath } = fixture;
   const key = "agent:main:dashboard:delete-worktree-successor";
   // Creation revalidates admitted profile authority before allocating the worktree.
   const creatorProfileId = ensureProfileForEmail("delete-worktree-successor@example.test").id;
   const adminClient = {
-    connect: { scopes: ["operator.admin"] },
+    connect: { scopes: ["operator.admin"], client: { id: "test" } },
     authenticatedUserProfile: gatewayProfile(creatorProfileId, "Delete Worktree Test"),
   } as never;
   attachGatewayLocalUserIngress(
@@ -297,11 +297,17 @@ test("sessions.delete snapshots dirty work before admitting same-key successor w
   const removal = createStartupGate();
   const originalRemove = captureMethodCall("remove")(ManagedWorktreeService.prototype);
   using removeSpy = vi.spyOn(ManagedWorktreeService.prototype, "remove");
+  let deletion: ReturnType<typeof directSessionReq<{ deleted: boolean }>> | undefined;
   try {
     const create = () => createWorktree({ key, agentId: "main" }, adminClient);
     const predecessor = await create();
     expect(predecessor.ok, JSON.stringify(predecessor)).toBe(true);
     const predecessorSessionId = predecessor.payload!.sessionId;
+    await patchSessionEntryCore(
+      { storePath, sessionKey: key },
+      (entry) => ({ ...entry!, archivedAt: Date.now() }),
+      { skipMaintenance: true },
+    );
     const predecessorWorktree = predecessor.payload!.worktree;
     await fs.writeFile(path.join(predecessorWorktree.path, "dirty.txt"), "keep me\n");
 
@@ -317,11 +323,21 @@ test("sessions.delete snapshots dirty work before admitting same-key successor w
       return await originalRemove(this, params);
     });
 
-    const deletion = directSessionReq<{ deleted: boolean }>("sessions.delete", {
-      key,
-      expectedSessionId: predecessorSessionId,
-    });
+    const responses: unknown[] = [];
+    deletion = directSessionReq<{ deleted: boolean }>(
+      "sessions.delete",
+      { key, expectedSessionId: predecessorSessionId, archivedOnly: true },
+      { onResponse: (response) => responses.push(response) },
+    );
     await removal.entered;
+    expect(responses).toEqual([
+      expect.objectContaining({ ok: true, payload: expect.objectContaining({ deleted: true }) }),
+    ]);
+    expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
+    expect(getRegistryWorktree(process.env, predecessorWorktree.id)?.snapshotRef).toBeUndefined();
+    expect(await fs.readFile(path.join(predecessorWorktree.path, "dirty.txt"), "utf8")).toBe(
+      "keep me\n",
+    );
     let successorSettled = false;
     const successorPromise = create().then((result) => {
       successorSettled = true;
@@ -333,6 +349,7 @@ test("sessions.delete snapshots dirty work before admitting same-key successor w
     removal.release();
     const [deleted, successor] = await Promise.all([deletion, successorPromise]);
     expect(deleted).toMatchObject({ ok: true, payload: { deleted: true } });
+    expect(responses).toHaveLength(1);
     const removedPredecessor = getRegistryWorktree(process.env, predecessorWorktree.id);
     expect(removedPredecessor).toMatchObject({
       removedAt: expect.any(Number),
@@ -378,17 +395,20 @@ test("sessions.delete snapshots dirty work before admitting same-key successor w
     await runLease.release();
   } finally {
     removal.release();
+    await deletion;
   }
 });
 
 test.each([
-  ["sessions.delete", "snapshot-failed"],
-  ["sessions.delete", "finalized"],
-  ["sessions.delete", "busy"],
-  ["sessions.delete", "owner-mismatch"],
-  ["sessions.reset", "removed"],
-  ["sessions.reset", "busy"],
-] as const)("%s reports worktree truth after %s", async (method, outcome) => {
+  ["sessions.delete", "snapshot-failed", false],
+  ["sessions.delete", "snapshot-failed", true],
+  ["sessions.delete", "finalized", false],
+  ["sessions.delete", "preserved", false],
+  ["sessions.delete", "busy", false],
+  ["sessions.delete", "owner-mismatch", false],
+  ["sessions.reset", "removed", false],
+  ["sessions.reset", "busy", false],
+] as const)("%s cleanup outcome=%s archived=%s", async (method, outcome, archivedOnly) => {
   await using fixture = await createDeletionFixture();
   const { workspace, storePath } = fixture;
   const incognito = method === "sessions.reset";
@@ -422,12 +442,27 @@ test.each([
       removeSpy.mockClear();
     } else if (outcome === "busy") {
       runLease = await acquireWorktreeRunLease(worktree.id);
-    } else if (outcome === "snapshot-failed" || outcome === "finalized") {
+    } else if (
+      outcome === "snapshot-failed" ||
+      outcome === "finalized" ||
+      outcome === "preserved"
+    ) {
       removeSpy.mockImplementation(async function (this: ManagedWorktreeService, params) {
         if (params.id === worktree.id && params.reason === "session-delete") {
           if (outcome === "finalized") {
             await originalRemove(this, params);
             throw new WorktreeRemovalContentionError("finalized", "removed concurrently");
+          }
+          if (outcome === "preserved") {
+            return {
+              removed: false,
+              preserved: {
+                state: "preserved",
+                reason: "nested repository",
+                attempts: 1,
+                nextAttemptAt: null,
+              },
+            };
           }
           throw new WorktreeSnapshotError("simulated snapshot failure");
         }
@@ -435,19 +470,44 @@ test.each([
       });
     }
 
-    const deleted = await directSessionReq<SessionsDeleteResult>(method, {
-      key,
-      ...(outcome === "owner-mismatch" ? { deleteTranscript: false } : {}),
-    });
+    if (archivedOnly) {
+      await patchSessionEntryCore(
+        { storePath, sessionKey: key },
+        (entry) => ({ ...entry!, archivedAt: Date.now() }),
+        { skipMaintenance: true },
+      );
+    }
+    const replies: unknown[] = [];
+    const deleted = await directSessionReq<SessionsDeleteResult>(
+      method,
+      {
+        key,
+        ...(archivedOnly ? { archivedOnly: true } : {}),
+        ...(outcome === "owner-mismatch" ? { deleteTranscript: false } : {}),
+      },
+      { onResponse: (response) => replies.push(response) },
+    );
+    expect(replies).toHaveLength(1);
+    if (outcome === "snapshot-failed") {
+      expect(getRegistryWorktree(process.env, worktree.id)?.runEndCleanup).toMatchObject({
+        outcome: "failed",
+        reason: expect.stringContaining("simulated snapshot failure"),
+      });
+    }
 
     const preserved = outcome !== "finalized" && outcome !== "removed";
-    if (preserved) {
+    if (preserved && !archivedOnly) {
       const { id, path: worktreePath, branch } = worktree;
       expect(deleted).toMatchObject({
         ok: true,
         payload: {
           deleted: true,
-          worktreePreserved: { id, path: worktreePath, branch, reason: outcome },
+          worktreePreserved: {
+            id,
+            path: worktreePath,
+            branch,
+            reason: outcome === "preserved" ? "cleanup-failed" : outcome,
+          },
         },
       });
     } else {

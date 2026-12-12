@@ -68,6 +68,8 @@ export function environment(): WorkerEnvironmentRecord {
     profileId: "device:node-1",
     profileSnapshot: { settings: { device: "node-1" } },
     provisionOperationId: "provision-1",
+    resourceReceipt: null,
+    retention: null,
     nodeSetupId: null,
     nodeDeviceId: "node-1",
     sharedHost: true,
@@ -174,6 +176,7 @@ export function workspaceTransfer(
   };
   return {
     initialize: unconfigured,
+    getBaseCommit: unconfigured,
     prepareAttachments: unconfigured,
     prepareRepository: unconfigured,
     prepareSync: unconfigured,

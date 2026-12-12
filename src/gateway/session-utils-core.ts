@@ -4,27 +4,35 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
-import { getLatestLiveSubagentRunByChildSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
-import {
-  isSubagentRunLive,
-  isSubagentRunQueued,
-  RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS,
-  shouldKeepSubagentRunChildLink,
-} from "../agents/subagents/registry/subagent-run-liveness.js";
+import { getSubagentChildControllerSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
+import { RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isTerminalSessionStatus, type SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
-import {
-  estimateAggregateUsageCost,
-  type ModelCostConfig,
-  resolveModelCostConfig,
-} from "../utils/usage-format.js";
+import { estimateAggregateUsageCost } from "../utils/usage-format.js";
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
-import {
-  createSessionRowModelCacheKey,
-  type SessionListRowContext,
-} from "./session-utils-contracts.js";
+import { resolveSessionStoreKey } from "./session-store-key.js";
+import type { SessionListRowContext } from "./session-utils-contracts.js";
+
+export function prepareGatewaySessionBackgroundProcessScope(params: {
+  cfg: OpenClawConfig;
+  key: string;
+  agentId: string;
+  entry?: Pick<SessionEntry, "sessionId">;
+}) {
+  return {
+    scopeKeys: [
+      resolveSessionStoreKey({
+        cfg: params.cfg,
+        sessionKey: params.key,
+        storeAgentId: params.agentId,
+      }),
+      params.key,
+      params.entry?.sessionId ?? "",
+    ],
+    agentId: params.agentId,
+  };
+}
 
 export function matchesSessionArchiveFilter(
   entry: Pick<SessionEntry, "archivedAt">,
@@ -74,26 +82,7 @@ export function prepareSessionTitleRead(
   };
 }
 
-function resolveModelCostConfigCached(
-  provider: string | undefined,
-  model: string | undefined,
-  cfg: OpenClawConfig,
-  rowContext?: SessionListRowContext,
-): ModelCostConfig | undefined {
-  if (!rowContext) {
-    return resolveModelCostConfig({ provider, model, config: cfg });
-  }
-  const key = createSessionRowModelCacheKey(provider, model);
-  if (rowContext.modelCostConfigByModelRef.has(key)) {
-    return rowContext.modelCostConfigByModelRef.get(key);
-  }
-  const value = resolveModelCostConfig({ provider, model, config: cfg });
-  rowContext.modelCostConfigByModelRef.set(key, value);
-  return value;
-}
-
 export function resolveEstimatedSessionCostUsd(params: {
-  cfg: OpenClawConfig;
   provider?: string;
   model?: string;
   entry?: Pick<
@@ -124,12 +113,7 @@ export function resolveEstimatedSessionCostUsd(params: {
   ) {
     return undefined;
   }
-  const cost = resolveModelCostConfigCached(
-    params.provider,
-    params.model,
-    params.cfg,
-    params.rowContext,
-  );
+  const cost = params.rowContext?.modelCostPricing?.resolve(params.provider, params.model);
   if (!cost) {
     return undefined;
   }
@@ -151,19 +135,51 @@ export function isFinitePositiveTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
-function shouldKeepStoreOnlyChildLink(entry: SessionEntry, now: number): boolean {
+function storeOnlyChildLinkExpiresAt(entry: SessionEntry): number {
   if (isTerminalSessionStatus(entry.status) || isFinitePositiveTimestamp(entry.endedAt)) {
     const endedAt = isFinitePositiveTimestamp(entry.endedAt) ? entry.endedAt : entry.updatedAt;
-    return (
-      isFinitePositiveTimestamp(endedAt) && now - endedAt <= RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS
-    );
+    return isFinitePositiveTimestamp(endedAt)
+      ? endedAt + RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS
+      : -Infinity;
   }
-  // Store-only child links lack a live registry entry; retain recent unknown-state rows.
+  return isFinitePositiveTimestamp(entry.startedAt)
+    ? Infinity
+    : isFinitePositiveTimestamp(entry.updatedAt)
+      ? entry.updatedAt + STALE_STORE_ONLY_CHILD_LINK_MS
+      : -Infinity;
+}
+
+function shouldKeepStoreOnlyChildLink(entry: SessionEntry, now: number): boolean {
+  return now <= storeOnlyChildLinkExpiresAt(entry);
+}
+
+function hasDurableChildLink(rest: string | undefined, entry: SessionEntry): boolean {
   return (
-    isFinitePositiveTimestamp(entry.startedAt) ||
-    (isFinitePositiveTimestamp(entry.updatedAt) &&
-      now - entry.updatedAt <= STALE_STORE_ONLY_CHILD_LINK_MS)
+    !entry.acp &&
+    !rest?.startsWith("acp:") &&
+    (rest?.startsWith("subagent:") === true ||
+      (Boolean(entry.spawnedBy) && (entry.spawnDepth ?? 0) > 0))
   );
+}
+
+/** The next clock-only navigation change; execution/reservation changes invalidate separately. */
+export function sessionChildLinkExpiresAt(
+  key: string,
+  entry: SessionEntry,
+  subagentRuns: SessionListRowContext["subagentRuns"],
+  now: number,
+): number {
+  const parsed = parseAgentSessionKey(key);
+  if (
+    hasDurableChildLink(parsed?.rest, entry) ||
+    (entry.parentSessionKey && parsed?.rest.startsWith("dashboard:")) ||
+    (!entry.parentSessionKey && !entry.spawnedBy)
+  ) {
+    return Infinity;
+  }
+  const run = subagentRuns.getSessionDisplayFacts(key, now);
+  const expires = run ? run.childLinkExpiresAt : storeOnlyChildLinkExpiresAt(entry);
+  return expires >= now ? expires : Infinity;
 }
 
 const emptyChildOwners: readonly string[] = Object.freeze([]);
@@ -174,19 +190,14 @@ export function resolveSessionChildController(
   entry: SessionEntry,
   parentSessionKey?: string,
 ): string | undefined {
-  if (parentSessionKey && ![entry.parentSessionKey, entry.spawnedBy].includes(parentSessionKey)) {
+  if (
+    parentSessionKey &&
+    parentSessionKey !== entry.parentSessionKey &&
+    parentSessionKey !== entry.spawnedBy
+  ) {
     return undefined;
   }
-  const run = getLatestLiveSubagentRunByChildSessionKey(
-    key,
-    (candidate) =>
-      (isSubagentRunLive(candidate) || isSubagentRunQueued(candidate)) &&
-      resolveSubagentChildAuthority(candidate, entry).status !== "mismatch",
-  );
-  return (
-    normalizeOptionalString(run?.controllerSessionKey) ??
-    normalizeOptionalString(run?.requesterSessionKey)
-  );
+  return getSubagentChildControllerSessionKey(key, entry);
 }
 
 /** Promotion cuts navigation activity, not a live controller's ownership. */
@@ -221,36 +232,34 @@ export function resolveSessionChildOwners(params: {
   subagentRuns: SessionListRowContext["subagentRuns"];
   hasActiveRun?: boolean;
 }): readonly string[] {
-  const { key, entry, now, subagentRuns } = params;
-  const parsed = params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey;
-  const native =
-    !entry.acp &&
-    !parsed?.rest.startsWith("acp:") &&
-    (parsed?.rest.startsWith("subagent:") ||
-      (Boolean(entry.spawnedBy) && (entry.spawnDepth ?? 0) > 0));
-  // Native lineage is a durable relationship, not a retained-run lease. Saved
-  // dashboard navigation keeps its existing lifetime. Other store-only rows
-  // retain the bounded fallback rather than acquiring permanent authority.
-  let keep = native || params.hasActiveRun;
-  if (!keep) {
-    const latest = subagentRuns.getDisplaySubagentRun(key);
-    keep = latest
-      ? shouldKeepSubagentRunChildLink(latest, {
-          activeDescendants: subagentRuns.countActiveDescendantRuns(key),
-          now,
-        })
-      : shouldKeepStoreOnlyChildLink(entry, now);
-  }
+  const { key, entry, now } = params;
   const controller = resolveSessionChildController(key, entry);
-  const explicitParent =
-    keep || parsed?.rest.startsWith("dashboard:")
-      ? normalizeOptionalString(entry.parentSessionKey)
-      : undefined;
-  const spawner = keep ? normalizeOptionalString(entry.spawnedBy) : undefined;
-  // Modern explicit lineage remains readable during foreign control. Legacy
-  // spawnedBy-only facts yield to a verified active controller. Neither grants
-  // permission to take over that execution (delivery checks the current owner).
-  const parent = explicitParent ?? (!controller || controller === spawner ? spawner : undefined);
+  let parent: string | undefined;
+  if (entry.parentSessionKey || entry.spawnedBy) {
+    const parsed = params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey;
+    const rest = parsed?.rest;
+    const native = hasDurableChildLink(rest, entry);
+    // Native lineage is a durable relationship, not a retained-run lease. Saved
+    // dashboard navigation keeps its existing lifetime. Other store-only rows
+    // retain the bounded fallback rather than acquiring permanent authority.
+    let keep = native || params.hasActiveRun;
+    if (!keep) {
+      const { subagentRuns } = params;
+      const latest = subagentRuns.getSessionDisplayFacts(key, now);
+      keep = latest
+        ? latest.retainChildLink || subagentRuns.countActiveDescendantRuns(key) > 0
+        : shouldKeepStoreOnlyChildLink(entry, now);
+    }
+    const explicitParent =
+      keep || rest?.startsWith("dashboard:")
+        ? normalizeOptionalString(entry.parentSessionKey)
+        : undefined;
+    const spawner = keep ? normalizeOptionalString(entry.spawnedBy) : undefined;
+    // Modern explicit lineage remains readable during foreign control. Legacy
+    // spawnedBy-only facts yield to a verified active controller. Neither grants
+    // permission to take over that execution (delivery checks the current owner).
+    parent = explicitParent ?? (!controller || controller === spawner ? spawner : undefined);
+  }
   const cached = sessionChildOwners.get(entry);
   if (cached?.key === key && cached.controller === controller && cached.parent === parent) {
     return cached.owners;
@@ -272,7 +281,50 @@ export function resolveSessionChildOwners(params: {
   return result;
 }
 
-export type SessionChildLink = { key: string; entry: SessionEntry };
+/** Compare committed entries within one session identity, not the passage of time. */
+export function sessionEntryChildOwnersChanged(
+  key: string,
+  previous: SessionEntry,
+  next: SessionEntry,
+  now: number,
+  readSubagentRuns: (now: number) => SessionListRowContext["subagentRuns"] | undefined,
+): boolean {
+  // Without a persisted link neither entry can change the independent live controller.
+  if (
+    previous === next ||
+    (!previous.parentSessionKey && !previous.spawnedBy && !next.parentSessionKey && !next.spawnedBy)
+  ) {
+    return false;
+  }
+  const parsedKey = parseAgentSessionKey(key);
+  const durable = hasDurableChildLink(parsedKey?.rest, previous);
+  if (
+    previous.parentSessionKey === next.parentSessionKey &&
+    previous.spawnedBy === next.spawnedBy &&
+    durable === hasDurableChildLink(parsedKey?.rest, next) &&
+    (durable ||
+      shouldKeepStoreOnlyChildLink(previous, now) === shouldKeepStoreOnlyChildLink(next, now))
+  ) {
+    return false;
+  }
+  const subagentRuns = readSubagentRuns(now);
+  // While the registry recovers, do not certify a possible entry-driven change as unchanged.
+  if (!subagentRuns) {
+    return true;
+  }
+  const lineage = { key, parsedKey, entry: previous, now, subagentRuns };
+  const before = resolveSessionChildOwners(lineage);
+  lineage.entry = next;
+  const after = resolveSessionChildOwners(lineage);
+  return before.length !== after.length || before.some((owner) => !after.includes(owner));
+}
+
+export type SessionChildLink = {
+  key: string;
+  entry: SessionEntry;
+  agentId?: string;
+  storePath?: string;
+};
 
 /** Select canonical children; retained run results cannot create session links. */
 export function readStoreChildSessionLinks(params: {

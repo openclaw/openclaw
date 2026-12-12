@@ -1,8 +1,39 @@
-import { getAgentToolInputScope } from "../../packages/agent-core/src/tool-execution-context.js";
 import {
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
-} from "./runtime/internal-hooks.js";
+} from "../../packages/agent-core/src/internal-hooks.js";
+import { getAgentToolInputScope } from "../../packages/agent-core/src/tool-execution-context.js";
+import type { ToolResultMessage } from "../llm/types.js";
+import { isToolResultError } from "./tool-result-error.js";
+
+const inputsWithSavedCard = new WeakSet<object>();
+
+export function recordProgressCardWrite(saved: boolean): void {
+  const input = getAgentToolInputScope();
+  if (input) {
+    if (saved) {
+      inputsWithSavedCard.add(input);
+    } else {
+      inputsWithSavedCard.delete(input);
+    }
+  }
+}
+
+/** A clear replaces a save, and failed siblings leave the batch open for the model. */
+export function consumeSavedProgressCard(
+  input: object,
+  settled: boolean,
+  results: readonly ToolResultMessage[],
+): boolean {
+  if (!inputsWithSavedCard.has(input)) {
+    return false;
+  }
+  if (results.some((result) => result.isError || isToolResultError(result))) {
+    inputsWithSavedCard.delete(input);
+    return false;
+  }
+  return settled && inputsWithSavedCard.delete(input);
+}
 
 const finalSourceReply = {};
 type SourceReplyControl = { cell: ToolSourceReplyCell; inputScope: object | undefined };
@@ -65,7 +96,7 @@ export function createSourceReplyBatchCompletion() {
         observed.add(control);
       }
     },
-    complete(results: readonly object[], directFinal: boolean, inputScope: object): boolean {
+    complete(results: readonly object[], directFinal: boolean, inputScope: object) {
       let hasDirectFinal = directFinal;
       // An earlier cell may finish after a new input is actually committed.
       // Keep its delivery fact, but never use it to complete that new input.
@@ -119,7 +150,8 @@ export function createSourceReplyBatchCompletion() {
           batchByCell.set(cell, batch);
         }
       }
-      return settled && delivered;
+      // Other responses can run tools before a waiting sibling returns to this input.
+      return { inputSettled: batchByCell.size === 0, delivered: settled && delivered };
     },
   };
 }

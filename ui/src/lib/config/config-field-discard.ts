@@ -1,5 +1,6 @@
 import { t } from "../../i18n/index.ts";
 import { discardConfigFormValue } from "./config-draft-model.ts";
+import type { ConfigFieldFailureReporter } from "./config-gateway-operations.ts";
 import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
@@ -9,7 +10,7 @@ import {
 export function createConfigFieldDiscard(options: {
   state: RuntimeConfigState;
   serialize: (task: () => Promise<boolean>) => Promise<boolean>;
-  readSnapshot: () => Promise<boolean>;
+  readSnapshot: (onReadFailure?: () => boolean) => Promise<boolean>;
   hasUnacknowledgedDraftWrite: () => boolean;
   holdAutoSave: () => (resume: boolean) => void;
   isDisposed: () => boolean;
@@ -18,21 +19,23 @@ export function createConfigFieldDiscard(options: {
 }) {
   const { state } = options;
   const pending = new Set<{ path: Array<string | number>; current: boolean }>();
-  const invalidate = (path?: Array<string | number>) => {
-    for (const intent of pending) {
-      if (
-        !path ||
-        path
-          .slice(0, Math.min(path.length, intent.path.length))
-          .every((part, index) => part === intent.path[index])
-      ) {
-        intent.current = false;
-      }
-    }
-  };
   return {
-    invalidate,
-    discard: async (path: Array<string | number>): Promise<boolean> => {
+    invalidate: (path?: Array<string | number>) => {
+      for (const intent of pending) {
+        if (
+          !path ||
+          path
+            .slice(0, Math.min(path.length, intent.path.length))
+            .every((part, index) => part === intent.path[index])
+        ) {
+          intent.current = false;
+        }
+      }
+    },
+    discard: async (
+      path: Array<string | number>,
+      reportFailure?: ConfigFieldFailureReporter,
+    ): Promise<boolean> => {
       const client = state.client;
       const epoch = currentConfigConnectionEpoch(state);
       if (!client || !state.connected || state.configFormMode !== "form") {
@@ -44,15 +47,20 @@ export function createConfigFieldDiscard(options: {
       let discarded = false;
       const current = () =>
         intent.current && !options.isDisposed() && isCurrentConfigConnection(state, client, epoch);
+      const onReadFailure =
+        reportFailure && (() => current() && reportFailure("discard-read-failed"));
       try {
         discarded = await options.serialize(async () => {
-          if (!current() || !(await options.readSnapshot()) || !current()) {
+          if (!current() || !(await options.readSnapshot(onReadFailure)) || !current()) {
             return false;
           }
           if (state.configRecoveryError !== null) {
             return false;
           }
           if (options.hasUnacknowledgedDraftWrite()) {
+            if (state.configAutoSaveStatus === "unconfirmed" && reportFailure?.("unconfirmed")) {
+              return false;
+            }
             state.lastError = t("configView.discardUnconfirmed");
             state.configAutoSaveStatus = "error";
             return false;

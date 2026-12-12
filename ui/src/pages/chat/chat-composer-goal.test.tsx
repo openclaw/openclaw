@@ -34,11 +34,10 @@ function mountGoal(initial: SessionGoal, options: Partial<GoalProps> = {}) {
   vi.advanceTimersToNextFrame();
   flush();
   return {
-    container: view.container,
+    ...view,
     draw: (value: SessionGoal | undefined) => update({ goal: value }),
     update,
     query: view.container.querySelector.bind(view.container),
-    unmount: view.unmount,
     elapsed: () => view.container.querySelector(".agent-chat__goal-elapsed")?.textContent,
   };
 }
@@ -56,43 +55,32 @@ beforeEach(async () => {
 
 afterEach(() => vi.useRealTimers());
 
-it("keeps Resume progress and its saved retry in the goal pill", () => {
-  const onCheck = vi.fn(async () => true);
+it("shows Resume progress in the goal pill while the request is pending", () => {
   const view = mountGoal(
     { ...goal, status: "paused", lastStatusNote: "Previous pause" },
-    {
-      expanded: true,
-      connected: true,
-      resumeRecovery: { pending: true, onCheck },
-    },
+    { expanded: true, connected: true, canAct: true, onGoalAction: vi.fn(), resuming: true },
   );
   const { query } = view;
   expect(query('[role="status"]')).toMatchObject({ textContent: "Resuming goal…" });
   expect(query('[aria-busy="true"]')).not.toBeNull();
   expect(query(".session-run-spinner")).not.toBeNull();
   expect(view.container.textContent).not.toContain("Previous pause");
-  view.update({ resumeRecovery: { pending: false, onCheck } });
-  expect(query('[role="status"]')).toMatchObject({ textContent: "Resume not confirmed" });
-  const retry = query<HTMLButtonElement>(".agent-chat__goal-resume")!;
-  expect(retry.textContent).toBe("Retry resume");
-  retry.click();
-  expect(onCheck).toHaveBeenCalledOnce();
-  view.update({ connected: false });
-  expect(retry.disabled).toBe(true);
-  expect(query(".session-run-spinner")).toBeNull();
+  expect(query('[aria-label="Resume goal"]')).toBeNull();
+  view.update({ resuming: false });
+  expect(query('[aria-busy="true"]')).toBeNull();
+  expect(query('[aria-label="Resume goal"]')).not.toBeNull();
 });
 
 it("replaces a live tick with the authoritative stop time and resumes ticking", () => {
   const view = mountGoal(goal);
   advanceTime(1_000);
-  expect(view.elapsed()).toBe("2m 01s");
+  expect(view.elapsed()).toBe("2m");
 
-  const transitions: [SessionGoal, string, string][] = [
+  for (const [next, immediate, afterMinute] of [
     [{ ...goal, status: "paused", pausedAt: 46_000 }, "45s", "45s"],
-    [goal, "3m 01s", "4m 01s"],
-    [{ ...goal, status: "complete", completedAt: 151_000 }, "2m 30s", "2m 30s"],
-  ];
-  for (const [next, immediate, afterMinute] of transitions) {
+    [goal, "3m", "4m"],
+    [{ ...goal, status: "complete", completedAt: 151_000 }, "2m", "2m"],
+  ] satisfies [SessionGoal, string, string][]) {
     view.draw(next);
     expect(view.elapsed()).toBe(immediate);
     advanceTime(60_000);
@@ -114,7 +102,47 @@ it.each(["remove", "unmount"])(
     expect(vi.getTimerCount()).toBe(0);
     advanceTime(60_000);
     view = mountGoal(goal);
-    expect(view.elapsed()).toBe("3m 00s");
+    expect(view.elapsed()).toBe("3m");
     expect(vi.getTimerCount()).toBe(1);
   },
 );
+
+it("shows Resume alongside Pause for an idle active goal", () => {
+  const onGoalAction = vi.fn();
+  const view = mountGoal(goal, { canAct: true, onGoalAction });
+  const resume = () => view.query<HTMLButtonElement>('[aria-label="Resume goal"]');
+
+  expect(resume()).toBeNull();
+  view.update({ resumeBusy: false });
+  expect(view.query('[aria-label="Pause goal"]')).not.toBeNull();
+  resume()?.click();
+  expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(goal.id, "resume");
+
+  view.update({ resumeBusy: true });
+  expect(resume()).toBeNull();
+});
+
+it("disables only Resume while the session is busy", () => {
+  const onGoalAction = vi.fn();
+  const onGoalEdit = vi.fn();
+  const view = mountGoal(
+    { ...goal, status: "blocked" },
+    {
+      canAct: true,
+      connected: true,
+      resumeBusy: true,
+      onGoalAction,
+      onGoalEdit,
+    },
+  );
+  const resume = view.query<HTMLButtonElement>('[aria-label="Resume goal"]')!;
+  expect(resume.disabled).toBe(true);
+  expect(view.query<HTMLButtonElement>('[aria-label="Edit goal"]')!.disabled).toBe(false);
+  expect(view.query<HTMLButtonElement>('[aria-label="Clear goal"]')!.disabled).toBe(false);
+  resume.click();
+  expect(onGoalAction).not.toHaveBeenCalled();
+  view.update({ resumeBusy: false });
+  expect(resume.disabled).toBe(false);
+  resume.click();
+  expect(onGoalAction).not.toHaveBeenCalled();
+});

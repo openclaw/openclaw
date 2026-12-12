@@ -1,5 +1,6 @@
 import path from "node:path";
 import { createChannelInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -31,10 +32,7 @@ vi.mock("./monitor/inbound-processing.js", async (importOriginal) => ({
     reason: "dmPolicy disabled",
   })),
 }));
-vi.mock("./monitor/ingress.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./monitor/ingress.js")>();
-  return { ...actual, createIMessageDurableIngress: vi.fn(actual.createIMessageDurableIngress) };
-});
+vi.mock("./monitor/ingress.js", { spy: true });
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>();
   return { ...actual, createChannelInboundDebouncer: vi.fn(actual.createChannelInboundDebouncer) };
@@ -68,6 +66,7 @@ it("changes iMessage batching delay without replacing the attached RPC client", 
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
   });
   const monitor = monitorIMessageProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     scheduler: createTestPluginServiceScheduler(),
     config: cfg,
     abortSignal: abort.signal,

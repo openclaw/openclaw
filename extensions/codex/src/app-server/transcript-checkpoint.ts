@@ -3,9 +3,9 @@ import {
   formatErrorMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { applyCodexTranscriptTaint } from "./transcript-mirror-attestation.js";
 import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
@@ -25,13 +25,13 @@ export class CodexTranscriptCheckpoint {
   private state: "open" | "closed" | "abandoned" = "open";
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParamsV2,
+    private readonly params: CodexRunAttemptParams,
     private readonly threadId: string,
     private readonly turnId: string,
   ) {}
 
   nextTimestamp = (): number => {
-    // Commentary and tool mirrors share this clock so equal wall-clock values
+    // Reasoning, commentary, and tool mirrors share this clock so equal wall-clock values
     // still preserve the app-server receipt order in the durable transcript.
     this.lastTimestamp = Math.max(Date.now(), this.lastTimestamp + 1);
     return this.lastTimestamp;

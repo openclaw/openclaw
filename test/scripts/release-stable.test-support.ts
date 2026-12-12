@@ -15,18 +15,19 @@ export const PHASES = [
   "publish",
   "flip-github",
   "sync-beta",
-  "macos",
   "closeout",
+  "macos",
 ] as const;
 export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 export type FakeStep = {
-  bin: "git" | "gh" | "npm" | "pnpm";
+  bin: "git" | "gh" | "npm" | "pnpm" | "node";
   match: string[];
   stdout?: string;
   stderr?: string;
   exit?: number;
   times?: number;
+  delayMs?: number;
   verifyLock?: boolean;
   request?: {
     kind?: string;
@@ -174,13 +175,6 @@ export const macosWait = (id: number, conclusion = "success", attempt = 1): Fake
   actionRun("openclaw/releases", id, conclusion, attempt),
 ];
 
-export const compatibilityInventory = (version = RELEASE): FakeStep[] => [
-  fetchMain(),
-  jsonStep("git", ["show", "origin/main:scripts/lib/update-compat-inventory.json"], {
-    releases: [{ version }],
-  }),
-];
-
 export const closeoutMain = (version = RELEASE, notes = `## ${RELEASE}\n`): FakeStep[] => [
   actionRun(REPOSITORY, 301),
   fetchMain(),
@@ -197,8 +191,7 @@ export const CANDIDATE_COMMAND =
   -f npm_dist_tag=latest \
   -f plugin_publish_scope=all-publishable \
   -f publish_openclaw_npm=true \
-  -f finalize_release_before_docker=true \
-  -f wait_for_clawhub=true`.replaceAll("\\`", "`");
+  -f finalize_release_before_docker=true`.replaceAll("\\`", "`");
 
 export const publishParentRun = () => ({
   ...workflowRun("openclaw-release-publish.yml", 301, `Publish v${RELEASE}`),
@@ -242,6 +235,7 @@ export const publishPreparation = (createTag = false): FakeStep[] => [
   ),
   ...(createTag
     ? [
+        step("node", ["scripts/check-release-notes-range.mts", `v${RELEASE}`, CUT_SHA, REPOSITORY]),
         step("git", ["tag", "-s", `v${RELEASE}`, CUT_SHA, "-m", `OpenClaw ${RELEASE}`]),
         step("git", ["push", "origin", `refs/tags/v${RELEASE}`]),
       ]
@@ -302,6 +296,9 @@ if (!expected || expected.bin !== bin || !expected.match.every((word, index) => 
 if ((expected.times ?? 1) > 1) expected.times -= 1;
 else script.shift();
 writeFileSync(root + '/script.json', JSON.stringify(script));
+if (expected.delayMs) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, expected.delayMs);
+}
 if (expected.verifyLock) {
   const locks = readdirSync(root + '/release').filter((name) => name.endsWith('.lock'));
   const lock = JSON.parse(readFileSync(root + '/release/state.lock', 'utf8'));
@@ -325,7 +322,7 @@ process.stdout.write(expected.stdout ?? '');
 process.stderr.write(expected.stderr ?? '');
 process.exit(expected.exit ?? 0);
 `;
-  for (const bin of ["gh", "git", "npm", "pnpm"]) {
+  for (const bin of ["gh", "git", "npm", "pnpm", "node"]) {
     writeFileSync(join(binDir, bin), fake, { mode: 0o755 });
   }
   writeFileSync(join(root, "calls.log"), "");
@@ -349,7 +346,7 @@ process.exit(expected.exit ?? 0);
     readState(): ReleaseState {
       return JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
     },
-    run(script: FakeStep[], args: string[] = []) {
+    run(script: FakeStep[], args: string[] = [], env: Record<string, string> = {}) {
       writeFileSync(join(root, "script.json"), JSON.stringify(script));
       const result = spawnSync(
         node,
@@ -375,6 +372,7 @@ process.exit(expected.exit ?? 0);
             TSX_DISABLE_CACHE: "1",
             OPENCLAW_RELEASE_STABLE_POLL_MS: "1",
             OPENCLAW_RELEASE_STABLE_BACKOFF_MS: "1",
+            ...env,
           },
         },
       );

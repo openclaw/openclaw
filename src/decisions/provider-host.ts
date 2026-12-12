@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
   getConfiguredDecisionProviderIds,
   resolveDecisionModelSetting,
@@ -19,35 +18,24 @@ import {
   decisionResultV1ToV2,
   decisionResultV2ToV1,
 } from "./compatibility.js";
+import { DecisionContractError } from "./contract-error.js";
 import {
   decisionDebugEnabled,
   logDecisionEvaluation,
   type DecisionEvaluationFacts,
 } from "./diagnostics.js";
-import type {
-  DecisionBatchV2,
-  DecisionEvaluateOptionsV2,
-  DecisionOutcomeV2,
-  DecisionProviderV2,
-} from "./types-v2.js";
-import type {
-  DecisionBatch,
-  DecisionOutcome,
-  DecisionProviderV1,
-  ProviderFailureReason,
-  UnavailableReason,
-} from "./types.js";
-import { DecisionContractError, validateDecisionResult } from "./validation.js";
+import type { DecisionEvaluateOptionsV2, PrepareDecisionState } from "./execution-types.js";
+import type { PreparedDecisionBillingFacts } from "./host-billing.js";
+import type { DecisionOutcome, DecisionOutcomeV2, UnavailableReason } from "./host-outcomes.js";
+import type { ProviderFailureReason } from "./provider-outcomes.js";
+import type { DecisionProviderV2, DecisionProviderV1 } from "./provider-types.js";
+import type { DecisionBatchV2 } from "./types-v2.js";
+import type { DecisionBatch } from "./types.js";
+import { validateDecisionBatch, validateDecisionResult } from "./validation.js";
 
 type Options = DecisionEvaluateOptionsV2;
 type Batch = DecisionBatch | DecisionBatchV2;
 type Outcome = DecisionOutcome | DecisionOutcomeV2;
-/** Core accounting consumes only these route-bound public billing facts. */
-export type PreparedDecisionBilling = {
-  provider: string;
-  model: string;
-  billing?: ModelDecisionCapabilities["billing"];
-};
 const FAILURE_REASONS = new Set<ProviderFailureReason>([
   "credentials-unavailable",
   "authentication",
@@ -238,53 +226,7 @@ export class DecisionProviderHost {
     };
   }
 
-  evaluate(
-    submitted: DecisionBatch,
-    options: Options,
-    model: string,
-    config: OpenClawConfig,
-    registry: PluginRegistry,
-    consumerId?: string,
-    isAdmissible?: () => boolean,
-    onPreparedBilling?: (facts: PreparedDecisionBilling) => void,
-  ): Promise<DecisionOutcome> {
-    return this.evaluateVersion(
-      submitted,
-      options,
-      model,
-      config,
-      registry,
-      1,
-      consumerId,
-      isAdmissible,
-      onPreparedBilling,
-    ) as Promise<DecisionOutcome>; // SAFETY: Version 1 dispatch pairs this V1 batch with a V1 outcome.
-  }
-
-  evaluateV2(
-    submitted: DecisionBatchV2,
-    options: Options,
-    model: string,
-    config: OpenClawConfig,
-    registry: PluginRegistry,
-    consumerId?: string,
-    isAdmissible?: () => boolean,
-    onPreparedBilling?: (facts: PreparedDecisionBilling) => void,
-  ): Promise<DecisionOutcomeV2> {
-    return this.evaluateVersion(
-      submitted,
-      options,
-      model,
-      config,
-      registry,
-      2,
-      consumerId,
-      isAdmissible,
-      onPreparedBilling,
-    ) as Promise<DecisionOutcomeV2>; // SAFETY: Version 2 dispatch pairs this V2 batch with a V2 outcome.
-  }
-
-  private async evaluateVersion(
+  async evaluate(
     submitted: Batch,
     options: Options,
     model: string,
@@ -293,7 +235,8 @@ export class DecisionProviderHost {
     version: 1 | 2,
     consumerId?: string,
     isAdmissible?: () => boolean,
-    onPreparedBilling?: (facts: PreparedDecisionBilling) => void,
+    onPreparedBilling?: (facts: PreparedDecisionBillingFacts) => void,
+    prepareState?: PrepareDecisionState,
   ): Promise<Outcome> {
     const evaluationStarted = performance.now();
     const facts: DecisionEvaluationFacts = { dispatched: false };
@@ -341,6 +284,7 @@ export class DecisionProviderHost {
       this.pending.set(controller, { consumerId, done });
       let observedInterruption: Outcome | undefined;
       let admissionError: { error: unknown } | undefined;
+      let preparationError: { error: unknown } | undefined;
       const interrupted = (): Outcome | undefined => {
         options.signal.throwIfAborted();
         if (controller.signal.reason instanceof DecisionConsumerClosedError) {
@@ -348,6 +292,9 @@ export class DecisionProviderHost {
         }
         if (admissionError) {
           throw admissionError.error;
+        }
+        if (observedInterruption) {
+          return observedInterruption;
         }
         if (
           this.retired ||
@@ -363,9 +310,6 @@ export class DecisionProviderHost {
           // The host deadline bounds this request; it is not a provider-reported outage.
           // Genuine transport and rate-limit failures are accounted below.
           return this.unavailable("deadline");
-        }
-        if (observedInterruption) {
-          return observedInterruption;
         }
         try {
           if (isAdmissible && !isAdmissible()) {
@@ -395,19 +339,23 @@ export class DecisionProviderHost {
         // Await physical settlement. A callback that ignores abort keeps its native lease
         // and is fenced by normal failed-drain recovery, never detached as "disposed".
         let outcome;
+        const provider = this.provider;
         const v1Batch =
           version === 1
             ? (submitted as DecisionBatch) // SAFETY: The V1 entry point supplies a V1 batch for version 1.
-            : decisionBatchV2ToV1(
-                submitted as DecisionBatchV2, // SAFETY: The V2 entry point supplies a V2 batch for version 2.
-              );
+            : provider.contractVersion === 1
+              ? decisionBatchV2ToV1(
+                  submitted as DecisionBatchV2, // SAFETY: The V2 entry point supplies a V2 batch for version 2.
+                )
+              : undefined;
         const v2Batch =
           version === 2
             ? (submitted as DecisionBatchV2) // SAFETY: The V2 entry point supplies a V2 batch for version 2.
-            : decisionBatchV1ToV2(
-                submitted as DecisionBatch, // SAFETY: The V1 entry point supplies a V1 batch for version 1.
-              );
-        const provider = this.provider;
+            : provider.contractVersion === 2
+              ? decisionBatchV1ToV2(
+                  submitted as DecisionBatch, // SAFETY: The V1 entry point supplies a V1 batch for version 1.
+                )
+              : undefined;
         if (
           (provider.contractVersion === 1 &&
             (!v1Batch || (options.reasoning !== undefined && options.reasoning !== "auto"))) ||
@@ -415,20 +363,51 @@ export class DecisionProviderHost {
         ) {
           return this.unavailable("unsupported-input");
         }
-        // Keep offered questions separate from provider-mutated input for both contracts.
-        const offeredV1 = v1Batch ? structuredClone(v1Batch) : undefined;
-        const offeredV2 = v2Batch ? structuredClone(v2Batch) : undefined;
+        // V1 validation and cross-version conversion need the executor's original questions.
+        // Same-version V2 validation retains its snapshot in executePreparedDecision.
+        const offeredV1 =
+          provider.contractVersion === 1 && v1Batch
+            ? version === 1
+              ? { ...v1Batch, questions: structuredClone(v1Batch.questions) }
+              : structuredClone(v1Batch)
+            : undefined;
+        const offeredV2 = version === 1 && v2Batch ? structuredClone(v2Batch) : undefined;
         const admissible = () => {
           observedInterruption ??= interrupted();
           return observedInterruption === undefined;
         };
+        const prepare: PrepareDecisionState | undefined =
+          prepareState &&
+          (async (limits, preparationSignal) => {
+            try {
+              const state = await prepareState(limits, preparationSignal);
+              if (state !== undefined && decisionDebugEnabled()) {
+                facts.jsonInputBytes = Buffer.byteLength(JSON.stringify({ ...submitted, state }));
+              }
+              return state;
+            } catch (error) {
+              preparationError = { error };
+              throw error;
+            }
+          });
         try {
           outcome = await instance.runInRegistry(
             registry,
             async () => {
               facts.dispatched = true;
               if (provider.contractVersion === 1) {
-                return provider.evaluate(v1Batch!, {
+                const state = prepare ? await prepare(undefined, signal) : v1Batch!.state;
+                if (state === undefined) {
+                  return { status: "unavailable", reason: "unsupported-input" } as const;
+                }
+                const prepared = prepare ? { ...v1Batch!, state } : v1Batch!;
+                if (prepare && !validateDecisionBatch(prepared)) {
+                  return { status: "unavailable", reason: "unsupported-input" } as const;
+                }
+                if (prepare && !admissible()) {
+                  return { status: "unavailable", reason: "unsupported-input" } as const;
+                }
+                return provider.evaluate(prepared, {
                   model,
                   ...(options.agentId ? { agentId: options.agentId } : {}),
                   signal,
@@ -456,6 +435,7 @@ export class DecisionProviderHost {
                 deadlineMonotonicMs,
                 isAdmissible: admissible,
                 onPreparedBilling,
+                prepareState: prepare,
               });
             },
             // The provider callback's physical settlement is already tracked by
@@ -467,6 +447,9 @@ export class DecisionProviderHost {
           const stopped = interrupted();
           if (stopped) {
             return stopped;
+          }
+          if (preparationError) {
+            throw preparationError.error;
           }
           throw new DecisionContractError();
         }
@@ -533,6 +516,9 @@ export class DecisionProviderHost {
         }
         if (admissionError) {
           throw admissionError.error;
+        }
+        if (preparationError) {
+          throw preparationError.error;
         }
         if (error instanceof DecisionContractError) {
           throw error;

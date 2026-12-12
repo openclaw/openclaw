@@ -3,20 +3,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   addSession,
   appendOutput,
   clearFinishedSessionsForScopes,
   deleteSession,
-  getActiveBackgroundExecSessionCount,
   getFinishedSession,
   isProcessSessionIdTaken,
   listFinishedSessions,
   listRunningSessions,
   markBackgrounded,
   markExited,
+  onBackgroundProcessesChanged,
   prepareSessionPoll,
   recordNotifyOnExitRemoval,
+  setDurableProcessObserver,
   tail,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -80,17 +81,78 @@ beforeEach(() => {
   resetProcessRegistryForTests();
 });
 
+it("coalesces output without serializing a target for every chunk and preserves later changes", () => {
+  vi.useFakeTimers();
+  const observed: { agentId?: string; output: string; exited: boolean }[] = [];
+  const first = makeSession({ id: "first" });
+  const other = makeSession({ id: "other" });
+  first.scopeKey = other.scopeKey = "shared-session";
+  first.agentId = "first-agent";
+  other.agentId = "other-agent";
+  const unsubscribe = onBackgroundProcessesChanged(({ agentId }) => {
+    const session = agentId === first.agentId ? first : other;
+    observed.push({ agentId, output: session.aggregated, exited: session.exited });
+  });
+  try {
+    const serialize = vi.spyOn(JSON, "stringify");
+    for (let i = 0; i < 100; i++) {
+      appendOutput(first, "stdout", "a");
+      appendOutput(other, "stderr", "b");
+    }
+    const serializations = serialize.mock.calls.length;
+    serialize.mockRestore();
+    vi.advanceTimersByTime(5_000);
+    expect(observed).toEqual([
+      { agentId: "first-agent", output: "a".repeat(100), exited: false },
+      { agentId: "other-agent", output: "b".repeat(100), exited: false },
+    ]);
+    vi.advanceTimersByTime(5_000);
+    expect(observed).toHaveLength(2);
+    appendOutput(first, "stdout", "final");
+    markExited(first, 0, null, "completed");
+    vi.advanceTimersByTime(5_000);
+    expect(observed.at(-1)).toEqual({
+      agentId: "first-agent",
+      output: "a".repeat(95) + "final",
+      exited: true,
+    });
+    expect(observed).toHaveLength(3);
+    expect(serializations).toBe(0);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("observes a durable process while unrelated background commands keep finishing", () => {
+  vi.useFakeTimers();
+  const observe = vi.fn(async () => {});
+  const session = makeSession({ id: "durable" });
+  session.durable = {
+    observe,
+    cancel: vi.fn(),
+    remove: vi.fn(),
+    finalize: observe,
+    drain: observe,
+  };
+  setDurableProcessObserver(observe);
+  for (let i = 0; i < 5; i++) {
+    vi.advanceTimersByTime(1_000);
+    markExited(makeSession({ id: `ordinary-${i}` }), 0, null, "completed");
+  }
+  expect(observe).toHaveBeenCalledOnce();
+});
+
 it("suppresses a notify-on-exit event when terminal poll acknowledgement wins the race", () => {
   const session = makeSession({ id: "poll-first" });
   markExited(session, 0, null, "completed");
-  acknowledgeNotifyOnExit(session);
+  acknowledgeNotifyOnExitFrom(session, undefined);
 
   const remove = vi.fn(() => true);
   recordNotifyOnExitRemoval(session, remove);
 
   expect(remove).toHaveBeenCalledOnce();
   expect(getFinishedSession("poll-first")?.terminalPollObserved).toBe(true);
-  acknowledgeNotifyOnExit(getFinishedSession("poll-first") ?? {});
+  acknowledgeNotifyOnExitFrom(session, undefined);
   expect(remove).toHaveBeenCalledOnce();
 });
 
@@ -267,22 +329,6 @@ it("retains the complete newest log when it alone exceeds the aggregate budget",
   expect(getFinishedSession("oversized-finished")?.aggregated).toHaveLength(2_000_001);
 });
 
-it("tracks only live backgrounded sessions", () => {
-  const session = makeSession({ backgrounded: false });
-
-  expect(getActiveBackgroundExecSessionCount()).toBe(0);
-
-  markBackgrounded(session);
-  markBackgrounded(session);
-  expect(getActiveBackgroundExecSessionCount()).toBe(1);
-
-  markExited(session, 0, null, "completed");
-  expect(getActiveBackgroundExecSessionCount()).toBe(0);
-
-  markBackgrounded(session);
-  expect(getActiveBackgroundExecSessionCount()).toBe(0);
-});
-
 it.each([false, true])(
   "keeps a hidden active session id reserved until exit (backgrounded=%s)",
   (backgrounded) => {
@@ -356,7 +402,7 @@ it("expires by completion-relative deadlines without retiring captured poll or n
   });
   expect(remove).not.toHaveBeenCalled();
   delivery.acknowledge();
-  acknowledgeNotifyOnExit(short);
+  acknowledgeNotifyOnExitFrom(short, undefined);
   expect(remove).toHaveBeenCalledOnce();
 
   vi.advanceTimersByTime(3 * 60 * 60 * 1000 - 70_000);

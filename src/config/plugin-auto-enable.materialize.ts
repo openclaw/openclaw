@@ -9,10 +9,18 @@ import { findChatChannelMeta } from "../channels/chat-meta.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
+import {
+  normalizePluginId,
+  normalizePluginsConfig,
+  type NormalizedPluginsConfig,
+} from "../plugins/config-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "../plugins/default-enablement.js";
 import { findUninspectedPluginDiagnostic } from "../plugins/discovery-availability.js";
 import { hasExplicitManifestOwnerTrust } from "../plugins/manifest-owner-policy.js";
-import type { PluginManifestRegistry } from "../plugins/manifest-registry.types.js";
+import type {
+  PluginManifestRecord,
+  PluginManifestRegistry,
+} from "../plugins/manifest-registry.types.js";
 import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
 import { isOfficialExternalPluginId } from "../plugins/official-external-plugin-catalog.js";
 import {
@@ -80,6 +88,27 @@ function resolveExternalCatalogPreferOver(channelId: string, env: NodeJS.Process
   return [];
 }
 
+export function resolveAutoEnablePreferOverIds(
+  plugin: PluginManifestRecord | undefined,
+  channelId: string,
+  env: NodeJS.ProcessEnv,
+): readonly string[] {
+  const manifest = plugin?.channelConfigs?.[channelId]?.preferOver;
+  if (manifest?.length) {
+    return manifest;
+  }
+  const installed = plugin?.channelCatalogMeta?.preferOver;
+  if (installed?.length) {
+    return installed;
+  }
+  if (plugin?.channels.length === 0) {
+    return [];
+  }
+  const builtInId = normalizeChatChannelId(channelId);
+  const builtIn = builtInId ? findChatChannelMeta(builtInId)?.preferOver : undefined;
+  return builtIn?.length ? builtIn : resolveExternalCatalogPreferOver(channelId, env);
+}
+
 function resolvePluginAutoEnableCandidateReason(candidate: PluginAutoEnableCandidate): string {
   switch (candidate.kind) {
     case "channel-configured":
@@ -118,6 +147,7 @@ function resolvePluginAutoEnableCandidateReason(candidate: PluginAutoEnableCandi
 
 function isPluginExplicitlyDisabled(
   cfg: OpenClawConfig,
+  policy: NormalizedPluginsConfig,
   pluginId: string,
   manifestRegistry: PluginManifestRegistry,
 ): boolean {
@@ -129,29 +159,43 @@ function isPluginExplicitlyDisabled(
       return true;
     }
   }
-  return cfg.plugins?.entries?.[pluginId]?.enabled === false;
+  // Policy lives under the canonical lowercase key, not the manifest spelling.
+  return policy.entries[normalizePluginId(pluginId)]?.enabled === false;
 }
 
-function isPluginDenied(cfg: OpenClawConfig, pluginId: string): boolean {
-  const deny = cfg.plugins?.deny;
-  return Array.isArray(deny) && deny.includes(pluginId);
-}
-
-function isPluginExplicitlySelected(cfg: OpenClawConfig, pluginId: string): boolean {
+export function needsPluginAllowlistRepair(
+  cfg: OpenClawConfig,
+  policy: NormalizedPluginsConfig,
+  policyId: string,
+): boolean {
   const allow = cfg.plugins?.allow;
-  if (Array.isArray(allow) && allow.includes(pluginId)) {
+  // A nonempty configured list is restrictive even if normalization removed every id.
+  return Array.isArray(allow) && allow.length > 0 && !policy.allow.includes(policyId);
+}
+
+function isPluginExplicitlySelected(
+  cfg: OpenClawConfig,
+  policy: NormalizedPluginsConfig,
+  pluginId: string,
+): boolean {
+  const policyId = normalizePluginId(pluginId);
+  if (policy.allow.includes(policyId)) {
     return true;
   }
-  return hasMaterialPluginEntryConfig(cfg.plugins?.entries?.[pluginId]);
+  // Read raw entries: the normalized view drops apiKey and env. Any spelling of the id counts.
+  return Object.entries(cfg.plugins?.entries ?? {}).some(
+    ([key, entry]) => normalizePluginId(key) === policyId && hasMaterialPluginEntryConfig(entry),
+  );
 }
 
 function disableImplicitPreferredOverPlugin(params: {
   config: OpenClawConfig;
   originalConfig: OpenClawConfig;
+  originalPolicy: NormalizedPluginsConfig;
   pluginId: string;
   manifestRegistry: PluginManifestRegistry;
 }): OpenClawConfig {
-  if (isPluginExplicitlySelected(params.originalConfig, params.pluginId)) {
+  if (isPluginExplicitlySelected(params.originalConfig, params.originalPolicy, params.pluginId)) {
     return params.config;
   }
   // A built-in channel id can remain in the static channel catalog after its
@@ -162,14 +206,15 @@ function disableImplicitPreferredOverPlugin(params: {
   if (!params.manifestRegistry.plugins.some((plugin) => plugin.id === params.pluginId)) {
     return params.config;
   }
-  const existingEntry = params.config.plugins?.entries?.[params.pluginId];
+  const policyId = normalizePluginId(params.pluginId);
+  const existingEntry = params.config.plugins?.entries?.[policyId];
   return {
     ...params.config,
     plugins: {
       ...params.config.plugins,
       entries: {
         ...params.config.plugins?.entries,
-        [params.pluginId]: {
+        [policyId]: {
           ...asOptionalObjectRecord(existingEntry),
           enabled: false,
         },
@@ -197,14 +242,15 @@ function registerPluginEntry(
     };
   }
 
+  const policyId = normalizePluginId(entry.pluginId);
   return {
     ...cfg,
     plugins: {
       ...cfg.plugins,
       entries: {
         ...cfg.plugins?.entries,
-        [entry.pluginId]: {
-          ...cfg.plugins?.entries?.[entry.pluginId],
+        [policyId]: {
+          ...cfg.plugins?.entries?.[policyId],
           enabled: true,
         },
       },
@@ -218,7 +264,9 @@ export function hasMaterialPluginEntryConfig(entry: unknown): boolean {
   }
   return (
     entry.enabled === true ||
-    isRecord(entry.config) ||
+    // Validation materializes `{}` defaults for enabled plugins; an empty object carries
+    // no operator configuration and must not widen a restrictive plugins.allow.
+    (isRecord(entry.config) && Object.keys(entry.config).length > 0) ||
     isRecord(entry.hooks) ||
     isRecord(entry.subagent) ||
     isRecord(entry.llm) ||
@@ -251,13 +299,36 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
     return { config: next, changes, autoEnabledReasons: {} };
   }
 
-  const preferOverCache = new Map<string, string[]>();
+  const preferOverCache = new Map<string, readonly string[]>();
+  const getPreferredOverIds = (candidate: PluginAutoEnableCandidate): readonly string[] => {
+    const channelId =
+      candidate.kind === "channel-configured" ? candidate.channelId : candidate.pluginId;
+    const cacheKey = `${candidate.pluginId}:${channelId}`;
+    const cached = preferOverCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const plugin = params.manifestRegistry.plugins.find(
+      (record) => record.id === candidate.pluginId,
+    );
+    const resolved = resolveAutoEnablePreferOverIds(plugin, channelId, params.env);
+    preferOverCache.set(cacheKey, resolved);
+    return resolved;
+  };
   const workspacePluginIds = new Set(
     params.manifestRegistry.plugins
       .filter((plugin) => plugin.origin === "workspace")
       .map((plugin) => plugin.id),
   );
-  const normalizedConfig = normalizePluginsConfig(next.plugins);
+  const originalPolicy = normalizePluginsConfig(next.plugins);
+  let normalizedConfig = originalPolicy;
+  // Rewrites own a new policy snapshot; candidate reads share the current one.
+  const updateConfig = (config: OpenClawConfig) => {
+    if (config.plugins !== next.plugins) {
+      normalizedConfig = normalizePluginsConfig(config.plugins);
+    }
+    next = config;
+  };
   const preferenceCandidates = params.candidates.filter((entry) => {
     if (!workspacePluginIds.has(entry.pluginId)) {
       return true;
@@ -272,12 +343,11 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
   );
 
   for (const entry of candidates) {
+    const plugin = params.manifestRegistry.plugins.find((record) => record.id === entry.pluginId);
     const builtInChannelId = ((): string | null => {
-      const manifestRegistry = params.manifestRegistry;
       if (entry.kind === "configured-plugin-repaired") {
         return null;
       }
-      const plugin = manifestRegistry.plugins.find((record) => record.id === entry.pluginId);
       // An admitted manifest already establishes that a provider/tool owns no channels.
       if (plugin?.channels.length === 0) {
         return null;
@@ -298,90 +368,61 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
       );
     })();
     if (
-      isPluginDenied(next, entry.pluginId) ||
-      isPluginExplicitlyDisabled(next, entry.pluginId, params.manifestRegistry)
+      normalizedConfig.deny.includes(normalizePluginId(entry.pluginId)) ||
+      isPluginExplicitlyDisabled(next, normalizedConfig, entry.pluginId, params.manifestRegistry)
     ) {
       continue;
     }
-    const env = params.env;
-    const preferenceRegistry = params.manifestRegistry;
-    const getPreferredOverIds = (candidate: PluginAutoEnableCandidate): string[] => {
-      const cacheKey = `${candidate.pluginId}:${candidate.kind === "channel-configured" ? candidate.channelId : candidate.pluginId}`;
-      const cached = preferOverCache.get(cacheKey);
-      if (cached) {
-        return cached;
-      }
-      const resolved = ((): string[] => {
-        const channelId =
-          candidate.kind === "channel-configured" ? candidate.channelId : candidate.pluginId;
-        const installedPlugin = preferenceRegistry.plugins.find(
-          (record) => record.id === candidate.pluginId,
-        );
-        const manifestChannelPreferOver = installedPlugin?.channelConfigs?.[channelId]?.preferOver;
-        if (manifestChannelPreferOver?.length) {
-          return [...manifestChannelPreferOver];
-        }
-        const installedChannelMeta = installedPlugin?.channelCatalogMeta;
-        if (installedChannelMeta?.preferOver?.length) {
-          return [...installedChannelMeta.preferOver];
-        }
-        if (installedPlugin?.channels.length === 0) {
-          return [];
-        }
-        const preferredChannelId = normalizeChatChannelId(channelId);
-        const builtInChannelPreferOver = preferredChannelId
-          ? findChatChannelMeta(preferredChannelId)?.preferOver
-          : undefined;
-        if (builtInChannelPreferOver?.length) {
-          return [...builtInChannelPreferOver];
-        }
-        return resolveExternalCatalogPreferOver(channelId, env);
-      })();
-      preferOverCache.set(cacheKey, resolved);
-      return resolved;
-    };
     if (
       preferenceCandidates.some(
         (other) =>
           other.pluginId !== entry.pluginId &&
-          !isPluginDenied(next, other.pluginId) &&
-          !isPluginExplicitlyDisabled(next, other.pluginId, params.manifestRegistry) &&
+          !normalizedConfig.deny.includes(normalizePluginId(other.pluginId)) &&
+          !isPluginExplicitlyDisabled(
+            next,
+            normalizedConfig,
+            other.pluginId,
+            params.manifestRegistry,
+          ) &&
           getPreferredOverIds(other).includes(entry.pluginId),
       )
     ) {
-      next = disableImplicitPreferredOverPlugin({
-        config: next,
-        originalConfig: params.config ?? {},
-        pluginId: entry.pluginId,
-        manifestRegistry: params.manifestRegistry,
-      });
+      updateConfig(
+        disableImplicitPreferredOverPlugin({
+          config: next,
+          originalConfig: params.config ?? {},
+          originalPolicy,
+          pluginId: entry.pluginId,
+          manifestRegistry: params.manifestRegistry,
+        }),
+      );
       continue;
     }
 
-    const allow = next.plugins?.allow;
-    const hasRestrictiveAllowlist = Array.isArray(allow) && allow.length > 0;
-    const allowMissing = hasRestrictiveAllowlist && !allow.includes(entry.pluginId);
+    const policyId = normalizePluginId(entry.pluginId);
+    const allowMissing = needsPluginAllowlistRepair(next, normalizedConfig, policyId);
     const alreadyEnabled =
       builtInChannelId != null
         ? asOptionalRecord(next.channels?.[builtInChannelId])?.enabled === true
-        : next.plugins?.entries?.[entry.pluginId]?.enabled === true;
+        : normalizedConfig.entries[policyId]?.enabled === true ||
+          // Selecting credentials or a model for an active provider is not a plugin toggle.
+          ((entry.kind === "provider-auth-configured" ||
+            entry.kind === "provider-model-configured") &&
+            plugin?.origin === "bundled" &&
+            isPluginEnabledByDefaultForPlatform(plugin));
     if (alreadyEnabled && !allowMissing) {
       continue;
     }
 
-    next = registerPluginEntry(next, entry, builtInChannelId);
-    if (hasRestrictiveAllowlist) {
-      next = ensurePluginAllowlisted(next, entry.pluginId);
-    }
+    const enabled = registerPluginEntry(next, entry, builtInChannelId);
+    updateConfig(allowMissing ? ensurePluginAllowlisted(enabled, policyId) : enabled);
     const reason = resolvePluginAutoEnableCandidateReason(entry);
     if (!isBlockedObjectKey(entry.pluginId)) {
       (autoEnabledReasons[entry.pluginId] ??= []).push(reason);
     }
-    const manifestRegistry = params.manifestRegistry;
     let change: string | undefined;
     if (entry.kind === "channel-configured") {
       const configuredChannelId = normalizeChatChannelId(entry.channelId);
-      const plugin = manifestRegistry.plugins.find((record) => record.id === entry.pluginId);
       const label =
         (configuredChannelId ? findChatChannelMeta(configuredChannelId)?.label : undefined) ??
         plugin?.channelConfigs?.[entry.channelId]?.label ??
@@ -396,31 +437,29 @@ export function materializePluginAutoEnableCandidatesInternal(params: {
   }
 
   {
-    let configured = next;
     const manifestRegistry = params.manifestRegistry;
-    const allow = configured.plugins?.allow;
-    const entries = asOptionalObjectRecord(configured.plugins?.entries);
+    const allow = next.plugins?.allow;
+    const entries = asOptionalObjectRecord(next.plugins?.entries);
     if (Array.isArray(allow) && allow.length > 0 && entries) {
       for (const pluginId of Object.keys(entries).toSorted((left, right) =>
         left.localeCompare(right),
       )) {
         const entry = entries[pluginId];
+        const policyId = normalizePluginId(pluginId);
         if (
           isNativeSessionCatalogOptOutOnly(pluginId, entry) ||
           !hasMaterialPluginEntryConfig(entry) ||
-          isPluginDenied(configured, pluginId) ||
-          isPluginExplicitlyDisabled(configured, pluginId, manifestRegistry) ||
-          allow.includes(pluginId) ||
+          normalizedConfig.deny.includes(policyId) ||
+          isPluginExplicitlyDisabled(next, normalizedConfig, pluginId, manifestRegistry) ||
+          normalizedConfig.allow.includes(policyId) ||
           !isKnownPluginId(pluginId, manifestRegistry)
         ) {
           continue;
         }
-        configured = ensurePluginAllowlisted(configured, pluginId);
-        changes.push(`${pluginId} plugin config present, added to plugin allowlist.`);
+        updateConfig(ensurePluginAllowlisted(next, policyId));
+        changes.push(`${policyId} plugin config present, added to plugin allowlist.`);
       }
     }
-
-    next = configured;
   }
 
   if (next !== params.config) {

@@ -1,22 +1,12 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  Errored,
-  For,
-  latest,
-  Loading,
-  refresh,
-  Show,
-} from "solid-js";
+import { action, createMemo, createOptimistic, For, refresh, Show } from "solid-js";
 import type {
   NativeDeviceSettingsCapability,
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
-import { SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
+import { SettingsSection, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
 
 const voiceToggles = [
@@ -34,31 +24,18 @@ const voiceToggles = [
   "speakerphoneEnabled",
 ] as const;
 
-type VoiceToggle = (typeof voiceToggles)[number];
+const chimeToggles = [
+  "talkStartChimeEnabled",
+  "talkEndChimeEnabled",
+  "talkReplyChimeEnabled",
+] as const;
+type ChimeToggle = (typeof chimeToggles)[number];
+type VoiceToggle = (typeof voiceToggles)[number] | ChimeToggle;
 type VoiceControlProps = {
   scope: { capability: NativeDeviceSettingsCapability; retired: Promise<void> };
   snapshot: NativeDeviceSettingsSnapshot;
   isCurrent: () => boolean;
-  presentationRetired: () => Promise<void>;
 };
-
-export function voiceControlErrorFallback(retry: () => void) {
-  return (error: () => unknown, reset: () => void) => (
-    <div class="callout danger" role="alert">
-      {formatUiError(error())}
-      <button
-        class="btn btn--sm"
-        type="button"
-        onClick={() => {
-          retry();
-          reset();
-        }}
-      >
-        {t("common.retry")}
-      </button>
-    </div>
-  );
-}
 
 function createVoiceEdit<T extends boolean | string | null>(
   props: VoiceControlProps,
@@ -67,129 +44,93 @@ function createVoiceEdit<T extends boolean | string | null>(
 ) {
   const [value, setValue] = createOptimistic(read);
   const [saving, setSaving] = createOptimistic(false);
-  type Command = { value: T; result: Promise<void>; supersede: () => void };
-  const [command, setCommand] = createSignal<Command | null>(null);
-  const outcome = createMemo(async () => {
-    await command()?.result;
-    return null;
-  });
-  const present = action(function* (
-    pending: Promise<void>,
-    desired: T,
-    retired: Promise<void>,
-    superseded: Promise<void>,
-    current: () => boolean,
-  ) {
-    try {
-      if (current()) {
-        setValue(() => desired);
-        setSaving(true);
-      }
-      yield Promise.race([pending, retired, superseded]);
-      if (current()) {
-        // Native already accepted and published its result; no second host request.
-        yield refresh(value);
-      }
-    } catch (error) {
-      if (current()) {
-        throw error;
-      }
+  let supersede: (() => void) | undefined;
+  const present = action(function* (pending: Promise<void>, desired: T, current: () => boolean) {
+    if (current()) {
+      setValue(() => desired);
+      setSaving(true);
+    }
+    yield pending;
+    if (current()) {
+      // Native already accepted and published its result; no second host request.
+      yield refresh(value);
     }
   });
   function submit(desired: T) {
     if (!props.isCurrent()) {
       return;
     }
-    const retired = props.presentationRetired();
-    const pending = new Promise<void>((resolve, reject) => {
-      void props.scope.capability.set(key(), desired, (error) =>
-        error ? reject(error) : resolve(),
-      );
-    });
-    const previous = command();
-    const completion = Promise.withResolvers<void>();
+    const settlement = Promise.withResolvers<void>();
     const superseded = Promise.withResolvers<void>();
-    const receipt: Command = {
-      value: desired,
-      result: completion.promise,
-      supersede: superseded.resolve,
-    };
-    setCommand(receipt);
     // A newer edit retires only the old optimistic layer, never its native write.
-    previous?.supersede();
-    // Publish the receipt and native admission before joining its optimistic presentation.
+    supersede?.();
+    supersede = superseded.resolve;
+    const current = () => props.isCurrent() && supersede === superseded.resolve;
+    const pending = Promise.race([settlement.promise, props.scope.retired, superseded.promise]);
+    void props.scope.capability.set(key(), desired, (error) =>
+      error ? settlement.reject(error) : settlement.resolve(),
+    );
+    // Admit the native write before joining its optimistic presentation.
     void Promise.resolve()
-      .then(() =>
-        present(
-          pending,
-          desired,
-          retired,
-          superseded.promise,
-          () => props.isCurrent() && command() === receipt,
-        ),
-      )
-      .then(completion.resolve, completion.reject);
+      .then(() => present(pending, desired, current))
+      .catch((error: unknown) => {
+        if (current()) {
+          showToast({ severity: "error", message: formatUiError(error) });
+        }
+      });
   }
-  return {
-    value,
-    saving,
-    outcome,
-    submit,
-    retry: () => {
-      const previous = command();
-      if (previous) {
-        submit(previous.value);
-      }
-    },
-  };
+  return { value, saving, submit };
 }
 
-function VoiceWriteStatus(props: {
-  edit: Pick<ReturnType<typeof createVoiceEdit>, "saving" | "outcome" | "retry">;
-}) {
+function VoiceWriteStatus(props: { saving: boolean }) {
   return (
-    <>
-      <Show when={props.edit.saving()}>
-        <span class="muted" role="status">
-          {t("common.saving")}
-        </span>
-      </Show>
-      <Show when={!props.edit.saving()}>
-        <Errored fallback={voiceControlErrorFallback(() => props.edit.retry())}>
-          <Loading>{latest(props.edit.outcome)}</Loading>
-        </Errored>
-      </Show>
-    </>
+    <Show when={props.saving}>
+      <span class="muted" role="status">
+        {t("common.saving")}
+      </span>
+    </Show>
   );
 }
 
-function VoiceToggleRow(props: VoiceControlProps & { setting: VoiceToggle }) {
+function VoiceToggleRow(props: VoiceControlProps & { toggle: VoiceToggle }) {
   const voice = () => props.snapshot.voice;
+  const replyUnavailable = () =>
+    props.toggle === "talkReplyChimeEnabled" && !voice().talkReplyChimeAvailable;
   const edit = createVoiceEdit(
     props,
-    () => `voice.${props.setting}`,
-    () => voice()[props.setting] ?? false,
+    () => `voice.${props.toggle}`,
+    () => voice()[props.toggle] ?? false,
   );
   return (
     <>
       <SettingsToggleRow
-        title={t(`configPage.deviceTalk.${props.setting}`)}
-        checked={edit.value()}
-        disabled={props.setting === "wakeEnabled" && !voice().supported && !voice().wakeEnabled}
+        setting={`device.voice.${props.toggle}`}
+        title={t(`configPage.deviceTalk.${props.toggle}`)}
+        checked={!replyUnavailable() && edit.value()}
+        disabled={
+          replyUnavailable() ||
+          (props.toggle === "wakeEnabled" && !voice().supported && !voice().wakeEnabled)
+        }
         description={
-          props.setting === "wakeEnabled" && !voice().supported
+          props.toggle === "wakeEnabled" && !voice().supported
             ? t(
                 props.snapshot.device.platform === "macos"
                   ? "configPage.deviceTalk.unsupported"
                   : "configPage.deviceTalk.unsupportedDevice",
               )
-            : props.setting === "realtimeRelayEnabled"
-              ? t("configPage.deviceTalk.realtimeRelayHint")
-              : undefined
+            : replyUnavailable()
+              ? t("configPage.deviceTalk.talkReplyChimeLiveHint")
+              : props.toggle === "realtimeRelayEnabled"
+                ? t("configPage.deviceTalk.realtimeRelayHint")
+                : undefined
         }
-        onChange={(value) => edit.submit(value)}
+        onChange={(value) => {
+          if (!replyUnavailable()) {
+            edit.submit(value);
+          }
+        }}
       />
-      <VoiceWriteStatus edit={edit} />
+      <VoiceWriteStatus saving={edit.saving()} />
     </>
   );
 }
@@ -219,12 +160,13 @@ function VoiceMicrophoneRow(props: VoiceControlProps) {
   return (
     <>
       <SettingsSelectRow
+        setting="device.voice.microphone"
         title={t("configPage.deviceTalk.microphone")}
         value={edit.value() ?? ""}
         options={options()}
         onChange={(value) => edit.submit(value || null)}
       />
-      <VoiceWriteStatus edit={edit} />
+      <VoiceWriteStatus saving={edit.saving()} />
     </>
   );
 }
@@ -256,18 +198,30 @@ export function NativeVoiceControls(props: {
                     scope={capturedScope}
                     snapshot={props.snapshot}
                     isCurrent={isCurrent}
-                    presentationRetired={props.presentationRetired}
-                    setting={key()}
+                    toggle={key()}
                   />
                 </Show>
               )}
             </For>
+            <Show when={props.snapshot.voice.talkStartChimeEnabled !== undefined}>
+              <SettingsSection title={t("configPage.deviceTalk.statusChimes")}>
+                <For each={chimeToggles} keyed={(key) => key}>
+                  {(key) => (
+                    <VoiceToggleRow
+                      scope={capturedScope}
+                      snapshot={props.snapshot}
+                      isCurrent={isCurrent}
+                      toggle={key()}
+                    />
+                  )}
+                </For>
+              </SettingsSection>
+            </Show>
             <Show when={props.snapshot.voice.microphone}>
               <VoiceMicrophoneRow
                 scope={capturedScope}
                 snapshot={props.snapshot}
                 isCurrent={isCurrent}
-                presentationRetired={props.presentationRetired}
               />
             </Show>
           </>

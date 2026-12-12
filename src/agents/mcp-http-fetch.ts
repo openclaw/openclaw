@@ -5,7 +5,6 @@
  */
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
-import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -14,6 +13,7 @@ import {
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
+import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
 const fetchWithUndiciGuard = async (
   input: RequestInfo | URL,
@@ -34,6 +34,7 @@ type McpHttpFetchParams = {
   timeoutMs?: number;
   requestTimeoutMs?: number;
   beforeRequest?: () => void;
+  observeAuthorization?: (value: string) => void;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -91,7 +92,17 @@ function buildMcpHttpFetchWithRedirectPolicy(
 
   return async (url, init) => {
     const request = resolveFetchRequest(url, init);
+    const headers = request.init?.headers;
+    if (params.observeAuthorization && headers) {
+      const authorization = (headers instanceof Headers ? headers : new Headers(headers)).get(
+        "authorization",
+      );
+      if (authorization) {
+        params.observeAuthorization(authorization);
+      }
+    }
     const guardedFetchOptions = {
+      outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
       fetchImpl: fetchWithUndiciGuard,
@@ -112,7 +123,8 @@ function buildMcpHttpFetchWithRedirectPolicy(
       ...(policy ? { policy } : {}),
       ...(needsCustomDispatcher ? { resolveDispatcherPolicy: resolveCustomDispatcherPolicy } : {}),
     };
-    const { response, release, refreshTimeout } = await fetchWithSsrFGuard(guardedFetchOptions);
+    const { response, release, refreshTimeout } =
+      await fetchWithProviderHttpGuard(guardedFetchOptions);
     if (!response.body) {
       void release();
     }

@@ -22,13 +22,15 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 
 const note = vi.hoisted(() => vi.fn());
 const pluginRegistry = vi.hoisted(() => ({ list: [] as unknown[] }));
-const listReadOnlyChannelPluginsForConfigMock = vi.hoisted(() => vi.fn());
+const listReadOnlyChannelPluginsForConfigAsyncMock = vi.hoisted(() => vi.fn());
 
 // mock-isolation: Capture Doctor warnings without rendering terminal UI.
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 
-vi.mock("../channels/plugins/read-only.js", () => ({
-  listReadOnlyChannelPluginsForConfig: listReadOnlyChannelPluginsForConfigMock,
+// mock-isolation: Doctor warnings use fixture registry plugins, not installed plugin discovery.
+vi.mock("../channels/plugins/read-only.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../channels/plugins/read-only.js")>()),
+  listReadOnlyChannelPluginsForConfigAsync: listReadOnlyChannelPluginsForConfigAsyncMock,
 }));
 
 vi.mock("../channels/read-only-account-inspect.js", () => ({
@@ -42,6 +44,7 @@ vi.mock("../secrets/target-registry-data.js", async (importOriginal) => {
   return { ...actual, getSecretTargetRegistry: actual.getCoreSecretTargetRegistry };
 });
 
+import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
 import {
   createDoctorHealthFlowContext,
   createDoctorPrompterFixture as makePrompter,
@@ -51,8 +54,8 @@ import { collectSecurityWarnings, noteSecurityWarnings } from "./doctor-security
 describe("noteSecurityWarnings gateway exposure", () => {
   beforeEach(() => {
     note.mockClear();
-    listReadOnlyChannelPluginsForConfigMock.mockReset();
-    listReadOnlyChannelPluginsForConfigMock.mockImplementation(() => pluginRegistry.list);
+    listReadOnlyChannelPluginsForConfigAsyncMock.mockReset();
+    listReadOnlyChannelPluginsForConfigAsyncMock.mockImplementation(() => pluginRegistry.list);
     pluginRegistry.list = [];
     vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", undefined);
     vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
@@ -80,14 +83,11 @@ describe("noteSecurityWarnings gateway exposure", () => {
     await withExecApprovalsFile({ version: 1 }, async () => {
       vi.stubEnv("GATEWAY_AUTH_TOKEN_FAKE_A", "synthetic-gateway-token");
       const configPath = path.join(process.env.OPENCLAW_STATE_DIR!, "openclaw.json");
-      await fs.writeFile(
-        configPath,
-        JSON.stringify({
-          plugins: { enabled: false },
-          // Match this suite's core-only secret registry; channel targets are plugin-owned.
-          gateway: { auth: { mode: "token", token } },
-        }),
-      );
+      await writeFixtureJson(configPath, {
+        plugins: { enabled: false },
+        // Match this suite's core-only secret registry; channel targets are plugin-owned.
+        gateway: { auth: { mode: "token", token } },
+      });
       const snapshot = await createConfigIO({
         configPath,
         observe: false,
@@ -175,6 +175,87 @@ describe("noteSecurityWarnings gateway exposure", () => {
     );
   });
 
+  it("recommends private remote access for a LAN bind with token auth", async () => {
+    const findings = await noteSecurityWarnings({
+      gateway: { bind: "lan", auth: { mode: "token", token: "synthetic-gateway-token" } },
+    });
+
+    expect(findings).toContainEqual(
+      expect.objectContaining({ checkId: "gateway.bind_network_accessible", severity: "warn" }),
+    );
+    expectMessage(
+      "network-accessible",
+      "keep bind loopback and use Tailscale Serve or an SSH tunnel",
+    );
+    expect(lastMessage()).not.toContain("Funnel");
+  });
+
+  it.each([
+    { mode: "token", token: "synthetic-gateway-token" },
+    { mode: "none" },
+    { mode: "trusted-proxy" },
+    { mode: "password" },
+  ] as const)(
+    "explains Funnel exposure and password requirements with $mode auth",
+    async (auth) => {
+      const findings = await noteSecurityWarnings({
+        gateway: { bind: "loopback", tailscale: { mode: "funnel" }, auth },
+      });
+
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          checkId: "gateway.tailscale_funnel",
+          severity: "critical",
+          detail: expect.stringContaining("public"),
+          remediation: expect.stringContaining('gateway.auth.mode="password"'),
+        }),
+      );
+      expectMessage("Funnel", "public", "OPENCLAW_GATEWAY_PASSWORD", "tailnet-only");
+      expect(lastMessage()).not.toContain("generate a token");
+      expect(lastMessage()).not.toContain("switch to token");
+    },
+  );
+
+  it("keeps the unauthenticated bind finding without recommending tokens for Funnel", async () => {
+    const findings = await noteSecurityWarnings({
+      gateway: { bind: "lan", tailscale: { mode: "funnel" }, auth: { mode: "none" } },
+    });
+
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "gateway.bind_no_auth",
+        severity: "critical",
+        remediation: expect.stringContaining('gateway.auth.mode="password"'),
+      }),
+    );
+    expect(lastMessage()).not.toContain("generate a token");
+    expect(lastMessage()).not.toContain("gateway.auth.mode token");
+  });
+
+  it.each(["serve", "funnel"] as const)(
+    "distinguishes %s exposure with an inferred environment password",
+    async (mode) => {
+      vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "synthetic-gateway-password");
+      const findings = await noteSecurityWarnings({
+        gateway: { bind: "loopback", tailscale: { mode } },
+      });
+
+      const exposureFindings = findings.filter((finding) => finding.checkId.startsWith("gateway."));
+      if (mode === "funnel") {
+        expect(exposureFindings).toEqual([
+          expect.objectContaining({
+            checkId: "gateway.tailscale_funnel",
+            severity: "critical",
+            detail: expect.stringContaining("public"),
+          }),
+        ]);
+        expect(lastMessage()).not.toContain("requires");
+      } else {
+        expect(exposureFindings).toEqual([]);
+      }
+    },
+  );
+
   it("treats whitespace token as missing", async () => {
     await noteSecurityWarnings({ gateway: { bind: "lan", auth: { mode: "token", token: "   " } } });
     expectMessage("CRITICAL");
@@ -242,7 +323,7 @@ describe("noteSecurityWarnings gateway exposure", () => {
         OPENCLAW_CONFIG_PATH: path.join(process.env.OPENCLAW_STATE_DIR!, "openclaw.json"),
         OLLAMA_API_KEY: "synthetic-resolved-key",
       };
-      await fs.writeFile(env.OPENCLAW_CONFIG_PATH, JSON.stringify(cfg));
+      await writeFixtureJson(env.OPENCLAW_CONFIG_PATH, cfg);
       const report = await runSecretsAudit({ env });
       const auditPaths = report.findings
         .filter((finding) => finding.code === "PLAINTEXT_FOUND")
