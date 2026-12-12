@@ -6,7 +6,9 @@ import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helper
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import * as utilityCompletion from "../agents/utility-completion.js";
+import { tryFastAbortFromMessage } from "../auto-reply/reply/abort.js";
 import { withAgentTurnCompletion } from "../auto-reply/reply/agent-runner-completion.js";
+import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import { normalizePersistedSessionEntryShape } from "../commands/doctor/shared/session-entry-shape.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -496,6 +498,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         await terminalWrite;
         borrowed?.release();
         await work.drain();
+        if (path === "direct write") {
+          expect(view()?.state).toBe("unavailable");
+        }
         expect({ terminalSummary, persisted: read()?.activitySummary }).toEqual({
           terminalSummary: undefined,
           persisted: undefined,
@@ -510,6 +515,33 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       }
     },
   );
+
+  it("keeps a background recap running through channel /stop", async () => {
+    const { profile } = await operatorRecaps(["test/utility"]);
+    await seedConversation(scope, "The irrigation checklist is complete.", {
+      createdActor: { type: "human", source: "profile", id: profile.id },
+    });
+    const { completion, start } = holdCompletion();
+    const work = new AsyncWorkScope();
+    await work.track(start);
+    const stop = await tryFastAbortFromMessage({
+      cfg,
+      ctx: buildTestCtx({
+        Body: "/stop",
+        CommandBody: "/stop",
+        RawBody: "/stop",
+        CommandAuthorized: true,
+        SessionKey: target.key,
+      }),
+    });
+    completion.resolve(result(completedText));
+    await work.drain();
+    expect(stop.handled).toBe(true);
+    expect({ aborted: stop.aborted, saved: read()?.activitySummary?.text }).toEqual({
+      aborted: false,
+      saved: completedText,
+    });
+  });
 
   it("stops an invited owner's recap and refuses fresh work after membership removal", async () => {
     const { profile } = await operatorRecaps(["test/utility"]);
@@ -558,6 +590,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     ]);
     completion.resolve(result("Removed owner's result must not be stored."));
     await work.drain();
+    expect(view()?.state).toBe("unavailable");
     const afterRemoval = read()?.activitySummary;
     await messages(1, 2);
     await awaitPublication(
