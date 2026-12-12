@@ -108,7 +108,12 @@ function capturePrompts() {
 it("turns a CI failure on the published PR into one plain session message", async () => {
   await using fixture = await createFixture("autoFix");
   fixture.thread.isResolved = true;
-  const check = fixture.checkRuns();
+  // The only failure sits past the first page of check contexts.
+  const check = fixture.checkRuns(150);
+  const rollup = fixture.graph.commits.nodes[0]?.commit.statusCheckRollup as {
+    contexts: { nodes: unknown[] };
+  };
+  rollup.contexts = fixture.connection([...rollup.contexts.nodes.slice(1), check]);
   const prompts = capturePrompts();
   await fixture.execution.update(fixture.selected.id, { enabled: true });
   expect(await fixture.tick()).toMatchObject({ jobId: fixture.selected.id, status: "ok" });
@@ -157,6 +162,25 @@ it("reports new and edited review comments, never resolved or drive-by ones", as
   fixture.finding.updatedAt = "2026-11-10T13:00:00Z";
   await fixture.expectQuietTicks(2);
   expect(prompts).toHaveLength(2);
+  // A burst larger than one message arrives over consecutive messages, none skipped.
+  fixture.graph.comments = fixture.connection(
+    Array.from({ length: 12 }, (_, index) => ({
+      ...fixture.finding,
+      id: `batch-${index}`,
+      body: `Batch comment ${index}`,
+      updatedAt: `2026-11-10T14:${String(index).padStart(2, "0")}:00Z`,
+    })),
+  );
+  expect(await fixture.tick()).toMatchObject({ status: "ok" });
+  expect(prompts[2]).toContain("- @reviewer: Batch comment 9");
+  expect(prompts[2]).not.toContain("Batch comment 10");
+  expect(prompts[2]).toContain("(2 newer comments follow in the next message.)");
+  expect(await fixture.tick()).toMatchObject({ status: "ok" });
+  expect(prompts[3]).toContain("- @reviewer: Batch comment 10");
+  expect(prompts[3]).toContain("- @reviewer: Batch comment 11");
+  expect(prompts[3]).not.toContain("Batch comment 9");
+  await fixture.expectQuietTicks(1);
+  expect(prompts).toHaveLength(4);
 });
 
 it("runs the current condition for a job that stored the shipped one", async () => {
