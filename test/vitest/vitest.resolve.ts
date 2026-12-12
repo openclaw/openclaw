@@ -7,7 +7,6 @@ import { createVitestSourcePackageAliases } from "./vitest.source-package-alias.
 
 const sourcePluginSdkSubpaths = [
   ...new Set([...pluginSdkSubpaths, ...privateLocalOnlyPluginSdkSubpaths]),
-  "session-transcript-lock-runtime",
 ].toSorted((left, right) => left.localeCompare(right));
 
 // Native fixture configs need aliases without loading the test runner plugins.
@@ -383,6 +382,10 @@ export function createVitestResolveConfig(repoRoot: string) {
       sourcePackageAlias("openclaw-id-protocol", "testing"),
       sourcePackageAlias("openclaw-id-protocol"),
       ...sourcePackageAliasesFromExports("acp-core", acpCorePackageJson.exports),
+      {
+        find: "#test/session-transcript-lock-runtime",
+        replacement: path.join(repoRoot, "src", "plugin-sdk", "session-transcript-lock-runtime.ts"),
+      },
       ...sourcePluginSdkSubpaths.map((subpath) => ({
         find: `openclaw/plugin-sdk/${subpath}`,
         replacement: path.join(repoRoot, "src", "plugin-sdk", `${subpath}.ts`),
