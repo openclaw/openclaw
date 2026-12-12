@@ -266,6 +266,23 @@ describe("assistant panel", () => {
     expect(identity?.querySelector(".assistant-panel-identity__name")?.textContent).toBe("Scout");
     expect(identity?.getAttribute("href")).toBe("/chat/research");
     expect(identity?.getAttribute("aria-label")).toBe("Open Scout chat");
+    // Clicking the avatar or the name opens this agent's main session as a full page.
+    const navigate = vi.spyOn(context, "navigate");
+    for (const target of [".identity-avatar--agent", ".assistant-panel-identity__name"]) {
+      const intent = deferHomeIntent();
+      identity!.querySelector<HTMLElement>(target)!.click();
+      expect(intent()).toMatchObject({
+        sessionKey: "agent:research:home",
+        agentId: "research",
+        face: "chat",
+      });
+      expect(intent()!.commit()).toBe(true);
+      expect(navigate).toHaveBeenLastCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: "/chat/research" }),
+      );
+    }
+    expect(navigate).toHaveBeenCalledTimes(2);
     expect(panel.assistantPanelOpen).toBe(true);
     expect(context.assistantDock.homeOpen).toBe(true);
 

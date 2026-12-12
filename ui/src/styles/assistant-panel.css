@@ -111,7 +111,7 @@ openclaw-assistant-panel {
   --assistant-panel-identity-avatar: 44px;
   --assistant-panel-identity-top: 6px;
   --assistant-panel-identity-clearance: calc(
-    var(--assistant-panel-identity-top) + var(--assistant-panel-identity-avatar) + 20px
+    var(--assistant-panel-identity-top) + var(--assistant-panel-identity-avatar) + 25px
   );
   /* Both sides reserve the actions' width so a long name stays centered and clear. */
   --assistant-panel-identity-inset: calc(
@@ -166,16 +166,14 @@ openclaw-assistant-panel {
   }
 
   & .assistant-panel-identity__avatar {
-    z-index: 1;
     width: var(--assistant-panel-identity-avatar);
     height: var(--assistant-panel-identity-avatar);
-    box-shadow: 0 0 0 2px var(--bg);
   }
 
   & .assistant-panel-identity__name {
     max-width: 100%;
-    margin-top: -3px;
-    padding: 4px 10px 3px;
+    margin-top: 4px;
+    padding: 3px 10px 2px;
     overflow: hidden;
     border-radius: var(--radius-full);
     background: var(--bg-hover);
