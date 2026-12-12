@@ -136,6 +136,7 @@ Run `openclaw infer embedding providers` to see providers on this host.
 | `omlx`           | [omlx](/plugins/reference/omlx)                     | Included in OpenClaw                                                 |
 | `openai`         | [openai](/plugins/reference/openai)                 | Included in OpenClaw                                                 |
 | `qianfan`        | [qianfan](/plugins/reference/qianfan)               | [Install separately](/plugins/reference/qianfan#distribution)        |
+| `rapid-mlx`      | [rapid-mlx](/plugins/reference/rapid-mlx)           | Included in OpenClaw                                                 |
 | `voyage`         | [voyage](/plugins/reference/voyage)                 | [Install separately](/plugins/reference/voyage#distribution)         |
 
 <!-- openclaw-plugin-inventory:embedding-end -->
