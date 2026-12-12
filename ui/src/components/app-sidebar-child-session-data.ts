@@ -1,10 +1,7 @@
-import { sleepWithAbort } from "@openclaw/retry";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
-import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   fetchChildSessionRows,
@@ -13,7 +10,6 @@ import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/ind
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
-  isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
   isUiGlobalSessionKey,
   normalizeAgentId,
@@ -22,80 +18,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
 
-const MAX_SESSION_LINEAGE_DEPTH = 16;
-
-export function projectSidebarContinuation(
-  sessions: SessionCapability,
-  result: SessionsListResult,
-  base: SessionsListResult | null,
-  signal: AbortSignal,
-  publish: (next: SessionsListResult) => void,
-): SessionsListResult {
-  const connection = sessions.captureConnectionScope();
-  const workers = new Map<string, GatewaySessionRow | null | undefined>();
-  const resolve = async (key: string) => {
-    if (!connection) {
-      return;
-    }
-    workers.set(key, undefined);
-    const current = () => !signal.aborted && sessions.isConnectionScopeCurrent(connection);
-    for (let attempt = 0; current(); attempt++) {
-      let worker;
-      try {
-        worker = (await sessions.describe({ key }, { client: connection.client })).session;
-      } catch (error) {
-        if (isRetryableGatewayReadError(error, "sessions.describe")) {
-          await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal).catch(
-            () => undefined,
-          );
-          continue;
-        }
-      }
-      if (current()) {
-        workers.set(key, worker?.key === key && !worker.archived ? worker : null);
-        publish(project());
-      }
-      return;
-    }
-  };
-  const project = () => {
-    const rows = result.sessions.filter((row) => {
-      let key = resolveUiSessionNavigationParentKey(row);
-      for (
-        let depth = 0;
-        key && isSubagentSessionKey(key) && depth < MAX_SESSION_LINEAGE_DEPTH;
-        depth++
-      ) {
-        if (!workers.has(key)) {
-          const known =
-            base?.sessions.find((candidate) => candidate.key === key) ??
-            result.sessions.find((candidate) => candidate.key === key);
-          if (known) {
-            workers.set(key, known);
-          } else {
-            void resolve(key);
-          }
-        }
-        const worker = workers.get(key);
-        if (worker === undefined) {
-          return false;
-        }
-        key = resolveUiSessionNavigationParentKey(worker);
-      }
-      return true;
-    });
-    if (!workers.size && rows.length === result.sessions.length) {
-      return result;
-    }
-    for (const worker of workers.values()) {
-      if (worker) {
-        rows.push(worker);
-      }
-    }
-    return { ...result, sessions: rows };
-  };
-  return project();
-}
+export const MAX_SESSION_LINEAGE_DEPTH = 16;
 
 type SessionLineageObservation =
   | { source: "observed"; row: GatewaySessionRow }

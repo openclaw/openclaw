@@ -1,3 +1,4 @@
+import { lazyModule } from "solid-js";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { AgentCapability } from "../lib/agents/index.ts";
@@ -19,6 +20,10 @@ import type {
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
 import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+
+export const loadSidebarPagination = lazyModule(
+  () => import("./app-sidebar-session-pagination.tsx"),
+);
 
 // Chat panes announce catalog adoptions so rows bind immediately.
 export function subscribeSessionCatalogBrowserEvents(

@@ -25,9 +25,10 @@ import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.ts
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 
-const RosterLoadMore = lazy(() => import("./app-sidebar-session-pagination.tsx"), {
+const RosterLoadMore = lazy(loadSidebarPagination, {
   export: "RosterLoadMore",
 });
 

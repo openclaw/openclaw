@@ -26,7 +26,6 @@ import {
   discardEmptyChildSessionSnapshot,
   applySidebarChildSessionSnapshot,
   finishSidebarChildSessionLoad,
-  projectSidebarContinuation,
   type SidebarChildSessionQuery,
   type SidebarChildSessionScope,
   retireStaleChildSessionRows,
@@ -58,6 +57,7 @@ import {
 } from "./session-data-catalog.ts";
 import {
   hasSidebarListFilter,
+  loadSidebarPagination,
   publishScopedSessionError,
   publishFilteredSidebarSessionList,
   publishSidebarSessionList,
@@ -102,8 +102,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (!connection) {
       return undefined;
     }
+    const selection = this.sessionListScopeKey;
+    const paging = loadSidebarPagination.peek() ?? (await loadSidebarPagination());
+    if (selection !== this.sessionListScopeKey || !sessions.isConnectionScopeCurrent(connection)) {
+      return undefined;
+    }
     const entry =
-      this.continuation ?? this.observeSidebarContinuation(this.sidebarContinuationQuery());
+      this.continuation ?? this.observeSidebarContinuation(this.sidebarContinuationQuery(), paging);
     await sessions.refreshList({ ...entry.scope, append: true });
     if (
       this.continuation !== entry ||
@@ -126,7 +131,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     };
   }
 
-  private observeSidebarContinuation(scope: SessionListOptions) {
+  private observeSidebarContinuation(
+    scope: SessionListOptions,
+    paging: Awaited<ReturnType<typeof loadSidebarPagination>>,
+  ) {
     const sessions = this.context.sessions;
     const entry: NonNullable<typeof this.continuation> = {
       scope,
@@ -158,7 +166,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         const base = sessions.listSnapshot(this.sessionListQuery(this.inputs.expandedAgentId()));
         entry.snapshot = {
           ...snapshot,
-          result: projectSidebarContinuation(
+          result: paging.projectSidebarContinuation(
             sessions,
             result,
             base.result,
@@ -762,9 +770,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.retireFilteredSessions();
     this.sessionListScopeKey = scopeKey;
     if (!hasSidebarListFilter(this.inputs)) {
+      const paging = loadSidebarPagination.peek();
       const scope = this.sidebarContinuationQuery();
-      if (sessions.listSnapshot(scope).readSucceeded !== undefined) {
-        this.observeSidebarContinuation(scope);
+      if (paging && sessions.listSnapshot(scope).readSucceeded !== undefined) {
+        this.observeSidebarContinuation(scope, paging);
         void sessions.refreshList({ ...scope, force: true });
       }
       return;

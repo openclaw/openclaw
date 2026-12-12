@@ -731,6 +731,31 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledTimes(3);
   });
 
+  it("shows a promoted chat without looking up its former worker parent", async () => {
+    const worker = "agent:main:subagent:review";
+    const key = "agent:main:dashboard:promoted";
+    const lookup = createDeferred();
+    const request = vi.fn((method: string) =>
+      method === "sessions.describe" ? lookup.promise : {},
+    );
+    const { sidebar, first, list } = await mountPagedSidebar(
+      "agent:main:current",
+      createTestGatewayClient(request),
+    );
+    list.mockResolvedValue({
+      ...sessionsResult([
+        ...first.sessions,
+        { key, kind: "direct", spawnedBy: worker, sidebarRoot: true },
+      ]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(key);
+    expect(request).not.toHaveBeenCalledWith("sessions.describe", { key: worker });
+    lookup.resolve();
+  });
+
   it("publishes the page and cursor while a hidden worker lookup stalls and fails", async () => {
     const lookup = createDeferred();
     const worker = "agent:main:subagent:pending";

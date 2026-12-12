@@ -1,6 +1,15 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import { createMemo, createSignal, onSettled, useContext } from "solid-js";
+import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../lib/reactive/observers.ts";
+import type { SessionCapability } from "../lib/sessions/index.ts";
+import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
+import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
+import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
+import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
@@ -83,6 +92,129 @@ export default function SessionPagination(params: {
       ) : undefined}
     </div>
   );
+}
+
+export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
+  if (host.sessionData.sessionsLoading) {
+    return;
+  }
+  const sessions = host.sessionData.context.sessions;
+  const scope = sessions.captureConnectionScope();
+  if (!scope) {
+    return;
+  }
+  const query = () => JSON.stringify(host.sessionData.sessionListQuery(host.expandedAgentId()));
+  const initialQuery = query();
+  const mode = host.sidebarAgentsMode;
+  const grouping = host.effectiveSessionsGrouping();
+  const readRows = () => host.selectedAgentSessionRows(host.getSessionNavigationState());
+  const initialRows = readRows();
+  const previousKeys = new Set(initialRows.map((row) => row.key));
+  const previousGroups = new Map(
+    host.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
+  );
+  // Server pages include workers and scheduled/system sessions hidden by the projection.
+  for (;;) {
+    const more = await host.sessionData.loadMoreSidebarSessions();
+    if (
+      more === undefined ||
+      host.sessionData.context.sessions !== sessions ||
+      host.sidebarAgentsMode !== mode ||
+      host.effectiveSessionsGrouping() !== grouping ||
+      !sessions.isConnectionScopeCurrent(scope) ||
+      query() !== initialQuery
+    ) {
+      return;
+    }
+    if (!more || readRows().some((row) => !previousKeys.has(row.key))) {
+      break;
+    }
+  }
+  for (const group of host.zonedVisibleSections(readRows()).sections) {
+    const previousGroup = previousGroups.get(group.id);
+    if (
+      group.visibleRowCount > 0 &&
+      group.visibleRowCount < group.totalRowCount &&
+      group.totalRowCount > (previousGroup?.totalRowCount ?? 0) &&
+      (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
+    ) {
+      host.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    }
+  }
+}
+
+export function projectSidebarContinuation(
+  sessions: SessionCapability,
+  result: SessionsListResult,
+  base: SessionsListResult | null,
+  signal: AbortSignal,
+  publish: (next: SessionsListResult) => void,
+): SessionsListResult {
+  const connection = sessions.captureConnectionScope();
+  const mainKeys = new Set<string>();
+  const workers = new Map<string, GatewaySessionRow | null | undefined>();
+  const resolve = async (key: string) => {
+    if (!connection) {
+      return;
+    }
+    workers.set(key, undefined);
+    const current = () => !signal.aborted && sessions.isConnectionScopeCurrent(connection);
+    for (let attempt = 0; current(); attempt++) {
+      let worker;
+      try {
+        worker = (await sessions.describe({ key }, { client: connection.client })).session;
+      } catch (error) {
+        if (isRetryableGatewayReadError(error, "sessions.describe")) {
+          await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal).catch(
+            () => undefined,
+          );
+          continue;
+        }
+      }
+      if (current()) {
+        workers.set(key, worker?.key === key && !worker.archived ? worker : null);
+        publish(project());
+      }
+      return;
+    }
+  };
+  const project = () => {
+    const rows = result.sessions.filter((row) => {
+      let key = resolveSidebarSessionParentKey(row, mainKeys);
+      for (
+        let depth = 0;
+        key && isSubagentSessionKey(key) && depth < MAX_SESSION_LINEAGE_DEPTH;
+        depth++
+      ) {
+        if (!workers.has(key)) {
+          const known =
+            base?.sessions.find((candidate) => candidate.key === key) ??
+            result.sessions.find((candidate) => candidate.key === key);
+          if (known) {
+            workers.set(key, known);
+          } else {
+            void resolve(key);
+          }
+        }
+        const worker = workers.get(key);
+        if (worker === undefined) {
+          return false;
+        }
+        key = resolveSidebarSessionParentKey(worker ?? undefined, mainKeys);
+      }
+      return true;
+    });
+    if (!workers.size && rows.length === result.sessions.length) {
+      return result;
+    }
+    for (const worker of workers.values()) {
+      if (worker) {
+        rows.push(worker);
+      }
+    }
+    return { ...result, sessions: rows };
+  };
+  return project();
 }
 
 export function RosterLoadMore(props: {
