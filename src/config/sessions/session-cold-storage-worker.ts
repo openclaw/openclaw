@@ -5,6 +5,7 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import {
+  readSqliteDatabaseWriteTokenForPath,
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
@@ -34,6 +35,8 @@ import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transc
 import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
 import {
   decodeSessionColdRecords,
+  resolveSessionColdArchivePath,
+  sessionColdFileRevision,
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
 import {
@@ -275,6 +278,62 @@ export function sweepSessionColdInTransaction(
   );
 }
 
+type ColdBatch = Extract<SessionColdMutationPlan, { kind: "cold-batch" }>;
+
+function readColdBatchProtection(database: Pick<OpenClawAgentDatabase, "db">, plan: ColdBatch) {
+  const sessionIds = [
+    ...plan.prepared.map((item) => item.plan.sessionId),
+    ...plan.externalizations.map((item) => item.archive.session_id),
+  ];
+  const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds);
+  if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
+    throw new Error("Transcript ownership changed; cold archival was canceled");
+  }
+  return plan.prepared.length
+    ? readSessionColdStorageProtection(
+        database,
+        plan.beforeMs,
+        new Set(plan.liveSessionKeys),
+        sessionIds,
+      )
+    : new Set<string>();
+}
+
+export function prepareColdBatchCommit(plan: ColdBatch) {
+  const revisions = new Map<string, string>();
+  const { path } = plan.databaseOptions;
+  for (const { archive, chunks } of [...plan.prepared, ...plan.externalizations]) {
+    for (const file of chunks.length ? chunks : [archive]) {
+      const filename = resolveSessionColdArchivePath(path, file.archive_name);
+      revisions.set(filename, sessionColdFileRevision(filename));
+      verifyPublishedSessionColdArchive(path, file);
+    }
+  }
+  const token = readSqliteDatabaseWriteTokenForPath(path);
+  const opened =
+    token === undefined
+      ? undefined
+      : withOpenClawAgentDatabaseReadOnly(
+          (database) =>
+            runSqliteReadSnapshotSync(database.db, () => readColdBatchProtection(database, plan)),
+          plan.databaseOptions,
+        );
+  return (database: OpenClawAgentDatabase) => {
+    const protectedIds =
+      opened?.found &&
+      token !== undefined &&
+      token === readSqliteDatabaseWriteTokenForPath(database.path)
+        ? opened.value
+        : readColdBatchProtection(database, plan);
+    for (const [filename, revision] of revisions) {
+      if (sessionColdFileRevision(filename) !== revision) {
+        throw new Error("Cold archive changed before publication; its SQLite copy was retained");
+      }
+    }
+    return protectedIds;
+  };
+}
+
 export function mutateSessionColdTranscriptInWorker(
   plan: SessionColdMutationPlan,
   restore:
@@ -284,6 +343,7 @@ export function mutateSessionColdTranscriptInWorker(
   onCommit: (database: OpenClawAgentDatabase, validation?: SessionSourceValidation) => void,
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
   preparedDetach?: PreparedColdDetachment,
+  batch = plan.kind === "cold-batch" ? prepareColdBatchCommit(plan) : undefined,
 ): SessionColdMutationResult {
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
@@ -320,22 +380,11 @@ export function mutateSessionColdTranscriptInWorker(
         return result;
       }
       if (plan.kind === "cold-batch") {
-        const sessionIds = [
-          ...plan.prepared.map((item) => item.plan.sessionId),
-          ...plan.externalizations.map((item) => item.archive.session_id),
-        ];
-        const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds);
-        if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
-          throw new Error("Transcript ownership changed; cold archival was canceled");
+        if (!batch) {
+          throw new Error("Missing cold archive preparation");
         }
-        let protectedIds: Set<string> | undefined;
+        const protectedIds = batch(database);
         for (const prepared of plan.prepared) {
-          protectedIds ??= readSessionColdStorageProtection(
-            database,
-            plan.beforeMs,
-            new Set(plan.liveSessionKeys),
-            sessionIds,
-          );
           const { sessionId, snapshot } = prepared.plan;
           const fresh = readSessionStateDeleteSnapshot(database.db, sessionId);
           if (
@@ -347,9 +396,6 @@ export function mutateSessionColdTranscriptInWorker(
             fresh.transcriptUpdatedAt >= plan.beforeMs
           ) {
             continue;
-          }
-          for (const file of prepared.chunks.length ? prepared.chunks : [prepared.archive]) {
-            verifyPublishedSessionColdArchive(plan.databaseOptions.path, file);
           }
           withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
             executeSqliteQuerySync(
@@ -370,7 +416,7 @@ export function mutateSessionColdTranscriptInWorker(
           }
           result.archivedTranscripts++;
         }
-        for (const { archive, chunks } of plan.externalizations) {
+        for (const { archive } of plan.externalizations) {
           const current = readSessionColdTranscript(database.db, archive.session_id);
           if (
             !current ||
@@ -380,9 +426,6 @@ export function mutateSessionColdTranscriptInWorker(
             current.archive_name !== archive.archive_name
           ) {
             continue;
-          }
-          for (const file of chunks.length ? chunks : [archive]) {
-            verifyPublishedSessionColdArchive(plan.databaseOptions.path, file);
           }
           withSqliteDatabaseWriteScope(
             database.db,
