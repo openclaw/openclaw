@@ -795,6 +795,13 @@ Direct watchOS node commands:
 | Device        | `device.info`, `device.status` | Watch identity, battery, thermal, storage, and network. |
 | Notifications | `system.notify`                | While the app is active; requires watch permission.     |
 
+## Agent finished alerts
+
+In **Settings**, allow **Notifications**, then turn on **Agent finished**. It is off by default.
+After the iPhone registers with the Gateway, a reply to a chat you start on that iPhone can alert you while you are away. The Gateway skips the alert if that device is already showing the chat or no longer has access. Approval alerts are separate.
+
+The alert contains generic text and the identifiers needed to find the conversation, not the prompt, response, or chat name. Tap it to open the chat if it is still available on the connected Gateway. The app does not switch Gateways. Changes take effect when the app publishes its registration; after a Gateway restart, reconnect the app to register again.
+
 ## Relay-backed push for official builds
 
 Official distributed iOS builds use an external push relay instead of publishing the raw APNs token to the Gateway. Official App Store builds from the public release lane use the hosted relay at `https://ios-push-relay.openclaw.ai`; this base URL is hardcoded for App Store distribution and does not read any override.

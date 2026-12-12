@@ -496,6 +496,26 @@ export async function sendApnsBackgroundWake(
   return await sendApnsPush({ transport: params, payload, pushType: "background" }, params);
 }
 
+export async function sendApnsAgentFinished(
+  params: ApnsAlertParams & { gatewayDeviceId: string; sessionId: string },
+): Promise<ApnsPushResult> {
+  return sendApnsPush(
+    {
+      transport: params,
+      pushType: "alert",
+      payload: {
+        aps: { alert: { title: params.title, body: params.body }, sound: "default" },
+        openclaw: {
+          kind: "agent.finished",
+          gatewayDeviceId: params.gatewayDeviceId,
+          sessionId: params.sessionId,
+        },
+      },
+    },
+    params,
+  );
+}
+
 async function sendApnsPush(
   params: {
     transport: ApnsTransportParams;

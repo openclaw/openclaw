@@ -38,6 +38,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import { captureIosCompletion } from "../notification-run-facts.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
@@ -670,7 +671,12 @@ export async function admitChatSend(
     clearAgentRunContext(clientRunId, lifecycleGeneration);
     respondChatSessionRoutingChanged(respond);
   };
+  const iosCompletion =
+    !progressRefresh && turnKind === "main"
+      ? captureIosCompletion(client, context.nodeRegistry?.agentFinishedPushVersions)
+      : undefined;
   claimAgentRunContext(clientRunId, {
+    ...(iosCompletion ? { iosCompletion } : {}),
     agentId: selectedAgent.agentId ?? agentId,
     sessionKey,
     sessionId: admittedSessionId,

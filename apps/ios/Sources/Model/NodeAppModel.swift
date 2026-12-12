@@ -813,6 +813,8 @@ final class NodeAppModel {
     private var shareDeliveryTo: String?
     private var apnsDeviceTokenHex: String?
     private var apnsLastRegisteredTokenHex: String?
+    private var apnsLastAgentFinished = false
+    private var pendingCompletion: AgentFinishedNotification?
     private var apnsLastRegisteredGatewayStableID: String?
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
 
@@ -4725,6 +4727,9 @@ extension NodeAppModel {
         }
         guard shouldContinue() else { return }
         self.chatSessionRoutingRestoreTask = nil
+        if self.pendingCompletion != nil {
+            Task { await self.openPendingCompletion() }
+        }
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
@@ -5810,6 +5815,7 @@ extension NodeAppModel {
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
+        if AgentFinishedNotification.enabled { self.apnsLastRegisteredTokenHex = nil }
         await self.registerAPNsTokenIfNeeded(shouldContinue: shouldContinue)
         guard shouldContinue() else { return }
         await self.syncWatchAppSnapshot(
@@ -8264,6 +8270,43 @@ extension NodeAppModel {
             lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
     }
 
+    func handleAgentFinishedTap(_ completion: AgentFinishedNotification) {
+        guard AgentFinishedNotification.enabled else { return }
+        self.pendingCompletion = completion
+        Task { await self.openPendingCompletion() }
+    }
+
+    private func openPendingCompletion() async {
+        guard let completion = self.pendingCompletion, self.operatorConnected,
+              self.chatSessionRoutingRestoreTask == nil,
+              let route = await self.operatorGateway.currentRoute(),
+              self.pendingCompletion == completion
+        else { return }
+        let requestID = self.openChatRequestID
+        let generation = self.operatorAuthorityGeneration
+        defer {
+            if self.pendingCompletion == completion { self.pendingCompletion = nil }
+        }
+        do {
+            let identity = try await self.fetchPushRelayGatewayIdentity(ifCurrentRoute: route)
+            guard identity.deviceId == completion.gatewayDeviceID else { return }
+            let data = try await self.operatorGateway.request(
+                method: "sessions.resolve",
+                paramsJSON: completion.lookupJSON,
+                timeoutSeconds: 8,
+                ifCurrentRoute: route)
+            guard let key = AgentFinishedNotification.resolvedKey(data),
+                  await self.operatorGateway.currentRoute() == route,
+                  self.operatorAuthorityGeneration == generation,
+                  self.openChatRequestID == requestID,
+                  self.pendingCompletion == completion, AgentFinishedNotification.enabled
+            else { return }
+            self.openChat(sessionKey: key)
+        } catch {
+            self.pushWakeLogger.debug("Agent finished: conversation unavailable")
+        }
+    }
+
     func retryNotificationRegistration(
         shouldContinue: @escaping @MainActor @Sendable () -> Bool) async
     {
@@ -8303,12 +8346,14 @@ extension NodeAppModel {
         let gatewayStableID = self.activeGatewayConnectConfig?.effectiveStableID
             ?? self.connectedGatewayID
             ?? ""
+        let agentFinished = AgentFinishedNotification.enabled
         func needsSubmission() -> Bool {
-            usesRelayTransport || Self.shouldPublishDirectAPNsRegistration(
-                token: token,
-                gatewayStableID: gatewayStableID,
-                lastToken: self.apnsLastRegisteredTokenHex,
-                lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
+            usesRelayTransport || self.apnsLastAgentFinished != agentFinished || Self
+                .shouldPublishDirectAPNsRegistration(
+                    token: token,
+                    gatewayStableID: gatewayStableID,
+                    lastToken: self.apnsLastRegisteredTokenHex,
+                    lastGatewayStableID: self.apnsLastRegisteredGatewayStableID)
         }
         guard needsSubmission() else { return }
         guard !usesRelayTransport || self.operatorConnected else {
@@ -8353,13 +8398,15 @@ extension NodeAppModel {
             let payloadJSON = try await pushRegistrationManager.makeGatewayRegistrationPayload(
                 apnsTokenHex: token,
                 topic: topic,
-                gatewayIdentity: gatewayIdentity)
-            guard shouldContinue() else { return }
+                gatewayIdentity: gatewayIdentity,
+                agentFinished: agentFinished)
+            guard shouldContinue(), AgentFinishedNotification.enabled == agentFinished else { return }
             let published = await nodeGateway.sendEvent(
                 event: "push.apns.register",
                 payloadJSON: payloadJSON,
                 ifCurrentRoute: nodeRoute)
             guard published, shouldContinue() else { return }
+            self.apnsLastAgentFinished = agentFinished
             self.apnsLastRegisteredTokenHex = token
             self.apnsLastRegisteredGatewayStableID = gatewayStableID
             if usesRelayTransport {

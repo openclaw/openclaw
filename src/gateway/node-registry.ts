@@ -147,6 +147,7 @@ export type NodeRegistryOptions = {
 };
 
 export class NodeRegistry {
+  readonly agentFinishedPushVersions = new Map<string, number>();
   private nodesById = new Map<string, PairingBoundNodeSession>();
   private nodesByConn = new Map<string, string>();
   private eventTransportsByConn = new Map<string, NodeEventTransport>();

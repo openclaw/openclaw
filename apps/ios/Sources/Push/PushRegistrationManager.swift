@@ -6,6 +6,7 @@ private struct DirectGatewayPushRegistrationPayload: Encodable {
     var token: String
     var topic: String
     var environment: String
+    var agentFinished: Bool
 }
 
 private struct RelayGatewayPushRegistrationPayload: Encodable {
@@ -16,6 +17,7 @@ private struct RelayGatewayPushRegistrationPayload: Encodable {
     var installationId: String
     var topic: String
     var environment: String
+    var agentFinished: Bool
     var distribution: String
     var relayOrigin: String
     var tokenDebugSuffix: String?
@@ -42,7 +44,8 @@ actor PushRegistrationManager {
     func makeGatewayRegistrationPayload(
         apnsTokenHex: String,
         topic: String,
-        gatewayIdentity: PushRelayGatewayIdentity?)
+        gatewayIdentity: PushRelayGatewayIdentity?,
+        agentFinished: Bool)
     async throws -> String {
         switch self.buildConfig.transport {
         case .direct:
@@ -50,7 +53,8 @@ actor PushRegistrationManager {
                 DirectGatewayPushRegistrationPayload(
                     token: apnsTokenHex,
                     topic: topic,
-                    environment: self.buildConfig.apnsEnvironment.rawValue))
+                    environment: self.buildConfig.apnsEnvironment.rawValue,
+                    agentFinished: agentFinished))
         case .relay:
             guard let gatewayIdentity else {
                 throw PushRelayError.relayMisconfigured("Missing gateway identity for relay registration")
@@ -58,14 +62,16 @@ actor PushRegistrationManager {
             return try await self.makeRelayPayload(
                 apnsTokenHex: apnsTokenHex,
                 topic: topic,
-                gatewayIdentity: gatewayIdentity)
+                gatewayIdentity: gatewayIdentity,
+                agentFinished: agentFinished)
         }
     }
 
     private func makeRelayPayload(
         apnsTokenHex: String,
         topic: String,
-        gatewayIdentity: PushRelayGatewayIdentity)
+        gatewayIdentity: PushRelayGatewayIdentity,
+        agentFinished: Bool)
     async throws -> String {
         guard let relayClient = self.relayClient else {
             throw PushRelayError.relayBaseURLMissing
@@ -127,6 +133,7 @@ actor PushRegistrationManager {
                 installationId: installationId,
                 topic: topic,
                 environment: self.buildConfig.apnsEnvironment.rawValue,
+                agentFinished: agentFinished,
                 distribution: self.buildConfig.distribution.rawValue,
                 relayOrigin: relayOrigin,
                 tokenDebugSuffix: registrationState.tokenDebugSuffix))

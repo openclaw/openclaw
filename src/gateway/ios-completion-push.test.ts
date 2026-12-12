@@ -1,0 +1,161 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { mockApnsRelayFetch } from "../infra/push-apns.relay.test-support.js";
+import { createIosCompletionDestination } from "./ios-completion-push.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
+import { captureIosCompletion, captureNotificationRunFacts } from "./notification-run-facts.js";
+import type { GatewayClient } from "./server-methods/types.js";
+
+const state = vi.hoisted(() => ({
+  sessionId: "8cb333dc-b9ce-47b7-a643-07ccbd8e1026",
+  allowed: vi.fn(() => true),
+  registration: vi.fn(),
+  paired: vi.fn(),
+}));
+vi.mock("../infra/push-apns.js", async (original) => ({
+  ...(await original<typeof import("../infra/push-apns.js")>()),
+  loadApnsRegistration: state.registration,
+}));
+vi.mock("../infra/device-pairing-worker.js", async (original) => ({
+  ...(await original<typeof import("../infra/device-pairing-worker.js")>()),
+  withCurrentDevicePairingSnapshot: (async (_dir, prepare, publish) => {
+    await publish?.();
+    return prepare(state.paired())?.start();
+  }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
+}));
+vi.mock("./session-sharing-preparation.js", async (original) => ({
+  ...(await original<typeof import("./session-sharing-preparation.js")>()),
+  prepareSessionMutationFacts: async () => ({
+    prepareRead: () => undefined,
+    readCurrent: () => ({
+      target: { entry: { sessionId: state.sessionId } },
+      membership: new Set<string>(),
+    }),
+    release: () => {},
+  }),
+}));
+vi.mock("./session-sharing.js", async (original) => ({
+  ...(await original<typeof import("./session-sharing.js")>()),
+  canReceiveSessionEvent: state.allowed,
+}));
+
+const deviceId = "iphone";
+const client: GatewayClient = {
+  connect: {
+    minProtocol: 1,
+    maxProtocol: 1,
+    client: { id: "openclaw-ios", mode: "ui", platform: "ios", version: "test" },
+    device: { id: deviceId, publicKey: "test", signature: "test", signedAt: 1, nonce: "test" },
+    role: "operator",
+    scopes: ["operator.read"],
+  },
+};
+const key = "agent:main:private-session-name";
+function setup() {
+  const send = mockApnsRelayFetch({ ok: true, status: 200 });
+  state.registration.mockResolvedValue({
+    nodeId: deviceId,
+    transport: "relay",
+    relayOrigin: "https://ios-push-relay.openclaw.ai",
+    relayHandle: "iphone-only",
+    sendGrant: "synthetic",
+    updatedAtMs: 7,
+  });
+  state.paired.mockReturnValue(
+    [deviceId, "other-iphone"].map((id) => ({
+      deviceId: id,
+      roles: ["operator"],
+      approvedScopes: ["operator.read"],
+      tokens: { operator: { role: "operator", scopes: ["operator.read"] } },
+    })),
+  );
+  const versions = new Map([[deviceId, 7]]);
+  const viewed = vi.fn(() => false);
+  const delivery = createNotificationDelivery([createIosCompletionDestination(() => ({}), viewed)]);
+  const iosCompletion = captureIosCompletion(client, versions);
+  registerAgentRunContext("run", { sessionId: state.sessionId, sessionKey: key, iosCompletion });
+  const finish = (sessionKeys: string[] = [key]) =>
+    delivery.handleEvent(
+      "chat",
+      {
+        state: "final",
+        sessionKey: key,
+        runId: "run",
+        message: { role: "assistant", content: "private reply" },
+      },
+      { sessionKeys, notificationRun: captureNotificationRunFacts("run") },
+    );
+  return { send, finish, versions, viewed };
+}
+afterEach(() => {
+  clearAgentRunContext("run");
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it("sends only one generic relay alert for the originating iPhone", async () => {
+  const { finish, send } = setup();
+  finish();
+  finish();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(state.registration).toHaveBeenCalledExactlyOnceWith(deviceId);
+  const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body));
+  expect(body).toEqual({
+    relayHandle: "iphone-only",
+    pushType: "alert",
+    priority: 10,
+    payload: {
+      aps: {
+        alert: { title: "Agent finished", body: "An agent completed its response." },
+        sound: "default",
+      },
+      openclaw: {
+        kind: "agent.finished",
+        gatewayDeviceId: expect.any(String),
+        sessionId: state.sessionId,
+      },
+    },
+  });
+});
+
+it("skips unregistered, opted-out and already viewed runs", () => {
+  const { finish, versions, viewed } = setup();
+  expect(captureIosCompletion(client, new Map([["other-iphone", 7]]))).toBeUndefined();
+  expect(captureIosCompletion(undefined, versions)).toBeUndefined();
+  viewed.mockReturnValue(true);
+  finish();
+  expect(viewed).toHaveBeenCalledWith(deviceId, key);
+  expect(state.registration).not.toHaveBeenCalled();
+});
+
+it("honors an opt-out between submission and completion", () => {
+  const { finish, versions } = setup();
+  versions.clear();
+  finish();
+  expect(state.registration).not.toHaveBeenCalled();
+});
+
+it("rechecks session access after relay preparation", async () => {
+  const { finish, send } = setup();
+  state.allowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
+  finish();
+  await vi.waitFor(() => expect(state.allowed).toHaveBeenCalledTimes(2));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("does not route an ambiguous or unscoped completion", () => {
+  const { finish } = setup();
+  finish([]);
+  finish([key, "agent:main:elsewhere"]);
+  expect(state.registration).not.toHaveBeenCalled();
+});
+
+it("does not reuse consent after a registration replacement", async () => {
+  const { finish, send } = setup();
+  state.registration.mockResolvedValueOnce({ nodeId: deviceId, updatedAtMs: 8 });
+  finish();
+  await vi.waitFor(() => expect(state.registration).toHaveBeenCalledOnce());
+  expect(state.paired).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
