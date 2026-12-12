@@ -1,4 +1,5 @@
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
 import { agentHarnessExposesOpenClawTools } from "../../harness/tool-surface.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -21,6 +22,9 @@ export function withPreparedEmbeddedGatewayTools<T>(
     | "sessionId"
     | "userTurnTranscriptRecorder"
     | "suppressNextUserMessagePersistence"
+    | "fallbackActive"
+    | "modelRun"
+    | "promptMode"
     | "skipPreparedUserTurnMessage"
     | "trigger"
     | "sandboxSessionKey"
@@ -37,7 +41,10 @@ export function withPreparedEmbeddedGatewayTools<T>(
     sessionKey: attempt.sessionKey,
     userTurnEntryId:
       attempt.agentHarnessId === "openclaw" &&
-      !attempt.suppressNextUserMessagePersistence &&
+      (!attempt.suppressNextUserMessagePersistence ||
+        (attempt.modelRun !== true &&
+          attempt.promptMode !== "none" &&
+          isDispatchedUserTurnFallback(attempt))) &&
       !attempt.skipPreparedUserTurnMessage &&
       attempt.trigger !== "memory" &&
       recorder

@@ -180,7 +180,7 @@
           ]
         },
         "ApprovalsReviewer": {
-          "description": "Configures who approval requests are routed to for review. Examples include sandbox escapes, blocked network access, MCP approval prompts, and ARC escalations. Defaults to `user`. `auto_review` uses a carefully prompted subagent to gather relevant context and apply a risk-based decision framework before approving or denying the request. The legacy value `guardian_subagent` is accepted for compatibility.",
+          "description": "Configures who approval requests are routed to for review. Examples include sandbox escapes, blocked network access, MCP approval prompts, and ARC escalations. Eligible OpenAI sessions default to `auto_review`. `user` requests manual review. `auto_review` uses a carefully prompted subagent to gather relevant context and apply a risk-based decision framework before approving or denying the request. The legacy value `guardian_subagent` is accepted for compatibility.",
           "enum": ["user", "auto_review", "guardian_subagent"],
           "type": "string"
         },
@@ -813,9 +813,9 @@
           ]
         },
         "ImageGenerationInputImage": {
-          "description": "A local image file successfully read for this exact image-generation request.",
+          "description": "An image file read for this request, with the path as it appears on the source computer.",
           "properties": {
-            "path": { "$ref": "#/definitions/AbsolutePathBuf" },
+            "path": { "$ref": "#/definitions/LegacyAppPathString" },
             "sha256": {
               "description": "Lowercase SHA-256 of the file bytes read before image normalization.",
               "type": "string"
@@ -1189,6 +1189,9 @@
             "self_serve_business_usage_based",
             "business",
             "ent26",
+            "hc_consumption",
+            "law",
+            "finserv",
             "enterprise_cbp_automation",
             "enterprise_cbp_usage_based",
             "enterprise",
@@ -1485,13 +1488,13 @@
               "anyOf": [
                 {
                   "default": null,
-                  "description": "Current environments for a loaded thread, in priority order, primary first. `null` means the thread is not loaded or the server does not expose its selection. An empty list means no environments are selected. This does not report connection status.",
+                  "description": "Current environments for a loaded thread. Only a sole selection is the default. `null` means the thread is not loaded or the server does not expose its selection. An empty list means no environments are selected. This does not report connection status.",
                   "items": { "$ref": "#/definitions/ThreadEnvironment" },
                   "type": "array"
                 },
                 {
                   "default": null,
-                  "description": "Current environments for a loaded thread, in priority order, primary first. `null` means the thread is not loaded or the server does not expose its selection. An empty list means no environments are selected. This does not report connection status.",
+                  "description": "Current environments for a loaded thread. Only a sole selection is the default. `null` means the thread is not loaded or the server does not expose its selection. An empty list means no environments are selected. This does not report connection status.",
                   "items": { "$ref": "#/definitions/ThreadEnvironment" },
                   "type": "null"
                 }
@@ -2265,7 +2268,7 @@
                   "type": "object"
                 },
                 "inputImages": {
-                  "description": "Observed local inputs for a completed generation, absent on older items.",
+                  "description": "Observed file inputs for a completed generation, absent on older items.",
                   "items": { "$ref": "#/definitions/ImageGenerationInputImage" },
                   "type": "array"
                 },
@@ -2445,6 +2448,18 @@
         "TrustedContacts": { "enum": ["check", "skip"], "type": "string" },
         "Turn": {
           "properties": {
+            "clientTurnId": {
+              "anyOf": [
+                {
+                  "description": "Opaque identifier supplied by the caller when starting this turn, if any.",
+                  "type": "string"
+                },
+                {
+                  "description": "Opaque identifier supplied by the caller when starting this turn, if any.",
+                  "type": "null"
+                }
+              ]
+            },
             "completedAt": {
               "anyOf": [
                 {

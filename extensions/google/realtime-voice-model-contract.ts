@@ -61,11 +61,13 @@ export function isResponseDone(
   );
 }
 
-// Gemini 3.1 and 3.8 Live send each spoken utterance as one complete inputTranscription
+// Gemini 3.1, 3.8 and 4 Live send each spoken utterance as one complete inputTranscription
 // message and never set `finished` (3.8 verified on the wire on 2026-09-19, including a
-// 16 s utterance with a mid-sentence pause), so each message is a final user transcript.
+// 16 s utterance with a mid-sentence pause; 4 on 2026-12-05 at every thinking level with
+// utterances of up to 20 s, each message arriving with the server VAD's ACTIVITY_END),
+// so each message is a final user transcript.
 export function emitsCompleteInputTranscripts(model: string): boolean {
-  return isGemini31LiveModel(model) || isGemini38LiveModel(model);
+  return isGemini31LiveModel(model) || isGemini38LiveModel(model) || isGemini4LiveModel(model);
 }
 
 // Gemini 3.1 Live ends the user's turn on `audioStreamEnd`. Gemini 3.8 Live ignores it and its

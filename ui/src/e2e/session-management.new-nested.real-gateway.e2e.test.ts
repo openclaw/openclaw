@@ -86,8 +86,6 @@ suite.define(() => {
         const deletes: unknown[] = [];
         const deleteRequests = new Set<string>();
         const deleteResponse = createDeferredCore<unknown>();
-        const listRequests: string[] = [];
-        let listResponses = 0;
         page.on("websocket", (socket) => {
           socket.on("framesent", ({ payload }) => {
             const frame = JSON.parse(payload.toString());
@@ -95,21 +93,11 @@ suite.define(() => {
               deletes.push(frame.params);
               deleteRequests.add(frame.id);
             }
-            if (
-              frame.type === "req" &&
-              frame.method === "sessions.list" &&
-              frame.params?.source === "sessions-page"
-            ) {
-              listRequests.push(frame.id);
-            }
           });
           socket.on("framereceived", ({ payload }) => {
             const frame = JSON.parse(payload.toString());
             if (frame.type === "res" && deleteRequests.has(frame.id)) {
               deleteResponse.resolve(frame);
-            }
-            if (frame.type === "res" && frame.ok && listRequests.includes(frame.id)) {
-              listResponses++;
             }
           });
         });
@@ -118,16 +106,11 @@ suite.define(() => {
         const roster = page.locator("openclaw-sessions-page");
         const checkbox = (key: string) =>
           roster.getByRole("checkbox", { name: `Select session: ${titles.get(key)}`, exact: true });
+        await roster.getByRole("button", { name: "Select", exact: true }).click();
         for (const key of keys) {
           await checkbox(key).check();
         }
-        const beforeRefresh = listResponses;
-        await roster.locator(".sessions-toolbar__refresh").click();
-        await expect.poll(() => listResponses).toBeGreaterThan(beforeRefresh);
-        for (const key of keys) {
-          await expect.poll(() => checkbox(key).isChecked()).toBe(true);
-        }
-        await roster.locator(".data-table-bulk-bar .danger").click();
+        await roster.locator(".sessions-selection__delete").click();
         const confirmation = await waitForConfirmModal(page);
         // deleteSelected captured its rows before this real owner publication.
         // Its post-confirmation reference check must still admit the retained row.

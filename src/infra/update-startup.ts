@@ -495,7 +495,7 @@ async function runGatewayUpdateCheckOwned(
   if (!shouldRunAutoUpdate) {
     updateCampaign.clear();
   }
-  const telemetryUpdate = await checkTelemetryUpdate(params.getConfig);
+  const telemetryUpdate = await checkTelemetryUpdate(params.getConfig, params.signal);
   params.signal?.throwIfAborted();
   const state = await readState();
   if (!isCurrent()) {

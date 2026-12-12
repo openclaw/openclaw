@@ -1,7 +1,10 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { UiSettings } from "../app/settings.ts";
 import { openChatDashboardMenu, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
@@ -91,6 +94,35 @@ async function presentationOverride(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps a rejected dashboard default save retryable", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await openDashboard(page);
+      const patchCount = await gateway.deferNext("sessions.patch");
+      await selectChatLayoutAction(page, "Use current view as default");
+      await gateway.waitForRequest("sessions.patch", { after: patchCount });
+      await gateway.resolveDeferred("sessions.patch", {
+        __mockError: { code: "UNAVAILABLE", message: "Synthetic dashboard save refusal" },
+      });
+      const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
+        hasText: "OpenClaw couldn’t confirm the dashboard default was saved.",
+      });
+      await toast.waitFor();
+      const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
+        animations: "disabled",
+        elements: [toast],
+      });
+      await writeFile(path.join(suite.artifactDir, "dashboard-default-failure.png"), frame.png);
+      await writeFile(
+        path.join(suite.artifactDir, "dashboard-default-failure-crop.png"),
+        frame.elements[0]!.png,
+      );
+      expect(await toast.locator("details, summary").count()).toBe(0);
+      expect(await toast.textContent()).not.toContain("Synthetic dashboard save refusal");
+      await toast.getByRole("button", { name: "Dismiss" }).click();
+      await saveDefault(page, gateway);
+    });
+  });
+
   it("offers the same Dashboard options action on mobile without persisting deep-link intent", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const gateway = await openDashboard(page);

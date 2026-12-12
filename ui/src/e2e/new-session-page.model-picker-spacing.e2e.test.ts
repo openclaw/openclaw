@@ -31,6 +31,9 @@ suite.define(() => {
           await expect
             .poll(() => label.textContent())
             .toBe(models.find((model) => model.id === id)!.name);
+          if (width === 390) {
+            await page.keyboard.press("Escape");
+          }
           await page.locator(".chat-controls__model-menu").waitFor({ state: "hidden" });
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             const frame = await takeControlUiScreenshotFrame(page, composer, [trigger, label], {

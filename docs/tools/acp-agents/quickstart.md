@@ -41,15 +41,18 @@ ACPX session state defaults to `acpx/` inside the OpenClaw state directory
 package directory do not need to be writable for session resets. An explicit
 `plugins.entries.acpx.config.stateDir` still overrides this location. Sessions in
 the former `<workspace>/state` default are migrated automatically at ACPX startup
-or by `openclaw doctor --fix` when the new default is empty. Set `stateDir` only
-if you want to keep the old location. If migration fails, ACPX warns and keeps
-using the old location for that process; the warning names the override to set.
+or by `openclaw doctor --fix` when the new default is empty and the old directory
+contains only recognizable ACPX session records. If it contains other files, ACPX
+leaves them and the sessions in place. If migration fails, ACPX warns and keeps
+using the old location for that process. Set `stateDir` to the path in the warning
+to keep that location.
 
 <AccordionGroup>
   <Accordion title="First-run gotchas">
     - If `plugins.allow` is set, it is a restrictive plugin inventory and **must** include `acpx`, or the installed ACP backend is intentionally blocked (`/acp doctor` reports the missing allowlist entry).
     - The Codex ACP adapter ships with the `acpx` plugin and launches locally when possible.
-    - Codex ACP runs with an isolated `CODEX_HOME`. OpenClaw copies trusted project trust entries plus safe model, context-window, and provider routing config (`model`, `model_provider`, `model_reasoning_effort`, `model_context_window`, `sandbox_mode`, and safe `model_providers.<name>` fields) from the host Codex config; auth, notifications, and hooks stay on the host config only.
+    - Codex ACP runs with an isolated `CODEX_HOME`. OpenClaw copies trusted projects and safe model and provider settings (`model`, `model_provider`, `model_reasoning_effort`, `model_context_window`, `sandbox_mode`, and safe `model_providers.<name>` fields) from the host Codex config. Auth, notifications, and hooks stay in the host config.
+    - Codex ACP keeps the host's app and plugin activation settings, including named exceptions to `_default`. Disabled tools, tool filters, and requests for confirmation also carry over. Plugin provisioning, server commands, and automatic approval settings stay in the host config.
     - Other target harness adapters may be fetched on demand with `npx` on first use.
     - Vendor auth must already exist on the host for that harness.
     - If the host has no npm or network access, first-run adapter fetches fail until caches are pre-warmed or the adapter is installed another way.

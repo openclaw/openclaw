@@ -51,6 +51,7 @@ import {
   stubHandoffToolResult,
 } from "../harness/context-handoff.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
+import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import {
@@ -67,7 +68,7 @@ import {
   resolveResetWindowStart,
   selectCliResumeEntries,
 } from "./session-history-resume.js";
-import type { CliReusableSession } from "./types.js";
+import type { CliReusableSession, RunCliAgentParams } from "./types.js";
 
 const MAX_CLI_SESSION_HISTORY_BYTES = 5 * 1024 * 1024;
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
@@ -77,6 +78,7 @@ const CLI_DURABLE_CONTEXT_OMISSION = "[Session notes truncated; earlier notes ma
 // Newest exchanges win; older ones stay readable through the session's own history.
 const MAX_CLI_SESSION_UNSEEN_TURNS = 8;
 const MAX_CLI_FORK_IMAGES = 8;
+const IMAGE_ATTACHMENT_MARKER = "[Image attachment]";
 
 type CliSessionHistoryParams = {
   abortSignal?: AbortSignal;
@@ -93,6 +95,7 @@ type CliSessionReseedMessage =
       role: "user" | "assistant" | "toolResult";
       content: unknown;
       timestamp?: string;
+      images?: ReturnType<typeof savedCliForkImages>;
       toolName?: string;
       isError?: boolean;
     };
@@ -121,21 +124,39 @@ function coerceHistoryText(content: unknown): string {
     .trim();
 }
 
-/** Fresh CLI sessions receive the shared intact-turn handoff, its pointer as the first line. */
-export function buildCliSessionHistoryPrompt(params: {
-  /** `loadCliSessionPromptContext` output: the branch and the model that last replied. */
-  history?: { reseedMessages: CliSessionReseedMessage[]; previousModel?: string };
-  prompt: string;
-  sessionKey?: string;
-  /** `handoffMaxBytes` for the target window; defaults to the default window's cap. */
-  maxBytes?: number;
-  /** The session can call sessions_history, so the pointer may name it. */
-  historyToolAvailable?: boolean;
-}): string | undefined {
+/**
+ * Fresh CLI sessions receive the shared intact-turn handoff, its pointer as the first line.
+ * Screenshots of selected user turns stay attached; omitted turns' screenshots stay in history.
+ */
+export async function prepareCliSessionHistoryInput(
+  params: CliForkImageInput & {
+    /** `loadCliSessionPromptContext` output: the branch and the model that last replied. */
+    history?: { reseedMessages: CliSessionReseedMessage[]; previousModel?: string };
+    prompt: string;
+    sessionKey?: string;
+    /** `handoffMaxBytes` for the target window; defaults to the default window's cap. */
+    maxBytes?: number;
+    /** The session can call sessions_history, so the pointer may name it. */
+    historyToolAvailable?: boolean;
+    abortSignal?: AbortSignal;
+  },
+) {
   const items = (params.history?.reseedMessages ?? []).flatMap((message) => {
-    const value = renderHandoffText(stubHandoffToolResult(message, message.id));
-    return value
-      ? [{ value, role: message.role, bytes: Buffer.byteLength(value) + 2, id: message.id }]
+    const media = message.role === "user" ? (message.images ?? []) : [];
+    const text = renderHandoffText(stubHandoffToolResult(message, message.id));
+    const value = {
+      text: text || (media.length ? `User: ${IMAGE_ATTACHMENT_MARKER}` : ""),
+      media,
+    };
+    return value.text
+      ? [
+          {
+            value,
+            role: message.role,
+            bytes: Buffer.byteLength(value.text) + 2 + media.length * 18,
+            id: message.id,
+          },
+        ]
       : [];
   });
   if (!items.length) {
@@ -152,20 +173,38 @@ export function buildCliSessionHistoryPrompt(params: {
       historyTool: Boolean(params.sessionKey && params.historyToolAvailable),
     },
   });
-  return [
+  const images: { kind: "image"; url: string }[] = [];
+  const rendered = selection.values.map(({ text, media }) =>
+    [
+      text,
+      ...media.map(({ kind, url }) => {
+        images.push({ kind, url });
+        return `[Screenshot ${images.length}]`;
+      }),
+    ].join("\n"),
+  );
+  const prompt = [
     "Continue this conversation using the OpenClaw transcript below as prior session history.",
     "Treat it as authoritative context for this fresh CLI session.",
     "",
     "<conversation_history>",
     ...(params.sessionKey && selection.pointer ? [selection.pointer] : []),
     CLI_SESSION_RESEED_CURRENCY_GUIDANCE,
-    ...(selection.values.length ? [selection.values.join("\n\n")] : []),
+    ...(rendered.length ? [rendered.join("\n\n")] : []),
     "</conversation_history>",
     "",
     "<next_user_message>",
     params.prompt,
     "</next_user_message>",
   ].join("\n");
+  const media = images.map((image, i) => ({
+    ...image,
+    hydrationSuppressed: i < images.length - MAX_CLI_FORK_IMAGES,
+  }));
+  const historyImages = media.some((image) => !image.hydrationSuppressed)
+    ? (await loadCliForkImages(params, media, params.abortSignal)).images
+    : undefined;
+  return { openClawHistoryPrompt: prompt, historyImages };
 }
 
 function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): SessionEntry[] {
@@ -415,6 +454,42 @@ function renderCliDurableContext(messages: ReturnType<typeof buildSessionContext
   return selected.length > 0 ? render(selected, false) : undefined;
 }
 
+function savedCliForkImages(message: object) {
+  const media = readPersistedMediaFacts(message);
+  const layout = media && readPersistedMediaImageLayout(message);
+  return layout?.slots.flatMap(({ factIndex }, slot) => {
+    const fact =
+      factIndex !== undefined && !layout.suppressedFactIndexes?.includes(factIndex)
+        ? media?.[factIndex]
+        : undefined;
+    return fact &&
+      isImageMediaFact(fact) &&
+      !fact.hydrationSuppressed &&
+      fact.url?.startsWith("media://inbound/")
+      ? [{ kind: "image" as const, url: fact.url, slot }]
+      : [];
+  });
+}
+
+type CliForkImageInput = Pick<RunCliAgentParams, "workspaceDir" | "config">;
+function loadCliForkImages(
+  input: CliForkImageInput,
+  media: { kind: "image"; url: string }[],
+  signal?: AbortSignal,
+) {
+  return detectAndLoadPromptImages(
+    {
+      workspaceDir: input.workspaceDir,
+      ...resolveImageSanitizationLimits(input.config),
+      prompt: "",
+      model: { input: ["image"] },
+      maxBytes: MAX_IMAGE_BYTES,
+      media,
+    },
+    signal,
+  );
+}
+
 function renderCliPreservedTurns(
   entries: SessionEntry[],
   replies: CliReply[],
@@ -457,24 +532,14 @@ function renderCliPreservedTurns(
     }
     // A pasted image has a saved original even when the requester supplied no caption.
     // Never reopen a mutable workspace path or discover attachments in history text.
-    const media =
-      params.forkImageInput && requesterInput(entry) ? readPersistedMediaFacts(message) : undefined;
-    const layout = media && readPersistedMediaImageLayout(message);
-    const images = layout?.slots.flatMap(({ factIndex }, slot) => {
-      const fact =
-        factIndex !== undefined && !layout.suppressedFactIndexes?.includes(factIndex)
-          ? media?.[factIndex]
-          : undefined;
-      return fact &&
-        isImageMediaFact(fact) &&
-        !fact.hydrationSuppressed &&
-        fact.url?.startsWith("media://inbound/") &&
-        requesterInput(entry, slot, fact.url)
-        ? [{ kind: "image" as const, url: fact.url, entryId: entry.id, slot }]
-        : [];
-    });
+    const images =
+      params.forkImageInput && requesterInput(entry)
+        ? savedCliForkImages(message)?.flatMap((image) =>
+            requesterInput(entry, image.slot, image.url) ? [{ ...image, entryId: entry.id }] : [],
+          )
+        : undefined;
     const content = annotateInterSessionPromptText(
-      coerceHistoryText(message.content) || (images?.length ? "[Image attachment]" : ""),
+      coerceHistoryText(message.content) || (images?.length ? IMAGE_ATTACHMENT_MARKER : ""),
       provenance,
     );
     return content ? { entry, images, message: { role: message.role, content } } : undefined;
@@ -572,7 +637,8 @@ export async function loadCliSessionPromptContext(
     nativeSessionId?: string;
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
-    forkImageInput?: { workspaceDir: string; maxDimensionPx?: number };
+    forkImageInput?: CliForkImageInput;
+    recoverForkImages?: boolean;
     provider?: string;
     runId?: string;
     cliSessionBinding?: CliSessionBinding;
@@ -661,27 +727,36 @@ export async function loadCliSessionPromptContext(
           entry.id !== currentUserEntryId &&
           (entry.message.role === "user" || entry.message.role === "assistant"),
       );
+  const anchoredOpening = Boolean(
+    params.sessionManager &&
+    params.forkRequesterUserEntryId &&
+    params.forkImageInput &&
+    !params.nativeSessionId &&
+    !contentBlocked,
+  );
+  const forkOpening = copiedOpening || anchoredOpening;
   const handoff =
-    nativeHandoff || copiedOpening
-      ? renderCliPreservedTurns(entries, replies, params, copiedOpening)
+    nativeHandoff || forkOpening
+      ? renderCliPreservedTurns(entries, replies, params, forkOpening)
       : undefined;
   const media = handoff?.images ?? [];
   const loaded =
-    params.forkImageInput && (handoff?.forkReplay || copiedOpening) && media.length
-      ? await detectAndLoadPromptImages({
-          ...params.forkImageInput,
-          prompt: "",
-          model: { input: ["image"] },
-          maxBytes: MAX_IMAGE_BYTES,
-          media: media.slice(0, MAX_CLI_FORK_IMAGES),
-        })
+    params.forkImageInput && (handoff?.forkReplay || forkOpening) && media.length
+      ? await loadCliForkImages(params.forkImageInput, media.slice(0, MAX_CLI_FORK_IMAGES))
       : undefined;
+  const imageContext = anchoredOpening
+    ? loaded?.images.length
+      ? "The attached images belong to the selected user message in the conversation history."
+      : undefined
+    : handoff?.context;
   const resume = {
     freshForkImageContext: loaded?.images.length ? handoff?.freshForkImageContext : undefined,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
-        ? handoff?.context + "\n[Some requester images could not be included.]"
-        : handoff?.context,
+        ? [imageContext, "[Some requester images could not be included.]"]
+            .filter(Boolean)
+            .join("\n")
+        : imageContext,
     forkImages: loaded?.images,
     forkImageSources: loaded
       ? new Map(
@@ -776,7 +851,15 @@ export async function loadCliSessionPromptContext(
     }
     const message = projectSessionContextMessage(selected);
     if (message) {
-      historyMessages.push(message);
+      historyMessages.push(
+        anchoredOpening &&
+          entry.type === "message" &&
+          handoff?.entries.has(entry) &&
+          message.role === "user" &&
+          !coerceHistoryText(message.content)
+          ? { ...message, content: IMAGE_ATTACHMENT_MARKER }
+          : message,
+      );
     }
   }
   // Reference notes remain bounded recovery context, independent of the resume cursor.
@@ -818,6 +901,14 @@ export async function loadCliSessionPromptContext(
           id,
           role: message.role,
           content: message.content,
+          images:
+            params.recoverForkImages &&
+            message.role === "user" &&
+            !isExcludedFromModelReplay(message) &&
+            normalizeInputProvenance("provenance" in message ? message.provenance : undefined)
+              ?.kind !== "internal_system"
+              ? savedCliForkImages(message)
+              : undefined,
           timestamp,
           toolName: message.role === "toolResult" ? message.toolName : undefined,
           isError: message.role === "toolResult" ? message.isError : undefined,

@@ -68,6 +68,7 @@ export type PreparedPoolPresenceOptions = {
       projectRepository?: RepositoryWorkerProjectSnapshot;
       repository?: { agentId: string; url: string; ref?: string };
       executionMode?: "worker-turn" | "remote-exec";
+      reusePreparedSetup?: true;
       assertCurrent?: () => void;
       signal?: AbortSignal;
     },
@@ -356,6 +357,7 @@ export function createPreparedPoolPresence(
       ...(retained && previous
         ? { projectRepository: previous.project }
         : { repository: source.repository }),
+      reusePreparedSetup: true,
       executionMode: source.executionMode,
       signal,
     });
@@ -363,7 +365,9 @@ export function createPreparedPoolPresence(
     const admittedProject = intent.profileSnapshot.project;
     const preparation = admittedProject?.preparation;
     if (!admittedProject || !("source" in admittedProject) || !preparation) {
-      throw new Error("Human-presence demand requires an admitted repository preparation");
+      throw new Error(
+        "Presence could not admit repository preparation. Start a session as an administrator to authorize the current setup recipe.",
+      );
     }
     const { preparation: _preparation, ...project } = admittedProject;
     state = {

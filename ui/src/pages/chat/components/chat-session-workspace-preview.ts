@@ -1,4 +1,5 @@
 import { toErrorObject } from "@openclaw/normalization-core";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
@@ -150,7 +151,7 @@ export function openWorkspaceItem(
         const resultPromise = readResult(controller.signal);
         const [result, applyPreview] = await Promise.all([
           resultPromise,
-          import("./chat-session-workspace-preview.runtime.ts").then(
+          retryControlUiImport(() => import("./chat-session-workspace-preview.runtime.ts")).then(
             ({ applyWorkspacePreview }) => applyWorkspacePreview,
           ),
         ]);

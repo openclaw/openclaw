@@ -138,7 +138,7 @@ export function isMainPackageTarget(value: string | null): boolean {
 function isExplicitPackageInstallSpec(value: string): boolean {
   const trimmed = value.trim();
   return (
-    /\.(?:tgz|tar\.gz)$/iu.test(trimmed) ||
+    /\.(?:tgz|tar\.gz|tar)$/iu.test(trimmed) ||
     trimmed.includes("://") ||
     trimmed.includes("#") ||
     /^(?:file|github|git\+ssh|git\+https|git\+http|git\+file|npm):/i.test(trimmed)
@@ -254,6 +254,9 @@ export function resolveExpectedInstalledVersionFromSpec(
     return null;
   }
   const rawVersion = normalizedSpec.slice(normalizedPackageName.length + 1).trim();
+  if (isExplicitPackageInstallSpec(rawVersion)) {
+    return null;
+  }
   // npm-package-arg classifies registry specs as exact versions with the same
   // loose SemVer check. Everything else may resolve to a different version.
   return validSemver(rawVersion, true);

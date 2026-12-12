@@ -33,11 +33,11 @@ function readableNode(node: Node): number {
     : NodeFilter.FILTER_SKIP;
 }
 
-function readBlock(container: HTMLElement): BlockText {
+function readBlock(container: HTMLElement, acceptNode = readableNode): BlockText {
   const walker = container.ownerDocument.createTreeWalker(
     container,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: readableNode },
+    { acceptNode },
   );
   const nodes: SearchTarget[] = [];
   const starts: number[] = [];
@@ -135,7 +135,7 @@ function textViewportBounds(
   return [from, lo];
 }
 
-function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+function matchText(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
   const { text, nodes, starts, ends } = content;
   const normalized = text.normalize("NFC");
   // Normalize across inline nodes, then translate only matched boundaries back
@@ -186,8 +186,9 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
           node,
           matches: [],
           clip:
-            node.parentElement?.closest(".code-block-viewport, .markdown-table__viewport") ??
-            (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
+            node.parentElement?.closest(
+              ".code-block-viewport, .code-block-json-tree, .markdown-table__viewport, .markdown-math-inline-group",
+            ) ?? (node instanceof HTMLElement && node.dataset.display === "true" ? node : null),
         };
         matched.set(node, entry);
       }
@@ -213,6 +214,37 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
 }
 
 export type SearchHighlightMatcher = ReturnType<typeof createSearchHighlightMatcher>;
+
+function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMatches[] {
+  const matches = matchText(content, pattern, reveal);
+  // A phrase spanning math and prose already has its outer endpoints.
+  if (reveal && matches.length !== 1) {
+    return matches;
+  }
+  return matches.flatMap((entry) => {
+    const { node } = entry;
+    if (!(node instanceof HTMLElement)) {
+      return entry;
+    }
+    // Match visible text, not the duplicate accessibility MathML.
+    const glyphs = readBlock(node, (child) => {
+      if (child instanceof Text) {
+        return NodeFilter.FILTER_ACCEPT;
+      }
+      return child.nodeName === "math" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    });
+    const rendered = matchText(glyphs, pattern, reveal);
+    if (rendered.length) {
+      for (const part of rendered) {
+        part.clip = part.clip ?? entry.clip;
+      }
+      return rendered;
+    }
+    // TeX commands need not have a literal counterpart on screen.
+    reveal?.selectNodeContents(node);
+    return entry;
+  });
+}
 
 export function createSearchHighlightMatcher(pattern: RegExp) {
   let pendingMatch: (() => void) | undefined;

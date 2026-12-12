@@ -39,6 +39,7 @@ import {
   snapshotStructuredInput,
 } from "../agents/harness/structured-input.js";
 import type { SandboxFsBridge } from "../agents/sandbox/fs-bridge.js";
+import { filterToolOperations } from "../agents/tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { expandToolGroups } from "../agents/tool-policy-shared.js";
 import {
@@ -252,7 +253,8 @@ export type { ExecApprovalDecision } from "../infra/exec-approvals.js";
  * `ask` routes to human approval. Consumers must handle `deny` explicitly:
  * do not run or escalate, and return the rationale and rejection guidance to the
  * agent. The configured exec reviewer maps provider failures, timeouts, and
- * invalid responses to `ask`, and detected reviewer-directed injection to `deny`.
+ * invalid responses to `ask`. The reviewer model is instructed to return `deny`
+ * with high risk if it detects prompt injection aimed at the review.
  */
 export type {
   ExecAutoReviewDecision,
@@ -822,4 +824,8 @@ export function classifyAgentHarnessTerminalOutcome(
   return "empty";
 }
 
-export const toolPolicy = Object.freeze({ createToolPolicyMatcher, expandToolGroups });
+export const toolPolicy = Object.freeze({
+  createToolPolicyMatcher,
+  expandToolGroups,
+  filterToolOperations,
+});

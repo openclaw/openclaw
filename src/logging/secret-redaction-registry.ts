@@ -3,7 +3,7 @@ import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js"
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { escapeRegExp } from "../shared/regexp.js";
 
-export const MIN_SECRET_VALUE_LENGTH = 6;
+const MIN_SECRET_VALUE_LENGTH = 6;
 const MAX_SECRET_VALUES = 512;
 
 type SecretValueRedactor = (text: string, mask: (value: string, index: number) => string) => string;

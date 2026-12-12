@@ -28,6 +28,7 @@ import {
 import * as coldCodec from "./session-cold-storage-codec.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
+import { findSessionTranscriptEventInWorker } from "./session-cold-storage-read.worker.js";
 import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import {
@@ -752,4 +753,66 @@ it("reports statement timing for transcript search and cold archive snapshots", 
       }),
     );
   }
+});
+
+it("matches active events from archived navigation when the legacy hot index is absent", async () => {
+  const answer = {
+    type: "message",
+    id: "legacy-answer",
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      content: "Complete legacy answer",
+      __openclaw: { runId: "legacy-run" },
+    },
+  };
+  await replaceTranscriptEvents(fixture.scope, [
+    { type: "session", id: historicalId, version: 3 },
+    ...Array.from({ length: 8 }, (_, index) => ({
+      type: "message",
+      id: `legacy-tool-${index}`,
+      parentId: null,
+      timestamp: new Date(index + 2).toISOString(),
+      message: { role: "toolResult", content: "legacy payload ".repeat(80) },
+    })),
+    answer,
+  ]);
+  await waitForSessionTranscriptIndexReconcile(fixture.options);
+  fixture
+    .database()
+    .prepare("UPDATE session_windows SET updated_at=1, transcript_updated_at=1 WHERE session_id=?")
+    .run(historicalId);
+  await expect(archive(64 * 1024)).resolves.toMatchObject({ archivedTranscripts: 1 });
+
+  const database = fixture.database();
+  const coldArchive = readSessionColdTranscript(database, historicalId)!;
+  expect(readSessionColdChunks(database, coldArchive).length).toBeGreaterThan(1);
+  const records = [...iterateSessionColdRecords(database, fixture.scope.storePath, coldArchive)];
+  expect(records.some((record) => record.kind === "active")).toBe(true);
+  expect(records.some((record) => record.kind === "index")).toBe(true);
+  database.prepare("DELETE FROM transcript_events WHERE session_id=?").run(historicalId);
+  database
+    .prepare("DELETE FROM session_transcript_index_state WHERE session_id=?")
+    .run(historicalId);
+  database
+    .prepare("DELETE FROM session_transcript_active_events WHERE session_id=?")
+    .run(historicalId);
+
+  const matched = findSessionTranscriptEventInWorker(
+    { db: database, path: fixture.scope.storePath },
+    {
+      target: {
+        agentId: fixture.scope.agentId,
+        sessionId: historicalId,
+        sessionKey: fixture.scope.sessionKey,
+      },
+      match: { kind: "active-assistant", runId: "legacy-run" },
+    },
+  );
+  expect(matched).toEqual({ event: answer });
+  expect(readSessionColdTranscript(database, historicalId)).toEqual(coldArchive);
+  const hotEventCount = database
+    .prepare("SELECT COUNT(*) AS count FROM transcript_events WHERE session_id=?")
+    .get(historicalId) as { count: number };
+  expect(hotEventCount.count).toBe(0);
 });

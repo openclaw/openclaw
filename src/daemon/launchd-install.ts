@@ -138,7 +138,7 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
-  const { publication, loaded, previousPid, restoreLoaded, enabled, startAfterBootstrap } =
+  const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap } =
     await withGatewayServiceInstallationRecovery(
       async () => {
         await assertExternalLaunchAgentMutation(args.env, "install");
@@ -181,8 +181,7 @@ export async function installLaunchAgent(
         }
         return {
           publication: captured,
-          loaded: wasLoaded,
-          previousPid: probe.state === "running" ? probe.runtime.pid : undefined,
+          previousJob: wasLoaded ? probe : null,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
           startAfterBootstrap: probe.state === "running" && customRunAtLoad,
@@ -190,13 +189,22 @@ export async function installLaunchAgent(
       },
       async () => false,
     );
-  const bootstrap = async (plistPath: string, actionHint: string) => {
+  const bootstrap = async (
+    plistPath: string,
+    actionHint: string,
+    replacedJob?: typeof previousJob,
+  ) => {
     await bootstrapLaunchAgentOrThrow({
       domain,
       serviceTarget,
       plistPath,
       actionHint,
       retryPendingTeardown: true,
+      replacement: replacedJob?.programArguments && {
+        previousArguments: replacedJob.programArguments,
+        previousRuns: replacedJob.runs,
+        install: args,
+      },
       assertCurrent: assertGatewayServiceUpdateCurrent,
       preserveAutoStart: args.preserveAutoStart,
       preservedEnabled: enabled,
@@ -223,10 +231,10 @@ export async function installLaunchAgent(
     await assertNoSystemLaunchDaemonOwnership(label);
     assertGatewayServiceUpdateCurrent();
     activationAttempted = true;
-    if (loaded) {
+    if (previousJob) {
       await bootoutLaunchAgent(serviceTarget);
     }
-    await bootstrap(published.plistPath, "openclaw gateway install --force");
+    await bootstrap(published.plistPath, "openclaw gateway install --force", previousJob);
     assertGatewayServiceUpdateCurrent();
     return published;
   };
@@ -253,7 +261,10 @@ export async function installLaunchAgent(
             // bootout can return while a booted-out job's processes, the replacement's or the
             // previous agent's, are still exiting, and the hook may change files they run from,
             // so it runs only once they are gone.
-            const pids = [previousPid, current.state === "running" ? current.runtime.pid : 0];
+            const pids = [
+              previousJob?.runtime.pid,
+              current.state === "running" ? current.runtime.pid : 0,
+            ];
             failure = await waitForLaunchAgentUnloaded(
               serviceTarget,
               pids.filter((pid): pid is number => pid !== undefined && pid > 1),
