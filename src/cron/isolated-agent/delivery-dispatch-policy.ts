@@ -414,14 +414,18 @@ export async function retryTransientDirectCronDelivery<T>(params: {
 export async function waitForCronDeliveryConversation(
   params: Pick<
     DispatchCronDeliveryParams,
-    "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait"
+    "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait" | "cfgWithAgentDefaults"
   >,
   timeoutMs = 5 * 60_000,
 ): Promise<"idle" | "waited" | "timed-out"> {
   if (!params.resolvedDelivery.ok || !waitsForCronDestinationReply(params.job)) {
     return "idle";
   }
-  const pending = pendingRepliesTo(params.resolvedDelivery);
+  const pending = await pendingRepliesTo(
+    params.cfgWithAgentDefaults,
+    params.resolvedDelivery,
+    params.abortSignal,
+  );
   if (!pending.length) {
     return "idle";
   }

@@ -64,6 +64,7 @@ import { normalizeMatrixUserId, resolveMatrixDirectTarget } from "./matrix/monit
 import { buildMatrixRoomScopeTree, resolveMatrixRoomScopePath } from "./matrix/monitor/rooms.js";
 import type { MatrixProbe } from "./matrix/probe.js";
 import {
+  isMatrixRoomId,
   normalizeMatrixMessagingTarget,
   normalizeMatrixResolvableTarget,
   resolveMatrixDirectUserId,
@@ -95,6 +96,11 @@ const loadMatrixMonitorModule = createLazyRuntimeModule(() =>
     loadMatrixMonitorModule.clear();
     throw error;
   }),
+);
+
+const loadMatrixClient = createLazyRuntimeNamedExport(
+  () => import("./matrix/client-bootstrap.js"),
+  "withResolvedRuntimeMatrixClient",
 );
 
 const loadMatrixResolver = createLazyRuntimeNamedExport(
@@ -481,6 +487,17 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         resolveOutboundSessionRoute: resolveMatrixOutboundSessionRoute,
         prepareConversationRouteOwnersAsync: prepareMatrixConversationRouteOwnersAsync,
         targetResolver: {
+          resolveConversationTarget: async ({ cfg, accountId, to, signal }) => {
+            const alias = normalizeMatrixResolvableTarget(to);
+            if (!alias.startsWith("#") || signal?.aborted) {
+              return undefined;
+            }
+            const withClient = await loadMatrixClient();
+            return withClient({ cfg, accountId, readiness: "none" }, async (client) => {
+              const id = await client.resolveRoom(alias);
+              return id && isMatrixRoomId(id) ? id : undefined;
+            });
+          },
           looksLikeId: (raw) => {
             const trimmed = raw.trim();
             if (!trimmed) {

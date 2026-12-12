@@ -5,6 +5,7 @@ import { hasDescendantRunAwaitingSettleFromRuns } from "../../agents/subagents/r
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { trackReplyDestination } from "../../auto-reply/reply/active-reply-destinations.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
+import * as channels from "../../channels/plugins/index.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type * as SessionAccessor from "../../config/sessions/session-accessor.js";
 import type * as SessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
@@ -359,7 +360,13 @@ describe("dispatchCronDelivery", () => {
   });
 
   describe("a turn running in the delivery chat", () => {
-    const chatTurn = (sessionKey: string, route = { channel: "telegram", to: "123456" }) => {
+    const chatTurn = (
+      sessionKey: string,
+      route: { channel: string; to: string; threadId?: number } = {
+        channel: "telegram",
+        to: "123456",
+      },
+    ) => {
       const operation = createReplyOperation({
         sessionKey,
         sessionId: `turn:${sessionKey}`,
@@ -536,6 +543,44 @@ describe("dispatchCronDelivery", () => {
         turn.complete();
       }
     });
+
+    it.each([
+      { id: "-100123", accountId: "default", threadId: 4, holds: true },
+      { id: "-100456", accountId: "default", threadId: 4, holds: false },
+      { id: "-100123", accountId: "other", threadId: 4, holds: false },
+      { id: "-100123", accountId: "default", threadId: 5, holds: false },
+      { id: undefined, accountId: "default", threadId: 4, holds: false },
+    ])(
+      "checks a channel alias against $id / $accountId / $threadId",
+      async ({ id, accountId, threadId, holds }) => {
+        const plugin = routePlugin("telegram", routeFixture());
+        const resolveConversationTarget = vi.fn(async () => id);
+        plugin.messaging = { targetResolver: { resolveConversationTarget } };
+        const lookup = vi.spyOn(channels, "getChannelPlugin").mockReturnValue(plugin);
+        const turn = chatTurn("agent:ops:telegram:group:-100123", {
+          channel: "telegram",
+          to: "-100123",
+          threadId: 4,
+        });
+        const params = makeBaseParams({ synthesizedText: "Report" });
+        params.resolvedDelivery = makeResolvedDelivery({
+          to: "@pickup_reports",
+          accountId,
+          threadId,
+        });
+        const onLaneWait = vi.fn(() => turn.complete());
+        params.onLaneWait = onLaneWait;
+        try {
+          expectDelivered(await dispatchCronDelivery(params));
+          expect(onLaneWait).toHaveBeenCalledTimes(holds ? 2 : 0);
+          expect(send).toHaveBeenCalledOnce();
+          expect(params.resolvedDelivery.to).toBe("@pickup_reports");
+        } finally {
+          turn.complete();
+          lookup.mockRestore();
+        }
+      },
+    );
 
     it.each(destinationReplyCases)(
       "checks the busy destination for $schedule.kind / $payload.kind (hold=$holds)",

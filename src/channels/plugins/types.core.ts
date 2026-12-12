@@ -641,6 +641,13 @@ export type ChannelMessagingAdapter = {
   }) => ReplyPayload | null;
   hasStructuredReplyPayload?: (params: { payload: ReplyPayload }) => boolean;
   targetResolver?: {
+    /** Confirm an alias for conversation comparison only. Never change the send route. */
+    resolveConversationTarget?: (params: {
+      cfg: OpenClawConfig;
+      accountId?: string;
+      to: string;
+      signal?: AbortSignal;
+    }) => Promise<string | undefined>;
     looksLikeId?: (raw: string, normalized?: string) => boolean;
     hint?: string;
     /** Bare words that are command/session references for this channel, not literal destinations. */

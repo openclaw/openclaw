@@ -616,7 +616,7 @@ export async function cronRunQueuesBehindCaller(params: {
     );
     if (resolved.ok) {
       const ownsReply = waitsForCronDestinationReply(job)
-        ? callerReplyTargets(caller, resolved)
+        ? await callerReplyTargets(cfg, caller, resolved)
         : undefined;
       return ownsReply ?? isCallerSession(resolved.sessionRoute?.sessionKey);
     }

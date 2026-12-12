@@ -1,12 +1,18 @@
 import { createRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withEnv } from "openclaw/plugin-sdk/test-env";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { matrixPlugin } from "./channel.js";
 import { resolveMatrixAccount } from "./matrix/accounts.js";
+import { withResolvedRuntimeMatrixClient } from "./matrix/client-bootstrap.js";
 import { resolveMatrixAuthContext } from "./matrix/client/config.js";
 import type { MatrixSetupInput } from "./setup-config.js";
 import { installMatrixTestRuntime } from "./test-runtime.js";
 import type { CoreConfig } from "./types.js";
+
+const resolveRoom = vi.hoisted(() => vi.fn());
+vi.mock("./matrix/client-bootstrap.js", () => ({
+  withResolvedRuntimeMatrixClient: vi.fn(async (_options, run) => run({ resolveRoom })),
+}));
 
 function config(matrix: NonNullable<CoreConfig["channels"]>["matrix"]): CoreConfig {
   return { channels: { matrix } };
@@ -43,6 +49,25 @@ const accountConfig = (
 ) => config({ accounts: account });
 
 describe("matrix target classification", () => {
+  it("confirms a room alias through the sending account without searching by name", async () => {
+    const resolve = matrixPlugin.messaging?.targetResolver?.resolveConversationTarget;
+    const params = { cfg: {}, accountId: "ops" };
+    resolveRoom.mockResolvedValueOnce("!room:example.org").mockResolvedValueOnce(null);
+    expect(await resolve?.({ ...params, to: "matrix:room:#pickup:example.org" })).toBe(
+      "!room:example.org",
+    );
+    expect(withResolvedRuntimeMatrixClient).toHaveBeenCalledWith(
+      expect.objectContaining({ cfg: params.cfg, accountId: "ops", readiness: "none" }),
+      expect.any(Function),
+    );
+    expect(resolveRoom).toHaveBeenCalledExactlyOnceWith("#pickup:example.org");
+    expect(await resolve?.({ ...params, to: "!room:example.org" })).toBeUndefined();
+    expect(await resolve?.({ ...params, to: "pickup" })).toBeUndefined();
+    expect(await resolve?.({ ...params, to: "@ops:example.org" })).toBeUndefined();
+    expect(resolveRoom).toHaveBeenCalledOnce();
+    expect(await resolve?.({ ...params, to: "#unknown:example.org" })).toBeUndefined();
+  });
+
   it("distinguishes users from rooms", () => {
     expect(inferType({ to: "@owner:example.org" })).toBe("direct");
     expect(inferType({ to: "!room:example.org" })).toBe("channel");

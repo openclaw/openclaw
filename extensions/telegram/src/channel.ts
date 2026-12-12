@@ -107,7 +107,9 @@ import { withTelegramStartupProbeSlot } from "./startup-probe-limiter.js";
 import { collectTelegramStatusIssues } from "./status-issues.js";
 import {
   normalizeTelegramChatId,
+  normalizeTelegramLookupTarget,
   parseTelegramTarget,
+  replaceTelegramTargetChatId,
   telegramDirectMessaging,
 } from "./targets.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
@@ -214,6 +216,22 @@ telegramMessageAdapter.durableFinal = {
   ...telegramMessageAdapter.durableFinal,
   ...telegramDurableFinalPolicy,
 };
+
+function lookupAccountChatId(
+  account: ReturnType<typeof resolveTelegramAccount>,
+  chatId: string,
+  signal?: AbortSignal,
+) {
+  // Runtime lookups honor configured routing. Doctor deliberately omits these settings.
+  return lookupTelegramChatId({
+    token: account.token.trim(),
+    chatId,
+    signal,
+    proxyUrl: account.config.proxy,
+    apiRoot: account.config.apiRoot,
+    network: account.config.network,
+  });
+}
 
 function normalizeTelegramAcpConversationId(conversationId: string, parentConversationId?: string) {
   const parsed = parseTelegramTopicConversation({ conversationId, parentConversationId });
@@ -505,6 +523,19 @@ export const telegramPlugin = createChatChannelPlugin({
         };
       },
       targetResolver: {
+        resolveConversationTarget: async ({ cfg, accountId, to, signal }) => {
+          const handle = normalizeTelegramLookupTarget(parseTelegramTarget(to).chatId);
+          if (!handle?.startsWith("@")) {
+            return undefined;
+          }
+          const account = resolveTelegramAccount({ cfg, accountId });
+          if (!account.token.trim()) {
+            return undefined;
+          }
+          const id = await lookupAccountChatId(account, handle, signal);
+          const chatId = id && normalizeTelegramChatId(id);
+          return chatId ? replaceTelegramTargetChatId(to, chatId) : undefined;
+        },
         looksLikeId: looksLikeTelegramTargetId,
         hint: "<chatId>",
         reservedLiterals: ["current", "self", "this", "me"],
@@ -543,15 +574,7 @@ export const telegramPlugin = createChatChannelPlugin({
             }
             const normalized = trimmed.startsWith("@") ? trimmed : `@${trimmed}`;
             try {
-              const id = await lookupTelegramChatId({
-                token,
-                chatId: normalized,
-                // Runtime requests honor configured routing. Doctor intentionally omits these
-                // fields so repair does not send the bot token to config-controlled endpoints.
-                proxyUrl: account.config.proxy,
-                apiRoot: account.config.apiRoot,
-                network: account.config.network,
-              });
+              const id = await lookupAccountChatId(account, normalized);
               if (!id) {
                 return unresolved(
                   input,

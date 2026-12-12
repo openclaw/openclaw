@@ -85,6 +85,7 @@ it("starts a ninth due job while eight finished reports wait for their replies",
     nowMs: () => nowMs,
     runIsolatedAgentJob: async ({ job, onLaneWait }) => {
       await waitForCronDeliveryConversation({
+        cfgWithAgentDefaults: {},
         job,
         resolvedDelivery: makeResolvedDelivery({ to: job.id === "report-8" ? "999999" : "123456" }),
         onLaneWait: (info) => {
@@ -649,6 +650,7 @@ it("releases the extra provider slot only when the report enters delivery", asyn
       if (job.id === report.id) {
         await prepared.promise;
         await waitForCronDeliveryConversation({
+          cfgWithAgentDefaults: {},
           job,
           resolvedDelivery: makeResolvedDelivery(),
           onLaneWait,

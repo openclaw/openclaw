@@ -5,6 +5,7 @@ import {
 } from "../../agents/cron-creator-authority-context.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { trackReplyDestination } from "../../auto-reply/reply/active-reply-destinations.js";
+import * as channels from "../../channels/plugins/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { destinationReplyCases } from "../../cron/isolated-agent/delivery-dispatch.test-fixtures.js";
 import * as cronDeliveryTarget from "../../cron/isolated-agent/delivery-target.js";
@@ -12,6 +13,7 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { routeFixture, routePlugin } from "../../infra/outbound/outbound-session.test-helpers.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import {
   createCronCreatorAuthorityRunScope,
@@ -198,6 +200,16 @@ export function registerCronRunWaitTests({
   );
 
   it.each([
+    {
+      channel: "telegram",
+      callerKey: "agent:ops:telegram:group:-100123",
+      transportKey: "agent:main:main",
+      from: "-100123",
+      to: "@pickup_reports",
+      waits: false,
+      schedule: { kind: "every" as const, everyMs: 60000 },
+      payload: { kind: "agentTurn" as const, message: "Report" },
+    },
     ...destinationReplyCases.map(({ schedule, payload, holds }) => ({
       channel: "telegram",
       callerKey: "agent:ops:telegram:group:-100123",
@@ -243,6 +255,18 @@ export function registerCronRunWaitTests({
         sessionId: "caller",
         resetTriggered: false,
       });
+      const lookup =
+        to === "@pickup_reports"
+          ? vi.spyOn(channels, "getChannelPlugin").mockReturnValue({
+              ...routePlugin(channel, routeFixture()),
+              messaging: {
+                targetResolver: {
+                  resolveConversationTarget: async ({ to: address }) =>
+                    address === "@pickup_reports" ? "-100123" : undefined,
+                },
+              },
+            })
+          : undefined;
       trackReplyDestination(turn, { channel, to: from });
       try {
         const job = createCronJob({
@@ -254,6 +278,7 @@ export function registerCronRunWaitTests({
         await runAsAdministrator("ops", callerKey, job, waits);
       } finally {
         turn.complete();
+        lookup?.mockRestore();
         route.mockRestore();
       }
     },
