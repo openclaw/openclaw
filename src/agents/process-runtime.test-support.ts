@@ -40,6 +40,11 @@ export const agentProcessTestEntrypoints = {
     sourceWorkerName: "provider-local-service",
     distWorkerPath: "agents/provider-local-service.js",
   },
+  processRegistryRetention: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "bash-process-registry.retention.test-support",
+    distWorkerPath: "agents/bash-process-registry.retention.test-support.js",
+  },
   lifecycleCreationRetention: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "lifecycle-creation.retention.test-support",

@@ -216,7 +216,11 @@ orphanRoot.stdout.on("data", (chunk) => {
   orphanPids += chunk;
 });
 await once(orphanRoot, "close");
-const [deniedPid, laterPid] = orphanPids.split(",").map(Number);
+const reportedPids = orphanPids.split(",").map(Number);
+const children = retryOwner.children();
+assert.equal(children.length, 2);
+assert.deepEqual(new Set(children), new Set(reportedPids));
+const [deniedPid, laterPid] = children;
 assert.ok(deniedPid && laterPid);
 const realKill = process.kill.bind(process);
 const attempted: number[] = [];

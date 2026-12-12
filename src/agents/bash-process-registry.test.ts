@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { runRetentionNodeScript } from "../../test/helpers/run-node-script.js";
 import {
   captureExecRequestOwners,
   withExecRequestOwners,
@@ -36,6 +36,7 @@ import {
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 import { createSessionSlug } from "./session-slug.js";
 
 const drainSession = (session: ProcessSession) => prepareSessionPoll(session, undefined);
@@ -48,15 +49,8 @@ vi.mock("../infra/secure-random.js", () => ({ generateSecureInt: randomMocks.gen
 it("releases unrelated backing storage from live, finished, and staged output", async ({
   signal,
 }) => {
-  const result = await runNodeScript(
-    [
-      "--expose-gc",
-      "--import",
-      "./scripts/tsx.mjs",
-      fileURLToPath(new URL("./bash-process-registry.retention.test-support.ts", import.meta.url)),
-    ],
-    process.env,
-    undefined,
+  const result = await runRetentionNodeScript(
+    agentProcessTestEntrypoints.processRegistryRetention,
     { cwd: fileURLToPath(new URL("../../", import.meta.url)), signal },
   );
   expect(result.error).toBeUndefined();

@@ -190,9 +190,10 @@ if (process.platform === "linux") {
     });
     gc();
     gc();
-    for (const { name, reference } of cleanup.references) {
-      assert.equal(reference.deref() === undefined, true, `retained cleanup must release ${name}`);
-    }
+    const retained = cleanup.references
+      .filter(({ reference }) => reference.deref() !== undefined)
+      .map(({ name }) => name);
+    assert.deepEqual(retained, [], "retained cleanup must release completed state");
     assert.equal(listExecSessionsForCancellation().length, 1);
     assert.equal(existsSync(`/proc/${cleanup.pid}`), true);
     await stopSessionExecProcesses(["cleanup-only"], () => {});
