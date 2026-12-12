@@ -588,7 +588,9 @@ function detail(
   const importing = status === "importing" || status === "waiting";
   const retryImport =
     status === "stopped" ||
-    (scribe.id === "memory" && status === "available" && session?.status === "done");
+    (scribe.id === "memory" &&
+      status === "available" &&
+      (session?.status === "done" || Boolean(session?.activeRunIds?.length)));
   if (!job && status !== "starting" && !importing) {
     const again = button(
       t(
@@ -753,9 +755,21 @@ function detail(
   root.append(grid);
   const runId = snapshot.importRunId;
   if (session && runId) {
-    const stop = control(t("knowledge.scribes.stop"), () =>
-      host.request("chat.abort", { agentId, sessionKey: session.key, runId, userInitiated: true }),
-    );
+    const stop = control(t("knowledge.scribes.stop"), async () => {
+      const result = await host.request<{ aborted: boolean }>("chat.abort", {
+        agentId,
+        sessionKey: session.key,
+        runId,
+        userInitiated: true,
+      });
+      if (result.aborted) {
+        host.ui.showToast({
+          message: t("knowledge.scribes.importStopped"),
+          severity: "info",
+          placement: "action",
+        });
+      }
+    });
     if (status === "waiting") {
       const notice = el("div", undefined, "knowledge-notice scribe-update");
       const message = el("span", t("knowledge.scribes.slowReply"));

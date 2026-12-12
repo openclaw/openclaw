@@ -32,6 +32,7 @@ export default {
     settingUp: "Setting up in its session",
     slowReply: "The assistant didn’t reply in time.",
     stop: "Stop",
+    importStopped: "Import stopped.",
     stopFailed: "Couldn’t stop the import. Try again or open the session.",
     sessionArchived: "Its session is archived. Repair restores it.",
     sessionDeleted: "Its session was deleted. Repair starts a new one.",

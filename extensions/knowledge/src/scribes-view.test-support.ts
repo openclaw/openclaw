@@ -84,6 +84,8 @@ export function fixture(world: {
         };
       case "agents.files.list":
         return { files: [{ name: "MEMORY.md", missing: false, size: 8192 }] };
+      case "chat.abort":
+        return { ok: true, aborted: true, runIds: [params?.runId] };
       case "cron.run":
         return { ok: true, enqueued: true, runId: "run-1" };
       // A declarative add answers `{ created, job }`; an update answers the job.

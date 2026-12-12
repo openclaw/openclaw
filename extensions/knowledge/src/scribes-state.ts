@@ -261,7 +261,10 @@ function memoryImportState(
   if (session.status === "killed" && session.lastRunId?.startsWith(key)) {
     return { status: "stopped" };
   }
-  if (session.status === "done" && session.lastRunId && !session.lastRunId.startsWith(key)) {
+  if (
+    session.activeRunIds?.length ||
+    (session.status === "done" && session.lastRunId && !session.lastRunId.startsWith(key))
+  ) {
     return { status: "available" };
   }
   return undefined;
