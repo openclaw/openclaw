@@ -1274,10 +1274,10 @@ operation. The original profile link, role, configured authority, installation
 ownership, and config-write checks still apply. A new update or triage request
 requires fresh authorization.
 
-Outside the resident launcher, a foreground Gateway with `OPENCLAW_NO_RESPAWN`
-enabled refuses `update.run` before starting the updater. Stop the Gateway, run
-`openclaw update`, and start it again, or relaunch it without
-`OPENCLAW_NO_RESPAWN` to allow control-plane updates.
+Outside the resident launcher, a Gateway with `OPENCLAW_NO_RESPAWN` enabled
+refuses `update.run` and scheduled automatic updates with `restart-unavailable`
+before starting the updater. Stop the Gateway, run `openclaw update`, and start
+it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow Gateway updates.
 
 Each requested update checks the current local installation and Git upstream
 before accepting its target. Git updates build a detached release worktree;
