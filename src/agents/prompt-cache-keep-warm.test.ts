@@ -12,6 +12,7 @@ import { captureSessionTranscriptTargetBinding } from "../config/sessions/transc
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import {
@@ -52,6 +53,10 @@ import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import type { SessionEntry as TranscriptEntry } from "./sessions/session-manager.js";
+import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
+import { restoreSubagentRunsFromDisk } from "./subagents/registry/subagent-registry-persistence.js";
+import { saveSubagentRegistryToSqlite } from "./subagents/registry/subagent-registry-state.fixture.test-support.js";
 
 function resolvedTestModel(contextWindow: number) {
   const authStorage = AuthStorage.inMemory();
@@ -239,6 +244,25 @@ it("defers keep-warm session recovery until host memory returns", async () => {
 });
 
 describe("keep-warm eligibility", () => {
+  const report = {
+    tail: "handoff",
+    inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+  } as const;
+  const person = { runId: "run-person" } as const;
+  const scheduledJob = {
+    runId: "run-scheduled",
+    provenance: { kind: "internal_system", sourceTool: "cron_execution" },
+  } as const;
+  type HandoffRow = Omit<
+    Parameters<typeof seedKeepWarmCandidate>[0],
+    "storePath" | "sessionKey" | "sessionId" | "promptTokens" | "replyTimestamp" | "pings"
+  > & {
+    name: string;
+    promptTokens?: number;
+    /** The registry restarts from its stored rows before the run. */
+    restart?: true;
+    slot?: "ping" | "none";
+  };
   async function seedKeepWarmCandidate(params: {
     storePath: string;
     sessionKey: string;
@@ -259,8 +283,24 @@ describe("keep-warm eligibility", () => {
     inputProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
     /** Another session's message joined the running turn before it yielded. */
     steeredPeer?: true;
-    /** Input provenance of the turn before the last, which can start a delegation. */
+    /** Input provenance of the turn before the last. */
     originProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
+    /**
+     * Earlier turns that spawned children, oldest first: a person's unless given provenance,
+     * spawning from inside an exec call in code mode.
+     */
+    delegations?: ReadonlyArray<{
+      runId: string;
+      provenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
+      codeMode?: true;
+    }>;
+    /** How long before the last turn's input the newest delegation's input arrived. */
+    delegatedAgoMs?: number;
+    /**
+     * Children the registry records for this chat, by the delegation that spawned them; `null`
+     * records no spawning run, `reported` has delivered its completion.
+     */
+    children?: ReadonlyArray<{ delegation: number | null; reported?: true; retired?: true }>;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
@@ -272,10 +312,23 @@ describe("keep-warm eligibility", () => {
       storePath: params.storePath,
     };
     const inputAt = params.replyTimestamp - 2_000;
+    const delegations = params.delegations ?? [];
+    const delegatedAt = (index: number) =>
+      inputAt - (params.delegatedAgoMs ?? 90_000) - (delegations.length - 1 - index) * 1_000;
+    const personDelegation = delegations.findLastIndex((turn) => !turn.provenance);
+    // A child's report is no interaction: the person's last one is their delegation.
+    const lastInteractionAt = delegations.length
+      ? personDelegation < 0
+        ? params.replyTimestamp - 3_600_000
+        : delegatedAt(personDelegation) + 1_000
+      : params.automation
+        ? params.replyTimestamp - 3_600_000
+        : inputAt + 1_000;
+    const earlierAt = (delegations.length ? delegatedAt(0) : params.replyTimestamp) - 10_000;
     await upsertSessionEntryCore(scope, {
       sessionId: params.sessionId,
       updatedAt: params.replyTimestamp,
-      lastInteractionAt: params.automation ? params.replyTimestamp - 3_600_000 : inputAt + 1_000,
+      lastInteractionAt,
       modelProvider: "openai",
       model: "gpt-5.6",
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
@@ -300,7 +353,7 @@ describe("keep-warm eligibility", () => {
       await manager.appendMessageAsync({
         role: "user",
         content: `earlier question ${turn}`,
-        timestamp: params.replyTimestamp - 10_000 + turn * 2,
+        timestamp: earlierAt + turn * 2,
         ...(turn === 2 && params.originProvenance ? { provenance: params.originProvenance } : {}),
       });
       await manager.appendMessageAsync({
@@ -318,8 +371,72 @@ describe("keep-warm eligibility", () => {
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
         stopReason: "stop",
-        timestamp: params.replyTimestamp - 10_000 + turn * 2 + 1,
+        timestamp: earlierAt + turn * 2 + 1,
       });
+    }
+    for (const [index, delegation] of delegations.entries()) {
+      const at = delegatedAt(index);
+      await manager.appendMessageAsync({
+        role: "user",
+        content: `delegate ${index}`,
+        timestamp: at,
+        ...(delegation.provenance ? { provenance: delegation.provenance } : {}),
+      });
+      const toolName = delegation.codeMode ? "exec" : "sessions_spawn";
+      for (const message of [
+        {
+          role: "assistant" as const,
+          content: [
+            { type: "toolCall" as const, id: `call-${index}`, name: toolName, arguments: {} },
+          ],
+          api: "openai-responses" as const,
+          provider: "openai",
+          model: "gpt-5.6",
+          usage: {
+            input: 10,
+            output: 2,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 12,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "toolUse" as const,
+          timestamp: at + 1,
+        },
+        {
+          role: "toolResult" as const,
+          toolCallId: `call-${index}`,
+          toolName,
+          content: [{ type: "text" as const, text: JSON.stringify({ status: "accepted" }) }],
+          isError: false,
+          timestamp: at + 2,
+        },
+      ]) {
+        await manager.appendMessageAsync(attachSessionTranscriptRunId(message, delegation.runId));
+      }
+    }
+    for (const [index, child] of (params.children ?? []).entries()) {
+      const runId = `child-${params.sessionId}-${index}`;
+      const record = createSubagentRunRecord({
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterSessionKey: params.sessionKey,
+        requesterAgentId: "main",
+        expectsCompletionMessage: true,
+        ...(child.delegation === null
+          ? {}
+          : { requesterTurnRunId: delegations[child.delegation]!.runId }),
+        ...(child.reported
+          ? {
+              execution: { status: "terminal", endedAt: inputAt - 1_000 },
+              delivery: { status: "delivered" },
+            }
+          : {}),
+      });
+      subagentRuns.set(runId, record);
+      if (child.retired) {
+        subagentRuns.retireCompletionAuthority(record);
+      }
     }
     await manager.appendMessageAsync({
       role: "user",
@@ -416,7 +533,7 @@ describe("keep-warm eligibility", () => {
     return manager.getBranch().findLast((item) => item.type === "message")!.id;
   }
 
-  it.each([
+  it.each<HandoffRow>([
     { name: "a person's turn waiting on its children", tail: "handoff", slot: "ping" },
     {
       name: "a large person's turn waiting on its children",
@@ -444,19 +561,94 @@ describe("keep-warm eligibility", () => {
       tail: "handoff",
       inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
     },
+    // A child's report starts a turn that waits on the rest of the delegation. It arrives
+    // well after the person's last interaction and never extends it.
     {
-      name: "a child's completion that waits on the rest of a person's delegation",
-      tail: "handoff",
-      inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+      name: "a child's report that waits on the rest of a person's delegation",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
       slot: "ping",
     },
     {
-      name: "a child's completion that waits on the rest of a scheduled job's delegation",
-      tail: "handoff",
-      inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
-      originProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+      name: "a child's report that waits on the rest of a person's code-mode delegation",
+      ...report,
+      delegations: [{ ...person, codeMode: true }],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      slot: "ping",
     },
-  ] as const)("gives $name its slot", async (row) => {
+    {
+      name: "a child's report that waits on the rest of a scheduled job's delegation",
+      ...report,
+      delegations: [scheduledJob],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    {
+      name: "a person's child reporting while a later scheduled job's child runs",
+      ...report,
+      delegations: [person, scheduledJob],
+      children: [{ delegation: 0, reported: true }, { delegation: 1 }],
+    },
+    {
+      name: "a scheduled job's child reporting while a later person's child runs",
+      ...report,
+      delegations: [scheduledJob, person],
+      children: [{ delegation: 0, reported: true }, { delegation: 1 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report that waits on both a person's and a scheduled job's children",
+      ...report,
+      delegations: [person, scheduledJob],
+      children: [{ delegation: 0 }, { delegation: 1 }],
+    },
+    {
+      name: "a child's report that waits on a child with no recorded delegation",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: null }],
+    },
+    {
+      name: "a child's report that waits on a retired child",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: 0, retired: true }],
+    },
+    {
+      name: "a child's report the registry no longer records",
+      ...report,
+      delegations: [person],
+    },
+    {
+      name: "a child's report within 12 hours of a person's delegation",
+      ...report,
+      delegations: [person],
+      delegatedAgoMs: 11 * 3_600_000,
+      children: [{ delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report over 12 hours after a person's delegation",
+      ...report,
+      delegations: [person],
+      delegatedAgoMs: 12 * 3_600_000,
+      children: [{ delegation: 0 }],
+    },
+    {
+      name: "a person's turn waiting on its children after a restart",
+      tail: "handoff",
+      restart: true,
+      slot: "ping",
+    },
+    // Restored children no live task owns no longer attribute a wait.
+    {
+      name: "a child's report that waits on a person's delegation after a restart",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      restart: true,
+    },
+  ])("gives $name its slot", async ({ slot, restart, promptTokens, ...seed }) => {
     await withSessionState("keep-warm-handoff", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
@@ -468,15 +660,16 @@ describe("keep-warm eligibility", () => {
           storePath: scope.storePath,
           sessionKey: "agent:main:dashboard:orchestrator",
           sessionId: "orchestrator-sid",
-          promptTokens: ("promptTokens" in row ? row.promptTokens : undefined) ?? 100_000,
+          promptTokens: promptTokens ?? 100_000,
           replyTimestamp: replyTs,
           pings: 2,
-          tail: row.tail,
-          ...("automation" in row ? { automation: true as const } : {}),
-          ...("inputProvenance" in row ? { inputProvenance: row.inputProvenance } : {}),
-          ...("steeredPeer" in row ? { steeredPeer: true as const } : {}),
-          ...("originProvenance" in row ? { originProvenance: row.originProvenance } : {}),
+          ...seed,
         });
+        if (restart) {
+          saveSubagentRegistryToSqlite(new Map(subagentRuns));
+          subagentRuns.clear();
+          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        }
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
         });
@@ -512,13 +705,12 @@ describe("keep-warm eligibility", () => {
           through: params.source.entryId,
         }));
         // The prewarm reads through the children's handoff, every call answered.
-        expect(sent).toEqual(
-          "slot" in row && row.slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : [],
-        );
+        expect(sent).toEqual(slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : []);
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();
         promptCacheKeepWarmState.recovered = recovered;
+        subagentRuns.clear();
         vi.restoreAllMocks();
       }
     });

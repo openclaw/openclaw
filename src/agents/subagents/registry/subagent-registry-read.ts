@@ -352,6 +352,35 @@ export function readLiveSessionSubagentYieldWait({
   return undefined;
 }
 
+/**
+ * Requester runs that spawned the children a chat still awaits. Undefined when one of them
+ * has no recorded spawning run, so the wait cannot be attributed to a turn.
+ */
+export function listAwaitedSubagentSpawningRunIds(
+  requesterSessionKey: string,
+  agentId: string,
+): ReadonlySet<string> | undefined {
+  const runIds = new Set<string>();
+  for (const child of getSubagentRunsForRequesterSession(requesterSessionKey)) {
+    if (
+      resolveRecordedRequester(child) !== agentId ||
+      subagentRuns.isCompletionAuthorityRetired(child) ||
+      !owesRequesterCompletion(child) ||
+      (child.execution.status === "terminal" &&
+        !isYieldedSubagentRun(child) &&
+        child.delivery?.status !== "pending" &&
+        child.delivery?.status !== "in_progress")
+    ) {
+      continue;
+    }
+    if (!child.requesterTurnRunId) {
+      return undefined;
+    }
+    runIds.add(child.requesterTurnRunId);
+  }
+  return runIds;
+}
+
 export function resolveSessionYieldWait(
   sessionKey: string,
   session: Pick<

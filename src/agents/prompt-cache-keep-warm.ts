@@ -37,6 +37,7 @@ import {
   normalizeInputProvenance,
 } from "../sessions/input-provenance.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
@@ -396,26 +397,21 @@ async function readPlan(
   }
   // A person started the turn that made the last request: the row records an interaction at
   // (chat) or after (agent command) that turn's input. Automation and event turns record none.
-  const turnInputs = branch
-    .slice(0, settled.index)
-    .flatMap((item) =>
-      item.type === "message" && item.message.role === "user" && !isSteeredTurnInput(item.message)
-        ? [item.message]
-        : [],
-    );
-  const inputAt = turnInputs.at(-1)?.timestamp;
-  const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
-  // A scheduled job or another session can run soon after the person's last interaction. A
-  // child's completion report continues the work its delegation started, so a handoff takes
-  // its origin from the newest input that is not one; none within the window admits nothing.
-  const origin = turnInputs.findLast(
-    (message) => !isCompletionReportInputProvenance(Reflect.get(message, "provenance")),
-  );
-  const hostInput =
-    handoff &&
-    (!origin ||
-      isHostGeneratedInputProvenance(normalizeInputProvenance(Reflect.get(origin, "provenance"))));
-  if (hostInput || (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000))) {
+  const turnInput = branch[findTurnInputIndex(branch, settled.index)];
+  const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
+  let turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
+  let interactionAt = entry.lastInteractionAt;
+  if (handoff) {
+    const origin = await readHandoffOrigin(branch, settled.index, candidate);
+    if (!origin) {
+      return "not interactive";
+    }
+    turnStartedAt = origin.inputAt;
+    // A child's report never starts or extends the person's time: a re-yield keeps the
+    // delegation's interaction, so the series keeps its original expiry.
+    interactionAt = origin.continued ? origin.inputAt : interactionAt;
+  }
+  if (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000)) {
     return "not interactive";
   }
   const { pings, pingedAt } = readStoredPromptCacheKeepWarm(entry, last.id, route);
@@ -428,12 +424,68 @@ async function readPlan(
     // An automation-driven session's idle stretch starts at its last reply.
     interactionAt: compaction
       ? Math.max(entry.lastInteractionAt ?? 0, anchorAt)
-      : (entry.lastInteractionAt ?? anchorAt),
+      : (interactionAt ?? anchorAt),
     promptTokens,
     ...(compaction ? { compaction } : {}),
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
+}
+
+/** The input that started the turn ending before `end`; steering joins a running turn. */
+function findTurnInputIndex(branch: ReturnType<SessionManager["getBranch"]>, end: number): number {
+  return branch.findLastIndex(
+    (item, index) =>
+      index < end &&
+      item.type === "message" &&
+      item.message.role === "user" &&
+      !isSteeredTurnInput(item.message),
+  );
+}
+
+/** A person's input, with its time; a scheduled job's, another session's or a report's is not. */
+function readPersonInputAt(item: ReturnType<SessionManager["getBranch"]>[number] | undefined) {
+  if (item?.type !== "message" || typeof item.message.timestamp !== "number") {
+    return undefined;
+  }
+  const provenance = normalizeInputProvenance(Reflect.get(item.message, "provenance"));
+  return isHostGeneratedInputProvenance(provenance) ? undefined : item.message.timestamp;
+}
+
+/**
+ * When a person started the delegation a handoff waits on. A turn a child's report started
+ * continues the turn that spawned the children still awaited, which the registry records; a
+ * scheduled, peer-session, mixed or no longer recorded origin gets none.
+ */
+async function readHandoffOrigin(
+  branch: ReturnType<SessionManager["getBranch"]>,
+  end: number,
+  candidate: Candidate,
+): Promise<{ inputAt: number; continued: boolean } | undefined> {
+  const inputIndex = findTurnInputIndex(branch, end);
+  const input = branch[inputIndex];
+  if (
+    input?.type !== "message" ||
+    !isCompletionReportInputProvenance(Reflect.get(input.message, "provenance"))
+  ) {
+    const inputAt = readPersonInputAt(input);
+    return inputAt === undefined ? undefined : { inputAt, continued: false };
+  }
+  const { listAwaitedSubagentSpawningRunIds } =
+    await import("./subagents/registry/subagent-registry-read.js");
+  const runIds = listAwaitedSubagentSpawningRunIds(candidate.sessionKey, candidate.agentId);
+  if (runIds?.size !== 1) {
+    return undefined;
+  }
+  const spawnedAt = branch.findIndex(
+    (item, index) =>
+      index < inputIndex &&
+      item.type === "message" &&
+      runIds.has(readSessionTranscriptRunId(item.message) ?? ""),
+  );
+  const inputAt =
+    spawnedAt < 0 ? undefined : readPersonInputAt(branch[findTurnInputIndex(branch, spawnedAt)]);
+  return inputAt === undefined ? undefined : { inputAt, continued: true };
 }
 
 /**
