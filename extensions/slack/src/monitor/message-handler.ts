@@ -348,8 +348,7 @@ export function createSlackMessageHandler(params: {
                   ? fanInChannelIngressLifecycles(entries.map((entry) => entry.buffered?.lifecycle))
                       .lifecycle
                   : undefined;
-              const turnAdoptionLifecycle: PreparedSlackMessage["turnAdoptionLifecycle"] =
-                batch ?? lastLifecycle;
+              const turnAdoptionLifecycle = batch ?? lastLifecycle;
               let visibleDrop = false;
               let settlementHandedOff = false;
               try {
@@ -424,13 +423,6 @@ export function createSlackMessageHandler(params: {
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
-                  ...(queuedMessage && {
-                    queuedMessage,
-                    onSettled: () => {
-                      queuedMessage.onSettled();
-                      return turnAdoptionLifecycle?.onSettled?.();
-                    },
-                  }),
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;
@@ -439,7 +431,7 @@ export function createSlackMessageHandler(params: {
                     await admissionLifecycle.onAdopted();
                   },
                   onDeferred: () => {
-                    turnAdoptionLifecycle?.onDeferred?.();
+                    turnAdoptionLifecycle?.onDeferred();
                     const admissionAccepted = admissionLifecycle.onDeferred();
                     if (admissionAccepted === false) {
                       return false;
@@ -485,6 +477,14 @@ export function createSlackMessageHandler(params: {
                       }
                     : undefined,
                 };
+                if (queuedMessage) {
+                  const { onSettled } = prepared.turnAdoptionLifecycle;
+                  prepared.turnAdoptionLifecycle.queuedMessage = queuedMessage;
+                  prepared.turnAdoptionLifecycle.onSettled = () => {
+                    queuedMessage.onSettled();
+                    return onSettled?.();
+                  };
+                }
                 onPrepared?.(prepared);
                 if (surviving.length > 1 && sourceMessageIds.length > 0) {
                   prepared.ctxPayload.MessageSids = sourceMessageIds;
