@@ -63,7 +63,6 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
   setCanonicalUserProfileRole,
@@ -87,7 +86,6 @@ import {
   resolveCronSessionMock,
   runEmbeddedAgentMock,
 } from "./isolated-agent/run.test-harness.js";
-import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import type { CronEvent } from "./service.js";
 import { createNativeGitHubReadFixture } from "./service.pr-automation-github.test-support.js";
@@ -97,8 +95,6 @@ import { onTimer } from "./service/timer.test-support.js";
 import { runCronSessionTurn } from "./session-run.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
-import { cronStoreKey } from "./store/key.js";
-import { maintainCronRunHistory } from "./store/run-history.js";
 import { createCronScriptRuntime } from "./trigger-script.js";
 
 const sessionRunner = vi.hoisted(() => ({
@@ -118,7 +114,7 @@ vi.mock("../agents/embedded-agent-runner/run.js", () => ({
   runEmbeddedAgent: sessionRunner.runEmbedded,
 }));
 
-export const publicationCommands = publicationCommandMocks;
+const publicationCommands = publicationCommandMocks;
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
 await Promise.all([
   import("../auto-reply/dispatch.js"),
@@ -146,7 +142,7 @@ export const agentResult = () => ({
 // Scheduled runs check that the session creator's recorded human owner still exists.
 installRequesterCronAuthorityTestHooks("pr-automation-owner@example.test");
 const createRepo = useManagedWorktreeTestRepository();
-export const localCommands =
+const localCommands =
   await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
 beforeEach(() => {
   publicationCommands.run.mockImplementation(localCommands.runCommandBuffered);
@@ -201,6 +197,7 @@ export async function createFixture(
   legacy = false,
   direct = false,
   messageOverride?: string,
+  triggerScript?: string,
 ) {
   const repoRoot = await createRepo(path.join(stateDir, "source"));
   const repositoryIdentity = await managedWorktrees.resolveRepositoryIdentity(repoRoot);
@@ -377,6 +374,7 @@ export async function createFixture(
       ...ciAutomationJobSpec(selected, option),
       enabled: false,
       ...(legacy ? { trigger: undefined } : {}),
+      ...(triggerScript ? { trigger: { script: triggerScript } } : {}),
       ...(messageOverride
         ? { payload: { kind: "agentTurn" as const, message: messageOverride } }
         : {}),
@@ -448,7 +446,6 @@ export async function createFixture(
     }
     await saveCronJobsStore(creator.context.cronStorePath, store);
   }
-  const wallNow = Date.now.bind(Date);
   const clock = createGatewaySchedulerClock(Date.now());
   const now = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
   onTestFinished(() => now.mockRestore());
@@ -547,7 +544,6 @@ export async function createFixture(
     creator,
     workspaceDir,
     profile,
-    deviceId: device.deviceId,
     ...github,
     rpc,
     requestFromUi,
@@ -573,55 +569,10 @@ export async function createFixture(
     execution,
     seed,
     tick,
-    issueComments: (count: number, item: (index: number) => Partial<typeof github.finding>) => {
-      github.thread.isResolved = true;
-      const comments = Array.from({ length: count }, (_, index) => ({
-        ...github.finding,
-        ...item(index),
-      }));
-      github.graph.comments = github.connection(comments);
-      return comments;
-    },
-    runHistory: (runId?: string) =>
-      readCronRunHistoryPageForTests({
-        storeKey: cronStoreKey(path.join(stateDir, "cron", "jobs.json")),
-        jobId: selected.id,
-        runId,
-      }).entries,
-    expireRunHistory: async () => {
-      execution.stop();
-      await execution.waitForIdle();
-      clock.setTime(clock.clock.now() + 8 * 24 * 60 * 60_000);
-      const context = captureOpenClawStateWorkerContext();
-      await maintainCronRunHistory(context, context.admission.assertCurrent);
-    },
-    expectSuccessfulTicks: async (count: number, inspect?: () => boolean | void) => {
-      for (let index = 0; index < count; index++) {
-        const event = await tick();
-        if (event) {
-          expect(event.status, event.error).toBe("ok");
-        }
-        const job = expectDefined(execution.getJob(selected.id), "operational job");
-        expect(Buffer.byteLength(JSON.stringify(job.state.triggerState))).toBeLessThanOrEqual(
-          14 * 1024,
-        );
-        if (inspect?.() === false) {
-          break;
-        }
-      }
-    },
     expectQuietTicks: async (count: number) => {
       for (let index = 0; index < count; index++) {
         expect(await tick()).toBeUndefined();
       }
-    },
-    advanceTime: (ms: number) => clock.setTime(clock.clock.now() + ms),
-    withWallClock: async <T>(run: () => Promise<T>) => {
-      let value!: T;
-      await now.withImplementation(wallNow, async () => {
-        value = await run();
-      });
-      return value;
     },
     stop,
     revokeDevice: () => persistDevices(stateDir, [], "both"),
@@ -664,56 +615,4 @@ export async function createFixture(
     },
     [Symbol.asyncDispose]: stop,
   };
-}
-
-export function readObservation(prompt: string) {
-  const line = expectDefined(
-    prompt.split("\n").find((candidate) => candidate.startsWith('{"head":')),
-    "native observation",
-  );
-  return JSON.parse(line) as {
-    head: string;
-    fingerprint: string;
-    findings: { id: string; revision: string; body: string }[];
-    previewIncomplete: boolean;
-  };
-}
-
-export function collectFindingIds(
-  fixture: Awaited<ReturnType<typeof createFixture>>,
-  seen: string[] | undefined,
-  inspect?: (
-    observation: ReturnType<typeof readObservation>,
-    automation: ReturnType<typeof createCronTool>,
-  ) => void | Promise<void>,
-) {
-  runEmbeddedAgentMock.mockImplementation((params) =>
-    fixture.modelTools(params, async ({ automation }) => {
-      const observation = readObservation(params.prompt);
-      seen?.push(...observation.findings.map((finding) => finding.id));
-      await inspect?.(observation, automation);
-      return agentResult();
-    }),
-  );
-}
-
-export async function recordJudgment({
-  automation,
-  summary,
-  ...prAutoFix
-}: Record<string, unknown> & {
-  automation: ReturnType<typeof createCronTool>;
-  summary: string;
-}) {
-  const scratch = await automation.execute("judgment-read", { action: "scratch_get" });
-  await automation.execute("judgment-write", {
-    action: "scratch_set",
-    expectedRevision: asRecord(scratch.details).currentRevision,
-    content: JSON.stringify({ prAutoFix }),
-  });
-  await automation.execute("judgment-outcome", {
-    action: "record_result",
-    outcome: "done",
-    summary,
-  });
 }
