@@ -635,11 +635,11 @@ struct ChatMarkdownRenderSnapshot {
         self.filePaths = Self.filePaths(in: self.blocks)
     }
 
-    init(blocks: [ChatMarkdownRenderedBlock], images: [ChatMarkdownPreprocessor.InlineImage] = []) {
-        self.blocks = blocks
+    init(blocks nestedBlocks: [ChatMarkdownRenderedBlock], images: [ChatMarkdownPreprocessor.InlineImage] = []) {
+        self.blocks = nestedBlocks
         self.images = images
         self.isComplete = true
-        self.filePaths = Self.filePaths(in: blocks)
+        self.filePaths = []
     }
 
     private static func renderedBlock(
