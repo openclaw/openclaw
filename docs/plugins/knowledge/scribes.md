@@ -19,10 +19,10 @@ skill that ships with Knowledge, once or on a schedule, and saves what it finds
 to the viewed agent's store. Part of the [Knowledge plugin](/plugins/knowledge)
 guide.
 
-Open **Knowledge** in the Control UI and select the **Scribes** tab. Scribes
-that are starting, on, disabled, failing, or whose session is not found are listed under
-**On**. The rest are under **Available**, including a once scribe that is done,
-which can be started again.
+Open **Knowledge** in the Control UI and select the **Scribes** tab.
+**Available** lists new scribes and completed one-time runs you can start again.
+All other scribes appear under **On**, including **Learn from Memory** imports
+marked **Waiting for a reply** or **Stopped**.
 
 Before starting Learn from Memory, Learn from chat history, or Knowledge
 Consolidation, the page checks the viewed agent's configured tool policy against
@@ -519,17 +519,17 @@ If **Learn from Memory** shows **Waiting for a reply**, the assistant didn’t
 reply in time. Choose **Stop** in the notice. When the status changes to
 **Stopped**, choose **Start again…** and select the same sources to retry.
 
-| State             | Meaning                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Available         | No scribe session, a session that never received its prompt, or an ongoing scribe that was turned off.                         |
-| Starting          | A once scribe's session received its prompt but has not reported its status yet.                                               |
-| On                | Its automation is enabled and the last run did not fail.                                                                       |
-| Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.         |
-| Disabled          | Its automation is disabled.                                                                                                    |
-| Stopped           | A Learn from Memory import was canceled. Choose **Start again…** to retry.                                                     |
-| Failing           | The last run failed, the scheduler disabled it after repeated failures, or a one-time run ended unexpectedly without a result. |
-| Done              | A once scribe finished.                                                                                                        |
-| Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.            |
+| State             | Meaning                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Available         | No scribe session, a session that never received its prompt, or an ongoing scribe that was turned off.                                      |
+| Starting          | A once scribe's session received its prompt but has not reported its status yet.                                                            |
+| On                | Its automation is enabled and the last run did not fail.                                                                                    |
+| Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.                      |
+| Disabled          | Its automation is disabled.                                                                                                                 |
+| Stopped           | A Learn from Memory import was canceled. Choose **Start again…** to retry.                                                                  |
+| Failing           | The last run failed, the scheduler disabled it after repeated failures, a turn reported an error, or a one-time run ended without a result. |
+| Done              | A once scribe finished.                                                                                                                     |
+| Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.                         |
 
 The Scribes tab derives an ongoing scribe's state from its automation: whether
 it exists and targets the scribe's session, whether it is enabled, and its
