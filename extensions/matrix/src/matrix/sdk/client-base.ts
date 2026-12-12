@@ -482,7 +482,11 @@ export abstract class MatrixClientBase {
   }
 
   abortPendingRequests(): void {
-    this.requestAbortController.abort(new Error("Matrix client generation is no longer active."));
+    // matrix-js-sdk retries connection errors (also 5xx and 429) for about 30 s
+    // unless they are AbortError; a stop that joins startup would wait for it.
+    const reason = new Error("Matrix client generation is no longer active.");
+    reason.name = "AbortError";
+    this.requestAbortController.abort(reason);
   }
 
   async withLiveEncryptedRoom<T>(
