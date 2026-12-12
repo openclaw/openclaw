@@ -12,7 +12,6 @@ import {
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
-import { listUnsettledRequesterChildrenInRuns } from "./subagent-registry-requester-yield.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner, latestSubagentRun } from "./subagent-run-generation.js";
@@ -72,6 +71,7 @@ export async function claimSubagentYieldInRuns(params: {
   waitForMessage: boolean;
   acknowledgment?: string;
   hasPendingWork: () => boolean;
+  hasArmedEarlierChildren: () => boolean;
   runs: Map<string, SubagentRunRecord>;
   context: OpenClawStateWorkerContext;
   assertCurrent: () => void;
@@ -106,18 +106,9 @@ export async function claimSubagentYieldInRuns(params: {
   if (!params.waitForMessage) {
     // A task turn adopted after a partial settle still owes its requester the final
     // answer: re-pause while an earlier yield's armed children can resume it.
-    if (
-      expected.expectsCompletionMessage === true &&
-      listUnsettledRequesterChildrenInRuns({
-        requesterSessionKey: params.sessionKey,
-        requesterAgentId: params.agentId,
-        excludeRequesterTurnRunId: params.runId,
-        runs: params.runs,
-      }).some((child) => child.wakeArmed && child.state !== "paused")
-    ) {
-      return "task-children-pending";
-    }
-    return "nothing-pending";
+    return expected.expectsCompletionMessage === true && params.hasArmedEarlierChildren()
+      ? "task-children-pending"
+      : "nothing-pending";
   }
   const assertCurrent = () => {
     params.assertCurrent();
