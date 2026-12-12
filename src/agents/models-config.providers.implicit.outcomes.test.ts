@@ -33,10 +33,9 @@ const plugin = (
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
 
-it("uses the prepared headers and provider timeout for custom context discovery", async () => {
+it("scopes a custom provider rejection to the catalog and uses its prepared request", async () => {
   await withOpenClawTestState({ label: "custom-catalog" }, async (state) => {
     fixture.providers = [];
-    using send = vi.spyOn(transport, "fetchWithSsrFGuard").mockRejectedValue(new Error("offline"));
     const custom = {
       baseUrl: "http://127.0.0.1:8080/v1",
       api: "openai-completions" as const,
@@ -45,6 +44,12 @@ it("uses the prepared headers and provider timeout for custom context discovery"
       timeoutSeconds: 10,
       headers: { "x-fixture": "source" },
     };
+    using send = vi.spyOn(transport, "fetchWithSsrFGuard").mockResolvedValue({
+      response: new Response(null, { status: 403 }),
+      finalUrl: custom.baseUrl + "/models",
+      release: async () => undefined,
+    });
+    const outcomes: ProviderCatalogOutcome[] = [];
     const resolved = { ...custom, headers: { "x-fixture": "prepared" } };
     await resolveImplicitProviders({
       ...discovery(),
@@ -53,8 +58,11 @@ it("uses the prepared headers and provider timeout for custom context discovery"
       explicitProviders: { custom },
       discoveryAuthConfig: { models: { providers: { custom: resolved } } },
       providerDiscoveryProviderIds: ["custom"],
-      onProviderCatalogOutcome: vi.fn(),
+      onProviderCatalogOutcome: (outcome) => outcomes.push(outcome),
     });
+    expect(outcomes).toEqual([
+      { provider: "custom", status: "auth-rejected", rejectionScope: "catalog" },
+    ]);
     const [sent] = send.mock.calls[0]!;
     expect.soft(sent.timeoutMs).toBe(10_000);
     expect(new Headers(sent.init?.headers).get("x-fixture")).toBe("prepared");

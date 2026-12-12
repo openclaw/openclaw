@@ -15,7 +15,10 @@ import {
   withProviderCatalogExpiry,
   withProviderCatalogDiscoveryBudget,
 } from "../plugins/provider-catalog-expiry.js";
-import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
+import {
+  resolveProviderCatalogFailure,
+  type ProviderCatalogOutcome,
+} from "../plugins/provider-catalog-outcome.js";
 import {
   isProviderCatalogSourceAllowed,
   resolveConfiguredProviderCatalogBaseUrl,
@@ -735,12 +738,14 @@ export async function resolveImplicitProviders(
               captureServingLimits: true,
               discoverRuntimeContext: false,
             });
-            return {
-              provider,
-              outcomes: [
-                { provider: id, status: result.kind === "success" ? "ready" : "unavailable" },
-              ],
-            };
+            const outcome: ProviderCatalogOutcome =
+              result.kind === "success"
+                ? { provider: id, status: "ready" }
+                : resolveProviderCatalogFailure(
+                    { provider: id },
+                    result.kind === "http-error" ? result.status : undefined,
+                  );
+            return { provider, outcomes: [outcome] };
           },
         },
       });

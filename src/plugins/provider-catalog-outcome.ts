@@ -43,6 +43,15 @@ export type ProviderCatalogOutcome = {
   unlistedConfiguredModelIds?: readonly string[];
 };
 
+export function resolveProviderCatalogFailure(
+  identity: Pick<ProviderCatalogOutcome, "provider" | "profileId">,
+  httpStatus?: number,
+): ProviderCatalogOutcome {
+  return httpStatus === 401 || httpStatus === 403
+    ? { ...identity, status: "auth-rejected", rejectionScope: "catalog" }
+    : { ...identity, status: "unavailable" };
+}
+
 /** True when the successful listing made with this exact credential returned the model id. */
 export function isModelInCredentialListing(
   outcomes: readonly ProviderCatalogOutcome[] | undefined,
