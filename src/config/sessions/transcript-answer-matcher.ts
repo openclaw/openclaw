@@ -2,14 +2,21 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { readTerminalSourceReplyDeliveryMirror } from "../../shared/chat-message-content.js";
+import {
+  collectToolCallIds,
+  isContractToolCallBlock,
+  readToolCallName,
+} from "../../shared/tool-block-contract.js";
 import type { SessionRecentConversationTurn } from "./transcript-recent-text.js";
+
+type DeliveredToolCall = { toolCallId: string; runId?: string; sourceTurnId?: string };
 
 export class TranscriptAnswerMatcher {
   readonly #completedRuns = new Set<string>();
-  readonly #deliveredToolCalls = new Map<string, string>();
-  readonly #mirroredSources = new Map<string, string>();
-  readonly #unclaimedMirrors = new Map<string, SessionRecentConversationTurn>();
-  #mirrorRunId?: string;
+  readonly #deliveredToolCalls = new Map<string, DeliveredToolCall>();
+  readonly #mirroredSources = new Map<string, DeliveredToolCall>();
+  readonly #unclaimedReplies = new Map<string, SessionRecentConversationTurn>();
+  #toolReply?: DeliveredToolCall;
   #textReply = false;
   #unidentifiedReply = false;
 
@@ -23,10 +30,35 @@ export class TranscriptAnswerMatcher {
     ) {
       const runId = readSessionTranscriptRunId(message);
       const toolCallId = normalizeOptionalString(message.toolCallId);
-      if (runId && toolCallId) {
-        this.#deliveredToolCalls.set(toolCallId, runId);
+      if (toolCallId) {
+        this.#deliveredToolCalls.set(toolCallId, { toolCallId, runId });
       }
-      this.#recordCompletion(runId);
+      if (runId) {
+        this.#completedRuns.add(runId);
+      }
+    }
+  }
+
+  recordMessageToolCall(message: Record<string, unknown>) {
+    if (!this.#deliveredToolCalls.size || !Array.isArray(message.content)) {
+      return;
+    }
+    for (const block of message.content) {
+      if (!isContractToolCallBlock(block) || readToolCallName(block) !== "message") {
+        continue;
+      }
+      for (const id of collectToolCallIds(block)) {
+        const delivery = this.#deliveredToolCalls.get(id);
+        if (!delivery) {
+          continue;
+        }
+        this.#deliveredToolCalls.delete(id);
+        delivery.runId ??= readSessionTranscriptRunId(message);
+        if (delivery.runId) {
+          this.#completedRuns.add(delivery.runId);
+        }
+        this.#toolReply = delivery;
+      }
     }
   }
 
@@ -35,19 +67,18 @@ export class TranscriptAnswerMatcher {
     mirror: ReturnType<typeof readTerminalSourceReplyDeliveryMirror>,
   ) {
     if (mirror?.toolCallId) {
-      const deliveredRun = this.#deliveredToolCalls.get(mirror.toolCallId);
-      if (deliveredRun) {
-        this.#deliveredToolCalls.delete(mirror.toolCallId);
-        this.#mirroredSources.set(mirror.sourceTurnId, deliveredRun);
-        this.#mirrorRunId = deliveredRun;
+      const delivery = this.#deliveredToolCalls.get(mirror.toolCallId);
+      if (delivery) {
+        delivery.sourceTurnId = mirror.sourceTurnId;
+        this.#mirroredSources.set(mirror.sourceTurnId, delivery);
+        if (delivery.runId) {
+          this.#deliveredToolCalls.delete(mirror.toolCallId);
+          this.#toolReply = delivery;
+        }
         return;
       }
     }
     this.#textReply = true;
-    this.#recordCompletion(runId);
-  }
-
-  #recordCompletion(runId: string | undefined) {
     if (runId) {
       this.#completedRuns.add(runId);
     } else {
@@ -55,21 +86,26 @@ export class TranscriptAnswerMatcher {
     }
   }
 
-  get pendingMirrorCount() {
-    return this.#unclaimedMirrors.size;
+  get pendingReplyCount() {
+    return this.#unclaimedReplies.size;
   }
 
   consumeUser(entry: SessionRecentConversationTurn | undefined, idempotencyKey: unknown) {
     const source = normalizeOptionalString(idempotencyKey);
-    const runId =
-      entry?.steerTargetRunId ?? entry?.runId ?? (source && this.#mirroredSources.get(source));
-    const mirrorRunId = this.#mirrorRunId;
-    this.#mirrorRunId = undefined;
+    const mirrored = source ? this.#mirroredSources.get(source) : undefined;
+    if (mirrored) {
+      this.#deliveredToolCalls.delete(mirrored.toolCallId);
+    }
+    const runId = entry?.steerTargetRunId ?? entry?.runId ?? mirrored?.runId;
+    const toolReply = this.#toolReply;
+    this.#toolReply = undefined;
     if (runId) {
-      this.#unclaimedMirrors.delete(runId);
+      this.#unclaimedReplies.delete(runId);
     }
     const answered =
-      this.#unidentifiedReply || (runId ? this.#completedRuns.has(runId) : this.#textReply);
+      this.#unidentifiedReply ||
+      (mirrored && !mirrored.runId) ||
+      (runId ? this.#completedRuns.has(runId) : this.#textReply);
     this.#textReply = false;
     this.#unidentifiedReply = false;
     if (!entry?.messageId) {
@@ -77,13 +113,17 @@ export class TranscriptAnswerMatcher {
     }
     if (answered) {
       entry.isAnswered = true;
-    } else if (!runId && !source && mirrorRunId && entry.text) {
-      this.#unclaimedMirrors.set(mirrorRunId, entry);
+    } else if (toolReply && (!source || !toolReply.sourceTurnId) && entry.text) {
+      if (!toolReply.runId) {
+        entry.isAnswered = true;
+      } else if (!runId) {
+        this.#unclaimedReplies.set(toolReply.runId, entry);
+      }
     }
   }
 
-  resolveUnclaimedMirrors() {
-    for (const entry of this.#unclaimedMirrors.values()) {
+  resolveUnclaimedReplies() {
+    for (const entry of this.#unclaimedReplies.values()) {
       entry.isAnswered = true;
     }
   }

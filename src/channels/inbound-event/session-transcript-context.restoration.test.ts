@@ -123,3 +123,104 @@ it.each(["empty", "image", "image-page", "answered"])(
     expect(prompt).not.toContain("Outside the visible window.");
   },
 );
+
+const delivery = {
+  role: "toolResult",
+  toolName: "message",
+  toolCallId: "reply",
+  content: [{ type: "text", text: "ok" }],
+  details: {
+    messageDelivery: { status: "settled", partialDelivery: false, sourceReplyDelivered: true },
+  },
+};
+
+function request(messageId: string, runId?: string) {
+  return { role: "user", content: messageId, __openclaw: { transport: { messageId }, runId } };
+}
+
+async function appendReplyMirror(scope: Awaited<ReturnType<typeof createSession>>) {
+  const mirror = await appendAssistantMessageToSessionTranscript({
+    ...scope,
+    text: "Answer to original",
+    deliveryMirror: {
+      kind: "message-tool-source-reply",
+      final: true,
+      sourceTurnId: "original-turn",
+      toolCallId: delivery.toolCallId,
+    },
+  });
+  expect(mirror.ok).toBe(true);
+}
+
+it.each([false, true])(
+  "attributes a tool reply across an intervening request without a result run ID (mirrored=%s)",
+  async (mirrored) => {
+    const scope = await createSession("reaction");
+    await persistTurn(scope, {
+      updateMode: "none",
+      messages: [
+        request("React here", "original"),
+        {
+          role: "assistant",
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "toolCall",
+              name: "message",
+              id: delivery.toolCallId,
+              arguments: mirrored
+                ? { action: "send", message: "Answer to original", final: true }
+                : { action: "react", messageId: "React here", emoji: "👍", final: true },
+            },
+          ],
+        },
+        request("Still pending", "other"),
+      ].map((message) => ({ message })),
+    });
+    if (mirrored) {
+      await appendReplyMirror(scope);
+    }
+    await persistTurn(scope, { updateMode: "none", messages: [{ message: delivery }] });
+    const ctx: FinalizedMsgContext = {
+      Body: "Next request",
+      CommandAuthorized: false,
+      SessionKey: scope.sessionKey,
+      SessionTranscriptContext: { historyLimit: 2 },
+      InboundHistory: ["React here", "Still pending"].map((body) => ({
+        body,
+        sender: "User",
+        messageId: body,
+      })),
+    };
+    await mergeSessionTranscriptContext({ ...scope, ctx });
+    expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(["Still pending"]);
+  },
+);
+
+it("keeps the newest unanswered request when the reply owner falls outside the visible window", async () => {
+  const scope = await createSession("owner");
+  await persistTurn(scope, {
+    updateMode: "none",
+    messages: [request("Original", "original"), request("Older", "other"), request("Newest")].map(
+      (message) => ({ message }),
+    ),
+  });
+  await appendReplyMirror(scope);
+  await persistTurn(scope, {
+    updateMode: "none",
+    runId: "original",
+    messages: [{ message: delivery }],
+  });
+  for (const historyLimit of [2, 3]) {
+    const ctx: FinalizedMsgContext = {
+      Body: "Next request",
+      CommandAuthorized: false,
+      SessionKey: "agent:main:other",
+      SessionTranscriptContext: { historyLimit },
+    };
+    await mergeSessionTranscriptContext({ ...scope, ctx });
+    expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(
+      ["Older", "Newest", "Answer to original"].slice(-historyLimit),
+    );
+  }
+});
