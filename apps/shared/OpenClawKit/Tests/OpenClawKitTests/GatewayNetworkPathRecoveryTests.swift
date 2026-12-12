@@ -669,6 +669,36 @@ struct GatewayNetworkPathRecoveryTests {
     }
 
     @Test
+    func `a socket that is no longer connected is a transport loss during a borrowed challenge`() {
+        var backoff = GatewayConnectFailureBackoff()
+        let start = ContinuousClock.now
+        backoff.recoveringFromKeepalive = true
+        for _ in 0..<6 {
+            backoff.record(
+                error: URLError(.timedOut), pendingDeviceTokenRetry: false, supportedProtocols: 3...4, now: start)
+        }
+        #expect(backoff.beginChallenge(timeoutSeconds: 6, handshakeTimeoutSeconds: 30, now: start) == 30)
+        let notConnected: [Error] = [
+            POSIXError(.ENOTCONN),
+            NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ENOTCONN.rawValue)),
+        ]
+        for loss in notConnected {
+            // Like ECONNRESET, keep the original retry slot: the six-second challenge plus 30 seconds.
+            var lost = backoff
+            lost.record(
+                error: loss, pendingDeviceTokenRetry: false, supportedProtocols: 3...4,
+                now: start.advanced(by: .seconds(20)))
+            #expect(lost.deadline == start.advanced(by: .seconds(36)))
+            // A pending device-token retry keeps its own short delay and borrows nothing.
+            var pending = backoff
+            pending.record(
+                error: loss, pendingDeviceTokenRetry: true, supportedProtocols: 3...4,
+                now: start.advanced(by: .seconds(20)))
+            #expect(pending.deadline == start.advanced(by: .milliseconds(20250)))
+        }
+    }
+
+    @Test
     func `a keepalive miss between healthy pongs keeps the socket`() async throws {
         let keepalive = PathRecoverySleep()
         try await withPathRecoveryFixture { fixture in

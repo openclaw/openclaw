@@ -89,7 +89,9 @@ struct GatewayConnectFailureBackoff {
 
     private static func isTransportLoss(_ error: NSError) -> Bool {
         if error.domain == NSPOSIXErrorDomain {
-            return error.code == Int(POSIXErrorCode.ECONNRESET.rawValue)
+            // URLSessionWebSocketTask reports a socket closed under a send or receive as ENOTCONN.
+            return error.code == Int(POSIXErrorCode.ECONNRESET.rawValue) ||
+                error.code == Int(POSIXErrorCode.ENOTCONN.rawValue)
         }
         guard error.domain == NSURLErrorDomain else { return false }
         switch URLError.Code(rawValue: error.code) {
