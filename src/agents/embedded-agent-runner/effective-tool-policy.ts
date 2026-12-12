@@ -26,7 +26,7 @@ type FinalEffectiveToolPolicyParams = {
   workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
   conversationCapabilityProfile: ResolvedConversationCapabilityProfile;
-  warn: (message: string) => void;
+  warn?: (message: string) => void;
   onFilter?: (event: ToolPolicyFilterEvent) => void;
   /**
    * A session lists one tool set: a tool only sender or group policy denies stays
@@ -45,7 +45,7 @@ export function applyFinalEffectiveToolPolicy(
   const policies = resolveConversationToolPolicies({ capabilityProfile });
   const applyPolicies = (
     pipelinePolicies: typeof policies,
-    warn: (message: string) => void,
+    warn?: (message: string) => void,
     onFilter?: (event: ToolPolicyFilterEvent) => void,
   ) => {
     // Core tools are absent from this subset but already validated. Suppress only
@@ -74,10 +74,11 @@ export function applyFinalEffectiveToolPolicy(
     ? resolveTurnToolSurface({
         turnTools,
         // The listing drops only the turn's sender and group steps, so it adds no warnings.
-        sessionTools: applyPolicies(
-          { ...policies, groupPolicy: undefined, senderPolicy: undefined },
-          () => {},
-        ),
+        sessionTools: applyPolicies({
+          ...policies,
+          groupPolicy: undefined,
+          senderPolicy: undefined,
+        }),
         outsideTurnReason: (name) =>
           `${name} is outside the tools this run allows. Do not retry ${name}.`,
         ownerOnlyDenied: new Set(),
