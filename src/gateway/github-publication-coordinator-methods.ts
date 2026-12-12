@@ -87,6 +87,8 @@ export function exactClaimForPlacement(
   };
 }
 
+export type SharedRecoveryWait = (start: () => Promise<unknown>) => Promise<boolean>;
+
 export function createGitHubPublicationCoordinatorMethods(params: {
   placements: WorkerSessionPlacementStore;
   assertCurrent: () => void;
@@ -95,6 +97,7 @@ export function createGitHubPublicationCoordinatorMethods(params: {
   ) => Promise<SessionGitHubPublicationResult>;
   getCommittedRuntimeConfig: () => import("../config/types.openclaw.js").OpenClawConfig;
   signal: AbortSignal;
+  isExecuting: (requestId: string) => boolean;
   processRow: (
     row: PublicationRow,
     admittedRequester?: GitHubPublicationRequesterV2,
@@ -266,7 +269,11 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     },
 
     /** Step 8: re-run pending rows from the identity check. Push and PR lookup are idempotent. */
-    async resumeSessionRequests(isStopping?: () => boolean, requestId?: string): Promise<void> {
+    async resumeSessionRequests(
+      isStopping?: () => boolean,
+      requestId?: string,
+      wait?: SharedRecoveryWait,
+    ): Promise<void> {
       const pendingRows = await listSharedGitHubPublicationsAsync({
         claimNull: true,
         pending: true,
@@ -277,23 +284,36 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       if (isStopping?.() || rows.length === 0) {
         return;
       }
-      const awaitingResults = new Set(
+      const busySessions = new Set(
         (await params.placements.listPendingWorkspaceResultsAsync()).map(
           (result) => result.sessionId,
         ),
       );
       const placements = await params.placements.getManyAsync(rows.map((row) => row.session_id));
+      if (!requestId) {
+        for (const row of rows) {
+          if (params.isExecuting(row.request_id)) {
+            busySessions.add(row.session_id);
+          }
+        }
+      }
       const failures: Error[] = [];
       for (const row of rows) {
         if (isStopping?.()) {
           break;
         }
         // Step 2: a running turn or an unaccepted worker result publishes later.
-        if (awaitingResults.has(row.session_id) || placements.get(row.session_id)?.turnClaim) {
+        if (busySessions.has(row.session_id) || placements.get(row.session_id)?.turnClaim) {
           continue;
         }
         try {
-          await processRow(row);
+          if (wait && !requestId) {
+            if (!(await wait(() => processRow(row)))) {
+              break;
+            }
+          } else {
+            await processRow(row);
+          }
         } catch (error) {
           failures.push(
             new Error(`Publication ${row.request_id}: ${formatErrorMessage(error)}`, {

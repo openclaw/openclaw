@@ -32,6 +32,7 @@ import {
 import { publicationParticipantDisplayName } from "./github-publication-content.js";
 import {
   createGitHubPublicationCoordinatorMethods,
+  type SharedRecoveryWait,
   type GitHubPublicationClaimRequest,
   type GitHubPublicationClaimRequestV2,
   type GitHubPublicationSessionRequest,
@@ -220,6 +221,7 @@ export function createGitHubPublicationCoordinator(params: {
   };
 
   // Steps 3-7 for one row. The workspace exclusion keeps worker transfer and publication apart.
+  const executionKey = (requestId: string) => `${instanceId}\0${requestId}`;
   const processRow = (
     initial: PublicationRow,
     admittedRequester?: GitHubPublicationRequesterV2,
@@ -229,7 +231,7 @@ export function createGitHubPublicationCoordinator(params: {
     }
     return getOrCreatePromise(
       activePublicationExecutions,
-      `${instanceId}\0${initial.request_id}`,
+      executionKey(initial.request_id),
       () =>
         params.placements.withWorkspaceExclusion(initial.session_id, async () => {
           const row = await claimGitHubPublicationExecutionAsync(
@@ -488,6 +490,7 @@ export function createGitHubPublicationCoordinator(params: {
     getCommittedRuntimeConfig: params.getCommittedRuntimeConfig,
     signal,
     processRow,
+    isExecuting: (requestId) => activePublicationExecutions.has(executionKey(requestId)),
     recordRequestingRun: (requestId, runId) => requestingRuns.set(requestId, runId),
   });
   const readReportBinding = async (report: GitHubPublicationTranscriptReport) => {
@@ -626,12 +629,15 @@ export function createGitHubPublicationCoordinator(params: {
       isStopping?: () => boolean,
       isPendingEmpty?: (kind: "shared" | "repository") => boolean,
       sharedRequestId?: string,
+      wait?: SharedRecoveryWait,
     ) {
       const failures: unknown[] = [];
       if (!isPendingEmpty?.("shared")) {
-        await methods.resumeSessionRequests(isStopping, sharedRequestId).catch((error: unknown) => {
-          failures.push(error);
-        });
+        await methods
+          .resumeSessionRequests(isStopping, sharedRequestId, wait)
+          .catch((error: unknown) => {
+            failures.push(error);
+          });
       }
       if (!sharedRequestId && !isPendingEmpty?.("repository") && !isStopping?.()) {
         await repository.resumeSessionRequests(isStopping).catch((error: unknown) => {

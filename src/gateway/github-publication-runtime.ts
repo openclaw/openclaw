@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
 import { createGitHubPublicationWorkerScope } from "../state/github-publication-worker.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -16,6 +17,9 @@ import type {
   WorkerSessionTurnClaim,
 } from "./worker-environments/placement-store.js";
 
+const MAX_SHARED_RECOVERIES = 4;
+const SHARED_RECOVERY_WAIT_MS = 10_000;
+
 export function createGitHubPublicationRuntime(params: {
   placements: WorkerSessionPlacementStore;
   environments?: Parameters<typeof createGitHubPublicationCoordinator>[0]["environments"];
@@ -25,6 +29,24 @@ export function createGitHubPublicationRuntime(params: {
 }) {
   const context = captureOpenClawStateWorkerContext();
   const scope = createGitHubPublicationWorkerScope(context);
+  const recovering = new Set<Promise<unknown>>();
+  let closing = false;
+  const waitForSharedRecovery = async (start: () => Promise<unknown>) => {
+    if (closing || recovering.size >= MAX_SHARED_RECOVERIES) {
+      return false;
+    }
+    const execution = start();
+    recovering.add(execution);
+    const release = () => recovering.delete(execution);
+    void execution.then(release, release);
+    const settled = await settlesWithin(execution, SHARED_RECOVERY_WAIT_MS);
+    if (!settled) {
+      void execution.catch((error: unknown) => {
+        params.warn(`GitHub publication recovery deferred: ${formatErrorMessage(error)}`);
+      });
+    }
+    return settled;
+  };
   const pendingRequests = new Set<string>();
   let pendingKnown = false;
   let reconcileNeeded = true;
@@ -140,7 +162,7 @@ export function createGitHubPublicationRuntime(params: {
     reconcileNeeded = true;
   };
   const reconcilePublications = async (isStopping?: () => boolean) => {
-    const isPaused = () => isStopping?.() || isMemoryPressureHigh();
+    const isPaused = () => closing || isStopping?.() || isMemoryPressureHigh();
     if (isPaused()) {
       return;
     }
@@ -160,7 +182,12 @@ export function createGitHubPublicationRuntime(params: {
       try {
         await coordinator.deferOrphanedRequestsAsync(isPendingEmpty);
         if (!isPaused()) {
-          await coordinator.resumeSessionRequests(isPaused, isPendingEmpty);
+          await coordinator.resumeSessionRequests(
+            isPaused,
+            isPendingEmpty,
+            undefined,
+            waitForSharedRecovery,
+          );
         }
       } catch (error) {
         reconcileNeeded = true;
@@ -190,8 +217,10 @@ export function createGitHubPublicationRuntime(params: {
   };
   return {
     ready,
-    close: () => {
+    close: async () => {
+      closing = true;
       stopFacts();
+      await Promise.allSettled(recovering);
       return scope.close();
     },
     coordinator,
