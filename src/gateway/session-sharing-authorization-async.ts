@@ -113,8 +113,9 @@ export async function prepareSessionSystemTurnAuthority(
     "profileId" | "sessionPrincipal" | "restored" | "participationCeiling"
   > & {
     operatorSource?: QueuedOperatorRecoverySource;
+    requiredQueuedStartScope?: "operator.write";
   },
-) {
+): Promise<(RestoredGatewayOperatorAuthority & { assertCurrent?: () => void }) | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(
     {
       agentId: params.agentId,
@@ -132,6 +133,7 @@ export async function prepareSessionSystemTurnAuthority(
     ? await restoreGatewayQueuedOperatorRecovery({
         agentId: params.agentId,
         source: params.operatorSource,
+        requiredQueuedStartScope: params.requiredQueuedStartScope,
         context: params.context,
         assertCurrent: () => params.assertCurrent?.(),
       })
