@@ -169,6 +169,93 @@ async function expectPending<T>(promise: Promise<T>) {
 }
 
 describe("supervisor anchored shell real process ownership", () => {
+  it.skipIf(process.platform !== "linux").for(["nested", "naturally-reaped"] as const)(
+    "preserves sibling custody when an isolated target is %s",
+    async (mode, { signal }) => {
+      const cwd = tempDirs.make("openclaw-retained-target-");
+      const worker = path.join(cwd, "worker.mjs");
+      const root = path.join(cwd, "root.cjs");
+      await writeFile(
+        worker,
+        `import { spawn } from "node:child_process";
+         ${fixtureReceiptClientSource(receipts.endpoint)}
+         const role = process.argv[2];
+         let nestedPid;
+         if (role === "parent") {
+           const nested = spawn(process.execPath, [process.argv[1], "nested"], {
+             stdio: ["ignore", "ignore", "ignore", 3, "ipc"],
+           });
+           nestedPid = await new Promise(resolve => nested.once("message", message => resolve(message.pid)));
+           nested.disconnect();
+           nested.unref();
+         }
+         sendReceipt(${JSON.stringify(cwd)} + "/" + role, "ready");
+         process.send({ pid: process.pid, nestedPid });
+         await awaitRelease(${JSON.stringify(cwd)} + "/" + role, "release");
+         process.exit(0);`,
+      );
+      await writeFile(
+        root,
+        `const { spawn } = require("node:child_process");
+         Promise.all(["parent", "natural", "sibling"].map(role => new Promise(resolve => {
+           const child = spawn(process.execPath, [${JSON.stringify(worker)}, role], {
+             stdio: ["ignore", "ignore", "ignore", 3, "ipc"],
+           });
+           child.once("message", message => {
+             child.disconnect();
+             child.unref();
+             resolve([role, message]);
+           });
+         }))).then(rows => process.stdout.write(JSON.stringify(Object.fromEntries(rows))));`,
+      );
+      const run = await trackedSupervisor().spawn({
+        mode: "child",
+        argv: [process.execPath, root],
+        cwd,
+        stdinMode: "pipe-closed",
+        releaseOnRootExit: true,
+        retainOwnerOnRootExit: true,
+      });
+      const result = await withinTest(run.wait(), signal);
+      expect(result).toMatchObject({ exitCode: 0, exitSignal: null });
+      const ids = JSON.parse(result.stdout) as Record<string, { pid: number; nestedPid?: number }>;
+      const parent = ids.parent!.pid;
+      const nested = ids.parent!.nestedPid!;
+      const natural = ids.natural!.pid;
+      const sibling = ids.sibling!.pid;
+      for (const pid of [parent, nested, natural, sibling]) {
+        expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+        activePids.add(pid);
+      }
+      const survivors = await withinTest(run.waitForSurvivors!(), signal);
+      const target = survivors!.find(({ pid }) => pid === (mode === "nested" ? nested : natural))!;
+      expect(target).toMatchObject({ startTime: expect.any(Number), ownedBySupervisor: true });
+      if (mode === "nested") {
+        await expect(withinTest(run.stopTarget!(target), signal)).resolves.toMatchObject({
+          status: "uncertain",
+        });
+        expect([parent, nested, natural, sibling].every(isProcessAlive)).toBe(true);
+        receipts.release(path.join(cwd, "parent"), "release");
+        await withinTest(receipts.waitForExit(path.join(cwd, "parent")), signal);
+        await waitForDead(parent, signal);
+      } else {
+        receipts.release(path.join(cwd, "natural"), "release");
+        await withinTest(receipts.waitForExit(path.join(cwd, "natural")), signal);
+        await vi.waitFor(async () => {
+          await expect(readFile(`/proc/${natural}/stat`, "utf8")).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+        });
+      }
+      await expect(withinTest(run.stopTarget!(target), signal)).resolves.toEqual({
+        status: "stopped",
+      });
+      expect(isProcessAlive(sibling)).toBe(true);
+      expect(isProcessAlive(mode === "nested" ? natural : parent)).toBe(true);
+    },
+    20_000,
+  );
+
   it.skipIf(process.platform !== "darwin")(
     "retires an empty original group while escaped lineage remains unknown",
     async ({ signal }) => {
