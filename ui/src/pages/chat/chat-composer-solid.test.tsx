@@ -300,7 +300,11 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
   const { state, view } = mountOwnedComposer({
     draft: "Edit this objective",
-    goalDraftMode: { action: "edit", goalId: "goal-one", previousDraft: "Conversation draft" },
+    goalDraftMode: {
+      action: "edit",
+      goalId: "goal-one",
+      previousDraft: { chatMessage: "Conversation draft" },
+    },
     onGoalSubmit: vi.fn(async () => false),
   });
   await waitForSolid(() => expect(view.goal()?.querySelector("button")).toBeTruthy());
@@ -445,7 +449,11 @@ it.each(["replacement", "unmount", "remount"])(
     const onGoalSubmit = vi.fn(() => result.promise);
     const { state, view, enter } = mountOwnedComposer({
       draft: "Updated objective",
-      goalDraftMode: { action: "edit", goalId: "goal-one", previousDraft: "Conversation draft" },
+      goalDraftMode: {
+        action: "edit",
+        goalId: "goal-one",
+        previousDraft: { chatMessage: "Conversation draft" },
+      },
       onGoalSubmit,
     });
     enter();
@@ -453,7 +461,7 @@ it.each(["replacement", "unmount", "remount"])(
       state.chatGoalDraftMode = {
         action: "edit",
         goalId: "goal-two",
-        previousDraft: "New conversation",
+        previousDraft: { chatMessage: "New conversation" },
       };
       state.handleChatDraftChange("Replacement objective");
     } else {

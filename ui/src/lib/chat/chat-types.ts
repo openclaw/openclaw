@@ -127,9 +127,9 @@ export type ChatInputDraft = {
   chatMentions?: readonly HumanMention[];
 };
 
-export type ChatGoalDraftMode = { sessionId?: string } & (
+export type ChatGoalDraftMode<Draft = ChatInputDraft> = { sessionId?: string } & (
   | { action: "start"; fromCommand?: true }
-  | { action: "edit"; goalId: string; previousDraft: ChatInputDraft | string }
+  | { action: "edit"; goalId: string; previousDraft: Draft }
 );
 
 export type ChatGoalDraft = { sessionId?: string } & (

@@ -3,24 +3,20 @@ import type { ChatGoalDraftMode, ChatInputDraft } from "./chat-types.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 
 export type StoredGoalDraft = {
-  goalMode?: ChatGoalDraftMode;
+  goalMode?: ChatGoalDraftMode<string>;
   previousInput?: Omit<ChatInputDraft, "chatMessage">;
 };
 
 export function storeGoalDraft(goalMode?: ChatGoalDraftMode | null): StoredGoalDraft {
-  if (goalMode?.action !== "edit" || typeof goalMode.previousDraft === "string") {
-    return goalMode ? { goalMode } : {};
+  if (goalMode?.action !== "edit") {
+    return { goalMode: goalMode ?? undefined };
   }
   const { chatMessage, ...previousInput } = goalMode.previousDraft;
   return { goalMode: { ...goalMode, previousDraft: chatMessage }, previousInput };
 }
 
-export function readPreviousInput(goalMode: ChatGoalDraftMode | undefined, value: unknown) {
-  if (
-    goalMode?.action === "edit" &&
-    typeof goalMode.previousDraft === "string" &&
-    isRecord(value)
-  ) {
+export function readPreviousInput(goalMode: ChatGoalDraftMode<string> | undefined, value: unknown) {
+  if (goalMode?.action === "edit" && isRecord(value)) {
     return { chatMentions: readHumanMentions(goalMode.previousDraft, value.chatMentions) };
   }
   return undefined;
@@ -29,14 +25,14 @@ export function readPreviousInput(goalMode: ChatGoalDraftMode | undefined, value
 export function restoreGoalDraft({ goalMode, previousInput }: StoredGoalDraft = {}):
   | ChatGoalDraftMode
   | undefined {
-  if (goalMode?.action !== "edit" || typeof goalMode.previousDraft !== "string" || !previousInput) {
+  if (goalMode?.action !== "edit") {
     return goalMode;
   }
   return { ...goalMode, previousDraft: { chatMessage: goalMode.previousDraft, ...previousInput } };
 }
 
 /** Browser drafts keep their interpretation with their text, including after reload. */
-export function isChatGoalDraftMode(value: unknown): value is ChatGoalDraftMode {
+export function isChatGoalDraftMode(value: unknown): value is ChatGoalDraftMode<string> {
   if (!isRecord(value) || (value.sessionId !== undefined && typeof value.sessionId !== "string")) {
     return false;
   }

@@ -11,7 +11,7 @@ import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = DurableComposerDraft &
+export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> &
   StoredGoalDraft &
   DurableComposerDraftScope & {
     key: string;

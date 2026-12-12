@@ -371,15 +371,16 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
   }
   return {
     ...(entry.awaitingDefaults === true ? { awaitingDefaults: true } : {}),
-    ...(draft ? { draft } : {}),
-    ...(draftMentions ? { draftMentions } : {}),
-    ...(goalMode ? { goalMode } : {}),
-    ...(previousInput ? { previousInput } : {}),
-    ...(replyTarget ? { replyTarget } : {}),
-    ...(draftRevision !== undefined ? { draftRevision } : {}),
-    ...(typeof entry.draftAttachmentVersion === "string" && entry.draftAttachmentVersion
-      ? { draftAttachmentVersion: entry.draftAttachmentVersion }
-      : {}),
+    draft: draft || undefined,
+    draftMentions,
+    goalMode,
+    previousInput,
+    replyTarget,
+    draftRevision,
+    draftAttachmentVersion:
+      typeof entry.draftAttachmentVersion === "string"
+        ? entry.draftAttachmentVersion || undefined
+        : undefined,
     ...(queue && queue.length > 0 ? { queue } : {}),
     updatedAt,
   };

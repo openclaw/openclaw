@@ -32,7 +32,7 @@ import {
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
-import { activeChatInputRecall, captureChatInputDraft } from "./input-history.ts";
+import { activeChatInputRecall } from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -121,14 +121,10 @@ export function createChatState<TState extends ChatPageHost>(
       const current = state.chatGoalDraftMode;
       if (mode?.action === "edit") {
         const recall = activeChatInputRecall(state);
-        const visible =
-          typeof mode.previousDraft === "string"
-            ? captureChatInputDraft(state, mode.previousDraft)
-            : mode.previousDraft;
-        const edit = { ...mode, previousDraft: recall?.draft ?? visible };
+        const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
         if (recall) {
           goalEditRecalls.set(edit, {
-            ...visible,
+            ...mode.previousDraft,
             chatInputRecall: { ...recall, pending: undefined },
           });
         }
@@ -140,8 +136,8 @@ export function createChatState<TState extends ChatPageHost>(
         if (current?.action === "edit") {
           const recall = goalEditRecalls.get(current);
           const draft = recall ?? current.previousDraft;
-          state.chatMessage = typeof draft === "string" ? draft : draft.chatMessage;
-          state.chatMentions = typeof draft === "string" ? undefined : draft.chatMentions;
+          state.chatMessage = draft.chatMessage;
+          state.chatMentions = draft.chatMentions;
           state.chatInputRecall = recall?.chatInputRecall;
         }
       }

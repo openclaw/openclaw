@@ -12,10 +12,10 @@ type ChatLocalInputHistoryEntry = {
 };
 
 export function captureChatInputDraft(
-  state: ChatInputDraft,
-  chatMessage = state.chatMessage,
+  chatMessage: string,
+  chatMentions?: readonly HumanMention[],
 ): ChatInputDraft {
-  return { chatMessage, chatMentions: readHumanMentions(chatMessage, state.chatMentions) };
+  return { chatMessage, chatMentions: readHumanMentions(chatMessage, chatMentions) };
 }
 
 type ChatInputRecall = {
@@ -165,7 +165,7 @@ export function handleChatInputHistoryKey(
     sessionId: state.currentSessionId,
     items: collectChatInputHistory(state),
     index: -1,
-    draft: captureChatInputDraft(state),
+    draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
   };
   let index = round.index + (up ? 1 : -1);
   while (!state.connected && typeof round.items[index] === "object") {
