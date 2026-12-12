@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { projectAgentToolActivity } from "../../../../../src/infra/agent-activity-events.js";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
+import { buildChatItems } from "../chat-thread-build.ts";
+import { createProps } from "../chat-thread.test-support.ts";
 import { createActivityGroupHarness } from "./chat-message-native.test-support.tsx";
 import {
   createAssistantMessage,
@@ -71,91 +73,75 @@ function query(part: string) {
   return container.querySelector<HTMLElement>(`.chat-activity-group__${part}`);
 }
 
-it("uses the actual list, script input and send receipt to choose the summary", async () => {
-  const runId = "settled-run";
-  const render = async (status: "sent" | "suppressed", includeSubagents = false) => {
-    const operations = [
-      { name: "session_status", args: {}, result: { active: true } },
-      { name: "exec", args: { input: "return null;" }, result: { status: "completed" } },
-      { name: "conversations_send", args: { message: "Checked" }, result: { status } },
-      ...(includeSubagents ? [{ name: "subagents", args: {}, result: { status: "ok" } }] : []),
+it.each([
+  [{ status: "error" }, "Sent to Design", "Couldn’t send to QA"],
+  [
+    { status: "error", selfHold: { acceptance: "uncertain" } },
+    "Sent to Design",
+    "Delivery unconfirmed",
+  ],
+  [{ status: "queued" }, "Sent to Design", "Queued for QA"],
+  [{ status: "timeout", sentBeforeError: true }, "2 sent", "QA reply timed out"],
+  [{ status: "ok" }, "Sent to Design and QA", undefined],
+] as const)(
+  "summarizes delivery to both chats from the actual receipts (%j)",
+  async (receipt, sent, issue) => {
+    const send = (id: string) =>
+      createToolCall(id, "sessions_send", { label: id, message: "The release notes are ready." });
+    const messages = [
+      createAssistantMessage([send("Design"), send("QA")]),
+      createToolResultMessage("Design", "sessions_send", '{"status":"ok"}'),
+      createToolResultMessage("QA", "sessions_send", JSON.stringify(receipt), {
+        isError: receipt.status === "error" || receipt.status === "timeout",
+      }),
     ];
+    const groups = buildChatItems(createProps({ messages })).filter(
+      (item) => item.kind === "group",
+    );
+    await renderActivityFixture(groups, { showToolCalls: true, showReasoning: false });
+    const summary = query("summary")!;
+    expect(summary.textContent).toContain(sent);
+    if (issue) {
+      expect(summary.textContent).toContain(issue);
+    }
+  },
+);
+
+it.each([
+  [
+    "knowledge_save_page",
+    { id: "notes", revision: 2, hash: "3".repeat(64) },
+    "Saved knowledge page",
+  ],
+  ["knowledge_save_page", { state: "conflict" }, "Knowledge update not applied"],
+  ["knowledge_save_page", { state: "accepted" }, "Knowledge update pending"],
+  ["knowledge_save_page", { status: "ok" }, "Knowledge update unconfirmed"],
+  [
+    "knowledge_remember",
+    { receipt: null, items: [{ status: "duplicate" }] },
+    "Knowledge already saved",
+  ],
+] as const)(
+  "summarizes the publication receipt after a lookup (%s, %j)",
+  async (name, result, expected) => {
     const entries = [
       createMessageEntry(
         "calls",
-        createAssistantMessage(
-          operations.map(({ name, args }) => createToolCall(name, name, args)),
-          { runId },
-        ),
+        createAssistantMessage([
+          createToolCall("read", "knowledge_lookup", {}),
+          createToolCall("save", name, {}),
+        ]),
       ),
-      ...operations.map(({ name, args, result }) =>
-        createMessageEntry(
-          name,
-          createToolResultMessage(name, name, JSON.stringify(result), {
-            runId,
-            details: result,
-            activity: [
-              projectAgentToolActivity({
-                toolCallId: name,
-                name,
-                args,
-                phase: "result",
-                status: "completed",
-              }),
-            ],
-          }),
-        ),
-      ),
+      createMessageEntry("read", createToolResultMessage("read", "knowledge_lookup", "Notes")),
+      createMessageEntry("save", createToolResultMessage("save", name, JSON.stringify(result))),
     ];
-    await renderActivityFixture([createToolGroup("settled", entries)], {
+    await renderActivityFixture([createToolGroup("publication", entries)], {
       showToolCalls: true,
       showReasoning: false,
     });
-  };
-  await render("suppressed");
-  expect(label()).toBe("Checked chats +2");
-  await render("sent");
-  expect(label()).toBe("Sent messages +2");
-  await render("suppressed", true);
-  expect(label()).toBe("Checked chats and subagents +2");
-});
-
-it("uses Knowledge publication rather than call completion as a summary result", async () => {
-  const published = { id: "page-field-notes", revision: 2, hash: "3".repeat(64) };
-  for (const [name, result, confirmed] of [
-    ["knowledge_save_page", published, true],
-    ["knowledge_save_page", { ...published, state: "conflict" }, false],
-    ["knowledge_save_page", { status: "ok" }, false],
-    ["knowledge_remember", { receipt: null, items: [{ status: "duplicate" }] }, false],
-  ] as const) {
-    for (const withRead of [false, true]) {
-      const entries = [
-        createMessageEntry(
-          "calls",
-          createAssistantMessage([
-            ...(withRead ? [createToolCall("read", "read", { path: "notes.md" })] : []),
-            createToolCall("save", name, {}),
-          ]),
-        ),
-        ...(withRead
-          ? [createMessageEntry("read", createToolResultMessage("read", "read", "Notes"))]
-          : []),
-        createMessageEntry("save", createToolResultMessage("save", name, JSON.stringify(result))),
-      ];
-      await renderActivityFixture([createToolGroup("publication", entries)], {
-        showToolCalls: true,
-        showReasoning: false,
-      });
-      expect(label()).toBe(
-        confirmed
-          ? `Updated memory${withRead ? " +1" : ""}`
-          : withRead
-            ? "2 actions"
-            : "Memory operations",
-      );
-    }
-  }
-});
+    expect(label()).toBe(expected);
+  },
+);
 
 function entryGroup(
   key: string,
@@ -363,7 +349,7 @@ it.each([
   },
 );
 
-it("keeps the icon paired with the current action and restores the aggregate icon", async () => {
+it("keeps the icon paired with the current action as the group settles", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
   const search = toolActivity("web_search", { query: "API docs" });
   const args = { code: "return null", query: "API docs" };
@@ -384,9 +370,8 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   expect(label()).toBe("Searching the web for “API docs”");
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
-  expect(label()).toBe("Searching +1");
-  expect(icon()?.getAttribute("aria-hidden")).toBe("true");
-  expect(icon()?.getAttribute("aria-label")).toBeNull();
+  expect(label()).toBe("Searching the web for “API docs”");
+  expect(icon()?.getAttribute("aria-label")).toBe("web_search");
 });
 
 const liveOptions = {
@@ -550,7 +535,7 @@ it("uses the newest group's live card label without inheriting an earlier failur
   expect(label()).toBe("Editing a.ts");
 
   await renderActivityFixture(groups, { ...opts, runActive: false });
-  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe("2 actions");
+  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe("Changing files");
 });
 
 it.each(["failed", "blocked"] as const)(

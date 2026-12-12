@@ -1,6 +1,5 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import {
@@ -41,24 +40,6 @@ export function isStandaloneActivity(card: ToolCard): boolean {
     resolveSessionLaunchPresentation(card)?.kind === "subagent" ||
     Boolean(readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing))
   );
-}
-
-/** A command started: it reported an exit code, or its code reached bridge dispatch. */
-export function isScriptInput(name: string, args: Record<string, unknown> | null): boolean {
-  return (
-    name.trim().toLowerCase() === "exec" &&
-    !normalizeOptionalString(args?.command) &&
-    Boolean(normalizeOptionalString(args?.code) ?? normalizeOptionalString(args?.input))
-  );
-}
-
-export function isExecutedCommandCard(card: ToolCard): boolean {
-  if (card.exitCode !== undefined) {
-    return true;
-  }
-  const call = unwrapToolCallForDisplay(card);
-  const args = asNullableRecord(call.args);
-  return card.bridgeDispatchStarted === true && isScriptInput(call.name, args);
 }
 
 /**

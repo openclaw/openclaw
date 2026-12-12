@@ -687,10 +687,16 @@ it.each([
   ["conversations_turn", { details: { status: "timeout" } }, "Sent · reply timed out"],
   [
     "conversations_turn",
-    { details: { status: "sent", error: "No reply correlation" } },
+    { isError: true, details: { status: "timeout" } },
+    "Sent · reply timed out",
+  ],
+  [
+    "conversations_turn",
+    { isError: true, details: { status: "sent", error: "No reply correlation" } },
     "Sent to conversation",
   ],
-  ["conversations_turn", { details: { status: "queued" } }, "Message queued"],
+  ["conversations_turn", { isError: true, details: { status: "queued" } }, "Message queued"],
+  ["conversations_turn", { isError: true, details: { status: "unknown" } }, "Delivery unconfirmed"],
 ] as const)(
   "shows the conversation delivery receipt for %s: %j",
   async (name, result, expected) => {

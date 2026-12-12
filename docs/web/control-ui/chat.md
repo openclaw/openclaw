@@ -90,13 +90,12 @@ confirmation shows their names and any available schedules in read-only cards.
 Commentary written alongside tool calls stays in place as its own row, and those
 calls join the activity group that follows it instead of appearing as separate rows.
 
-Tool activity names the recorded action and its target, such as a file, command,
-or conversation. Consecutive eligible actions share a summary such as
-**Read and changed files** or **Checked chats and subagents**. A single kind of
-confirmed result gives the group its title; **+3** indicates three other actions.
-When independent results have no common summary, the group shows its action
-count instead. Expand it to inspect every input, output, and outcome. Narration
-and separately placed events separate activity groups.
+While work is running, the activity row shows the current action. When several
+actions finish together, the summary can show **Checked chats and subagents**
+even if a script helped with the checks. For example, **Sent to Design · Couldn’t
+send to QA** distinguishes two different delivery outcomes. Expand the row to
+inspect the original actions, inputs, outputs, and outcomes in order. Narration
+and events with their own placement separate activity groups.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
 execution title and source remain available in the call details. An execution
@@ -251,14 +250,9 @@ shows **Stopped Atlas** for the same execution in that run, Chat skips the
 repeated stop notice. Listing subagents reads **Listed subagents**. Selecting a name
 opens that subagent in the **Subagents** panel; the rest of the row still
 expands the call's details. The panel labels elapsed
-work as **Duration** and shows **No subagents yet.** before any are listed. Collapsed activity counts subagents on
-their own, such as **1 other operation · 3 subagents**. A launch that was
-refused started no subagent and is counted with the other operations. While the
-step in progress has no title of its own, the collapsed row keeps showing that
-count. A launch that opens a
-child session in its own right, such as one asked for with `visible`, is not a
-subagent: its row and its place in that count stay those of an ordinary
-operation.
+work as **Duration** and shows **No subagents yet.** before any are listed.
+Only successful subagent launches count toward the total. A request that
+opens an interactive child chat stays with the other tool activity.
 
 The running count, the wait's count and name, and a launch row's state and link
 come from the session's subagent list. Until the pane has loaded it, the working

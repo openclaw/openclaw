@@ -199,7 +199,7 @@ describe.runIf(browserMode)("chat disclosure activation", () => {
                 title: "Find available tools",
                 status: "completed",
               }}
-              summary="5 other operations"
+              summary={{ label: "Checked chats" }}
             />
           </button>
         </ContentPresentation>

@@ -38,75 +38,30 @@ function byOutcome<T>(outcome: ToolCardOutcome, running: T, succeeded: T, other:
   return outcome === "running" ? running : outcome === "succeeded" ? succeeded : other;
 }
 
-export function isSubagentListInput(args: Record<string, unknown> | null): boolean {
+function isSubagentListInput(args: Record<string, unknown> | null): boolean {
   return args !== null && (normalizeOptionalString(args.action) ?? "list") === "list";
 }
 
-export function readKnowledgePublication(card: ToolCard, name: string) {
-  const remember = name === "knowledge_remember";
-  // The dispatcher retains the called tool's structured result even when history omits its text.
-  const details = asNullableRecord(card.details);
-  const structured = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
-  const result =
-    structured &&
-    (remember ? "receipt" in structured : "state" in structured || "revision" in structured)
-      ? structured
-      : safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""));
-  const receipt = remember ? asNullableRecord(result?.receipt) : result;
-  // All duplicates need no publication. An "inserted" item alone does not prove a save.
-  const allDuplicates =
-    remember &&
-    result?.receipt === null &&
-    Array.isArray(result.items) &&
-    result.items.length > 0 &&
-    result.items.every((item: unknown) => asNullableRecord(item)?.status === "duplicate");
-  return {
-    receipt,
-    allDuplicates,
-    qualifier: knowledgePublicationQualifier(receipt),
-  };
-}
-
-function knowledgePublicationQualifier(receipt: Record<string, unknown> | null | undefined) {
-  switch (receipt?.state) {
-    case "published":
-      return undefined;
-    case "accepted":
-      return "operationPendingPublication";
-    case "conflict":
-    case "rejected":
-      return "operationNotApplied";
-    case undefined:
-      // Only a published agent receipt omits state and carries the new revision and full hash.
-      if (
-        typeof receipt?.id === "string" &&
-        /^\S{1,96}$/u.test(receipt.id) &&
-        typeof receipt.revision === "number" &&
-        Number.isSafeInteger(receipt.revision) &&
-        receipt.revision > 0 &&
-        typeof receipt.hash === "string" &&
-        /^[a-f0-9]{64}$/u.test(receipt.hash)
-      ) {
-        return undefined;
-      }
-  }
-  return "operationUnknown";
-}
-
 export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) {
+  const details = asNullableRecord(card.details);
   const result = {
-    ...asNullableRecord(card.details),
+    ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
   };
+  if (outcome !== "succeeded" && outcome !== "failed") {
+    return outcome === "running" ? "sending" : "send";
+  }
+  if (result.status === "error" && asNullableRecord(result.selfHold)?.acceptance === "uncertain") {
+    return "unconfirmed";
+  }
   if (
-    (outcome === "failed" || outcome === "succeeded") &&
     result.sentBeforeError === true &&
     (result.status === "timeout" || result.status === "error")
   ) {
     return result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
   }
-  if (outcome !== "succeeded") {
-    return outcome === "running" ? "sending" : "send";
+  if (outcome === "failed" || result.status === "error" || result.status === "forbidden") {
+    return "send";
   }
   if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
     return "sent";
@@ -118,21 +73,6 @@ export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) 
     asNullableRecord(result.retained)?.acceptance === "not_accepted"
     ? "deferred"
     : "unconfirmed";
-}
-
-export function readConversationDeliveryReceipt(
-  card: ToolCard,
-  name: "conversations_send" | "conversations_turn",
-) {
-  const status =
-    asNullableRecord(card.details)?.status ??
-    safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""))?.status;
-  return status === "sent" ||
-    status === "queued" ||
-    status === "suppressed" ||
-    (name === "conversations_turn" && (status === "replied" || status === "timeout"))
-    ? status
-    : "unknown";
 }
 
 export function resolveToolRowVerb(
@@ -250,9 +190,6 @@ export function toolOperationLabel(
     return [t("chat.toolCards." + action), addressed?.name].filter(Boolean).join(" ");
   }
   const name = call.name.trim().toLowerCase();
-  if (name === "get_goal") {
-    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
-  }
   if (name === "sessions_send") {
     const action = readSessionSendAction(card, outcome);
     const targetName =
@@ -265,6 +202,31 @@ export function toolOperationLabel(
     return t(
       `chat.toolCards.${byOutcome(outcome, "changingFiles", "changedFiles", "fileChanges")}`,
     );
+  }
+  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+  const common = commonOperationLabel(name, args, outcome, addressed);
+  if (common) {
+    return context && (name === "sessions_history" || name === "sessions_search")
+      ? common + " " + context
+      : common;
+  }
+  const action = catalogOperation(card, outcome, addressed);
+  if (action) {
+    return context && !action.hasTarget
+      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
+      : action.label;
+  }
+  return [resolveToolDisplayIdentity(call.name).label, context].filter(Boolean).join(" ");
+}
+
+export function commonOperationLabel(
+  name: string,
+  args: Record<string, unknown> | null,
+  outcome: ToolCardOutcome,
+  addressed?: { names?: string[] },
+) {
+  if (name === "get_goal") {
+    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
   }
   if (name === "view_image") {
     const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
@@ -311,19 +273,5 @@ export function toolOperationLabel(
       : name === "sessions_search"
         ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
         : undefined;
-  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
-  const action = !sessionLabel ? catalogOperation(card, outcome, addressed) : undefined;
-  if (action) {
-    return context && !action.hasTarget
-      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
-      : action.label;
-  }
-  return [
-    sessionLabel
-      ? t(`chat.toolCards.${sessionLabel}`)
-      : resolveToolDisplayIdentity(call.name).label,
-    context,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return sessionLabel && t(`chat.toolCards.${sessionLabel}`);
 }

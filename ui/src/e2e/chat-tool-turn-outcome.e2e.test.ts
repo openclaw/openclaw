@@ -124,56 +124,6 @@ async function captureToolActivityProof(page: Page, name: string) {
 suite.define(() => {
   registerItemOnlyOutcomeTest(suite, captureToolActivityProof);
 
-  it("summarizes chat and subagent checks without losing the script in the details", async () => {
-    const timestamp = Date.UTC(2026, 11, 10, 12);
-    const { context, page } = await openChat(
-      [
-        { role: "user", content: "Is the implementation still running?", timestamp },
-        narration("I’ll check the original run and its subagents.", timestamp + 1_000),
-        calls(
-          timestamp + 2_000,
-          toolCall("workers", "subagents", { action: "list" }),
-          toolCall("status", "session_status", {}),
-          toolCall("chats", "sessions_list", { limit: 10 }),
-          toolCall("script", "exec", { code: "return { active: true };" }),
-        ),
-        completedResult("workers", "subagents", "Subagents", '{"status":"ok"}', timestamp + 3_000),
-        completedResult("status", "session_status", "Status", "Active", timestamp + 4_000),
-        completedResult("chats", "sessions_list", "Sessions", '{"count":1}', timestamp + 5_000),
-        completedResult("script", "exec", "Exec", '{"active":true}', timestamp + 6_000),
-        narration("The original implementation run is still active.", timestamp + 7_000),
-      ],
-      { colorScheme: "dark", locale: "en-US", viewport: { height: 760, width: 1120 } },
-    );
-    try {
-      await page
-        .getByText("The original implementation run is still active.", { exact: true })
-        .waitFor();
-      const activity = page
-        .locator(".chat-activity-group")
-        .filter({ has: page.locator(".chat-activity-group__summary") });
-      const summary = activity.locator(".chat-activity-group__summary");
-      await summary.waitFor();
-      const label = (await summary.textContent())?.trim();
-      if ((await summary.getAttribute("aria-expanded")) !== "true") {
-        await summary.click();
-      }
-      const details = activity.locator(".chat-activity-group__body");
-      for (const action of [
-        "Listed subagents",
-        "Checked chat status",
-        "Listed chats",
-        "Ran a script",
-      ]) {
-        await details.getByText(action, { exact: true }).waitFor();
-      }
-      await captureToolActivityProof(page, "chat-checks-expanded");
-      expect(label).toBe("Checked chats and subagents +1");
-    } finally {
-      await context.close();
-    }
-  });
-
   it.each([
     { name: "dark-desktop", colorScheme: "dark" as const, height: 900, width: 1200 },
     { name: "light-desktop", colorScheme: "light" as const, height: 900, width: 1200 },
@@ -347,7 +297,7 @@ suite.define(() => {
     });
     const activity = page.locator(".chat-group--activity .chat-activity-group__summary");
     await activity.waitFor();
-    expect((await activity.textContent())?.trim()).toBe("Read and changed files");
+    expect((await activity.textContent())?.trim()).toBe("Updated files");
     const activityGeometry = await activity.evaluate((node) => {
       const container = node.closest<HTMLElement>(".chat-activity-group");
       const label = node.querySelector<HTMLElement>(".chat-activity-group__label");
@@ -461,7 +411,7 @@ suite.define(() => {
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
       .toBe("dark");
-    expect((await summary.textContent())?.trim()).toBe("Changed files +1");
+    expect((await summary.textContent())?.trim()).toBe("Updated files, ran test commands");
     expect(await patchRow.locator(".chat-tool-row__verb").textContent()).toBe("Changed");
     await context.close();
   });

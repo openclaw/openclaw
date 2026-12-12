@@ -370,7 +370,7 @@ describe("grouped chat rendering", () => {
     expect(items.filter((item) => item.kind === "stream")).toHaveLength(1);
     renderActivityGroup(groups, { showReasoning: false, isToolMessageExpanded: () => true });
     await settleToolBridges(harness.view);
-    expect(elementText(".chat-activity-group__label")?.trim()).toBe("Ran commands +1");
+    expect(elementText(".chat-activity-group__label")?.trim()).toBe("Ran commands");
     expectCount(".chat-tool-row", 2);
   });
 
@@ -431,7 +431,7 @@ describe("grouped chat rendering", () => {
       excludeFromContext: true,
     });
     await renderHistory([call, abort]);
-    expect(elementText(".chat-activity-group__label")).toBe("1 action · Interrupted actions");
+    expect(elementText(".chat-activity-group__label")).toBe("Interrupted actions");
     const operation = requireElement(".chat-tool-msg-collapse--manual", HTMLElement);
     expect(isInaccessible(getByText(operation, "interrupted"))).toBe(false);
     expect(elementText(".chat-tool-card__outcome")).toBe("No result available.");

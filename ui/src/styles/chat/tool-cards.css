@@ -137,7 +137,6 @@
 }
 
 .chat-tool-disclosure__content {
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -217,6 +216,7 @@
 .chat-tool-msg-summary__preview,
 .chat-diffstat__add,
 .chat-diffstat__del,
+.chat-activity-group__label.chat-activity-group__label--live,
 .chat-group--activity .chat-activity-group__label {
   color: inherit;
 }
@@ -314,6 +314,7 @@
 }
 
 /* Long tool names yield to outcomes and the reserved disclosure control. */
+.chat-activity-group__label,
 .chat-tool-msg-summary__label,
 .chat-tool-row__title,
 .chat-tool-row__cmd,
@@ -977,15 +978,6 @@
   display: none;
 }
 
-.chat-activity-group__label {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .chat-activity-group__review-status svg {
   width: 15px;
   height: 15px;
@@ -1088,7 +1080,21 @@
   flex: none;
 }
 
+.chat-send-issue {
+  flex-shrink: 0;
+  max-width: max(12em, 75%);
+}
+
+.chat-activity-compact {
+  display: none;
+}
+
 @container chat-transcript (max-width: 560px) {
+  .chat-activity-compact {
+    display: inline;
+  }
+
+  .chat-activity-full,
   .chat-tool-msg-collapse--completion .chat-tool-row__detail {
     display: none;
   }
@@ -1140,10 +1146,6 @@
 .chat-work-group .chat-activity-group__label {
   color: inherit;
   font-weight: var(--control-ui-font-weight-semibold);
-}
-
-.chat-activity-group__label.chat-activity-group__label--live {
-  color: inherit;
 }
 
 @keyframes chat-activity-headline-enter {

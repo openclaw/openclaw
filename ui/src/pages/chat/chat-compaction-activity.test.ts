@@ -118,7 +118,7 @@ it("does not reuse the live group key when a history prepend makes manual matchi
   expect(rows(prepended).some((row) => row.phase === "active")).toBe(true);
 });
 
-it("summarizes related compactions and counts accompanying work", () => {
+it("keeps the active compaction visible beside generic activity", () => {
   const messages = Array.from({ length: 6 }, (_, i) => marker(String(i), "run", String(i)));
   const items = buildItems({ messages, runId: "run" });
   expect(items).toHaveLength(6);
@@ -135,8 +135,8 @@ it("summarizes related compactions and counts accompanying work", () => {
     status: "running" as const,
   });
   expect(
-    summarizeToolGroup([operation("a", "custom"), operation("b", "compact", "compaction")]),
-  ).toBe("Compacting context +1");
+    summarizeToolGroup([operation("a", "custom"), operation("b", "compact", "compaction")]).label,
+  ).toBe("Compacting context");
 });
 
 it("renders a legacy context event without changing adjacent messages", () => {

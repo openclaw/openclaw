@@ -185,13 +185,6 @@ export function readSubagentCancellation(card: LaunchCard & Pick<ToolCard, "isEr
   };
 }
 
-/** The calls among `cards` that a count of subagents must leave out. */
-export function ownSessionLaunchCalls(cards: readonly ToolCard[]): Set<string> {
-  return new Set(
-    cards.flatMap((card) => (card.callId && readLaunch(card)?.ownSession ? [card.callId] : [])),
-  );
-}
-
 /**
  * The session a call starts or addresses by key: a launch, a message, a history
  * read, or a steer or stop. Undefined when the call names no session by key.

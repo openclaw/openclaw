@@ -359,9 +359,7 @@ describe("app-tool-stream approval lifecycle", () => {
       );
       const activity = messages.flatMap(readPreparedActivity);
       expect(activity).toEqual([completed]);
-      expect(summarizeToolGroup(activity)).toBe(
-        withResult ? "1 action" : "1 action · Outcome unknown",
-      );
+      expect(summarizeToolGroup(activity).outcomes).toEqual(withResult ? [] : ["Outcome unknown"]);
       expect(activity[0]).not.toHaveProperty("diagnostic");
       expect(completedEvent.diagnostic).toEqual({ source: "native-tool" });
       const cards = messages.flatMap(extractToolCardsCached);

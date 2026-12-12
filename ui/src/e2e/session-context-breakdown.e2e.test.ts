@@ -466,7 +466,9 @@ suite.define(() => {
         "Ran git status\n500",
       ]);
       await steps.getByText("Earlier in this chat", { exact: true }).waitFor();
-      await page.locator(".chat-activity-group__summary", { hasText: "3 actions" }).click();
+      await page
+        .locator(".chat-activity-group__summary", { hasText: "Read files, fetched pages" })
+        .click();
       await page
         .locator(".chat-tool-row", { hasText: "tickets-q3.csv" })
         .click({ position: { x: 6, y: 10 } });

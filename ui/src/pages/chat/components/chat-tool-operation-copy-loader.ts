@@ -2,7 +2,7 @@ import { createMemo, lazyModule } from "solid-js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
 
-const loadOperationCopy = lazyModule(() => import("./chat-tool-operation-copy.ts"));
+const loadOperationCopy = lazyModule(() => import("./chat-activity-summary.ts"));
 
 /** Common file and command labels do not need the operation catalog. */
 export function createToolOperationCopy() {
@@ -15,5 +15,5 @@ export function createToolOperationCopy() {
       ? copy().defaultAutomationLabel()
       : undefined;
   }
-  return { label, preparedAutomationLabel };
+  return { label, preparedAutomationLabel, module: copy };
 }

@@ -24,22 +24,14 @@ function group(key: string, role: string, messages: unknown[]): MessageGroupData
 const activity = group(
   "activity",
   "tool",
-  TOOLS.flatMap((name, index) => [
-    {
-      role: "assistant",
-      content: [
-        { type: "toolCall", id: "call-" + index, name, arguments: { input: "return null" } },
-      ],
-      timestamp: 1000,
-    },
-    {
-      role: "toolResult",
-      toolCallId: "call-" + index,
-      toolName: name,
-      content: [{ type: "text", text: "ok" }],
-      timestamp: 1001,
-    },
-  ]),
+  TOOLS.map((name, index) => ({
+    role: "assistant",
+    content: [
+      { type: "toolCall", id: "call-" + index, name, arguments: { input: "return null" } },
+      { type: "tool_result", id: "call-" + index, name, text: "ok", isError: false },
+    ],
+    timestamp: 1000 + index,
+  })),
 );
 const reply = group("reply", "assistant", [{ role: "assistant", content: PROSE, timestamp: 2000 }]);
 const options = { showReasoning: false, isToolMessageExpanded: () => false };
@@ -92,7 +84,7 @@ it.each(
     const summary = container.querySelector<HTMLElement>(".chat-activity-group__summary")!;
     const label = summary.querySelector<HTMLElement>(".chat-activity-group__label")!;
     const paragraph = container.querySelector<HTMLElement>(".chat-text p")!;
-    // The fixture must overflow, or the shared edge below proves nothing.
+    expect(label.textContent).toBe("Checked chats and subagents");
     expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
     expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
     expect(summary.getBoundingClientRect().right).toBeCloseTo(
