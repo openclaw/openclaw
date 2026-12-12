@@ -642,7 +642,7 @@ Guests have a **Guest** badge next to their name on this card, but not in the li
 
 Toggle the sidebar with **⌘B** on Mac or **Ctrl+B** on Windows/Linux. Open the command palette with **⌘K**, **⌘P**, or **⌘Shift+P** on Mac, or **Ctrl+K**, **Ctrl+P**, or **Ctrl+Shift+P** on Windows/Linux. These shortcuts also work while typing and inside embedded widgets; the P shortcuts open the palette instead of browser printing. Mac **Ctrl+B** and **Ctrl+K** remain available for native text editing.
 
-The search field updates immediately, while command filtering and session searches wait until you pause typing for 200 ms. Previous results stay in place during that pause but cannot be selected until the new query applies. Press Enter to apply a pending query immediately and select an available matching result. Clearing the field restores the default commands immediately.
+The search field updates immediately, while command filtering and session searches wait until you pause typing for 200 ms. When you change the search, previous results stay in place during that pause but cannot be selected until the new query applies. Press Enter to apply a pending query immediately and select an available matching result. If you only add a trailing space, Enter still opens your selection as long as it remains in the results. Clearing the field restores the default commands immediately.
 
 Session metadata filtering and command-palette metadata matches are case-insensitive,
 including the Greek sigma forms **Σ**, **σ**, and **ς**. Title matching also treats

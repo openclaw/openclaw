@@ -540,6 +540,10 @@ export class CommandPaletteState {
     return load.read.promise;
   }
 
+  private hasSearchChanged(query: string) {
+    return normalizeOptionalString(this.searchQuery) !== normalizeOptionalString(query);
+  }
+
   private scheduleSessionSearch(
     query: string,
     immediate = false,
@@ -566,8 +570,8 @@ export class CommandPaletteState {
       return;
     }
     const applySearch = () => {
-      const queryChanged = this.searchQuery !== query;
-      if (queryChanged) {
+      const inputChanged = this.searchQuery !== query;
+      if (this.hasSearchChanged(query)) {
         this.clearSessionSearch();
         this.activeId = null;
       }
@@ -575,7 +579,7 @@ export class CommandPaletteState {
       if (search.length < SESSION_SEARCH_MIN_CHARS) {
         return;
       }
-      void this.ensureCatalogItems(false, queryChanged);
+      void this.ensureCatalogItems(false, inputChanged);
       if (this.props.onSelectSession) {
         this.sessionSearchRead = { promise: this.searchSessions(search) };
         this.changed();
@@ -698,7 +702,7 @@ export class CommandPaletteState {
       open: this.open,
       query: this.draft.message,
       searchQuery: this.searchQuery,
-      searchDebouncing: this.composing || this.draft.message !== this.searchQuery,
+      searchDebouncing: this.composing || this.hasSearchChanged(this.draft.message),
       onFlushSearch: () => this.scheduleSessionSearch(this.draft.message, true),
       mode: this.modes.current,
       onModeChange: this.modes.choose,
