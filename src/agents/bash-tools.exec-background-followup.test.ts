@@ -1054,7 +1054,7 @@ test.for(["rejected", "suppressed", "confirmed", "pending", "streamed"] as const
         expect(params.prompt).toContain("WAITER_DONE");
         if (mode === "streamed") {
           await params.onBlockReply?.({ text: answer });
-          await params.onBlockReplyFlush?.();
+          await params.onBlockReplyFlush?.({ reason: "message_end" });
         }
         return {
           payloads: [

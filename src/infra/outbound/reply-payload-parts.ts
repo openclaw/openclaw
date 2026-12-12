@@ -38,12 +38,12 @@ export function* blockReplyMessageRuns<T extends { assistantMessageStartIndex?: 
     return;
   }
   const start = items.get(index)?.[0]?.assistantMessageStartIndex ?? index;
-  let run: T[] = [];
+  const run: T[] = [];
   for (let item = index; item >= start; item--) {
     const fragments = items.get(item);
     if (fragments?.length) {
-      run = [...fragments, ...run];
-      yield run;
+      run.unshift(...fragments);
+      yield run.slice();
     }
   }
 }
