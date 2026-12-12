@@ -8,6 +8,7 @@ import {
 } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { STOPPED_RUN_TOOL_RESULT_TEXT } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { hasLifecycleErrorCode as hasAgentRunAbortCode } from "../infra/agent-lifecycle-error.js";
 import { isGatewayRestartDrainError } from "../process/gateway-work-admission.js";
@@ -119,6 +120,17 @@ export function createAgentRunToolAbortError(reason: unknown): Error {
             ? ": the run timed out"
             : "";
   return createAbortError(`Aborted${why}`, { cause: reason });
+}
+
+export function describeStoppedRunToolResult(reason: unknown): string | undefined {
+  const cause = readAgentRunAbortCause(reason);
+  return cause === "subagent-kill"
+    ? STOPPED_RUN_TOOL_RESULT_TEXT.requester
+    : cause === "user-stop"
+      ? STOPPED_RUN_TOOL_RESULT_TEXT.user
+      : cause === "stop" || cause === "rpc"
+        ? STOPPED_RUN_TOOL_RESULT_TEXT.request
+        : undefined;
 }
 
 export function isAgentRunDirectAbortReason(value: unknown): boolean {

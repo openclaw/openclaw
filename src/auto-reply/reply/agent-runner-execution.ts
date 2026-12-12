@@ -49,7 +49,11 @@ import {
   clearRecoveredAutoFallbackPrimaryProbeSelection,
   resolveRunAfterAutoFallbackPrimaryProbeRecheck,
 } from "./agent-runner-auto-fallback.js";
-import { handleAgentExecutionError } from "./agent-runner-error-handler.js";
+import {
+  handleAgentExecutionError,
+  isNativeWorkExecutionPhase,
+  type ThreadBusyRetryState,
+} from "./agent-runner-error-handler.js";
 import {
   applyMcpAppModelContext,
   type AppContextTurnParams,
@@ -172,6 +176,7 @@ async function executeAgentTurnInternalLoop(
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
+      execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -243,6 +248,7 @@ async function executeAgentTurnInternalLoop(
   let lastRunStartupPhase: ReturnType<typeof resolveRunStartupPhase>;
   // Failed candidates cannot lend prepared facts or late callbacks to their successor.
   let toolExecutionStarted = false;
+  let nativeWorkObserved = false;
   const createAgentRunStartCallbacks = () => {
     let active = true;
     let preparedTranscriptStart: PreparedReplyTranscriptStart | null | undefined =
@@ -304,6 +310,9 @@ async function executeAgentTurnInternalLoop(
     const signalExecutionPhaseForTyping = (
       info: Parameters<NonNullable<RunEmbeddedAgentParams["onExecutionPhase"]>>[0],
     ) => {
+      if (isNativeWorkExecutionPhase(info.phase)) {
+        nativeWorkObserved = true;
+      }
       if (!active) {
         return;
       }
@@ -369,6 +378,7 @@ async function executeAgentTurnInternalLoop(
   const notifyUserAboutCompaction = shouldNotifyUserAboutCompaction(runtimeConfig);
   let cycle: AgentFallbackCycleResult;
   let liveModelSwitchRetries = 0;
+  const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
   const fallbackCycleState: AgentFallbackCycleState = {
     deferredLifecycle,
     lifecycleGeneration,
@@ -456,6 +466,8 @@ async function executeAgentTurnInternalLoop(
         runId,
         state: fallbackCycleState,
         liveModelSwitchRetries,
+        threadBusyRetry,
+        nativeWorkStarted: nativeWorkObserved,
         shouldSurfaceToControlUi,
         timing: agentTurnTiming,
         modelPatch,

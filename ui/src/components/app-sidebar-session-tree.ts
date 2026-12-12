@@ -86,6 +86,7 @@ function summarizeChildren(
 export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
   grouping?: SidebarSessionsGrouping;
+  previewRoot?: (row: GatewaySessionRow) => boolean;
   mainSessionKeys?: ReadonlySet<string>;
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>;
   childKeysByParent?: ReadonlyMap<string, readonly string[]>;
@@ -106,11 +107,12 @@ export function projectSessionTree(params: {
     resolveAttention,
     toSidebarSession,
   } = params;
-  const childKeysByParent =
-    params.childKeysByParent ?? collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys);
+  let childKeysByParent = params.childKeysByParent;
 
-  const hasGroupRoot = (row: GatewaySessionRow | undefined) =>
-    grouping === "category" && row?.category?.trim() && !isSubagentSessionKey(row.key);
+  const isIndependentRoot = (row: GatewaySessionRow | undefined) =>
+    row &&
+    ((grouping === "category" && row.category?.trim() && !isSubagentSessionKey(row.key)) ||
+      ((grouping === "category" || grouping === "none") && params.previewRoot?.(row)));
 
   const nestedKeys = new Set<string>();
   const sourceRows = new WeakMap<SidebarRecentSession, GatewaySessionRow>();
@@ -122,9 +124,13 @@ export function projectSessionTree(params: {
     const childSessionKeys =
       row.archived === true
         ? []
-        : (childKeysByParent.get(normalizeDefaultMainSessionAliasForUi(row.key)) ?? []).filter(
+        : (
+            (childKeysByParent ??= collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys)).get(
+              normalizeDefaultMainSessionAliasForUi(row.key),
+            ) ?? []
+          ).filter(
             (key) =>
-              !hasGroupRoot(rowsByKey.get(key)) &&
+              !isIndependentRoot(rowsByKey.get(key)) &&
               (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
           );
     const ownsAncestor = !ancestors.has(row.key);
@@ -200,7 +206,7 @@ export function projectSessionTree(params: {
       ownAttention: projected.attention,
       ownWorkspaceConflictCount: projected.workspaceConflictCount,
       subagentSummary,
-      attention,
+      attention: attention === projected.attention ? { ...attention } : attention,
       childSessionKeys: navigationChildKeys,
       // Hidden runs still need reads to discover their persistent descendants.
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
@@ -228,7 +234,7 @@ export function projectSessionTree(params: {
       if (isSubagentSessionKey(row.key)) {
         return false;
       }
-      if (hasGroupRoot(row)) {
+      if (isIndependentRoot(row)) {
         return true;
       }
       const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);

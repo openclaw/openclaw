@@ -10,60 +10,54 @@ import UIKit
 struct ChatCodeBlockView: View {
     let block: ChatCodeBlock
     var bodyScale: CGFloat = 1
-    @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
 
     var body: some View {
         #if os(iOS) || os(macOS)
         if self.block.language == "mermaid", self.block.isComplete {
             ChatMermaidBlockView(source: self.block.code, bodyScale: self.bodyScale)
         } else {
-            self.codeBody
+            self.codeBlock
         }
         #else
-        self.codeBody
+        self.codeBlock
         #endif
     }
 
-    private var codeBody: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                if let language = self.block.language {
-                    Text(language).font(OpenClawChatTypography.caption2)
-                }
-                Spacer(minLength: 0)
-                // Always visible: with no language the control is the header's only content, so a
-                // hover-only reveal would leave an empty strip. Keep the header caption-height; the
-                // control's larger hit target overflows into the block padding.
-                ChatCopyButton(text: self.block.code, label: "Copy code")
-                    #if os(iOS)
-                    // The symbol reads at the label's scale instead of the inherited body size.
-                        .font(OpenClawChatTypography.footnote)
-                    #endif
-                    .frame(height: 20)
-            }
-            .foregroundStyle(.secondary)
+    private var codeBlock: some View {
+        ChatContentBlock(label: self.block.language) {
+            ChatCopyButton(text: self.block.code, label: "Copy code")
+                .chatContentBlockAction()
+        } content: {
+            ChatCodeBlockBody(block: self.block, bodyScale: self.bodyScale)
+        }
+    }
+}
+
+@MainActor
+struct ChatCodeBlockBody: View {
+    let block: ChatCodeBlock
+    let bodyScale: CGFloat
+    @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
+
+    var body: some View {
+        Group {
             if self.wrapsCodeLines {
                 self.codeText
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, ChatContentBlockMetrics.inset)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ChatContentBlockScroller {
                     self.codeText
                 }
             }
         }
-        .padding(Self.padding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(OpenClawChatTheme.subtleCard)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)))
+        .padding(.top, Self.topInset)
+        .padding(.bottom, ChatContentBlockMetrics.inset)
     }
 
     #if os(iOS)
-    private static let padding = OpenClawChatTypography.Reading.cardPadding
+    private static let topInset: CGFloat = 2
 
     private var codeText: some View {
         let reading = OpenClawChatTypography.Reading.self
@@ -75,7 +69,7 @@ struct ChatCodeBlockView: View {
             .textSelection(.enabled)
     }
     #else
-    private static let padding: CGFloat = 10
+    private static let topInset: CGFloat = 0
 
     private var codeText: some View {
         Text(self.attributedCode)
@@ -189,12 +183,7 @@ struct ChatMarkdownTableView: View {
     let typography: ChatMarkdownRenderer.Typography
     let alwaysScrolls: Bool
 
-    // Padding the card adds on both sides of the grid.
-    #if os(iOS)
-    static let cardPadding = OpenClawChatTypography.Reading.cardPadding
-    #else
-    static let cardPadding: CGFloat = 10
-    #endif
+    static let cardPadding = ChatContentBlockMetrics.inset
     /// Space the grid leaves between two columns.
     static let columnSpacing: CGFloat = 14
     /// Narrowest column that still reads as a column. A table that cannot keep every column this
@@ -214,22 +203,18 @@ struct ChatMarkdownTableView: View {
         // Each cell is therefore bounded to a column width derived from the reply's own width, which
         // is what makes the text wrap; only a table whose columns cannot stay readable at that width
         // scrolls, and then with its indicator visible as the cue that columns continue off-screen.
-        self.tableLayout
-            .padding(Self.cardPadding)
-            // Accept the parent proposal even while cells still carry the previous wider layout.
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(OpenClawChatTheme.subtleCard)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)))
-            .onGeometryChange(for: CGFloat.self) { [alwaysScrolls = self.alwaysScrolls] in
-                alwaysScrolls ? 0 : $0.size.width
-            } action: {
-                guard !self.alwaysScrolls else { return }
-                self.cardWidth = $0
-            }
+        ChatContentBlock {
+            self.tableLayout
+                .padding(Self.cardPadding)
+        }
+        // Accept the parent proposal even while cells still carry the previous wider layout.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { [alwaysScrolls = self.alwaysScrolls] in
+            alwaysScrolls ? 0 : $0.size.width
+        } action: {
+            guard !self.alwaysScrolls else { return }
+            self.cardWidth = $0
+        }
     }
 
     /// Width one of `columns` columns gets when they share the reply's content width equally.
@@ -308,13 +293,16 @@ struct ChatMarkdownTableView: View {
     private func cell(_ text: String, isHeader: Bool, column: Int) -> some View {
         // Cells read at the size of the reply's body text; a fixed footnote size stayed
         // smaller than the surrounding prose at every Dynamic Type setting.
-        ChatMarkdownInlineChips.text(
+        let base = self.typography.proseFont
+        let font = isHeader ? base.weight(.semibold) : base
+        var inlineFonts = self.typography.inlineFonts(base: base)
+        return ChatMarkdownInlineChips.text(
             ChatMarkdownInlineChips.inlineMarkdown(text),
             fileLabels: self.fileLabels,
-            font: self.typography.tableCellFont(isHeader: isHeader),
+            font: font,
             environment: self.environment,
-            inlineFonts: self.typography.inlineFonts())
-            .font(self.typography.tableCellFont(isHeader: isHeader))
+            inlineFonts: &inlineFonts)
+            .font(font)
             .foregroundStyle(OpenClawChatTheme.assistantText)
             #if os(iOS)
             .lineSpacing(2 * self.typography.bodyScale)
@@ -349,6 +337,7 @@ struct ChatMarkdownListView: View {
     let typography: ChatMarkdownRenderer.Typography
     let textColor: Color
     var isStreaming = false
+    var depth = 0
 
     var body: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 7 * self.typography.bodyScale) {
@@ -356,6 +345,7 @@ struct ChatMarkdownListView: View {
                 GridRow(alignment: .top) {
                     self.marker(for: self.list.items[index], at: index)
                         .frame(minWidth: 18, alignment: .trailing)
+                        .gridColumnAlignment(.trailing)
                         .padding(.top, 1)
 
                     VStack(alignment: .leading, spacing: 7 * self.typography.bodyScale) {
@@ -380,27 +370,31 @@ struct ChatMarkdownListView: View {
 
     @ViewBuilder
     private func marker(for item: ChatMarkdownListItem, at index: Int) -> some View {
-        let marker = self.list.marker(for: item, at: index)
+        let marker = self.list.marker(for: item, at: index, depth: self.depth)
         HStack(spacing: 4) {
             if let text = marker.text {
                 Text(verbatim: text)
                     .font(self.typography.proseFont)
-                    #if os(iOS)
-                    .foregroundStyle(self.textColor.opacity(OpenClawChatTypography.Reading.listMarkerOpacity))
-                    #else
-                    .foregroundStyle(self.textColor)
-                    #endif
+                    .foregroundStyle(self.quietInk)
                     .monospacedDigit()
                     .accessibilityLabel(self.markerAccessibilityLabel(at: index))
             }
             if let checkbox = marker.checkbox {
                 Image(systemName: checkbox == .checked ? "checkmark.square.fill" : "square")
                     .font(self.typography.proseFont)
-                    .foregroundStyle(self.textColor)
+                    .foregroundStyle(checkbox == .checked ? self.textColor : self.quietInk)
                     .accessibilityLabel(Text(self.checkboxAccessibilityLabel(checkbox)))
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var quietInk: Color {
+        #if os(iOS)
+        self.textColor.opacity(OpenClawChatTypography.Reading.quietInkOpacity)
+        #else
+        self.textColor
+        #endif
     }
 
     private func checkboxAccessibilityLabel(
@@ -449,7 +443,8 @@ struct ChatMarkdownListView: View {
             variant: self.variant,
             typography: self.typography,
             textColor: self.textColor,
-            isStreaming: self.isStreaming)
+            isStreaming: self.isStreaming,
+            depth: self.depth + 1)
     }
 
     private func markerAccessibilityLabel(at index: Int) -> Text {
@@ -469,12 +464,12 @@ struct ChatMarkdownListMarker: Equatable {
 }
 
 extension ChatMarkdownList {
-    func marker(for item: ChatMarkdownListItem, at index: Int) -> ChatMarkdownListMarker {
+    func marker(for item: ChatMarkdownListItem, at index: Int, depth: Int = 0) -> ChatMarkdownListMarker {
         let text: String? = switch self.kind {
         case .unordered where item.checkbox != nil:
             nil
         case .unordered:
-            "•"
+            depth == 0 ? "•" : "◦"
         case let .ordered(start):
             "\(start + UInt(index))."
         }

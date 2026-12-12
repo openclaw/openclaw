@@ -13,7 +13,8 @@ import {
 } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import * as transcriptRuntime from "../../plugin-sdk/session-transcript-runtime.js";
+import * as transcriptLock from "../../plugin-sdk/session-transcript-lock-runtime.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -238,7 +239,7 @@ async function createCatalog(restricted: boolean) {
   const transcriptFor = async (sessionKey: string) => {
     const stored = loadSessionEntryReadOnly(entryRef(sessionKey));
     return stored
-      ? transcriptRuntime.readVisibleSessionTranscriptMessageEntries({
+      ? readVisibleSessionTranscriptMessageEntries({
           agentId: "main",
           sessionKey,
           sessionId: stored.sessionId,
@@ -693,8 +694,8 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
         { id: "later-2", type: "agentMessage", text: "Revoked later reply" },
       );
       let revoked = false;
-      const withWrite = transcriptRuntime.withSessionTranscriptWrite;
-      vi.spyOn(transcriptRuntime, "withSessionTranscriptWrite").mockImplementation((params, run) =>
+      const withWrite = transcriptLock.withSessionTranscriptWrite;
+      vi.spyOn(transcriptLock, "withSessionTranscriptWrite").mockImplementation((params, run) =>
         withWrite(params, (transcript) =>
           run({
             ...transcript,

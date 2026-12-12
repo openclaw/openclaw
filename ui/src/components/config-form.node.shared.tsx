@@ -405,6 +405,7 @@ export function JsonTextareaControl(props: {
   schema: JsonSchema;
   path: Array<string | number>;
   ariaLabel: string;
+  ariaLabelledBy?: string;
   descriptionId?: string;
   sourceValue: unknown;
   fallback: string;
@@ -503,7 +504,8 @@ export function JsonTextareaControl(props: {
         draft.ref(element);
       }}
       class={["settings-input", { "cfg-redacted": lockedRedacted() }]}
-      aria-label={props.ariaLabel}
+      aria-label={props.ariaLabelledBy ? undefined : props.ariaLabel}
+      aria-labelledby={props.ariaLabelledBy}
       aria-required={configFieldRequiresInput(props) ? "true" : undefined}
       aria-describedby={[props.descriptionId, errorId()].filter(Boolean).join(" ") || undefined}
       aria-invalid="false"

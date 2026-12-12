@@ -27,6 +27,7 @@ import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
 import {
+  buildPromptImageFailureNotice,
   detectAndLoadPromptImages,
   detectImageReferences,
   formatPromptImageHydrationError,
@@ -193,14 +194,13 @@ export async function buildCliAgentSystemPrompt(params: {
   });
 }
 
+export function findCliModelAlias(modelId: string, backend: CliBackendConfig): string | undefined {
+  return backend.modelAliases?.[modelId] || backend.modelAliases?.[modelId.toLowerCase()];
+}
+
 export function normalizeCliModel(modelId: string, backend: CliBackendConfig): string {
   const trimmed = modelId.trim();
-  if (!trimmed) {
-    return trimmed;
-  }
-  return (
-    backend.modelAliases?.[trimmed] || backend.modelAliases?.[trimmed.toLowerCase()] || trimmed
-  );
+  return (trimmed && findCliModelAlias(trimmed, backend)) || trimmed;
 }
 
 export function resolveSystemPromptUsage(params: {
@@ -340,7 +340,7 @@ type CliPromptImageInput = {
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
 };
 
-export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
+async function hydrateCliPromptImages(params: CliPromptImageInput) {
   const imagePrompt = params.imagePrompt ?? params.prompt;
   const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
     cfg: params.config,
@@ -370,10 +370,29 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
           : getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
       })
     : undefined;
-  if (imageResult?.failedMediaCount) {
-    throw new Error(formatPromptImageHydrationError(imageResult, "CLI"));
+  return {
+    images: imageResult?.images ?? params.images ?? [],
+    failedMediaCount: imageResult?.failedMediaCount ?? 0,
+    failureDescription: imageResult?.failedMediaCount
+      ? formatPromptImageHydrationError(imageResult, "CLI")
+      : undefined,
+  };
+}
+
+export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
+  const loaded = await hydrateCliPromptImages(params);
+  if (loaded.failureDescription) {
+    throw new Error(loaded.failureDescription);
   }
-  return imageResult?.images ?? params.images ?? [];
+  return loaded.images;
+}
+
+export async function loadCliPromptImagesOrDegrade(params: CliPromptImageInput) {
+  const loaded = await hydrateCliPromptImages(params);
+  if (loaded.failureDescription) {
+    cliBackendLog.warn(`${loaded.failureDescription}; continuing the turn without them`);
+  }
+  return { images: loaded.images, failedMediaCount: loaded.failedMediaCount };
 }
 
 /** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
@@ -402,13 +421,22 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     /** Run-owned snapshot already inspected by the input gate; never reload its source paths. */
     preparedImages?: ImageContent[];
+    structuredImages?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
+  images?: ImageContent[];
 }> {
   let prompt = params.prompt;
-  const resolvedImages = params.preparedImages ?? (await loadCliPromptImages(params));
+  const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
+  const resolvedImages = params.preparedImages ?? hydrated?.images ?? [];
+  if (hydrated?.failureDescription) {
+    cliBackendLog.warn(`${hydrated.failureDescription}; continuing the turn without them`);
+    prompt = `${prompt.trimEnd()}
+
+${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
+  }
   const inlinePaths =
     !params.backend.imageArg || params.backend.input === "stdin" || params.backend.imageArg === "@";
   // Documents expand into model-facing text without an @image path. Correlate
@@ -421,6 +449,9 @@ export async function prepareCliPromptImagePayload(
   }
   if (resolvedImages.length === 0) {
     return { prompt };
+  }
+  if (params.structuredImages) {
+    return { prompt, images: resolvedImages };
   }
   const imagePaths = await writeCliImages({
     backend: params.backend,

@@ -15,6 +15,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../state/agent-database-admission-error.js";
+import { TRANSCRIPT_PLANNER_LEASE_PREFIX } from "../../state/openclaw-agent-db-contract.js";
 import {
   borrowOpenClawAgentDatabase,
   deferOpenClawAgentPostCommitPublication,
@@ -261,7 +262,7 @@ async function reconcilePreparedTranscriptIndexesPass(
     const input: SessionTranscriptReconcileWorkerInput = {
       mode: "disk",
       sessionIds,
-      leaseId: randomUUID(),
+      leaseId: `${TRANSCRIPT_PLANNER_LEASE_PREFIX}${randomUUID()}`,
       agentId: params.agentId,
       path: databasePath,
       stateDir: resolveStateDir(params.env),

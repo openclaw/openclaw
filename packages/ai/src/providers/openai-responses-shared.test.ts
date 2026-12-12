@@ -91,6 +91,7 @@ function startLifecycle(
     buildParams: () => replayRequest([]),
     ...params,
     createClient: () => ({
+      baseURL: nativeOpenAIModel.baseUrl,
       responses: {
         create: (request, options) => {
           requests.push(structuredClone(request));

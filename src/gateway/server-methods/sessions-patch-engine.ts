@@ -3,9 +3,15 @@ import type {
   ErrorShape,
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
+import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionSubmittedModelRef,
+} from "../../agents/session-model-ref.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
+import { isSessionPermissionSelectionTarget } from "../../config/sessions/permission-selection.js";
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
@@ -23,6 +29,7 @@ import {
   resolveCanonicalSessionEntryFromStoreKeys,
 } from "../session-utils.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
@@ -88,6 +95,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
+  const directPermissionSelection = client !== null && !isSyntheticGatewayCaller(client);
+  const commandSelection = getGatewayToolCallerIdentity();
   const pluginOwnerId = client?.internal?.pluginRuntimeOwnerId;
   const discovery = await discoverSessionPatchTargets(cfg, params);
   if (!discovery.ok) {
@@ -436,6 +445,14 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           storeKey: primaryKey,
                           agentId: target.requestedAgentId,
                           patch: target.fullPatch,
+                          recordFullAccessConsent:
+                            callerIsAdmin &&
+                            (directPermissionSelection ||
+                              isSessionPermissionSelectionTarget(
+                                commandSelection,
+                                target.targetAgentId,
+                                existingEntry,
+                              )),
                           archivedBy: archiveActor,
                           deferredSelfSnooze: params.deferredSelfSnooze,
                           personalModelSelection,
@@ -460,7 +477,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           patch: target.fullPatch,
                           entry: projected.entry,
                           expectedEntry: existingEntry,
-                          callerCanConsent: callerIsAdmin,
+                          callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
                           validateModelSelection: projected.validateModelSelection,
@@ -472,6 +489,30 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         continue;
                       }
                       runtimeSelections.push(runtimeSelection);
+                      target.accessProgramChange = undefined;
+                      if (
+                        existingEntry &&
+                        typeof target.fullPatch.cyberAccessProgram === "string" &&
+                        projected.entry.cyberAccessProgram !== existingEntry.cyberAccessProgram
+                      ) {
+                        const previousModel = resolveSessionModelRef(
+                          cfg,
+                          existingEntry,
+                          target.targetAgentId,
+                        );
+                        target.accessProgramChange = {
+                          previous:
+                            existingEntry.cyberAccessProgram ??
+                            (previousModel
+                              ? resolveConfiguredCyberAccessProgram({
+                                  config: cfg,
+                                  agentId: target.targetAgentId,
+                                  provider: previousModel.provider,
+                                  modelId: previousModel.model,
+                                })
+                              : undefined),
+                        };
+                      }
                       if (
                         params.participationOnly &&
                         !(await isParticipationPermissionTightening({
@@ -674,6 +715,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
               }
               const error = await target.permissionChange.apply(
                 outcome.entry.permissionMode ?? null,
+                outcome.entry.fullAccessConsentSessionId,
               );
               if (error) {
                 permissionErrors.set(target.index, error);
@@ -699,11 +741,24 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     context: params.context,
     callerScopes,
     callerCanManageCron: callerIsAdmin,
+    requesterProfileId: operatorAuthority?.profileId,
     diagnostics: params.diagnostics,
     targets: activePrepared.flatMap((target) => {
       const outcome = outcomes[target.index];
       return outcome?.ok && outcome.applied
-        ? [{ target, entry: outcome.entry, accessChanged: outcome.accessChanged }]
+        ? [
+            {
+              target,
+              entry: outcome.entry,
+              accessChanged: outcome.accessChanged,
+              assertCurrent: () =>
+                assertSessionPatchCommitAllowed({
+                  personalModelSelection,
+                  guards: [mutationTargets[target.index]!.commitGuard],
+                  archiveTransitions: [],
+                }),
+            },
+          ]
         : [];
     }),
   });

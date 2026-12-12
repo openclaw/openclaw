@@ -240,6 +240,11 @@ export type ChannelCapabilities = {
   groupManagement?: boolean;
   threads?: boolean;
   media?: boolean;
+  /**
+   * Largest file, in MB, the platform lets a bot download. Applies when neither the
+   * channel/account nor `agents.defaults` sets `mediaMaxMb`.
+   */
+  mediaMaxMb?: { inbound?: number };
   tts?: {
     voice?: ChannelTtsVoiceDeliveryCapabilities;
   };
@@ -832,7 +837,11 @@ export type ChannelMessageActionAdapter = {
    */
   writeAuthorityActions?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
-  resolveExecutionMode?: (params: { action: ChannelMessageActionName }) => "local" | "gateway";
+  resolveExecutionMode?: (params: {
+    action: ChannelMessageActionName;
+    /** Current action arguments; send arguments are normalized before final dispatch. */
+    args?: Readonly<Record<string, unknown>>;
+  }) => "local" | "gateway";
   resolveCliActionRequest?: (params: {
     action: ChannelMessageActionName;
     args: Record<string, unknown>;

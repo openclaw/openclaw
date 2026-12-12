@@ -194,7 +194,8 @@ export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>
 /** Explicit execution-error disposition used consistently by retry, history, and alerts. */
 export type CronRunErrorClassification =
   | { kind: "reason"; reason: FailoverReason }
-  | { kind: "permanent"; retryOnEnable?: true }
+  /** No transient retry. A later occurrence may still run on schedule or after Enable. */
+  | { kind: "permanent"; recovery?: "schedule" | "enable" }
   | { kind: "session-conflict" }
   | { kind: "transient-preflight" }
   /** Operator cancellation or lifecycle retirement, never an execution timeout. */
@@ -353,8 +354,12 @@ type CronExternalContent = {
 // disable/remove/replace, fencing same-schedule ABA admission.
 export type CronJobState = Omit<
   CronJobWire["state"],
-  "deliverySuppressionReason" | "lastStatus"
+  "admissionDeferred" | "deliverySuppressionReason" | "lastStatus"
 > & {
+  admissionDeferred?: NonNullable<CronJobWire["state"]["admissionDeferred"]> & {
+    /** Store-private first eligible time, retained across admission retries. */
+    activeHoursEligibleAtMs?: number;
+  };
   /** Exact startup catch-up slot protected from future-slot repair across restarts. */
   startupCatchupAtMs?: number;
   /** Exact paced completion slot protected from future-slot repair until consumed. */

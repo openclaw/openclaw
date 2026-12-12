@@ -590,6 +590,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewBlockedByShellStartup,
     autoReviewEligibility,
     allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
+      agentId: params.prepared.agentId,
       segments: baseAllowlistEval.segments,
       commandText: approvalCommand,
       cwd: approvalCwd,

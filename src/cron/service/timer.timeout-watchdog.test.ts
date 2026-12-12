@@ -373,6 +373,29 @@ it("returns cancellation attribution before the core finishes its owned cleanup 
   }
 });
 
+it("gives CPU-starved isolated setup time to run but still bounds a hung runner", async () => {
+  const job = agentJob("busy-setup", 600);
+  const runner = pendingRunner();
+  const { state, advance } = await fixture(job, { runIsolatedAgentJob: runner.run });
+  const cpu = vi.spyOn(process, "threadCpuUsage").mockImplementation(() => ({
+    user: performance.now() * 1_000,
+    system: 0,
+  }));
+  const run = executeJobCoreWithTimeout(state, job);
+  try {
+    const signal = await runner.started.promise;
+    await advance(175_000);
+    expect(signal?.aborted).toBe(false);
+    await advance(65_000);
+    expect(signal?.aborted).toBe(true);
+    expect((await run).isolatedAgentSetupTimeout?.timeoutMs).toBe(240_000);
+  } finally {
+    cpu.mockRestore();
+    runner.result.resolve(done);
+    await drain(run, runner.result.promise);
+  }
+});
+
 it("notifies setup timeout after startup catch-up finalization", async () => {
   const job = agentJob("startup-setup-timeout", 120);
   const runner = pendingRunner();

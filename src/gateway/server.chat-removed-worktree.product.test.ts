@@ -322,6 +322,7 @@ it("recovers missing registry records: re-adopts live checkouts, restores fresh 
   const state = await createProductState("chat-missing-worktree-record");
   vi.stubEnv("OPENCLAW_TEST_FAST", "0");
   const sessionKey = "agent:main:dashboard:missing-registry-record";
+  const renamed = createDeferredCore<unknown>();
   const provider = buildMockOpenAiResponsesProvider("http://127.0.0.1:1", "missing-record");
   const model = productModelConfig(state.workspaceDir, provider);
   let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
@@ -337,6 +338,18 @@ it("recovers missing registry records: re-adopts live checkouts, restores fresh 
       configPath: state.configPath,
       token: "synthetic-missing-record-worktree",
       scopes: ["operator.admin", "operator.read", "operator.write"],
+      onEvent(event) {
+        const payload = event.payload;
+        if (
+          event.event === "sessions.changed" &&
+          isRecord(payload) &&
+          payload.sessionKey === sessionKey &&
+          isRecord(payload.session) &&
+          payload.session.label === "Renamed recovery session"
+        ) {
+          renamed.resolve(payload.session);
+        }
+      },
     });
     await gateway.server.startupSettled;
     const { client } = gateway;
@@ -367,6 +380,9 @@ it("recovers missing registry records: re-adopts live checkouts, restores fresh 
     expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
       session: { worktreeState: "removed-fresh" },
     });
+    await client.request("sessions.subscribe", {});
+    await client.request("sessions.patch", { key: sessionKey, label: "Renamed recovery session" });
+    expect(await renamed.promise).toMatchObject({ worktreeState: "removed-fresh" });
     expect(
       await client.request("worktrees.restore", { id: created.worktree.id, sessionKey }),
     ).toMatchObject({

@@ -4,6 +4,7 @@ import {
   snapshotTranscriptTurnAdmission,
   type TranscriptTurnAdmission,
 } from "./transcript-entry-anchor.js";
+import { findSessionTranscriptPrefixAnchor } from "./transcript-store-identity.js";
 
 const admission = {
   agentId: "main",
@@ -47,4 +48,19 @@ describe("transcript identity snapshots", () => {
       activeMessagePosition: 1,
     });
   });
+});
+
+it("locates only an anchored prefix covered by the selected transcript view", () => {
+  const branch = [{ id: admission.entryId }, { id: "later" }];
+  const version = { generation: admission.generation, rawSeq: admission.rawSeq + 1, updatedAt: 10 };
+  const view = { sessionId: admission.sessionId, version, branch };
+  expect(findSessionTranscriptPrefixAnchor(admission, view)).toBe(0);
+  for (const other of [
+    { ...view, sessionId: "replacement" },
+    { ...view, version: { ...version, generation: "rewritten" } },
+    { ...view, version: { ...version, rawSeq: 1 } },
+    { ...view, branch: branch.slice(1) },
+  ]) {
+    expect(findSessionTranscriptPrefixAnchor(admission, other)).toBe(-1);
+  }
 });

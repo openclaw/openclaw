@@ -5,7 +5,9 @@ import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-pro
 import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+  NODE_WORKER_BUNDLE_INSTALL_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+  NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
 } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
@@ -195,6 +197,7 @@ export async function prepareNodeHostRuntime(params?: {
     : undefined;
   const workspaceOptions = {
     env,
+    gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
     filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
     managedIdentityTransport,
@@ -399,6 +402,8 @@ export async function prepareNodeHostRuntime(params?: {
       let skillBins = new SkillBinsCache(client, pathEnv);
       const activeInvokes = new Map<string, ActiveNodeInvoke>();
       const pendingInvokes = new Set<Promise<void>>();
+      let provisioningInvokes = 0;
+      let manifestChangePending = false;
       let disconnectCleanup: Promise<void> = Promise.resolve();
       let pendingDisconnectCleanups = 0;
       let disconnectCleanupFailed = false;
@@ -452,6 +457,11 @@ export async function prepareNodeHostRuntime(params?: {
         const nextManifest = buildManifest(nextPluginNodeHost);
         currentPluginNodeHost = nextPluginNodeHost;
         if (!sameNodeHostManifest(currentManifest, nextManifest)) {
+          // Manifest publication reconnects the socket; settle provisioning responses first.
+          if (provisioningInvokes > 0) {
+            manifestChangePending = true;
+            return;
+          }
           currentManifest = nextManifest;
           onManifestChanged?.(nextManifest);
         }
@@ -509,6 +519,12 @@ export async function prepareNodeHostRuntime(params?: {
           // not release update ownership before the original command settles.
           const settled = createDeferredCore();
           pendingInvokes.add(settled.promise);
+          const provisioning =
+            frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND ||
+            frame.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND;
+          if (provisioning) {
+            provisioningInvokes++;
+          }
           // A queued launch cannot inherit a later generation's MCP permission.
           const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
           try {
@@ -664,6 +680,10 @@ export async function prepareNodeHostRuntime(params?: {
           } finally {
             pendingInvokes.delete(settled.promise);
             settled.resolve();
+            if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
+              manifestChangePending = false;
+              refreshAvailability();
+            }
           }
         },
         handleInput(invokeId: string, seq: number, payloadJSON: string) {

@@ -366,6 +366,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         sessionKey,
       );
       await pollLocatorText(page.locator(".chat-thread")).toContain(message);
+      const pendingTurn = page.locator(".chat-group.user", { hasText: message });
+      await pollLocatorText(pendingTurn.locator(".chat-send-status")).toContain("Waiting to send");
+      expect(await pendingTurn.locator("time, .chat-send-status button").count()).toBe(0);
       runtimeLoad.resolve();
       const dispatch = await gateway.waitForRequest("sessions.dispatch");
       expect(dispatch.params).toMatchObject({

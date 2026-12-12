@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
@@ -196,13 +197,13 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 export type SessionForkPin = {
   prefix: string;
   tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
-  /** Source session ID whose OpenAI prompt_cache_key this pin belongs to. */
+  personalProfile?: string;
+  /** Source session ID whose provider state a fork continues. */
   sessionId?: string;
-  /** Authoritative compaction/reset boundary count recorded when this pin was written. */
-  boundaryCount?: number;
 };
 
 export type SessionForkRequest = {
+  cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   /** The source session's last prepared provider request, while its run is live on this route. */
   preparedRequest?: Record<string, unknown>;
   /** The source's pin: the fork's own requests send this prompt and tool list unchanged. */
@@ -211,6 +212,8 @@ export type SessionForkRequest = {
   ownOutputLimit: boolean;
   /** Read the session's cached prefix without output (`StreamOptions.cachePrewarm`). */
   cachePrewarm?: true;
+  /** One reply on the session's cached prefix; its prompt takes no cache checkpoint. */
+  cachedReply?: true;
 };
 
 /**

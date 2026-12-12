@@ -8,6 +8,22 @@ title: "Updating"
 
 Keep OpenClaw up to date.
 
+## Check local inference scripts
+
+When upgrading from 2026.11.7 or earlier, audit scripts and cron jobs that use `openclaw infer model run --local` or the `openclaw capability model run` alias. Starting in 2026.11.8, an explicit `--local` run exits with an error while a Gateway owns the same state directory, before making a provider call.
+
+Remove `--local`, keeping your other arguments, to let the running Gateway handle the request:
+
+```bash
+openclaw infer model run --prompt "ping" --json
+```
+
+With a Gateway running, the JSON envelope reports `transport: "gateway"`. With no Gateway running, the command still runs locally. If you specifically need the local path, stop the Gateway through its service owner, wait for it to release the state directory, then rerun with `--local`. Run local model commands sharing a state directory one at a time; concurrent local runs fail.
+
+The refusal is intentional: a local process could refresh shared OAuth credentials and leave the running Gateway reading stale credentials. An explicit `--local` request is not silently rerouted because local and Gateway execution differ. Other inference commands have their own transport and sign-in rules; see [Inference CLI behavior](/cli/infer#behavior).
+
+## Update OpenClaw
+
 For Git checkouts and npm, pnpm, or Bun global installs, run:
 
 ```bash
@@ -33,9 +49,10 @@ The new release checks its own configuration and plugin surfaces with
 Before those checks, the new release compares its bundled dependencies with
 the hashes in `dist/bundled-content-inventory.json`. Updaters through 2026.12.2
 let npm replace those packages with registry copies. The release then restores
-the changed files from its own package archive (`npm pack --prefer-offline`,
-usually served from npm's cache) within half of the check budget. If it cannot,
-the update is refused and the current version keeps running.
+the changed files from `dist/bundled-content-repair.json.gz` in the staged package,
+verifying their original hashes before replacing them. This does not fetch the
+release again or require it to be published. If restoration fails, the update is
+refused and the current version keeps running.
 Release checks share the remaining overall update budget set by `--timeout`.
 Standalone `update check-release` uses a three-minute budget unless the parent
 `update --timeout <seconds>` option is supplied before `check-release`.
@@ -92,6 +109,8 @@ Before another update can proceed, restart the Gateway service with
 `openclaw gateway restart`. If you run the Gateway yourself, start it with
 `openclaw gateway run` instead, after stopping it if it is running. Either path
 settles the prepared release; waiting alone does not start a Gateway.
+When no Gateway service is installed, the update says the release is prepared
+but not active and names `openclaw gateway run`.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
@@ -137,10 +156,14 @@ another update. Run `openclaw update status` to check the result.
 
 **Update never finishes, or rolls back after 20 minutes:** on affected builds,
 `OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
-starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+starting the prepared release. Current builds refuse such an update before
+downloading it and record `restart-unavailable` in `openclaw update status`.
+An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
+After two rollbacks of the same version, automatic updates stop trying it; a
+newer version or `openclaw update` tries again.
 
 Remove both variables from the Gateway service environment, including any
 drop-ins or service-manager environment. For the usual systemd user service, run
@@ -175,8 +198,8 @@ installation still maintains plugins and restarts only when needed and requested
 Older installed updaters still perform their first hop with their shipped update
 flow. The compatibility and recovery details below also cover those older
 updaters; they do not describe in-place replacement by the release updater.
-If a Windows login item already points to the updated package, a terminal update
-can finish with the Gateway stopped. Run `openclaw gateway start` when prompted.
+If a Windows login item already points to the updated package, the update starts
+it again. If that start fails, run `openclaw gateway start` when prompted.
 
 Failed-update recovery on Linux restarts an installed Gateway through systemd.
 If a foreground OpenClaw process owns that service's state directory, recovery
@@ -263,10 +286,17 @@ cause and the runtime change needed. `runuser` from util-linux must be installed
 For an already-current package, the CLI skips a restart only when the unit is
 active and its main process started after the package root last changed. If the
 unit is inactive, its process predates the package, or the comparison is
-unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
-the CLI checks that systemd reports the unit active and prints the commands to
-inspect the service. It does not assume HTTP when TLS is configured only in the
-service's state: active does not prove that startup migration has completed.
+unavailable, the CLI restarts it unless you set `--no-restart`.
+
+After a restart, the CLI waits up to 20 minutes for the unit's Gateway to answer
+[`/startupz`](/gateway/health#http-checks) as started on its listener, without
+systemd restarting the unit meanwhile. It finds the listener from the system,
+not the service's state, and tries HTTPS when plain HTTP is refused. If the new
+package exits, crash-loops, or never starts, the CLI puts the previous package
+back, restarts the unit on it, and fails with the cause.
+The package rollback does not undo state the new version already migrated
+during its start; if the previous version then cannot start, restore the
+backup you made before updating.
 
 ```bash
 sudo systemctl status openclaw-gateway.service
@@ -345,8 +375,9 @@ sudo systemctl list-timers openclaw-update.timer
 sudo journalctl -u openclaw-update.service
 ```
 
-Updates then follow the administrator's timer, not the Gateway's idle window,
-and this path does not roll back a bad beta.
+Updates then follow the administrator's timer, not the Gateway's idle window.
+A beta that does not start is rolled back to the previous package, but state it
+already migrated stays migrated.
 
 ### Older installed updaters
 
@@ -446,7 +477,9 @@ keep these invariants. Implementation details and rationale are
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.
   Do no update work in the stopped-Gateway window: work needing the new build
-  runs in that release. Owners: `src/update/run.ts`,
+  runs in that release. If an older updater replaced bundled files during staging,
+  the new release restores them from its own package without fetching that
+  release from a registry again. Owners: `src/update/run.ts`,
   `src/update/check-release.ts`, `src/update/check-release.test.ts`.
 - **Keep service ownership.** Revalidate the selected installation and native
   service before activation, keep a resident-launcher-owned service on that
@@ -462,7 +495,9 @@ keep these invariants. Implementation details and rationale are
   reports ready with its recorded build identity; exit 78 during a trial,
   two failed starts, or an exhausted trial budget triggers launcher rollback.
   The rollback reason lists the last startup phase the launcher observed for each
-  candidate attempt, or `unknown` if it saw no matching phase. When available,
+  candidate attempt, or `unknown` if it saw no matching phase. A candidate the
+  launcher stops before it is ready also names its failing readiness checks; the
+  recorded startup output lists every startup phase still open. When available,
   it includes the child PID, elapsed time, and exit code or signal. Find these
   details in the launcher log, `openclaw update status`, or `openclaw doctor`.
   The app alert explains the rollback and how to retry instead.
@@ -1190,6 +1225,13 @@ shadows, and record a `plugin-operator-managed` warning in the outcome and updat
 history. Verify that copy against the updated OpenClaw version, or remove its
 path from `plugins.load.paths` to use the managed installation again. This does
 not grant the local copy trusted plugin privileges.
+An official plugin whose install record still points at `extensions/<id>` in an
+OpenClaw git checkout that the running install does not bundle (for example, after
+moving from a git install to npm) is replaced once no `plugins.load.paths` entry
+selects it: `openclaw update repair`, `openclaw doctor --fix`, and post-update
+convergence install the official package beside the old copy and leave the checkout
+untouched. If that install fails, the record keeps the checkout copy and Doctor warns
+with the `openclaw plugins install <package> --force` command to retry.
 An explicit package artifact (for example, a tarball path or URL) is validated
 and installed even when its version matches; matching versions do not prove
 that two artifacts contain the same code.
@@ -1973,7 +2015,10 @@ not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. On the first switch to a newer
 dev build, OpenClaw starts the Git worktree it already built as a trial. If that
 build fails to start after migrating state, the launcher restores the previous
-npm installation and only the data backed up for the trial. Other explicit package specs
+npm installation and only the data backed up for the trial. The first switch builds the
+current dev commit only. If that commit does not build, does not support release updates,
+or cannot read the package's databases, the switch refuses with the next command to run
+and the package stays installed. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.

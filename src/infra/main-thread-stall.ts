@@ -16,7 +16,7 @@ const HEARTBEAT_MS = 20;
 const MAX_PENDING_STALLS = 8;
 
 type TaskObserver = {
-  run<T>(name: string, run: () => T, phase?: string): T;
+  run<T>(name: string, run: () => T, phase?: string | null): T;
   currentName(): string | undefined;
   stop(): void;
 };
@@ -36,7 +36,7 @@ export function getMainThreadTaskName(): string | undefined {
  * Name code-owned work only; request text, paths, and identifiers do not belong in labels.
  * Phases label synchronous segments; only task boundaries establish an inherited async name.
  */
-export function runWithMainThreadTask<T>(name: string, run: () => T, phase?: string): T {
+export function runWithMainThreadTask<T>(name: string, run: () => T, phase?: string | null): T {
   const observer = taskState.observer;
   return observer ? observer.run(name, run, phase) : run();
 }
@@ -203,7 +203,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
       const previous = task;
       const previousPhase = phase;
       task = name;
-      phase = taskPhase;
+      phase = taskPhase ?? undefined;
       try {
         return taskPhase === undefined ? runWithAsyncStore(taskState.context, name, run) : run();
       } finally {

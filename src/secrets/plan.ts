@@ -116,6 +116,19 @@ export function isSecretsApplyPlan(value: unknown): value is SecretsApplyPlan {
   if (typed.version !== 1 || typed.protocolVersion !== 1 || !Array.isArray(typed.targets)) {
     return false;
   }
+  const optionNames = ["scrubEnv", "scrubAuthProfilesForProviderTargets", "scrubLegacyAuthJson"];
+  if (optionNames.some((name) => Object.hasOwn(value, name))) {
+    return false;
+  }
+  if (
+    typed.options !== undefined &&
+    (!isObjectRecord(typed.options) ||
+      Object.entries(typed.options).some(
+        ([name, option]) => !optionNames.includes(name) || typeof option !== "boolean",
+      ))
+  ) {
+    return false;
+  }
   for (const target of typed.targets) {
     if (!target || typeof target !== "object") {
       return false;

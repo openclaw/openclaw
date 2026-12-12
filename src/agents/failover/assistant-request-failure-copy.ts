@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
@@ -78,6 +79,9 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
   "runner-offline":
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
+
+export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
+  "I couldn't start your request because the conversation changed. Please send your message again.";
 
 export const CONTEXT_OVERFLOW_REPLY_CAUSE =
   "Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.";
@@ -429,6 +433,7 @@ export function renderRecordedAssistantFailureCopy(
     errorBody?: unknown;
     errorCode?: unknown;
     errorType?: unknown;
+    observedFailure?: { code?: unknown; reason?: unknown };
   },
   options?: FailureCopyOptions,
 ): string | undefined {
@@ -495,6 +500,17 @@ export function renderRecordedAssistantFailureCopy(
       : undefined;
   if (formatCopy) {
     return formatCopy;
+  }
+  const observed = message.observedFailure;
+  const observedCopy = observed
+    ? renderAssistantRequestFailureCopy({
+        storageFailure,
+        code: typeof observed.code === "string" ? observed.code : undefined,
+        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
+      })
+    : undefined;
+  if (observedCopy) {
+    return observedCopy;
   }
   const classifiedCopy = renderAssistantRequestFailureCopy({
     storageFailure,

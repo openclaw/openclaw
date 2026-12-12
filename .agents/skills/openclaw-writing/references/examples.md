@@ -30,8 +30,6 @@ After (proposed):
 
 > Couldn’t update progress. Try again. Your last plan is saved.
 
-Keeps the saved-work fact and splits the semicolon.
-
 Existing:
 
 > Couldn’t connect because the Gateway is busy. This page will retry automatically.
@@ -47,8 +45,6 @@ Before (exact):
 After (proposed):
 
 > Couldn’t verify the GitHub account because of a rate limit. Wait and try publishing again. You don’t need to reconnect.
-
-Names the cause, preserves recovery, and uses periods.
 
 Existing:
 
@@ -186,8 +182,6 @@ After (proposed):
 
 > Device ready. Waiting for your app
 
-The completed and waiting steps stay distinct. Removes punctuation only, not loading behavior.
-
 Existing:
 
 > API key saved.
@@ -203,8 +197,6 @@ Before (exact):
 After (proposed):
 
 > Reply stopped. Plan saved.
-
-Separates the two recorded facts with periods.
 
 ### Button or action label
 
@@ -250,8 +242,6 @@ After (proposed):
 
 > Choose an image up to 2 MB. It’s resized for sessions and the sidebar.
 
-Keeps the limit and uses the present tense.
-
 Before (exact):
 
 > Cookies are only synced for these hostnames; an empty list means nothing is synced.
@@ -261,8 +251,6 @@ Before (exact):
 After (proposed):
 
 > Cookies are only synced for these hostnames. An empty list means nothing is synced.
-
-Applies the approved no-semicolon rule without changing the empty case.
 
 Existing:
 
@@ -308,8 +296,6 @@ After (proposed):
 
 > OpenClaw remembers things by writing plain Markdown files in your agent's workspace (default `~/.openclaw/workspace`). The model only remembers what gets saved to disk. There is no hidden state.
 
-Keeps the full explanation and replaces the semicolon with a period.
-
 Existing:
 
 > Multi-user mode lets several trusted people operate the same OpenClaw agent. It adds session ownership, participant history, live presence, and owner filtering. A team can then tell who started work, who is responsible for it now, and who has been involved.
@@ -336,7 +322,7 @@ After (proposed):
 
 > OpenAI is rate limiting GPT-5.5 until 4:56 AM UTC. Send /model to choose another model, or [set up a fallback model].
 
-What changed: Names and the deadline come from typed facts. Offers one chat action and one settings alternative. The original constant lacks these facts, so the caller and resolver must supply them. Omit the deadline when unknown.
+Names and the deadline come from typed facts. Offers one chat action and one settings alternative. The original constant lacks these facts, so the caller and resolver must supply them. Omit the deadline when unknown.
 
 Before, `src/agents/failover/user-copy.ts:47`:
 
@@ -346,7 +332,7 @@ After (proposed):
 
 > OpenClaw couldn’t sign in to OpenAI. [Check the OpenAI account]
 
-What changed: Names the provider and links to the OpenClaw account setting. The caller must supply the provider identity and a usable destination.
+Names the provider and links to the OpenClaw account setting. The caller must supply the provider identity and a usable destination.
 
 Before, `src/agents/failover/user-copy.ts:153`:
 
@@ -356,7 +342,7 @@ After (proposed):
 
 > OpenAI is rate limiting GPT-5.5, and automatic retries are turned off. Send /model to choose another model, or [turn on automatic retries].
 
-What changed: Uses the recorded retry setting and a direct settings action. Provider and model names need typed identity from the caller.
+Uses the recorded retry setting and a direct settings action. Provider and model names need typed identity from the caller.
 
 Before, `src/agents/failover/user-copy.ts:337`:
 
@@ -366,7 +352,7 @@ After (proposed):
 
 > OpenAI couldn’t accept the messages in this chat. Try again, or send /new to start a new session.
 
-What changed: Proposed cause-list wording for conversation_state_rejected. Naming OpenAI requires verified provider identity, not a guess from this string alone.
+Proposed cause-list wording for conversation_state_rejected. Naming OpenAI requires verified provider identity, not a guess from this string alone.
 
 Before, `src/agents/failover/user-copy.ts:394`:
 
@@ -376,7 +362,7 @@ After (proposed):
 
 > OpenClaw couldn’t finish this reply.
 
-What changed: Unknown cause gets one generic sentence, without a command or raw detail.
+Unknown cause gets one generic sentence, without a command or raw detail.
 
 Before, `src/agents/failover/assistant-request-failure-copy.ts:78`:
 
@@ -386,7 +372,7 @@ After (proposed):
 
 > The device this session runs on is offline.
 
-What changed: Proposed cause-list wording for runner-offline. It names the device and leaves unavailable recovery actions out.
+Proposed cause-list wording for runner-offline. It names the device and leaves unavailable recovery actions out.
 
 Before, `src/agents/failover/assistant-request-failure-copy.ts:68`:
 
@@ -396,7 +382,7 @@ After (proposed):
 
 > This reply stopped because OpenClaw’s database took too long to respond.
 
-What changed: Proposed wording for a detected database timeout. The old 57014 branch also covers cancellation. Classify those separately before using this sentence, otherwise it invents a timeout. Additional uncertain-work caution wording remains a separate decision.
+Proposed wording for a detected database timeout. The old 57014 branch also covers cancellation. Classify those separately before using this sentence, otherwise it invents a timeout. Additional uncertain-work caution wording remains a separate decision.
 
 Before, `src/agents/embedded-agent-runner/run/terminal-timeout.ts:70-71`:
 
@@ -406,7 +392,7 @@ After (proposed):
 
 > This reply took longer than the agent’s time limit. [Change the time limit]
 
-What changed: Links to the agent time-limit setting instead of quoting a config key or sending the reader to docs. Retry is not offered when the same limit would stop it again.
+Links to the agent time-limit setting instead of quoting a config key or sending the reader to docs. Retry is not offered when the same limit would stop it again.
 
 ### Control UI
 
@@ -418,7 +404,7 @@ After (proposed):
 
 > The selected device isn’t set up to host sessions. [Set up session hosting](https://docs.openclaw.ai/nodes/session-hosting)
 
-What changed: This fix is on the paired device, outside the Control UI. The existing session-hosting docs section explains it.
+This fix is on the paired device, outside the Control UI. The existing session-hosting docs section explains it.
 
 Before, `ui/src/i18n/locales/en-chat-composer-menu.ts:36`:
 
@@ -428,7 +414,7 @@ After (proposed):
 
 > Web search is turned off for this Gateway. It can’t be turned on for a single session. [Open web search settings]
 
-What changed: Links to the actual OpenClaw setting rather than docs. Show the settings action only to a reader who can use it.
+Links to the actual OpenClaw setting rather than docs. Show the settings action only to a reader who can use it.
 
 Before, `ui/src/i18n/locales/en-activity.ts:244`:
 
@@ -440,7 +426,7 @@ After (proposed):
 
 Proposed title: **Read access required**.
 
-What changed: Names the required level without promoting it to admin access or exposing a raw scope name.
+Names the required level without promoting it to admin access or exposing a raw scope name.
 
 Before, `ui/src/i18n/locales/en-new-session-setup.ts:176`:
 
@@ -450,7 +436,7 @@ After (proposed):
 
 > The selected device isn’t ready yet. Try again in a moment.
 
-What changed: “Runner” became “device”, and the apostrophe is curly.
+“Runner” became “device”, and the apostrophe is curly.
 
 Before, `ui/src/i18n/locales/en-openclaw-id-dialogs.ts:18`:
 
@@ -460,7 +446,7 @@ After (proposed):
 
 > {device} also stops running tools for your Claw.
 
-What changed: “Its node goes too” used an internal name to say what the rest of the sentence already says.
+“Its node goes too” used an internal name to say what the rest of the sentence already says.
 
 Before, `ui/src/i18n/locales/en-model-favorites.ts:10`:
 
@@ -470,7 +456,7 @@ After (proposed):
 
 > Couldn’t load favorites. Try again.
 
-What changed: Follows the “Couldn’t” followed by the action and “Try again.” pattern that about 400 strings use.
+Follows the “Couldn’t” followed by the action and “Try again.” pattern that about 400 strings use.
 
 Before, `ui/src/i18n/locales/en-chat-session.ts:11`:
 
@@ -480,7 +466,7 @@ After (proposed):
 
 > Couldn’t change effort. Try again.
 
-What changed: Keeps the page sentence plain. Useful sanitized evidence belongs in nested **Show details**, only when there is additional detail to show. The historical label at `ui/src/i18n/locales/en.ts:1545` was “Error details”.
+Keeps the page sentence plain. Useful sanitized evidence belongs in nested **Show details**, only when there is additional detail to show. The historical label at `ui/src/i18n/locales/en.ts:1545` was “Error details”.
 
 Before, `ui/src/i18n/locales/en-portals.ts:23`:
 
@@ -490,7 +476,7 @@ After (proposed):
 
 > This Gateway doesn’t support portals.
 
-What changed: Gateway is capitalized, and the contraction matches the rest of the UI.
+Gateway is capitalized, and the contraction matches the rest of the UI.
 
 Before, `ui/src/i18n/locales/en-settings.ts:1063`:
 
@@ -500,7 +486,7 @@ After (proposed):
 
 > Couldn’t delete the profile. Reload settings and try again.
 
-What changed: “Config” became “settings”, the word on the page the reader is looking at.
+“Config” became “settings”, the word on the page the reader is looking at.
 
 ### Docs
 
@@ -512,7 +498,7 @@ After (proposed):
 
 > OpenClaw runs one reply at a time in each session, on every channel, so two replies never collide. Different sessions still run at the same time.
 
-What changed: Two plain statements in place of “serializes”, “in-process”, and “parallelism”, and “reply” for “auto-reply run”. The queue itself is an implementation detail that the “How it works” section already covers.
+Two plain statements in place of “serializes”, “in-process”, and “parallelism”, and “reply” for “auto-reply run”. The queue itself is an implementation detail that the “How it works” section already covers.
 
 Before, `docs/gateway/troubleshooting.md:10`:
 
@@ -522,7 +508,7 @@ After (proposed):
 
 > This page lists the detailed Gateway troubleshooting pages. If you haven't narrowed the problem down yet, start with [General troubleshooting](/help/troubleshooting).
 
-What changed: The link text names the destination page instead of showing its path, and the opening says what this page is.
+The link text names the destination page instead of showing its path, and the opening says what this page is.
 
 Before, `docs/index.md:44`:
 
@@ -532,7 +518,7 @@ After (proposed):
 
 > Open the Control UI in your browser to chat, change settings, and manage sessions.
 
-What changed: “Control UI” and “settings” are the glossary words, and the card's own title already says Control UI.
+“Control UI” and “settings” are the glossary words, and the card's own title already says Control UI.
 
 Before, `docs/web/dashboards.md:9-10`:
 
@@ -542,7 +528,7 @@ After (proposed):
 
 > Every session in the Control UI can have a **dashboard**: a grid of live widgets your agent builds for you.
 
-What changed: “Session” for “thread”, and a colon in place of the em dash.
+“Session” for “thread”, and a colon in place of the em dash.
 
 Before, `docs/help/troubleshooting.md:9`:
 
@@ -552,7 +538,7 @@ After (proposed):
 
 > Start here when OpenClaw isn't working. The checks on this page take about 2 minutes and point you to the page for your problem.
 
-What changed: Full sentences that say who the page is for and what it does, in place of two fragments and a metaphor.
+Full sentences that say who the page is for and what it does, in place of two fragments and a metaphor.
 
 Before, `docs/channels/pairing.md:13-14`:
 
@@ -566,7 +552,7 @@ After (proposed):
 >
 > 2. **Device pairing**: which devices are allowed to connect to your Gateway
 
-What changed: Glossary words: agent for “bot”, device for “node”, Gateway capitalized. Bold term, colon, description.
+Glossary words: agent for “bot”, device for “node”, Gateway capitalized. Bold term, colon, description.
 
 Still needed: The `openclaw nodes` command keeps its name; only the prose changes.
 
@@ -578,4 +564,4 @@ After (proposed):
 
 > To have your agent remember something, ask it: "Remember that I prefer TypeScript." It writes the note to the appropriate file.
 
-What changed: The filler “just” is gone, and the sentence opens with the reader's goal.
+The filler “just” is gone, and the sentence opens with the reader's goal.

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-identity.js";
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
@@ -12,6 +13,7 @@ import {
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { createGitHubPublicationRuntime } from "./github-publication-runtime.js";
@@ -61,7 +63,6 @@ import type {
 import { createPlacementSessionRetirement } from "./worker-environments/placement-session-retirement.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import { findPendingWorkerWorkspaceResult } from "./worker-environments/placement-workspace-result.js";
-import { createRepositoryPublicationPreparation } from "./worker-environments/repository-publication-preparation.js";
 import { refreshRepositoryRefs } from "./worker-environments/repository-ref-refresh.js";
 import { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
@@ -99,7 +100,6 @@ export type GatewayWorkerPlacementRuntimeParams = {
 export function createGatewayGitHubPublicationRuntime(params: {
   placements: WorkerSessionPlacementStore;
   environments?: Pick<WorkerEnvironmentService, "get" | "startTunnel" | "ensureRetainedRunning">;
-  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   warn: (message: string) => void;
 }) {
@@ -553,17 +553,19 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
         )
       );
     };
-    scheduleDiskSpaceSweep = () => {
-      const atMs = diskSpace.nextSweepAtMs();
-      if (!isStopping() && Number.isFinite(atMs)) {
-        scope.schedule({
-          id: "worker-placements:disk-space",
-          atMs,
-          mode: "earliest",
-          run: () => sweepDiskSpace().catch(() => {}),
-        });
-      }
-    };
+    scheduleDiskSpaceSweep = runOutsideAsyncWorkScope(() =>
+      AsyncLocalStorage.bind(() => {
+        const atMs = diskSpace.nextSweepAtMs();
+        if (!isStopping() && Number.isFinite(atMs)) {
+          scope.schedule({
+            id: "worker-placements:disk-space",
+            atMs,
+            mode: "earliest",
+            run: () => sweepDiskSpace().catch(() => {}),
+          });
+        }
+      }),
+    );
     const sweepActivePlacements = async (): Promise<void> => {
       try {
         await reconcileActivePlacements();
@@ -760,15 +762,6 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     },
     placements: params.placements,
     githubPublication,
-    prepareRepositoryPublication: createRepositoryPublicationPreparation({
-      placements: params.placements,
-      environments: params.environments,
-      getConfig: getRuntimeConfig,
-      ensurePlacement: (request) => dispatchService.ensurePlacement(request),
-      resolveDevicePlacementRequirement,
-      waitForNode: runtimeRefresh.wait,
-      reconcileActive: (id) => dispatchService.reconcileActive(id),
-    }),
     repositoryWorkspaceMutationService: createRepositoryWorkspaceMutationService({
       placements: params.placements,
       environments: params.environments,

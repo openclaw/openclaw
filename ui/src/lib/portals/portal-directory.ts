@@ -1,4 +1,8 @@
-import type { PortalListResult, PortalSummary } from "@openclaw/gateway-protocol";
+import type {
+  ClosedPermanentPortal,
+  PortalListResult,
+  PortalSummary,
+} from "@openclaw/gateway-protocol";
 import { serializeSidebarEntry } from "../../app-navigation.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../gateway-methods.ts";
@@ -32,6 +36,16 @@ export function findPortal(
 ): PortalSummary | undefined {
   return key
     ? portals.find((portal) => portal.id === key || portalPinKey(portal) === key)
+    : undefined;
+}
+
+/** Closed permanent portals still resolve by config name or port. */
+export function findClosedPermanentPortal(
+  portals: readonly ClosedPermanentPortal[],
+  key: string | null | undefined,
+): ClosedPermanentPortal | undefined {
+  return key
+    ? portals.find((portal) => permanentPortalKey(portal.name) === key || key === "p" + portal.port)
     : undefined;
 }
 

@@ -25,6 +25,7 @@ export type WorkerRetirementReason =
 
 export type ResourceOwningPool = {
   startCloseResources(key?: string): RetainedOperation<void>;
+  getAdmissionSnapshot(): { tasks: number; inputBytes: number };
 };
 
 export type WorkerTaskObservation = { started(): void; completed(): void };
@@ -95,7 +96,7 @@ export type WorkerTaskHost = {
   ): RetainedOperation<void> | undefined;
   computeCapacity: WorkerComputeCapacity;
   pools: {
-    register<T extends ResourceOwningPool>(pool: T): T;
+    register<T extends ResourceOwningPool>(pool: T, url: URL): T;
     close(
       pool: ResourceOwningPool,
       closures: readonly Promise<void>[],

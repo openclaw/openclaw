@@ -501,7 +501,7 @@ suite.define(() => {
       await expect
         .poll(() => card.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth))
         .toBeGreaterThan(0);
-      expect(await card.textContent()).not.toContain("Could not load people");
+      expect(await card.textContent()).not.toContain("Couldn’t load people");
       const roster = await gateway.getRequests("users.mentionable");
       expect(roster.map((request) => request.params)).toEqual([
         { sessionKey: "agent:main:main", query: "josh" },
@@ -511,7 +511,7 @@ suite.define(() => {
 
       await reference.nth(1).focus();
       await browserExpect(heading).toHaveText("Sam");
-      expect(await card.textContent()).not.toContain("Could not load people");
+      expect(await card.textContent()).not.toContain("Couldn’t load people");
       expect(await card.getByRole("link", { name: "View activity" }).count()).toBe(1);
       await reference.nth(1).press("Escape");
       await reference.first().focus();
@@ -534,7 +534,7 @@ suite.define(() => {
       );
       expect(await avatar.locator("img").isVisible()).toBe(false);
       await reference.focus();
-      await expect.poll(() => card.textContent()).toContain("Could not load people");
+      await expect.poll(() => card.textContent()).toContain("Couldn’t load people");
       expect(await card.locator("a, openclaw-viewer-avatar").count()).toBe(0);
       await composer.click();
       await card.waitFor({ state: "detached" });

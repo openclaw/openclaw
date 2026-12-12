@@ -49,10 +49,9 @@ struct SettingsProTab: View {
     @State var manualConnectGeneration: UInt64 = 0
     @State var stagedGatewaySetupLink: GatewayConnectDeepLink?
     @State var scannerResultHandoff = QRScannerResultHandoff()
-    @State var scannerScanID: UInt64 = 0
+    @State var scannerScanID: UInt64?
     @State var pendingTargetSuppression = GatewayPendingTargetSuppression()
-    @State var showQRScanner = false
-    @State var pairUsingCode = false
+    @State var showGatewayPairing = false
     @State var showResetOnboardingAlert = false
     @State var suppressCredentialPersist = false
     @State var watchDirectSetupStatusText: String?
@@ -161,10 +160,32 @@ struct SettingsProTab: View {
             }
     }
 
-    private func gatewayPairingSheet(scanID: UInt64) -> some View {
+    private func gatewayPairingSheet(scanID: UInt64?) -> some View {
         NavigationStack {
             Group {
-                if self.pairUsingCode {
+                if let scanID {
+                    QRScannerView(
+                        onResult: { self.queueScannedResult($0, scanID: scanID) },
+                        onError: { _ in
+                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
+                            self.showPairingCode()
+                        },
+                        onDismiss: {
+                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
+                            self.showGatewayPairing = false
+                        })
+                        .ignoresSafeArea()
+                        .safeAreaInset(edge: .bottom) {
+                            Button {
+                                self.showPairingCode()
+                            } label: {
+                                Text("Paste setup code")
+                                    .font(OpenClawType.subheadSemiBold)
+                            }
+                            .buttonStyle(.bordered)
+                            .padding()
+                        }
+                } else {
                     Form {
                         SecureField(text: self.$setupCode) {
                             Text("Setup code").font(OpenClawType.body)
@@ -181,34 +202,18 @@ struct SettingsProTab: View {
                             Text("Connect").font(OpenClawType.subheadSemiBold)
                         }
                         .disabled(!self.canApplyGatewaySetup || self.connectingGateway != nil)
+                        Button {
+                            self.openGatewayQRScanner()
+                        } label: {
+                            Text("Scan QR").font(OpenClawType.subheadSemiBold)
+                        }
+                        .disabled(self.connectingGateway != nil)
                         if let status = self.setupStatusLine, self.setupStatusText != nil {
                             Text(status)
                                 .font(OpenClawType.footnote)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                } else {
-                    QRScannerView(
-                        onResult: { self.queueScannedResult($0, scanID: scanID) },
-                        onError: { _ in
-                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
-                            self.showPairingCode()
-                        },
-                        onDismiss: {
-                            guard self.scannerResultHandoff.isActive(scanID: scanID) else { return }
-                            self.showQRScanner = false
-                        })
-                        .ignoresSafeArea()
-                        .safeAreaInset(edge: .bottom) {
-                            Button {
-                                self.showPairingCode()
-                            } label: {
-                                Text("Paste setup code")
-                                    .font(OpenClawType.subheadSemiBold)
-                            }
-                            .buttonStyle(.bordered)
-                            .padding()
-                        }
                 }
             }
             .navigationTitle("Pair Gateway")
@@ -216,7 +221,7 @@ struct SettingsProTab: View {
             .toolbar {
                 OpenClawSheetCloseItem {
                     self.scannerResultHandoff.cancel()
-                    self.showQRScanner = false
+                    self.showGatewayPairing = false
                     self.setupCode = ""
                 }
             }
@@ -225,27 +230,24 @@ struct SettingsProTab: View {
         .tint(.primary)
     }
 
-    private func showPairingCode() {
+    func showPairingCode() {
         self.scannerResultHandoff.cancel()
         self.setupStatusText = nil
         self.pendingTargetSuppression.resumeAutoConnect(.qrScanner, controller: self.gatewayController)
-        self.pairUsingCode = true
+        self.scannerScanID = nil
     }
 
     private func settingsModalPresentation(_ content: some View) -> some View {
-        let scanID = self.scannerScanID
-        return content
+        content
             .sheet(
-                isPresented: self.$showQRScanner,
+                isPresented: self.$showGatewayPairing,
                 onDismiss: {
                     self.processQueuedScannerResult()
-                    if self.pairUsingCode {
-                        self.setupCode = ""
-                        self.pairUsingCode = false
-                    }
+                    self.scannerScanID = nil
+                    self.setupCode = ""
                 },
                 content: {
-                    self.gatewayPairingSheet(scanID: scanID)
+                    self.gatewayPairingSheet(scanID: self.scannerScanID)
                 })
             .alert("Reset Onboarding?", isPresented: self.$showResetOnboardingAlert) {
                 Button(role: .destructive) {

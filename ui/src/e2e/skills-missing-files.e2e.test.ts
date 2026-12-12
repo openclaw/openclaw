@@ -46,7 +46,7 @@ const skills = [
 ];
 
 suite.define(() => {
-  it("names skills with missing files on the shelf, rows, skill page and filter", () =>
+  it("shows missing-file warnings on rows, the skill page and filter, but not the shelf", () =>
     suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, "skills.update", "skills.install"],
@@ -77,7 +77,8 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "skills");
       const shelf = page.locator(".skill-installed-shelf");
       await shelf.waitFor();
-      expect(await shelf.textContent()).toContain("2 with missing files");
+      expect(await shelf.locator("strong").textContent()).toMatch(/Installed skills \(5\)/i);
+      expect(await shelf.textContent()).not.toMatch(/missing files/i);
 
       await shelf.click();
       const row = page.locator("article.plugin-catalog-row", { hasText: "Diagram maker" });
@@ -89,7 +90,8 @@ suite.define(() => {
       await header.waitFor();
       expect(await header.textContent()).toContain("Missing files");
       const notice = page.locator(".callout", {
-        hasText: "SKILL.md line 6 refers to ./templates/brief.md, which isn't there, and 2 more",
+        hasText:
+          "Line 6 of SKILL.md refers to ./templates/brief.md, which OpenClaw can’t find. Other unresolved references: 2",
       });
       await notice.waitFor();
       const fix = notice.getByRole("button", { name: "Fix in chat", exact: true });
@@ -126,7 +128,7 @@ suite.define(() => {
       await page.getByRole("link", { name: "Open Slide deck details", exact: true }).click();
       await page
         .locator(".callout", {
-          hasText: "SKILL.md line 9 refers to ./themes/dark.css, which isn't there",
+          hasText: "Line 9 of SKILL.md refers to ./themes/dark.css, which OpenClaw can’t find.",
         })
         .waitFor();
       expect(await page.getByRole("button", { name: "Fix in chat", exact: true }).count()).toBe(0);

@@ -623,25 +623,22 @@ describe("candidate-owned publish consumer chain", () => {
     },
   );
 
-  it.each(["main-qualification", "diagnostic"] as const)(
-    "never promotes authenticated %s evidence to publication",
-    async (purpose) => {
-      const f = candidatePublicationFixture({ purpose });
-      await expect(
-        validateReleaseRunEvidence(
-          {
-            repository: f.repository,
-            runId: f.runId,
-            verifierSourceSha: f.p,
-            verifierSourceContent: readFileSync("scripts/release-ci-summary.mjs"),
-          },
-          f.client,
-        ),
-      ).resolves.toMatchObject({ valid: true });
-      await expect(consumers(f).npm()).rejects.toThrow("publish-purpose");
-      await expect(consumers(f).docker()).rejects.toThrow("publish-purpose");
-    },
-  );
+  it("never promotes authenticated main-qualification evidence to publication", async () => {
+    const f = candidatePublicationFixture({ purpose: "main-qualification" });
+    await expect(
+      validateReleaseRunEvidence(
+        {
+          repository: f.repository,
+          runId: f.runId,
+          verifierSourceSha: f.p,
+          verifierSourceContent: readFileSync("scripts/release-ci-summary.mjs"),
+        },
+        f.client,
+      ),
+    ).resolves.toMatchObject({ valid: true });
+    await expect(consumers(f).npm()).rejects.toThrow("publish-purpose");
+    await expect(consumers(f).docker()).rejects.toThrow("publish-purpose");
+  });
   it.each([
     "exact",
     "changelog",

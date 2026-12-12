@@ -227,7 +227,7 @@ it("fences real admitted worker credential exchange and inference I/O", async ({
                 undefined,
                 undefined,
                 undefined,
-                { boundaryCount: 0 },
+                {},
               );
               if (mode === "revoked-claim") {
                 await placements.releaseTurn(claim);

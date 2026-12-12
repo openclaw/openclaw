@@ -185,13 +185,18 @@ maximum is 200. Each candidate excerpt is exactly the approved summary; record
 bodies and ingested text never enter it. An ungranted conversation audience
 receives no candidates.
 
-Project recall has a one-second preparation budget. If it expires, the turn
-continues without project candidates and emits a `diagnostic.phase.completed`
+Project recall and Knowledge prompt hooks share one second of preparation wait
+per turn. When a hook runs out of time, the turn continues without its context
+and logs a hook timeout. If project recall runs out of time, the turn continues
+without project candidates and emits a `diagnostic.phase.completed`
 event named `project-memory.recall`, with `outcome: skipped`,
 `reason: budget_exceeded`, and the elapsed time. Diagnostics trace exporters
 record this non-outcome alongside the warning log. Cold vault scans and work
-already queued for the store can still exceed the budget; explicit Knowledge
-tools keep their own operation lifetime.
+already queued for the store can still exceed the budget. Identical pending
+reads can share a scan until verification starts. Knowledge drops expired
+requests from the queue and stops checking a catalog when no caller still
+needs it. Each new verification checks the authored files and cited evidence
+for changes. Explicit Knowledge tools keep their own operation lifetime.
 
 ## Recall gate
 
@@ -249,7 +254,7 @@ Labs Decision assistance switch, which governs core consumers.
 | `pageChars`       | `2800`      | Characters of page text injected per page (200–6000)                                          |
 | `mediumThreshold` | off         | When set, pages at or above it (and below `highThreshold`) get a one-line pointer             |
 | `skipHintBelow`   | off         | When set, a turn with nothing injected and every score below it gets a skip-search hint       |
-| `timeoutMs`       | `1500`      | Whole-gate budget per turn (100–10000), shared by every Decision request                      |
+| `timeoutMs`       | `1500`      | Whole-gate limit (100–10000 ms), also capped by the remaining Knowledge prompt budget         |
 | `maxIndexChars`   | `24000`     | `model`: characters of label index sent to the Decision model                                 |
 
 Each user turn in a session that reads the private partition (the same

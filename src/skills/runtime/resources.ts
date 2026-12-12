@@ -426,7 +426,11 @@ export async function prepareSkillResourceDelivery(
 export async function materializeSkillResources(
   delivery: SkillResourceDelivery,
   assertCurrent: () => void,
-  scope?: { sessionId: string; workspaceDir: string },
+  scope?: {
+    sessionId: string;
+    workspaceDir: string;
+    onPhase?: (phase: "lock-start" | "lock-ready" | "files-start" | "files-ready") => void;
+  },
 ) {
   if (!Value.Check(SkillResourceDeliverySchema, delivery)) {
     throw new Error("Invalid skill resource delivery.");
@@ -456,6 +460,7 @@ export async function materializeSkillResources(
     : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-skill-resources-"));
   // The lock covers deletion as well as use. Only a definitely dead process may
   // surrender a crashed turn's path; elapsed time never evicts a live reader.
+  scope?.onPhase?.("lock-start");
   const lock = scope
     ? await acquireFileLock(directory, {
         retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
@@ -463,6 +468,7 @@ export async function materializeSkillResources(
         staleRecovery: "remove-if-definitely-stale",
       })
     : undefined;
+  scope?.onPhase?.("lock-ready");
   let cleanupPromise: Promise<void> | undefined;
   const cleanup = () =>
     (cleanupPromise ??= (async () => {
@@ -473,6 +479,7 @@ export async function materializeSkillResources(
       }
     })());
   try {
+    scope?.onPhase?.("files-start");
     if (scope) {
       assertCurrent();
       await fs.rm(directory, { recursive: true, force: true });
@@ -520,6 +527,7 @@ export async function materializeSkillResources(
         disableModelInvocation: skill.modelVisible === false,
       });
     }
+    scope?.onPhase?.("files-ready");
     assertCurrent();
     const rewritePaths = (text: string) =>
       pathMappings.reduce(

@@ -239,16 +239,18 @@ export function createTeamReportsHttpHandler(options: {
         const latest = await store.latestPeople();
         person = visiblePeople(options.people(), latest?.members ?? []).find((candidate) =>
           candidate.github.some((alias) => alias.toLowerCase() === login.toLowerCase()),
-        ) ?? { github: [login] };
+        );
       }
+      const subject = person ?? (login ? { github: [login] } : undefined);
       return html(
         renderWorkSessionsPage(
           ctx,
-          person
-            ? await personWorkSessions(person, offset, WORK_SESSIONS_PAGE_SIZE)
+          subject
+            ? await personWorkSessions(subject, offset, WORK_SESSIONS_PAGE_SIZE)
             : await options.workSessions(offset, WORK_SESSIONS_PAGE_SIZE),
           offset,
-          person?.github[0],
+          subject?.github[0],
+          Boolean(person),
         ),
       );
     }

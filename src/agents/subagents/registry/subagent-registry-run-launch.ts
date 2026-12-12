@@ -27,7 +27,6 @@ import {
 import { bindSwarmRunReservation, ownsSwarmRunReservation } from "../swarm/swarm-scheduler.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
-import { bindSubagentExecRequestOwners } from "./subagent-exec-request-ownership.js";
 import {
   getCurrentSubagentRunOwner,
   subagentRuns,
@@ -358,7 +357,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             );
             try {
               options.assertPublicationCurrent?.();
-              bindSubagentExecRequestOwners(entry, readExecRequestOwners(options), {
+              subagentRuns.bindExecRequestOwners(entry, readExecRequestOwners(options), {
                 controllerSessionKey,
                 controllerAgentId: resolveAgentIdFromSessionKey(
                   controllerSessionKey,

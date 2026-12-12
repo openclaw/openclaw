@@ -151,9 +151,8 @@ describe("matched standalone support artifacts", () => {
       const parsed = parseStandaloneArguments([
         "out",
         "--compile-aot",
-        "--trim-allow=run,jit",
+        "--trim-allow=jit",
         "--trim-locales=en",
-        "--aot-disable=flow-results",
       ]);
       if (parsed.help) {
         throw new Error("Expected AOT build options");
@@ -180,10 +179,9 @@ describe("matched standalone support artifacts", () => {
           aot: true,
           allowCodeFromDisk: true,
           trim: {
-            allow: ["run", "jit", "interpreter", "password", "toml", "yaml", "json5", "jsonc"],
+            allow: ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc", "jit"],
             locales: ["en"],
           },
-          aotDisable: ["flow-results"],
           autoloadPackageJson: true,
           autoloadDotenv: false,
           autoloadBunfig: false,
@@ -630,7 +628,9 @@ console.log(JSON.stringify({
         bun: { version: "1.4.4", revision: "another-compiler" },
       });
       expect(compilerChanged.build.id).not.toBe(original.build.id);
-      const [policyChanged] = await compile(input, { compileFlags: ["--aot", "--trim"] });
+      const [policyChanged] = await compile(input, {
+        compileFlags: ["--aot", "--trim-locales=en"],
+      });
       expect(policyChanged.build.id).not.toBe(original.build.id);
     },
   );

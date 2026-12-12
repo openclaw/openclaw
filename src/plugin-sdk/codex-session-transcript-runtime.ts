@@ -1,4 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { iterateSessionContextMessages } from "../../packages/agent-core/src/harness/session/session.js";
+import { sessionManagerReadTranscriptBranch } from "../agents/sessions/session-manager-view-types.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import type { TranscriptMessageAppendResult } from "../config/sessions/session-accessor.js";
 import type { SessionTranscriptContextVersion } from "../config/sessions/session-accessor.sqlite-contract.js";
 import {
@@ -40,6 +43,8 @@ import {
 } from "../infra/sqlite-worker-identity.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { isOwnedTranscriptPayload } from "../shared/transcript-payload-ownership.js";
 import { IncognitoSessionSyncAccessError } from "../state/incognito-session-error.js";
 import {
   resolveExplicitIncognitoAgentSqliteTarget,
@@ -67,6 +72,24 @@ export {
 export type { SessionTranscriptContextSnapshot as CodexSessionContextSnapshot } from "../config/sessions/session-history-read.types.js";
 export type { SessionTranscriptContextProjectionSource };
 export { readSessionTranscriptContextProjectionAsync as readCodexSessionContextProjection } from "../config/sessions/session-transcript-context-read.js";
+
+export async function readCodexBoundedSessionHistory<T>(
+  target: SessionTranscriptRuntimeTarget,
+  options: NonNullable<Parameters<typeof SessionManager.openModelContextAsync>[1]>,
+  mode: "prompt" | "writable",
+  consume: (messages: Iterable<AgentMessage>, header: unknown) => T,
+): Promise<T> {
+  const manager = await SessionManager.openModelContextAsync(target, options);
+  const messages =
+    mode === "prompt"
+      ? iterateSessionContextMessages(manager[sessionManagerReadTranscriptBranch]())
+      : manager.buildSessionContext().messages;
+  return consume(messages, manager.getHeader());
+}
+
+export function sealCodexPromptHistoryMessage(message: AgentMessage): AgentMessage {
+  return isOwnedTranscriptPayload(message) ? message : freezeTrustedJsonSnapshot(message);
+}
 
 /** Capture the current memory owner before yielding; durable contexts use their worker reader. */
 export function captureCodexSessionContextReader(

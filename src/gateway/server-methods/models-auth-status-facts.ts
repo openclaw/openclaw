@@ -21,6 +21,7 @@ import { resolveProviderConfigSecretInput } from "../../agents/model-auth-provid
 import {
   resolveProviderEntryApiKeyProfileReference,
   resolveUsableCustomProviderApiKey,
+  shouldPreferExplicitConfigApiKeyAuth,
 } from "../../agents/model-auth.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -84,6 +85,7 @@ function buildModelAuthStatusFacts(
     ...listProviderEnvAuthLookupKeys(lookupMaps),
   ]);
   const apiKeys = new Map<string, ModelAuthStatusProvider["apiKey"]>();
+  const explicitConfigApiKeyProviders = new Set<string>();
   for (const rawProvider of providerIds) {
     const provider = normalizeProviderId(rawProvider);
     if (!provider) {
@@ -116,6 +118,9 @@ function buildModelAuthStatusFacts(
                 ? rawKey
                 : resolveEnvVarName(available.source);
           apiKeys.set(provider, envVar ? { source: "env", envVar } : { source: "config" });
+          if (shouldPreferExplicitConfigApiKeyAuth(cfg, provider)) {
+            explicitConfigApiKeyProviders.add(provider);
+          }
           continue;
         }
       }
@@ -183,14 +188,17 @@ function buildModelAuthStatusFacts(
       statusProviderIds.add(provider);
     }
   }
-  const readAuthHealth = (): AuthHealthSummary =>
+  const readAuthHealth = (
+    oauthRefreshConfigured: PreparedGatewayModelCatalogSnapshot["oauthRefreshConfigured"],
+  ): AuthHealthSummary =>
     buildAuthHealthSummary({
       store,
       cfg,
+      oauthRefreshConfigured,
       providers: statusProviderIds.size > 0 ? [...statusProviderIds] : undefined,
       authAliasLookupParams,
     });
-  const authHealth = readAuthHealth();
+  const authHealth = readAuthHealth(preparedSnapshot.oauthRefreshConfigured);
   // File-backed bootstrap can change without a Gateway publication. Its reader owns freshness.
   const readsExternalAuth = authHealth.profiles.some(
     (profile) =>
@@ -257,6 +265,7 @@ function buildModelAuthStatusFacts(
   return {
     authAliasLookupParams,
     apiKeys,
+    explicitConfigApiKeyProviders,
     expectsOAuth,
     authHealth,
     readAuthHealth: readsExternalAuth ? readAuthHealth : undefined,
@@ -290,7 +299,10 @@ export function readModelAuthStatusFacts(
     now < cached.facts.refreshAt
   ) {
     return cached.facts.readAuthHealth
-      ? { ...cached.facts, authHealth: cached.facts.readAuthHealth() }
+      ? {
+          ...cached.facts,
+          authHealth: cached.facts.readAuthHealth(snapshot.oauthRefreshConfigured),
+        }
       : cached.facts;
   }
   // Preparation is synchronous after acquiring the published owner: concurrent connections

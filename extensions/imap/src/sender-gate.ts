@@ -252,7 +252,15 @@ export async function evaluateImapSender(params: {
     return { accepted: false as const, reason: "invalid-from" as const, transient: false as const };
   }
   const sender = fromValues[0].address;
-  if (!matchesImapSender(sender, params.account.allowedSenders)) {
+  const senderKey = sender.toLowerCase();
+  const at = senderKey.lastIndexOf("@");
+  const domainEntry = senderKey.slice(at);
+  if (
+    at < 1 ||
+    !params.account.allowedSenders.some((entry) =>
+      entry.startsWith("@") ? entry === domainEntry : entry === senderKey,
+    )
+  ) {
     return {
       accepted: false as const,
       sender,

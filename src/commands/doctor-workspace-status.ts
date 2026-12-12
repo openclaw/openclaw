@@ -115,7 +115,7 @@ function pluginVersionReadinessToHealthFindings(
       target: entry.pluginId,
       requirement: "plugin-version-drift",
       fixHint: updateCommand
-        ? `${formatCliCommand(updateCommand)} && ${formatCliCommand("openclaw gateway restart")}`
+        ? `${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand(updateCommand)} && ${formatCliCommand("openclaw gateway start")}`
         : `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
     };
   });
