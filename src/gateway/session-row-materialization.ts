@@ -94,6 +94,7 @@ function sessionRowMaterializationMatches(
     row.contextTokens === input.contextTokens &&
     row.effectiveFastMode === input.fastModeState?.mode &&
     row.effectiveFastModeSource === input.fastModeState?.source &&
+    row.fastModeDeclinedReason === input.fastModeState?.declinedReason &&
     row.fastAutoOnSeconds === input.fastModeState?.fastAutoOnSeconds &&
     row.permissionModePending === input.permissionModePending &&
     row.hasAutomation === input.hasAutomation &&

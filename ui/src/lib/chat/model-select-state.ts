@@ -54,6 +54,7 @@ export type ChatFastModeSelectState = {
   disabled: boolean;
   label: string;
   hint?: string;
+  declined?: true;
   nextValue: ChatFastModeSelectValue;
   supported: boolean;
   ultrafastSupported?: boolean;
@@ -67,7 +68,8 @@ export type ChatFastModePresentation = Pick<
 export type ChatFastModeTarget = Pick<
   GatewaySessionRow,
   "effectiveFastMode" | "fastMode" | "model" | "modelProvider" | "agentRuntime"
->;
+> &
+  Partial<Pick<GatewaySessionRow, "fastModeDeclinedReason">>;
 
 const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "openai", "xai"]);
 
@@ -559,6 +561,18 @@ export function resolveChatFastModeSelectState(input: {
   const observation = selectedEntries
     .flatMap(({ runtime }) => runtime?.serviceTierObservations ?? [])
     .find((value) => value.requestedTier === requestedTier);
+  const declinedReason = supported && !active ? activeRow?.fastModeDeclinedReason : undefined;
+  const declinedHint = declinedReason
+    ? t(
+        declinedReason === "extra_usage_disabled"
+          ? "chat.modelControls.fastDeclinedUsageCredits"
+          : "chat.modelControls.fastDeclined",
+        {
+          provider: effectiveProvider === "anthropic" ? "Anthropic" : (effectiveProvider ?? ""),
+          reason: declinedReason,
+        },
+      )
+    : undefined;
   return {
     active,
     currentOverride,
@@ -566,7 +580,10 @@ export function resolveChatFastModeSelectState(input: {
     persistedOverride: configuredOverride,
     disabled: !supported || !input.connected || input.loading || !input.gatewayAvailable,
     label,
-    hint: observation
+    ...(declinedHint ? { declined: true as const } : {}),
+    hint: declinedHint
+      ? declinedHint
+      : observation
       ? observation.responseTier
         ? t("chat.modelControls.tierDowngrade", {
             requested: label,
