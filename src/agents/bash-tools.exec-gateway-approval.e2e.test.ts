@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,18 +21,94 @@ import {
   startClaimedGateway,
 } from "../gateway/test-helpers.listener.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { isEmbeddedMode } from "../infra/embedded-mode.js";
 import { withTimeout } from "../infra/fs-safe.js";
+import { bindInheritedNativeProcessOwner } from "../process/supervisor/inherited-process-lineage.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.async.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { getFinishedSession } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import type { ExecApprovalFollowupOutcome } from "./bash-tools.exec-result.types.js";
 import type { ExecApprovalFollowupFactory } from "./bash-tools.exec-types.js";
 import { createExecTool } from "./bash-tools.js";
+
+const staleAdmissionInjection = vi.hoisted(() => ({
+  armed: false,
+  prepareCalls: 0,
+  delegationGatewayCalls: 0,
+  databaseClosed: false,
+  admissionInvalidated: false,
+  admissionRecaptured: false,
+}));
+
+vi.mock("../infra/exec-approvals-store.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/exec-approvals-store.js")>();
+  const { closeOpenClawStateDatabaseAsync } = await import("../state/openclaw-state-db.js");
+  const lifecycle = await import("../state/openclaw-state-db-async-lifecycle.js");
+  return {
+    ...actual,
+    prepareExecApprovalsCurrentRead: async (
+      context: Parameters<typeof actual.prepareExecApprovalsCurrentRead>[0],
+      onAdmissionRecaptured?: Parameters<typeof actual.prepareExecApprovalsCurrentRead>[1],
+    ) => {
+      staleAdmissionInjection.prepareCalls += 1;
+      if (staleAdmissionInjection.armed) {
+        staleAdmissionInjection.armed = false;
+        await closeOpenClawStateDatabaseAsync();
+        staleAdmissionInjection.databaseClosed = true;
+      }
+      try {
+        return await actual.prepareExecApprovalsCurrentRead(context, (freshContext) => {
+          onAdmissionRecaptured?.(freshContext);
+          staleAdmissionInjection.admissionRecaptured = true;
+        });
+      } catch (error) {
+        const cause = error instanceof Error ? error.cause : undefined;
+        staleAdmissionInjection.admissionInvalidated ||=
+          lifecycle.isStateDatabaseReadAdmissionInvalidatedError(cause ?? error);
+        throw error;
+      }
+    },
+  };
+});
+
+vi.mock("../state/openclaw-state-db-async-lifecycle.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../state/openclaw-state-db-async-lifecycle.js")>();
+  return {
+    ...actual,
+    isStateDatabaseReadAdmissionInvalidatedError(error: unknown) {
+      const invalidated = actual.isStateDatabaseReadAdmissionInvalidatedError(error);
+      staleAdmissionInjection.admissionInvalidated ||= invalidated;
+      return invalidated;
+    },
+  };
+});
+
+vi.mock("./tools/in-process-gateway.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./tools/in-process-gateway.js")>();
+  const callerScope = await import("./tools/gateway-caller-context.js");
+  return {
+    ...actual,
+    callInProcessGatewayTool: async (
+      ...args: Parameters<typeof actual.callInProcessGatewayTool>
+    ) => {
+      if (args[0] === "openclaw.chat" && staleAdmissionInjection.armed) {
+        staleAdmissionInjection.delegationGatewayCalls += 1;
+        await callerScope.getGatewayToolCallerIdentity()?.assertAutoApproveChangesCurrent?.();
+        return { reply: "Delegated approval policy admitted." } as Awaited<
+          ReturnType<typeof actual.callInProcessGatewayTool>
+        >;
+      }
+      return actual.callInProcessGatewayTool(...args);
+    },
+  };
+});
 
 const TEST_ENV_KEYS = [
   "HOME",
@@ -101,7 +178,11 @@ describe("gateway-hosted exec approvals", () => {
 
   async function startApprovalGateway(
     buildConfig: (workspaceDir: string) => Partial<OpenClawConfig>,
-    options: { extraEnvKeys?: string[]; configReload?: boolean } = {},
+    options: {
+      extraEnvKeys?: string[];
+      configReload?: boolean;
+      resourceProfile?: "standard" | "lean";
+    } = {},
   ) {
     const extraEnvKeys = options.extraEnvKeys ?? [];
     const envSnapshot = captureEnv([...TEST_ENV_KEYS, ...extraEnvKeys]);
@@ -124,7 +205,11 @@ describe("gateway-hosted exec approvals", () => {
         defaults: { workspace: workspaceDir },
         entries: { main: {} },
       },
-      gateway: { port: claim.port, auth: { mode: "token", token } },
+      gateway: {
+        port: claim.port,
+        auth: { mode: "token", token },
+        ...(options.resourceProfile ? { resources: { profile: options.resourceProfile } } : {}),
+      },
       tools: { exec: { host: "gateway", security: "full", ask: "off" } },
       ...buildConfig(workspaceDir),
     };
@@ -527,6 +612,142 @@ describe("gateway-hosted exec approvals", () => {
       expect(await approve(await queue("hook-token-after-reload"))).toEqual([oldName]);
       expect(await wake(newValue)).toBe(400);
       expect(await wake(oldValue)).toBe(401);
+    },
+    EXEC_APPROVAL_E2E_TIMEOUT_MS,
+  );
+
+  it(
+    "recaptures stale admission and launches a real command through Gateway",
+    async () => {
+      staleAdmissionInjection.armed = false;
+      staleAdmissionInjection.prepareCalls = 0;
+      staleAdmissionInjection.delegationGatewayCalls = 0;
+      staleAdmissionInjection.databaseClosed = false;
+      staleAdmissionInjection.admissionInvalidated = false;
+      staleAdmissionInjection.admissionRecaptured = false;
+      const nativeOwner = pathToFileURL(
+        path.join(process.cwd(), "dist", "process", "supervisor", "service-child-group-anchor.js"),
+      ).href;
+      // Teardown must close the Gateway before releasing its inherited native owner.
+      cleanup.push(bindInheritedNativeProcessOwner(nativeOwner));
+      // Exercise the regular worker topology in small-container proof runners.
+      const { config, operator, workspaceDir } = await startApprovalGateway(
+        () => ({
+          tools: { exec: { host: "gateway", security: "full", ask: "off" } },
+          // Keep the optional browser loopback reader out of this exec-preparation probe.
+          browser: { ssrfPolicy: {} },
+        }),
+        { resourceProfile: "standard" },
+      );
+      const approvals = await operator.request<{ hash: string }>("exec.approvals.get", {});
+      await operator.request("exec.approvals.set", {
+        baseHash: approvals.hash,
+        file: {
+          version: 1,
+          defaults: { security: "full", ask: "off", askFallback: "deny" },
+          agents: { main: { allowlist: [{ pattern: "/usr/bin/printf" }] } },
+        },
+      });
+
+      staleAdmissionInjection.armed = true;
+      let toolReady = false;
+      let delegateToolReady = false;
+      let delegationSucceeded = false;
+      let delegationError: unknown;
+      let toolConstructionError: unknown;
+      let launchResult: unknown;
+      let launchError: unknown;
+      try {
+        const tools = await createOpenClawCodingToolsInternalAsync({
+          agentId: "main",
+          config,
+          workspaceDir,
+          cwd: workspaceDir,
+          runSessionKey: "agent:main:gateway-stale-admission",
+          exec: { approvalRunningNoticeMs: 0 },
+        });
+        const tool = expectDefined(
+          tools.find((candidate) => candidate.name === "exec"),
+          "production exec tool",
+        );
+        const delegate = expectDefined(
+          tools.find((candidate) => candidate.name === "openclaw"),
+          "production OpenClaw delegate tool",
+        );
+        toolReady = true;
+        delegateToolReady = tools.some((candidate) => candidate.name === "openclaw");
+        try {
+          await delegate.execute("stale-admission-delegation", {
+            message: "config get tools.exec",
+          });
+          delegationSucceeded = true;
+        } catch (error) {
+          delegationError = error;
+        }
+        if (delegationSucceeded) {
+          try {
+            launchResult = await tool.execute("stale-admission-gateway-proof", {
+              command: "/usr/bin/printf 'PR203858_GATEWAY_EXEC_LAUNCHED\\n'",
+              workdir: workspaceDir,
+              timeoutSeconds: 5,
+            });
+          } catch (error) {
+            launchError = error;
+          }
+        }
+      } catch (error) {
+        toolConstructionError = error;
+      }
+      let launchTranscript = "";
+      try {
+        launchTranscript = JSON.stringify({ launchResult, launchError });
+      } catch {
+        launchTranscript = String(launchResult ?? launchError ?? "");
+      }
+      const commandLaunched = launchTranscript.includes("PR203858_GATEWAY_EXEC_LAUNCHED");
+      const side = process.env.PROOF_SIDE === "base" ? "base" : "candidate";
+      process.stderr.write(
+        `PR203858_GATEWAY_PROOF ${JSON.stringify({
+          side,
+          testedSha: process.env.PROOF_HEAD_SHA ?? null,
+          gateway: "loopback",
+          embeddedMode: isEmbeddedMode(),
+          approvalPreparationCalls: staleAdmissionInjection.prepareCalls,
+          delegationGatewayCalls: staleAdmissionInjection.delegationGatewayCalls,
+          databaseClosedAfterAdmissionCapture: staleAdmissionInjection.databaseClosed,
+          staleAdmissionObserved: staleAdmissionInjection.admissionInvalidated,
+          admissionRecaptured: staleAdmissionInjection.admissionRecaptured,
+          toolReady,
+          delegateToolReady,
+          delegationSucceeded,
+          delegationFailed: delegationError !== undefined,
+          constructionFailed: toolConstructionError !== undefined,
+          commandLaunched,
+          commandOutput: commandLaunched ? "PR203858_GATEWAY_EXEC_LAUNCHED" : null,
+        })}\n`,
+      );
+      expect(staleAdmissionInjection.prepareCalls).toBeGreaterThan(0);
+      expect(staleAdmissionInjection.delegationGatewayCalls).toBe(1);
+      expect(staleAdmissionInjection.databaseClosed).toBe(true);
+      expect(staleAdmissionInjection.admissionInvalidated).toBe(true);
+      expect(staleAdmissionInjection.admissionRecaptured).toBe(side === "candidate");
+      if (side === "candidate") {
+        expect(
+          toolReady,
+          toolConstructionError instanceof Error ? toolConstructionError.message : undefined,
+        ).toBe(true);
+        expect(toolConstructionError).toBeUndefined();
+        expect(delegationSucceeded).toBe(true);
+        expect(delegationError).toBeUndefined();
+        expect(commandLaunched).toBe(true);
+        expect(launchError).toBeUndefined();
+      } else {
+        expect(toolReady).toBe(true);
+        expect(toolConstructionError).toBeUndefined();
+        expect(delegationSucceeded).toBe(false);
+        expect(delegationError).toBeDefined();
+        expect(commandLaunched).toBe(false);
+      }
     },
     EXEC_APPROVAL_E2E_TIMEOUT_MS,
   );
