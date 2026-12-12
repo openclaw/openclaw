@@ -561,7 +561,9 @@ extension OpenClawChatView {
                     self.handleTranscriptDistanceChange(distanceFromBottom)
                 }
                 #endif
-                .onScrollPhaseChange { _, phase in self.handleTranscriptScrollPhase(phase) }
+                .onScrollPhaseChange { _, phase in
+                    self.handleTranscriptScrollPhase(phase, hasVisibleContent: hasVisibleContent)
+                }
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
@@ -637,6 +639,11 @@ extension OpenClawChatView {
             self.scrollCommand.cancel()
         }
         #if os(iOS)
+        .onChange(of: self.viewModel.isShowingCachedTranscript) { _, cached in
+            guard !cached, self.hasPerformedInitialScroll, self.scroll.followTarget == nil,
+                  self.searchMessageID == nil else { return }
+            self.captureReaderHistory()
+        }
         .onChange(of: self.viewModel.localSendRevision) { _, _ in
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.readerHistorySnapshot = nil
@@ -701,21 +708,29 @@ extension OpenClawChatView {
     private func loadOlderHistory() {
         self.olderHistory.load(self.viewModel, readingPosition: self.scroll.readingPosition)
     }
+
+    private func captureReaderHistory() {
+        self.readerHistorySnapshot = ChatReaderHistorySnapshot(
+            messages: self.viewModel.transcriptMessages,
+            deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+    }
     #endif
 
-    private func handleTranscriptScrollPhase(_ phase: ScrollPhase) {
-        guard self.hasPerformedInitialScroll else { return }
+    private func handleTranscriptScrollPhase(_ phase: ScrollPhase, hasVisibleContent: Bool) {
         #if os(iOS)
+        if !self.hasPerformedInitialScroll {
+            guard phase == .interacting, hasVisibleContent else { return }
+            self.hasPerformedInitialScroll = true
+        }
         let keyboardTransition = self.scroll.isKeyboardTransitioning
         #else
+        guard self.hasPerformedInitialScroll else { return }
         let keyboardTransition = false
         #endif
         if chatReaderScrollReleasesFollow(phase, keyboardTransition: keyboardTransition) {
             #if os(iOS)
-            if self.readerHistorySnapshot == nil {
-                self.readerHistorySnapshot = ChatReaderHistorySnapshot(
-                    messages: self.viewModel.transcriptMessages,
-                    deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+            if self.readerHistorySnapshot == nil, !self.viewModel.isShowingCachedTranscript {
+                self.captureReaderHistory()
             }
             #endif
             self.scrollCommand.cancel()
