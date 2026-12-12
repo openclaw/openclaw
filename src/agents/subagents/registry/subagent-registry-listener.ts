@@ -54,6 +54,15 @@ export function createSubagentRegistryListener(config: {
       if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
         return;
       }
+      // Most runtime changes have no yielded child waiting here. Admit no work for them: a timer
+      // from already finished work can emit one from a released root whose scope was drained.
+      if (
+        ![...getSubagentRunsForRequesterSession(evt.sessionKey)].some(
+          (child) => child.waitForMessage && isYieldedSubagentRun(child),
+        )
+      ) {
+        return;
+      }
       // Runtime row changes follow terminal persistence. Raw model end events
       // also describe pause notices and unfinished tool handoffs.
       void runWithGatewayIndependentRootWorkContinuation(async () => {
