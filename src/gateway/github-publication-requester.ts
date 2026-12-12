@@ -98,11 +98,21 @@ export type GitHubPublicationRequesterV2 = Readonly<{
     selector: GitHubPublicationSourceSelector,
   ): Promise<GitHubPublicationSourceCapability>;
 }>;
-export type GitHubPublicationRequesterPolicyV2 = GitHubPublicationRequesterV2;
+/** Public SDK shapes: projections of the one requester, unchanged from their published form. */
+export type GitHubPublicationRequesterPolicyV2 = Omit<
+  GitHubPublicationRequesterV2,
+  "assertInvocationCurrent"
+>;
+/** @deprecated Use GitHubPublicationRequesterPolicyV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+export type GitHubPublicationRequesterPolicy = Pick<
+  GitHubPublicationRequesterV2,
+  "snapshot" | "assertCurrent"
+>;
 /** @deprecated Use GitHubPublicationRequesterV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
-export type GitHubPublicationRequesterPolicy = GitHubPublicationRequesterV2;
-/** @deprecated Use GitHubPublicationRequesterV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
-export type GitHubPublicationRequester = GitHubPublicationRequesterV2;
+export type GitHubPublicationRequester = Pick<
+  GitHubPublicationRequesterV2,
+  "snapshot" | "assertCurrent" | "assertInvocationCurrent"
+>;
 
 export type GitHubPublicationRequestOptions = Parameters<
   typeof prepareGatewayOperatorRunAuthority
