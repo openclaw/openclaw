@@ -76,7 +76,7 @@ function slackQueuedMessage(
   const { agentText, rawText } = prepared.ctxPayload;
   const primary = prepared.renderedPrimaryText?.replace(/\r\n?/g, "\n");
   if (!primary || !rawText?.startsWith(primary) || !agentText?.endsWith(rawText)) {
-    return;
+    return undefined;
   }
   const rows: { user?: string; text: string }[] = [];
   return {
@@ -92,7 +92,7 @@ function slackQueuedMessage(
         pending.set(key, rows[index]!);
       }
     },
-    onSettled() {
+    onSettled: () => {
       for (const [key, index] of keys) {
         if (rows[index] && ctx.queuedMessages?.get(key) === rows[index]) {
           ctx.queuedMessages?.delete(key);
@@ -126,20 +126,12 @@ function slackQueuedMessage(
       if (!latest || latest === primary) {
         return undefined;
       }
-      const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
+      const { resolveSlackUserMentions } = await import("./message-handler/prepare-content.js");
       signal.throwIfAborted();
-      const content = await resolveSlackMessageContent({
-        message: { type: "message", channel: prepared.message.channel, text: latest },
-        isThreadReply: false,
-        threadStarter: null,
-        isBotMessage: false,
-        botToken: prepared.ctx.botToken,
-        mediaMaxBytes: prepared.ctx.mediaMaxBytes,
-        resolveUserName: (id) => prepared.ctx.resolveUserName(id, prepared.eventScope),
-      });
-      return content
-        ? agentText.slice(0, -rawText.length) + content.rawBody + rawText.slice(primary.length)
-        : undefined;
+      const { render } = await resolveSlackUserMentions([latest], (id) =>
+        prepared.ctx.resolveUserName(id, prepared.eventScope),
+      );
+      return agentText.slice(0, -rawText.length) + render(latest) + rawText.slice(primary.length);
     },
   };
 }

@@ -819,9 +819,11 @@ describe("node host invoke", () => {
         setRuntimeConfigSnapshot({});
         saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
         const executable = path.join(fs.realpathSync(state.root), "native-agent.cjs");
-        fs.writeFileSync(executable, `#!${process.execPath}\nprocess.stdout.write('ok');\n`, {
-          mode: 0o700,
-        });
+        fs.writeFileSync(
+          executable,
+          `#!${process.execPath}\nprocess.stdout.write(process.argv.includes("--version") ? "2.1.299 (Claude Code)" : "ok");\n`,
+          { mode: 0o700 },
+        );
         const request = vi.fn<GatewayClient["request"]>().mockResolvedValue(null);
         await handleInvoke(
           {

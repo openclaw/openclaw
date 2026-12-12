@@ -568,16 +568,16 @@ describe("createSlackMessageHandler", () => {
     prepareMock.mockResolvedValueOnce(prepared);
     await testHandler({ ctx })(message);
     await runOnFlush();
-    const lifecycle = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
-    lifecycle.onDeferred?.();
+    const queuedLifecycle = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
+    queuedLifecycle.onDeferred?.();
     vi.spyOn(actions, "readSlackMessages").mockResolvedValueOnce({
       messages: [
         { ts: message.ts, user: message.user, text: "Check", attachments: [table("new")] },
       ],
       hasMore: false,
     });
-    const updated = await lifecycle.queuedMessage?.read(new AbortController().signal);
-    await lifecycle.onSettled?.();
+    const updated = await queuedLifecycle.queuedMessage?.read(new AbortController().signal);
+    await queuedLifecycle.onSettled?.();
     expect(updated).toBe("Check\nnew\n[Forwarded message from Ada]\nKeep this");
     expect(ctx.queuedMessages?.size).toBe(0);
   });
