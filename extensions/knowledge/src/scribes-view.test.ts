@@ -860,9 +860,10 @@ it("stops only the waiting Memory import from its notice", async () => {
     status: "running",
     activeRunIds: ["followup", runId],
   };
+  const inFlightRun = { runId, startedAt: 1000 };
   const timeout = {
     role: "assistant",
-    __openclaw: { runId },
+    timestamp: 2000,
     stopReason: "aborted",
     errorMessage: "No response (first-event timeout).",
   };
@@ -870,6 +871,7 @@ it("stops only the waiting Memory import from its notice", async () => {
   const messages = [start, statusLine("done", "One file read."), start, timeout];
   const { render, ui, calls, load } = fixture({
     canAdmin: false,
+    inFlightRun,
     sessions: { [label]: session },
     history: { memory: messages },
   });
@@ -891,7 +893,8 @@ it("stops only the waiting Memory import from its notice", async () => {
   const stopped = await render();
   expect(stopped.querySelector(".scribe-status")?.textContent).toBe("Stopped");
   expect(buttonNamed(stopped, "Start again…").disabled).toBe(false);
-  Object.assign(session, { status: "running", activeRunIds: [`${runId}-retry`] });
+  Object.assign(inFlightRun, { runId: `${runId}-retry`, startedAt: 3000 });
+  Object.assign(session, { status: "running", activeRunIds: [inFlightRun.runId] });
   const retry = await render();
   expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
   expect(buttonNamed(retry, "Stop").disabled).toBe(false);

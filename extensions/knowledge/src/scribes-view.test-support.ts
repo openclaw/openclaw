@@ -36,6 +36,7 @@ export function fixture(world: {
   >;
   jobs?: unknown[];
   history?: Record<string, unknown[]>;
+  inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
   missingTools?: string[];
   canWrite?: boolean;
@@ -64,6 +65,7 @@ export function fixture(world: {
         };
       case "chat.history":
         return {
+          inFlightRun: world.inFlightRun,
           messages:
             typeof params?.sessionKey === "string"
               ? (world.history?.[params.sessionKey] ?? [])

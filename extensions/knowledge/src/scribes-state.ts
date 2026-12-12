@@ -222,19 +222,29 @@ const isRunMessage = (sent: string) =>
 const lastSent = (messages: readonly unknown[]) =>
   messages.findLastIndex((message) => isRecord(message) && message.role === "user");
 
+type ScribeHistory = {
+  messages?: unknown[];
+  inFlightRun?: { runId: string; startedAt?: number };
+};
+
 function memoryImportState(
   session: ScribeSession,
-  lastMessage: unknown,
+  history: ScribeHistory | undefined,
 ): Pick<ScribeSnapshot, "status" | "importRunId"> | undefined {
   const key = setupIdempotencyKey("memory", session.key, "");
   const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
   if (runs?.length === 1) {
     const [importRunId] = runs;
+    const live = history?.inFlightRun;
+    const lastMessage = history?.messages?.at(-1);
+    const at = messageTime(lastMessage);
     const timedOut =
+      live?.runId.startsWith(key) &&
+      live.startedAt !== undefined &&
+      at !== undefined &&
+      at >= live.startedAt &&
       isRecord(lastMessage) &&
       lastMessage.role === "assistant" &&
-      isRecord(lastMessage["__openclaw"]) &&
-      lastMessage["__openclaw"].runId === importRunId &&
       lastMessage.stopReason === "aborted" &&
       typeof lastMessage.errorMessage === "string" &&
       lastMessage.errorMessage.includes("(first-event timeout)");
@@ -386,16 +396,14 @@ async function findJobs(host: ScribeReader, agentId: string) {
   return jobs;
 }
 
-/** Recent messages of a scribe conversation; empty when the transcript can't be read. */
-async function readMessages(host: ScribeReader, session: ScribeSession, agentId: string) {
-  const history = await host
-    .request<{ messages?: unknown[] }>("chat.history", {
+function readHistory(host: ScribeReader, session: ScribeSession, agentId: string) {
+  return host
+    .request<ScribeHistory>("chat.history", {
       sessionKey: session.key,
       agentId,
       limit: 100,
     })
     .catch(() => undefined);
-  return history?.messages ?? [];
 }
 
 // When a message was written, when the transcript records it.
@@ -477,7 +485,8 @@ export async function loadScribes(
     SCRIBES.map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
-      const messages = session ? await readMessages(host, session, agentId) : [];
+      const chat = session ? await readHistory(host, session, agentId) : undefined;
+      const messages = chat?.messages ?? [];
       const { result: said, index: resultIndex } = parseScribeResult(messages);
       const sentIndex = lastSent(messages);
       // A status line older than the latest message sent answers an earlier turn.
@@ -501,7 +510,7 @@ export async function loadScribes(
       }
       const memory =
         scribe.id === "memory" && session && !session.archived && !job
-          ? memoryImportState(session, messages.at(-1))
+          ? memoryImportState(session, chat)
           : undefined;
       const snapshot: ScribeSnapshot = {
         scribe,
