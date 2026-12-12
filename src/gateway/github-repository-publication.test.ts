@@ -349,6 +349,18 @@ it("keeps upstream content an earlier publisher merged into the session branch",
   expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("second continuation");
 });
 
+it("completes a publication whose push landed but lost its response", async () => {
+  const f = await repositoryFixture();
+  f.runtime.losePushResponse = true;
+  const result = await f.publish("lost-push-response");
+  expect(result).toMatchObject({ status: "published", url: f.runtime.pr?.url });
+  expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+  expect(readReceipt(result.requestId)).toMatchObject({
+    head_commit: f.runtime.head,
+    pushed_head_commit: f.runtime.head,
+  });
+});
+
 it("starts a deleted session branch again from the base", async () => {
   const f = await repositoryFixture();
   await f.publish("before-delete");

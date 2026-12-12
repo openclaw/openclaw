@@ -154,7 +154,11 @@ export async function publishGitHubWorktree(params: {
         { code },
       );
     }
-    return { code: result.code, stdout: result.stdout.toString("utf8").trim() };
+    return {
+      code: result.code,
+      stdout: result.stdout.toString("utf8").trim(),
+      stderr: result.stderr.toString("utf8"),
+    };
   };
   // The workspace's own config (fsmonitor, hooks) must not run commands on the Gateway.
   const git = async (args: string[], options?: Parameters<typeof run>[2]) =>
@@ -344,7 +348,7 @@ export async function publishGitHubWorktree(params: {
   params.assertCurrent?.();
   if (published !== headCommit) {
     const lease = published && !fastForward ? (params.lastPublishedHead ?? "") : published;
-    await run(
+    const pushed = await run(
       [
         "git",
         ...CREDENTIAL_ARGS,
@@ -362,8 +366,15 @@ export async function publishGitHubWorktree(params: {
         `${headCommit}:refs/heads/${target.branch}`,
       ],
       "push_rejected",
-      { env: transportEnv },
+      { env: transportEnv, allowFailure: true },
     );
+    // GitHub may accept the push and lose the response: read the branch once before failing.
+    if (pushed.code !== 0 && (await remoteHead(pushRemote, target.branch)) !== headCommit) {
+      throw new GitHubPublicationKnownFailure(
+        gitHubPublicationFailureLine(pushed.stderr, secrets),
+        { code: "push_rejected" },
+      );
+    }
   }
   await params.recordPush?.(headCommit);
 

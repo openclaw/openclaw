@@ -262,6 +262,8 @@ export async function createRepositoryPublicationFixture(
     pr: null as PullRequest | null,
     accountId: 42,
     interruptPush: false,
+    /** The push lands but its response is lost. */
+    losePushResponse: false,
     closePullRequest: false,
     afterPush: () => {},
     effects: [] as string[],
@@ -282,6 +284,13 @@ export async function createRepositoryPublicationFixture(
             // The Gateway stops after the push lands; the receipt stays pending for restart.
             runtime.interruptPush = false;
             throw new GitHubPublicationRecoveryPendingError("Synthetic Gateway stop after push");
+          }
+          if (runtime.losePushResponse) {
+            runtime.losePushResponse = false;
+            return {
+              ...commandResult("", 128),
+              stderr: Buffer.from("fatal: the remote end hung up unexpectedly\n"),
+            };
           }
         }
         return result;
