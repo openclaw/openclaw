@@ -3377,6 +3377,17 @@ PROBE
     expect(result.stdout + result.stderr).toContain(message);
   });
 
+  it("skips a stopped-only probe when the captured Gateway is running", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      gateway_status_before="$HOME/status.json" git_gateway_release_seen=true
+      echo '{"service":{"loaded":true,"runtime":{"status":"running"}}}' > "$gateway_status_before"
+      bounded_probe_output() { exit 124; }
+      prepare_stopped_git_gateway node "$HOME"
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
   it("prepares the requested Git revision with the saved LaunchAgent runtime before publishing the wrapper", () => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
@@ -3548,6 +3559,18 @@ CLI
       EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > profile.log || { cat profile.log; exit 1; }
       test -s prepared
       test ! -e wrong-state
+      rm "$release/src/update/git-reinstall.ts"
+      mkdir -p "$release/dist"
+      cat > "$release/dist/entry.js" <<'CLI'
+const sha = process.argv[4];
+console.log(JSON.stringify(process.argv[3] === "status"
+  ? {releaseStatus:{selectedRelease:{path:process.env.RESIDENT},trial:{phase:process.env.PHASE,buildId:"other"}}}
+  : {status:"skipped",reason:"already-current",before:{sha},target:{sha}}));
+CLI
+      export RESIDENT="$release"
+      gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
+      if PHASE=pending prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
+      PHASE=committed prepare_stopped_git_gateway node "$PWD/linked"
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
