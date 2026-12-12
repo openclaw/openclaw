@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -36,8 +37,12 @@ import {
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
+import { consumeQueuedMessage } from "./queue/ambient-context.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
-import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  prepareFollowupRunOperatorAuthority,
+} from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
@@ -430,6 +435,18 @@ export async function prepareReplyAgentTurn<TConfigured>(
         return generationRotated;
       };
       const previousCompactionCount = activeEntry?.compactionCount ?? 0;
+      const queuedSource: InternalFollowupRun | undefined =
+        sources.length === 1 ? sources[0] : undefined;
+      if (kind === "queued_followup" && queuedSource?.queuedMessage) {
+        await consumeQueuedMessage(queuedSource, turn.queued, operation.abortSignal);
+        if (operation.abortSignal.aborted) {
+          const cause = readAgentRunAbortCause(operation.abortSignal.reason);
+          if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
+            await admitFollowupRunLifecycle(queuedSource);
+          }
+        }
+        assertAdmissionCurrent();
+      }
       const releaseInput = await prepareReplySourceAdmission({
         operation,
         followupRun: turn.queued,

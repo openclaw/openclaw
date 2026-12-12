@@ -99,7 +99,7 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
-  it("consumes single-source history through its claim after preparation", async () => {
+  it("reads the queued message and its history once at turn start", async () => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
     let rowsAtClose: number | undefined;
@@ -116,6 +116,14 @@ describe("executeFollowupTurn", () => {
     const source = createTurn().queued;
     source.run.sessionKey = q.key;
     source.run.sessionId = q.key;
+    source.prompt = "Media note\nThursday";
+    source.transcriptPrompt = source.prompt;
+    const read = vi.fn(async () => body);
+    source.turnAdoptionLifecycle = {
+      admission: "exclusive",
+      onAdopted: () => {},
+      retainQueuedMessage: () => ({ original: "Thursday", read }),
+    };
     const ownBlock = "Thursday\nDock 3";
     source.currentInboundContext = {
       text: ownBlock + "\n\nRetired goal",
@@ -163,6 +171,9 @@ describe("executeFollowupTurn", () => {
       await source.controllerInput!.settlement.promise;
       expect(state.execute).toHaveBeenCalledOnce();
       const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
+      expect(input.prompt).toBe("Media note\nFriday");
+      expect(input.transcriptPrompt).toBe(input.prompt);
+      expect(read).toHaveBeenCalledOnce();
       expect(readBody.mock.calls.map(([entry]) => entry)).toEqual(entries);
       expect(rowsAtClose).toBe(0);
       expect(input.currentInboundContext?.text).toMatch(/^Friday\nDock 3[\s\S]+Late notice/);

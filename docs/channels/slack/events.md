@@ -12,7 +12,7 @@ Which Slack events OpenClaw observes, and what it does with them.
 
 ## Events and operational behavior
 
-- Message edits/deletes are mapped into system events.
+- Edits and deletions create system events. When a queued direct message starts, OpenClaw checks Slack for the latest text. If the lookup fails, it uses the last text it received. Edits leave replies already in progress and slash commands unchanged.
 - Thread broadcasts ("Also send to channel" thread replies) are processed as normal user messages.
 - Reaction add/remove events are mapped into system events.
 - If the system-event queue is full, its warning counts the waiting notices by source (for example, `slack:reaction`) and names the source it refused. Unrecognized sources appear as `unknown`.

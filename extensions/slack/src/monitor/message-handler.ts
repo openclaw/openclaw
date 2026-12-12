@@ -67,6 +67,86 @@ function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonito
   });
 }
 
+function retainSlackQueuedMessage(
+  ctx: SlackMonitorContext,
+  prepared: PreparedSlackMessage,
+  entries: readonly { message: SlackMessageEvent; opts: SlackMessageSourceOptions }[],
+  keys: Map<string, number>,
+  until: AbortSignal,
+) {
+  const pending = (ctx.queuedMessages ??= new Map());
+  const rows = entries.map(({ message }) => ({
+    user: message.user,
+    text: resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "",
+  }));
+  for (const [key, index] of keys) {
+    pending.set(key, rows[index]!);
+  }
+  until.addEventListener(
+    "abort",
+    () => {
+      for (const key of keys.keys()) {
+        pending.delete(key);
+      }
+    },
+    { once: true },
+  );
+  const { agentText = "", rawText = "" } = prepared.ctxPayload;
+  const primary = prepared.ctxPayload.ChannelContext?.chat?.commandSourceText;
+  return {
+    original: agentText,
+    async read() {
+      if (
+        typeof primary !== "string" ||
+        !primary ||
+        !rawText.startsWith(primary) ||
+        !agentText.endsWith(rawText)
+      ) {
+        return undefined;
+      }
+      const { readSlackMessages } = await import("../actions.js");
+      const parts: string[] = [];
+      for (const [i, { message, opts }] of entries.entries()) {
+        until.throwIfAborted();
+        const current = message.ts
+          ? await readSlackMessages(message.channel, {
+              messageId: message.ts,
+              threadId: message.thread_ts !== message.ts ? message.thread_ts : undefined,
+              client: opts.eventScope?.client,
+              accountId: ctx.accountId,
+              token: prepared.ctx.botToken,
+            })
+              .then((result) => result.messages[0])
+              .catch(() => undefined)
+          : undefined;
+        const text =
+          current && current.user === message.user
+            ? resolveSlackMessageText(current, { preserveMessageTextWhitespace: true })
+            : undefined;
+        parts.push(text ?? rows[i]!.text);
+      }
+      const latest = parts.filter(Boolean).join("\n").trim().replace(/\r\n?/g, "\n");
+      if (!latest || latest === primary) {
+        return undefined;
+      }
+      const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
+      until.throwIfAborted();
+      const content = await resolveSlackMessageContent({
+        message: { type: "message", channel: prepared.message.channel, text: latest },
+        isThreadReply: false,
+        threadStarter: null,
+        isBotMessage: false,
+        botToken: prepared.ctx.botToken,
+        mediaMaxBytes: prepared.ctx.mediaMaxBytes,
+        resolveUserName: (id) => prepared.ctx.resolveUserName(id, prepared.eventScope),
+      });
+      return content
+        ? agentText.slice(0, -rawText.length) + content.rawBody + rawText.slice(primary.length)
+        : undefined;
+    },
+  };
+}
+
 export function createSlackMessageHandler(params: {
   ctx: SlackMonitorContext;
   abortSignal?: AbortSignal;
@@ -346,6 +426,14 @@ export function createSlackMessageHandler(params: {
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
+                  retainQueuedMessage:
+                    prepared.isDirectMessage &&
+                    lastOpts.source === "message" &&
+                    claimedKeys.size > 0 &&
+                    !stripSlackMentionsForCommandDetection(combinedText).startsWith("/")
+                      ? (until) =>
+                          retainSlackQueuedMessage(ctx, prepared, surviving, claimedKeys, until)
+                      : undefined,
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;

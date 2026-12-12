@@ -13,6 +13,7 @@ import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
+import { buildSlackMessageDispatchReplayKey } from "../message-dispatch-dedupe.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
@@ -206,6 +207,23 @@ export function registerSlackMessageEvents(params: {
               });
               if (!ingressContext) {
                 return;
+              }
+              if (
+                event.type === "message" &&
+                event.subtype === "message_changed" &&
+                ctx.queuedMessages
+              ) {
+                const key = buildSlackMessageDispatchReplayKey({
+                  accountId: ctx.accountId,
+                  teamId: eventScope?.teamId,
+                  channelId: message.channel,
+                  ts: event.message?.ts,
+                });
+                const pending = key && ctx.queuedMessages.get(key);
+                const text = asString(asRecord(event.message)?.text);
+                if (pending && pending.user && pending.user === subtypeHandler.senderId && text) {
+                  pending.text = text;
+                }
               }
               enqueueRoutedSystemEvent(
                 subtypeHandler.describe(ingressContext.channelLabel),
