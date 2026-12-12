@@ -146,7 +146,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         const usage = sameInstance ? row?.usage : undefined;
         const pendingCost =
           !usage && sameInstance && row?.computing && entry.snapshot.cost
-            ? { ...entry.snapshot.cost, partial: true }
+            ? { ...entry.snapshot.cost, partial: true, cacheHitRate: null }
             : null;
         const report = row?.contextWeight;
         const matches =

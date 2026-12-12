@@ -328,7 +328,16 @@ it("keeps a priced session's total while a drifting read reports it still comput
         contextWeight: report,
         computing,
         usage:
-          totalCost === null ? null : { totalCost, missingCostEntries: 0, input: 10, output: 5 },
+          totalCost === null
+            ? null
+            : {
+                totalCost,
+                missingCostEntries: 0,
+                input: 10,
+                output: 5,
+                cacheRead: 30,
+                cacheWrite: 0,
+              },
       },
     ],
   });
@@ -343,6 +352,7 @@ it("keeps a priced session's total while a drifting read reports it still comput
   onTestFinished(() => store.unwatch(owner));
   store.watch(owner, target);
   await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ usd: 1.5, cacheHitRate: 0.75 });
   const moved = { ...target, used: target.used + 4000 };
   store.watch(owner, moved);
   const latest = { ...target, used: target.used + 8000 };
@@ -350,11 +360,17 @@ it("keeps a priced session's total while a drifting read reports it still comput
   const read = store.refresh(latest);
   pending.resolve(priced(null, true));
   await read;
-  expect(store.get(latest)).toMatchObject({ cost: { usd: 1.5, partial: true }, loading: true });
+  expect(store.get(latest)).toMatchObject({
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+    loading: true,
+  });
   const refresh = store.refresh(latest);
   next.resolve(priced(2.5));
   await refresh;
-  expect(store.get(latest)).toMatchObject({ cost: { usd: 2.5, partial: false }, loading: false });
+  expect(store.get(latest)).toMatchObject({
+    cost: { usd: 2.5, partial: false, cacheHitRate: 0.75 },
+    loading: false,
+  });
   expect(request).toHaveBeenCalledTimes(3);
 });
 
