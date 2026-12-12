@@ -909,9 +909,7 @@ describe("gateway guard", () => {
     );
     expect(missingBaseError).toBeInstanceOf(Error);
     expect((missingBaseError as Error).message).toMatch(/approved Kilo Gateway/u);
-    expect((missingBaseError as Error).message).toMatch(
-      /Remove the custom baseUrl override/u,
-    );
+    expect((missingBaseError as Error).message).toMatch(/Remove the custom baseUrl override/u);
     expect((missingBaseError as Error).message).toMatch(/kilocode-api-key/u);
     const customBaseError = await prepareKilocodeRuntimeAuth({
       ...base,
@@ -1102,12 +1100,12 @@ describe("org-scoped accountId persistence", () => {
     const roundTrippedPersonal = JSON.parse(JSON.stringify(personalCredential)) as unknown;
     expectDocumentedOAuthCredential(roundTrippedOrganization as object);
     expectDocumentedOAuthCredential(roundTrippedPersonal as object);
-    expect(method.matchesPersonalAccount!(personalCredential, roundTrippedOrganization as never)).toBe(
-      false,
-    );
-    expect(method.matchesPersonalAccount!(organizationCredential, roundTrippedPersonal as never)).toBe(
-      false,
-    );
+    expect(
+      method.matchesPersonalAccount!(personalCredential, roundTrippedOrganization as never),
+    ).toBe(false);
+    expect(
+      method.matchesPersonalAccount!(organizationCredential, roundTrippedPersonal as never),
+    ).toBe(false);
     expect(method.matchesPersonalAccount!(personalCredential, roundTrippedPersonal as never)).toBe(
       true,
     );
