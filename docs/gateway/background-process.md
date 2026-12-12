@@ -317,7 +317,10 @@ that process tracked and reports its stop as unconfirmed instead of signaling an
 unverified PID. Retry `process kill` when process inspection is available again.
 
 A completed ordinary host exec reports its result and observed survivors without
-ending their original owner. Request Stop uses that owner: Linux native custody
+ending their original owner. Stopping the active request uses that owner, including
+children reported while the launcher finishes. A later Stop can retry unfinished
+cleanup; healthy survivors do not reopen a completed request. Normal turn completion
+leaves them running. Linux native custody
 signals and reaps direct/adopted children, including escaped children. Adoption
 after TERM grace can receive KILL directly. On macOS it signals the original
 group, including forks during grace, not escaped processes. Tracking observed

@@ -157,8 +157,6 @@ function hostExec(cwd: string, scopeKey: string, allowBackground = false) {
     mode: "full",
     ask: "off",
     allowBackground,
-    runId: scopeKey,
-    sessionId: scopeKey,
     notifyOnExit: false,
     scopeKey,
     cwd,
@@ -698,7 +696,16 @@ it
     const scopeKey = "agent:main:exec-unconfirmed";
     await withExecRequestTurn({ identity: { runId: scopeKey, sessionId: scopeKey } }, async () => {
       await withEnvAsync(testEnv(cwd, "exec-unconfirmed-test"), async () => {
-        const exec = hostExec(cwd, scopeKey);
+        const exec = createExecTool({
+          host: "gateway",
+          mode: "full",
+          ask: "off",
+          notifyOnExit: false,
+          scopeKey,
+          cwd,
+          runId: scopeKey,
+          sessionId: scopeKey,
+        });
         using identity = observeIdentityFailure();
         let pid: number;
         if (failure === "retained-owner-unavailable") {
@@ -888,8 +895,7 @@ it.skipIf(process.platform === "win32")(
     const cwd = tempDirs.make("exec-self-match-");
     const command = [
       "pgrep -f selfmatch7c1e >/dev/null && echo pgrep=found || echo pgrep=clear",
-      // Only grep's own argv carries the token.
-      "echo ps=$(ps -A -ww -o args= | grep -c -F selfmatch7c1e)",
+      "echo ps=$(sh -c 'ps -A -ww -o args=; :' selfmatch7c1e | grep -c '[s]elfmatch7c1e')",
       "echo inherited=$(sh -c 'echo ${OPENCLAW_EXEC_SCRIPT-unset}')",
       "exit 3",
     ].join("\n");
@@ -912,12 +918,95 @@ it.skipIf(process.platform === "win32")(
   30_000,
 );
 
+it.skipIf(process.platform === "win32")(
+  "request Stop ends a child after its launcher exits during the turn",
+  async () => {
+    const cwd = tempDirs.make("exec-stop-child-");
+    const identity = { sessionKey: "agent:main:stop-child" };
+    await withEnvAsync(testEnv(cwd, "stop-child"), () =>
+      withExecRequestTurn({ identity }, async () => {
+        const result = await hostExec(cwd, identity.sessionKey).execute("launch", {
+          command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+        });
+        const pid = firstPid(aggregated(result.details));
+        expect(isPidAlive(pid)).toBe(true);
+        const stop = captureExecRequestCancellation(identity);
+        expect(stop.cancel()).toBe(true);
+        await stop.settle();
+        expect(isPidAlive(pid)).toBe(false);
+      }),
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "ordinary Stop joins late adoption and can retry each failed child after the turn ends",
+  async () => {
+    const cwd = tempDirs.make("exec-stop-retry-");
+    const identity = { sessionKey: "agent:main:stop-retry" };
+    await withEnvAsync(testEnv(cwd, "stop-retry"), async () => {
+      const blocked = new Set<number>();
+      const kill = process.kill.bind(process);
+      using killSpy = vi.spyOn(process, "kill");
+      killSpy.mockImplementation((pid, signal) => {
+        if (blocked.has(pid) && signal !== 0) {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        }
+        return kill(pid, signal);
+      });
+      const spawn = supervisor.spawn.bind(supervisor);
+      const retry = async (first: boolean) => {
+        const stop = captureExecRequestCancellation(identity);
+        expect(stop.cancel()).toBe(first);
+        await stop.settle();
+      };
+      const unconfirmed = /cleanup could not be confirmed/;
+      let settlement: Promise<void> | undefined;
+      using spawnSpy = vi.spyOn(supervisor, "spawn");
+      spawnSpy.mockImplementationOnce(async (input) => {
+        const run = await spawn(input);
+        const wait = run.waitForExtinction!;
+        run.waitForExtinction = async () => {
+          const result = await wait();
+          if (result?.status === "released") {
+            for (const child of result.survivors) {
+              blocked.add(child.pid);
+              started.push(child.pid);
+            }
+            settlement = expect(retry(true)).rejects.toThrow(unconfirmed);
+          }
+          return result;
+        };
+        return run;
+      });
+      await withExecRequestTurn({ identity }, async () => {
+        const launch = `${sleeper} >/dev/null 2>&1 &`;
+        await hostExec(cwd, identity.sessionKey).execute("launch", {
+          command: `${launch} ${launch}`,
+        });
+        expect(blocked.size).toBe(2);
+        await settlement;
+      });
+      const [first, second] = [...blocked];
+      blocked.delete(first!);
+      await expect(retry(false)).rejects.toThrow(unconfirmed);
+      expect(isPidAlive(first!)).toBe(false);
+      expect(isPidAlive(second!)).toBe(true);
+      blocked.clear();
+      await retry(false);
+      expect(isPidAlive(second!)).toBe(false);
+      await retry(false);
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
   "%s stops only the selected adopted survivor",
   async (cause) => {
     const cwd = tempDirs.make("exec-access-loss-survivor-");
     const scopeKey = "agent:main:access-loss-survivor";
     await withEnvAsync(testEnv(cwd, "access-loss-survivor"), async () => {
+      let selectedStop: ReturnType<typeof captureExecRequestCancellation> | undefined;
       const launch = async (profileId: string) => {
         const result = await withExecRequestTurn(
           {
@@ -929,8 +1018,8 @@ it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
               initiatingPersonalOperator: createTestOperatorAuthority({ profileId, scopes: [] }),
             },
           },
-          () =>
-            createExecTool({
+          async () => {
+            const result = await createExecTool({
               host: "gateway",
               mode: "full",
               ask: "off",
@@ -941,7 +1030,12 @@ it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
               sessionId: "physical-survivor",
             }).execute(profileId, {
               command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
-            }),
+            });
+            if (profileId === "selected") {
+              selectedStop = captureExecRequestCancellation({ runId: profileId });
+            }
+            return result;
+          },
         );
         return firstPid(aggregated(result.details));
       };
@@ -952,9 +1046,10 @@ it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
       await idleStop.settle();
       expect(isPidAlive(selected)).toBe(true);
       expect(isPidAlive(unrelated)).toBe(true);
+      expect(captureExecRequestCancellation({ runId: "selected" }).cancel()).toBe(false);
       const stopped =
         cause === "request Stop"
-          ? captureExecRequestCancellation({ runId: "selected" })
+          ? selectedStop!
           : captureExecRequestCancellation(
               {},
               (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
@@ -1017,10 +1112,11 @@ setInterval(() => {}, 1000);
 `,
     );
     await withEnvAsync(testEnv(cwd, "retained-group"), async () => {
+      let cancellation: ReturnType<typeof captureExecRequestCancellation> | undefined;
       const result = await withExecRequestTurn(
         { identity: { runId: "retained", sessionId: "physical", sessionKey: scopeKey } },
-        () =>
-          createExecTool({
+        async () => {
+          const result = await createExecTool({
             host: "gateway",
             mode: "full",
             ask: "off",
@@ -1031,7 +1127,10 @@ setInterval(() => {}, 1000);
             sessionId: "physical",
           }).execute("retained", {
             command: `${node} ${quote(fixture)} >/dev/null 2>&1 & while [ ! -s ${quote(pidsFile)} ]; do sleep 0.05; done; cat ${quote(pidsFile)}`,
-          }),
+          });
+          cancellation = captureExecRequestCancellation({ runId: "retained" });
+          return result;
+        },
       );
       expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
       const initial = JSON.parse(aggregated(result.details)) as { parent: number; child?: number };
@@ -1056,9 +1155,8 @@ setInterval(() => {}, 1000);
         expect(runningIn(scopeKey)).toEqual([]);
       }
       const kill = vi.spyOn(process, "kill");
-      const cancellation = captureExecRequestCancellation({ runId: "retained" });
-      expect(cancellation.cancel()).toBe(true);
-      await cancellation.settle();
+      expect(cancellation!.cancel()).toBe(true);
+      await cancellation!.settle();
       const final = JSON.parse(await fs.readFile(pidsFile, "utf8")) as {
         parent: number;
         child: number;

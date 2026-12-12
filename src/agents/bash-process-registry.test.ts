@@ -470,13 +470,17 @@ it.each(["uncertain", "rejected"] as const)(
           };
           adoptExecSurvivors(session, [], run);
           markExited(session, 0, null, "completed");
-          return { session, owners };
+          return {
+            session,
+            owners,
+            cancellation: captureExecRequestCancellation({ runId: id }),
+          };
         });
       }),
     );
     const stopped = commands[0]!;
     const passive = commands[1]!;
-    const cancellation = captureExecRequestCancellation({ runId: "stopped" });
+    const cancellation = stopped.cancellation;
     expect(cancellation.cancel()).toBe(true);
     const joinedStop = expect(cancellation.settle()).rejects.toThrow(
       "command cleanup could not be confirmed",
@@ -557,7 +561,12 @@ it("idle session Stop retries a cancelled retained owner without selecting healt
         waitForExtinction: () => extinction.promise,
       });
       markExited(session, 0, null, "completed");
-      return { owners, stop, extinction };
+      return {
+        owners,
+        stop,
+        extinction,
+        selection: captureExecRequestCancellation({ runId }),
+      };
     });
   const healthy = await create("healthy-history");
   const cancelled = await create("cancelled-history");
@@ -566,7 +575,8 @@ it("idle session Stop retries a cancelled retained owner without selecting healt
   await idle.settle();
   expect(healthy.stop).not.toHaveBeenCalled();
   expect(cancelled.stop).not.toHaveBeenCalled();
-  const exact = captureExecRequestCancellation({ runId: "cancelled-history" });
+  expect(captureExecRequestCancellation({ runId: "cancelled-history" }).cancel()).toBe(false);
+  const exact = cancelled.selection;
   expect(exact.cancel()).toBe(true);
   await expect(exact.settle()).rejects.toThrow("command cleanup could not be confirmed");
   const beforeRetry = cancelled.stop.mock.calls.length;

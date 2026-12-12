@@ -1,6 +1,5 @@
 import {
   execRequestAbortSignal,
-  forkExecRequestOwners,
   withExecRequestOwners,
   readExecRequestOwners,
   retainExecRequestProcess,
@@ -82,8 +81,7 @@ function adoptSurvivor(
   requestCleanup?: ProcessSession["requestCleanup"],
 ) {
   const requestOwners = readExecRequestOwners(parent);
-  const inheritedAccessLossOwners = parent.accessLossOwners;
-  const accessLossOwners = forkExecRequestOwners(inheritedAccessLossOwners);
+  const accessLossOwners = parent.accessLossOwners;
   const owners = accessLossOwners ?? requestOwners;
   const session = createProcessSession({
     ...withExecRequestOwners({}, requestOwners),
@@ -118,7 +116,6 @@ function adoptSurvivor(
     session.requestCancelled = true;
     markCancellationRequested(session);
     const settlement = session.adopted!.stop().then(() => {});
-    retainExecRequestProcess(inheritedAccessLossOwners, settlement);
     retainExecRequestProcess(owners, settlement);
   };
   const adopted = adoptReleasedProcess(

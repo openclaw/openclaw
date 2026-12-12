@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveGatewayLifecycleContext } from "../cli/daemon-cli/lifecycle-context.js";
 import type * as ConfigIO from "../config/io.js";
@@ -24,6 +25,7 @@ const { native, resetNative } = vi.hoisted(() => {
     ownerPort: 18789 as number | undefined,
     ownerTask: "OpenClaw Gateway",
     environment: undefined as Record<string, string> | undefined,
+    workingDirectory: undefined as string | undefined,
     reads: 0,
     custodyReleased: false,
     changed: undefined as "present" | "absent" | "unavailable" | undefined,
@@ -56,6 +58,7 @@ vi.mock("./schtasks-layout.js", async (original) => ({
         ? ["C:\\runtime-a\\node.exe", ...native.command.slice(1)]
         : native.command,
       ...(native.environment ? { environment: native.environment } : {}),
+      workingDirectory: native.workingDirectory,
     };
     options?.onCommandInspection?.({ kind: "present", command });
     return command;
@@ -108,7 +111,11 @@ function processEntry(pid = 42, argv = native.command) {
   return { ProcessId: pid, CommandLine: argv.join(" ") };
 }
 function controlRuntime() {
-  const installed = { programArguments: native.command, environment: native.environment };
+  const installed = {
+    programArguments: native.command,
+    environment: native.environment,
+    workingDirectory: native.workingDirectory,
+  };
   return resolveFallbackRuntime({}, installed, "control", performance.now() + 5_000);
 }
 async function expectUnidentified(status = "unknown") {
@@ -138,6 +145,62 @@ it.each<[string, Partial<typeof native>]>([
   // File PID, port, and captured argv identify a process, not its Scheduler supervisor.
   const matches = kind === "direct" || kind === "supervised" || kind === "other-task";
   expect([runtime.status, runtime.pid]).toEqual(matches ? ["running", 42] : ["unknown", undefined]);
+});
+
+it("observes the selected release child after the installed updater converts the service", async () => {
+  const prefix = path.join(
+    path.parse(process.cwd()).root,
+    "openclaw-runtime-fixture",
+    "git-install",
+  );
+  native.command = [
+    "C:\\runtime-b\\node.exe",
+    "--max-old-space-size=8192",
+    path.join(prefix, "openclaw-launcher.mjs"),
+    "gateway",
+    "--port",
+    "18789",
+  ];
+  const running = native.command.with(2, path.join(prefix, "openclaw", "dist", "index.js"));
+  const startup = (mode: "control" | "terminate" = "control") =>
+    resolveFallbackRuntime({}, { programArguments: native.command }, mode);
+  native.processes = [processEntry(42, running)];
+  expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
+  expect(await startup()).toMatchObject({ status: "running", pid: 42 });
+  const supervisor = processEntry(43, [...native.command, WINDOWS_TASK_SUPERVISOR_FLAG]);
+  native.processes.unshift(supervisor);
+  expect(await startup("terminate")).toMatchObject({ status: "running", pid: 43 });
+  const legacyChild = () => processEntry(42, [...native.command, supervisorChild(65536)]);
+  native.processes = [supervisor, legacyChild()];
+  expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
+  expect(await startup()).toMatchObject({ status: "running", pid: 42 });
+  native.processes = [processEntry(43)];
+  expect(await controlRuntime()).toMatchObject({ status: "unknown" });
+  expect(await startup()).toMatchObject({ status: "unknown" });
+  expect(await startup("terminate")).toMatchObject({ status: "running", pid: 43 });
+  for (const unrelated of [
+    running.with(0, "C:\\runtime-a\\node.exe"),
+    running.with(2, path.join(prefix, "other", "dist", "index.js")),
+    running.with(2, path.join(prefix, "lib", "node_modules", "openclaw", "dist", "index.js")),
+    running.with(5, "19848"),
+  ]) {
+    native.processes = [processEntry(42, unrelated)];
+    await expectUnidentified();
+  }
+  environmentPort();
+  native.ownerAlive = true;
+  native.processes = [processEntry(42, running.slice(0, -2))];
+  expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
+  native.processes = [legacyChild()];
+  expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
+});
+
+it("observes ordinary relative entrypoints without changing their process arguments", async () => {
+  native.command[1] = "dist\\index.js";
+  native.workingDirectory = "C:\\openclaw";
+  native.processes = [processEntry()];
+  expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
+  expect(await controlRuntime()).toMatchObject({ status: "running", pid: 42 });
 });
 
 it("keeps an unleased env-only child unknown", async () => {
