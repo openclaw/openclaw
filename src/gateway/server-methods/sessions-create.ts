@@ -12,6 +12,7 @@ import type { TranscriptPin } from "../../config/sessions/session-delivery-gener
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import { resolveSessionPublicShare } from "../../config/sessions/session-public-share.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
@@ -268,6 +269,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
+    const independentOpening = hasInitialTurn && toolRequester?.onSessionCommitted !== undefined;
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
       attachments,
@@ -698,14 +700,17 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           },
         };
         const dispatchOpening = () => dispatchSessionCreateInitialTurn(options, opening);
-        if (session.isNew && toolRequester?.onSessionCommitted) {
+        if (session.isNew && independentOpening) {
           await runOutsideAsyncWorkScope(dispatchOpening);
         } else {
           await dispatchOpening();
         }
       },
     };
-    const created = await createGatewaySession(createParams).catch((error: unknown) => {
+    const create = () => createGatewaySession(createParams);
+    const created = await (
+      independentOpening ? runWithRetainedGatewayRootWork(create) : create()
+    ).catch((error: unknown) => {
       if (error === catalogWait.unavailable) {
         respond(false, undefined, catalogWait.unavailable.error);
         return undefined;
