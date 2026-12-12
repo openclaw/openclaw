@@ -26,6 +26,7 @@ import {
   disconnectGatewayClient,
 } from "../../src/gateway/test-helpers.e2e.js";
 import { readLockPayload, resolveGatewayLockPaths } from "../../src/infra/gateway-lock.js";
+import { resolveReadOnlyShmSqliteFileUri } from "../../src/infra/node-sqlite.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -2195,7 +2196,11 @@ function withReadOnlyDatabase<T>(dbPath: string, fallback: T, read: (db: Databas
   if (!fsSync.existsSync(dbPath)) {
     return fallback;
   }
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  // Evidence reads must not rebuild the shared WAL index before the Gateway recovers it.
+  const location = fsSync.existsSync(`${dbPath}-wal`)
+    ? resolveReadOnlyShmSqliteFileUri(dbPath)
+    : dbPath;
+  const db = new DatabaseSync(location, { readOnly: true });
   try {
     return read(db);
   } finally {
