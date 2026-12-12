@@ -9,14 +9,14 @@ title: "Self-learning"
 sidebarTitle: "Self-learning"
 ---
 
-Self-learning turns corrections and hard-won procedures into
+Self-learning turns corrections and hard-won insights into
 [learned skills](/tools/skill-workshop) that future sessions load. It is on by
 default (`plugins.entries.skill-workshop.config.autonomous.mode: "auto"`).
 
 Learning happens in four places:
 
 - **The foreground agent** patches a learned skill that misled it and saves a
-  procedure after hard multi-step work, in the same turn.
+  reusable lesson after hard multi-step work, in the same turn.
 - **A background review** looks back over a conversation after enough work and
   saves what the foreground agent did not. This page covers it.
 - **Unused-skill cleanup** archives learned skills unused for 30 days. See
@@ -91,8 +91,8 @@ Most reviews change nothing. For a task you're likely to repeat, the reviewer
 asks what an agent would otherwise miss or have to rediscover on a different
 request. A correction or a verified result can explain how to make a decision
 without prescribing a command. One-off details, personal facts, secrets,
-codebase-specific knowledge, guesses and generic reminders stay out. A recurring
-failure is useful when the recovery has been verified.
+codebase-specific knowledge, guesses and generic reminders stay out. Even one
+verified recovery can be useful on a future task.
 
 A review makes at most one change. Before writing, it lists learned skills and
 prefers to update the skill that covers the task. Only a distinct recurring task

@@ -9,16 +9,17 @@ export const SKILL_AUTHORING_STANDARDS_PROMPT = [
   "- Name the class of work. In the description, lead with the distinguishing situations and say what the skill produces; aim for ≤160 bytes and preserve valid triggers when editing.",
 ].join("\n");
 
-/** What counts as a skill lesson and how it lands; shared by background review and /learn. */
+/** What counts as a skill lesson and how it lands; shared by background review, /learn and draft review. */
 export const SKILL_LEARNING_METHOD_PROMPT = [
-  "For a task this user is likely to repeat, what would a capable agent otherwise miss, misunderstand or have to rediscover on a different request of that kind? Keep only lessons grounded in a correction, a demonstrated result or a verified gap in existing guidance. Say what decision or action changes. A mechanism, task-specific expectation, script or example can be the whole lesson; don't replay the incident.",
+  "The purpose of self-learning is to accumulate expertise, not instructions.",
+  "For a task this user is likely to repeat, what would a capable agent otherwise miss, misunderstand or have to rediscover on a different request of that kind? Ground the lesson in a correction, demonstrated result or verified gap. Say what decision or action changes. A task-specific expectation, example or decision rule can be enough, even without a command, path or ID.",
   "Improve the skill that owns the task. Create one only for a distinct recurring task with no good home. If nothing qualifies, change nothing.",
-  "When revising an instruction, ask what would be lost without it. Replace or remove clearly stale, redundant or ritual steps. Preserve unique know-how, useful examples, user requirements, fragile commands, necessary checks, approval boundaries, linked resources and dependencies. Size, name, specialized use or assumed competence alone don't show obsolescence. Don't merge or archive on topic overlap; leave skills separate unless you can verify nothing is lost or broken.",
+  "What capability or knowledge would be lost by removing or combining guidance? Drop unnecessary constraints, not user requirements, permissions, essential checks or fragile procedures. Preserve resources and dependencies that support the outcome. Leave overlapping skills separate unless you can verify a safe merge.",
 ].join("\n");
 
 export const SKILL_DO_NOT_CAPTURE_PROMPT = [
   "Do not capture:",
-  "- transient or unresolved failures, guesses or unsupported claims that a tool doesn't work. Keep a recurring failure condition with its verified recovery;",
+  "- guesses, transient or unresolved failures, or unsupported claims about tools. A single verified recovery can teach a reusable lesson;",
   "- one-off tasks or values, personal facts, secrets or knowledge specific to one codebase (repository docs, where authorized);",
-  "- generic reminders or reference dumps. A concrete decision rule can stand alone without commands, paths or IDs.",
+  "- generic filler. Keep examples that help the agent choose or act.",
 ].join("\n");
