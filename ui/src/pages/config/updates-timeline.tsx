@@ -199,7 +199,12 @@ function projectSteps(run: UpdateRunRecord) {
 }
 
 /** Prepare, Check, Restart, Verify: the one progress view for live and past runs. */
-export function UpdateSteps(props: { run: UpdateRunRecord; nowMs?: number }) {
+export function UpdateSteps(props: {
+  run: UpdateRunRecord;
+  nowMs?: number;
+  /** The run owner saw this connection outlive the scheduling of the restart. */
+  restartScheduled?: boolean;
+}) {
   const steps = createMemo(() => projectSteps(props.run));
   const detail = (step: ReturnType<typeof projectSteps>[number]) => {
     const restart = step.step === "restart";
@@ -210,6 +215,9 @@ export function UpdateSteps(props: { run: UpdateRunRecord; nowMs?: number }) {
         : t("updates.history.step.failedAfter", { duration: duration(step.ms) });
     }
     if (step.status === "current") {
+      if (restart && props.restartScheduled) {
+        return t("updates.run.waitingToRestart");
+      }
       const now = props.nowMs ?? Date.now();
       return step.openAt !== undefined && now >= step.openAt
         ? t(restart ? "updates.history.step.offlineSoFar" : "updates.history.step.soFar", {

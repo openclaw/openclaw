@@ -647,12 +647,7 @@ it.each(["existing", "started", "initial"] as const)(
     const run = createUpdateRunFixture(
       entry !== "started" ? { phase: "finished", status: "succeeded", finishedAtMs: 10 } : {},
     );
-    const progress: UpdateProgress = {
-      run,
-      busy: run.status === "running",
-      connected: true,
-      failure: null,
-    };
+    const progress = makeProgress({ run, busy: run.status === "running" });
     const stream = createProgressStream(entry === "existing" ? progress : undefined);
     const onAcknowledge = vi.fn();
     const settled = confirmAndStartUpdateRuntime({

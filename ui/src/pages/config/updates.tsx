@@ -189,6 +189,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     props.connected ? { version: props.gatewayVersion, buildId: props.gatewayBuildId } : undefined;
   const schedule = () => props.update.updateSchedule;
   const run = () => props.update.updateRun;
+  const restartScheduled = () => props.connected && props.update.updateRunRestartScheduled;
   // A saved failure the serving Gateway has moved past is context, not the current state.
   const historical = () => {
     const current = run();
@@ -265,7 +266,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       const banner = props.update.updateStatusBanner;
       if (current?.status === "running") {
         return {
-          kind: current.phase === "restarting" || !props.connected ? "restarting" : "running",
+          kind:
+            (current.phase === "restarting" && !restartScheduled()) || !props.connected
+              ? "restarting"
+              : "running",
           run: current,
         } as const;
       }
@@ -425,9 +429,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               title={
                 state.kind === "restarting"
                   ? t("updates.history.now.restarting")
-                  : target()
-                    ? t("updates.history.now.updatingTo", { target: target()! })
-                    : t("updates.history.now.updating")
+                  : restartScheduled()
+                    ? t("updates.run.restartScheduled")
+                    : target()
+                      ? t("updates.history.now.updatingTo", { target: target()! })
+                      : t("updates.history.now.updating")
               }
               when={t("updates.history.now.started", {
                 time: formatTimeAgo(
@@ -437,7 +443,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               runId={state.run.runId}
             >
               <div class="settings-group updates-card" role="status" aria-live="polite">
-                <UpdateSteps run={state.run} nowMs={props.nowMs} />
+                <UpdateSteps
+                  run={state.run}
+                  nowMs={props.nowMs}
+                  restartScheduled={restartScheduled()}
+                />
                 <p class="updates-card__note">
                   {state.kind === "restarting"
                     ? t("updates.dialog.restarting")

@@ -91,4 +91,42 @@ describe("running update status", () => {
       }
     },
   );
+
+  it.each([
+    { restartScheduled: true, connected: true },
+    { restartScheduled: false, connected: true },
+    { restartScheduled: true, connected: false },
+  ])(
+    "agrees with the run owner on the restart (scheduled $restartScheduled, connected $connected)",
+    ({ restartScheduled, connected }) => {
+      const run = createUpdateRunFixture({
+        phase: "restarting",
+        steps: [
+          { step: "activating", status: "completed", startedAtMs: 100, endedAtMs: 200 },
+          { step: "restarting", status: "in_progress", startedAtMs: 200 },
+        ],
+      });
+      mountUpdates(
+        createProps({
+          connected,
+          updateBusy: true,
+          update: { updateRun: run, updateRunRestartScheduled: restartScheduled },
+        }),
+      );
+      const current = now();
+      const title = current.querySelector(".updates-event__title")?.textContent;
+      const restartStep = current.querySelector('[data-step="restart"]')?.textContent;
+      if (restartScheduled && connected) {
+        expect(current.dataset.tone).toBe("accent");
+        expect(title).toBe("Restart scheduled · the Gateway is still running");
+        expect(restartStep).toContain("Waiting to restart");
+        expect(restartStep).not.toContain("Offline");
+      } else {
+        expect(current.dataset.tone).toBe("warn");
+        expect(title).toBe("Gateway is restarting");
+        expect(restartStep).toContain("Offline");
+        expect(restartStep).not.toContain("Waiting to restart");
+      }
+    },
+  );
 });
