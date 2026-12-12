@@ -86,7 +86,7 @@ describe("pending-final delivery completion", () => {
   let storePath: string;
   const sessionKey = "agent:main:main";
   const { completion, entry: seed } = createPendingFinalFixture("", "delivery-1", sessionKey);
-  const { sessionId, intentId, deliveryId } = completion;
+  const { sessionId, deliveryId } = completion;
 
   const sessionScope = () => ({ sessionKey, storePath });
   const read = (target = sessionScope()) => loadSessionEntry(target);
@@ -106,23 +106,16 @@ describe("pending-final delivery completion", () => {
     target = completion,
   ) => expect(settle(state, from, options, target)).resolves.toEqual({ state: result });
 
-  async function updatePending(
-    pending: PendingUpdate,
-    fields: Partial<InternalSessionEntry> = {},
-    scope = { sessionKey, storePath },
-  ) {
+  async function updatePending(pending: PendingUpdate, scope = { sessionKey, storePath }) {
     const entry = read()!;
     await replaceSessionEntry(scope, {
       ...entry,
-      ...fields,
       pendingFinalDelivery: { ...entry.pendingFinalDelivery!, ...pending },
     });
   }
 
-  function expectPendingWithoutNotice(state: Parameters<typeof deliveries>[0]) {
-    const entry = read();
-    expect(entry?.pendingDeliveryNotice).toBeUndefined();
-    expect(entry?.pendingFinalDelivery).toMatchObject({ deliveries: deliveries(state) });
+  function expectPending(state: Parameters<typeof deliveries>[0]) {
+    expect(read()?.pendingFinalDelivery).toMatchObject({ deliveries: deliveries(state) });
   }
 
   beforeEach(async () => {
@@ -317,9 +310,9 @@ describe("pending-final delivery completion", () => {
     }
   });
 
-  const noticeContext = { channel: "telegram", to: "chat-1", accountId: "default" };
+  const routeContext = { channel: "telegram", to: "chat-1", accountId: "default" };
 
-  const installContextOnPendingFinal = () => updatePending({ context: noticeContext });
+  const installContextOnPendingFinal = () => updatePending({ context: routeContext });
 
   it("rechecks the writer before recording identified final delivery", async () => {
     await installContextOnPendingFinal();
@@ -361,23 +354,14 @@ describe("pending-final delivery completion", () => {
   });
 
   it.each(["unknown", "delivered", "prepared", "suppressed"] as const)(
-    "tracks notice debt when ambiguous custody becomes %s",
+    "settles ambiguous custody as %s",
     async (state) => {
       await installContextOnPendingFinal();
       if (state === "delivered") {
         await settle("queued", ["prepared"]);
       }
       await settle("unknown", ["prepared", "queued"]);
-      if (state === "unknown") {
-        const notice = read()?.pendingDeliveryNotice;
-        expect(notice).toMatchObject({
-          intentId,
-          state: "owed",
-          context: noticeContext,
-        });
-        await check(state, undefined, ["queued", "unknown"]);
-        expect(read()?.pendingDeliveryNotice).toEqual(notice);
-      } else if (state === "prepared") {
+      if (state === "unknown" || state === "prepared") {
         await check(state, undefined, ["queued", "unknown"]);
       } else if (state === "suppressed") {
         await expect(
@@ -386,9 +370,7 @@ describe("pending-final delivery completion", () => {
       } else {
         await check(state);
       }
-      if (state !== "unknown") {
-        expectPendingWithoutNotice(state);
-      }
+      expectPending(state);
     },
   );
 
@@ -413,33 +395,6 @@ describe("pending-final delivery completion", () => {
     expect(peekSystemEvents(sessionKey)).toEqual([]);
   });
 
-  it.each(["owed", "unresolved", "acknowledged"] as const)(
-    "preserves %s notice history while another delivery remains unknown",
-    async (noticeState) => {
-      await installContextOnPendingFinal();
-      const entry = read()!;
-      await updatePending(
-        { deliveries: [...deliveries("unknown"), { id: "delivery-2", state: "queued" }] },
-        {
-          pendingDeliveryNotice: {
-            createdAt: entry.pendingFinalDelivery!.createdAt,
-            context: noticeContext,
-            intentId,
-            state: noticeState,
-          },
-        },
-      );
-      await settle("delivered", undefined, undefined, { ...completion, deliveryId: "delivery-2" });
-      expect(read()?.pendingDeliveryNotice?.state).toBe(noticeState);
-      await settle("unknown");
-      expect(read()?.pendingDeliveryNotice?.state).toBe(noticeState);
-      await settle("delivered");
-      expect(read()?.pendingDeliveryNotice?.state).toBe(
-        noticeState === "acknowledged" ? "acknowledged" : undefined,
-      );
-    },
-  );
-
   it("settles only the custom queue root while another delivery remains queued", async () => {
     const entry = read()!;
     const target = { ...sessionScope(), storePath: path.join(tmpDir, "custom-agent.sqlite") };
@@ -447,7 +402,6 @@ describe("pending-final delivery completion", () => {
     const customCompletion = { ...completion, ...target };
     await updatePending(
       { deliveries: [...deliveries("prepared"), { id: "delivery-2", state: "queued" }] },
-      {},
       customScope,
     );
 
