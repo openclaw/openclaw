@@ -213,7 +213,6 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       ...["Quiet", "Business", "Exact", "relative", "configfile", "script"].map((name) =>
         expect.stringContaining(name),
       ),
-      expect.stringMatching(/protected.*headers/),
       expect.stringMatching(/office.*HTTPS/),
       expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),
@@ -235,6 +234,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   });
   expect(review.items.filter((item) => item.kind === "mcp").map((item) => item.label)).toEqual([
     "notes",
+    "protected",
     "pinned",
   ]);
   expect(review).toMatchObject({
@@ -248,6 +248,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     url: "https://notes.example.test/mcp",
     timeout: 45,
   });
+  expect(
+    JSON.parse(
+      review.items.find((item) => item.kind === "mcp" && item.label === "protected")!.detail,
+    ).headerInputs,
+  ).toEqual(["Authorization"]);
   expect(JSON.stringify(review.files)).not.toMatch(
     /PRIVATE-SENTINEL|synthetic-private-value|only-on-this-machine|notes\.dat/,
   );
