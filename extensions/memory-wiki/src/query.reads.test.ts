@@ -59,6 +59,29 @@ async function createReadVault() {
 }
 
 describe("wiki query page reads", () => {
+  it.each(["\n", "\r\n", "\r"])(
+    "paginates wiki pages across Markdown line endings (%j)",
+    async (eol) => {
+      const { get, rootDir } = await createReadVault();
+      const relativePath = "reports/lines.md";
+      await fs.writeFile(
+        path.join(rootDir, relativePath),
+        ["First", "Second", "", "Fourth", ""].join(eol),
+      );
+
+      await expect(get(relativePath, 2, 2)).resolves.toMatchObject({
+        content: "Second\n",
+        totalLines: 4,
+        truncated: true,
+      });
+      await expect(get(relativePath, 4, 1)).resolves.toMatchObject({
+        content: "Fourth",
+        totalLines: 4,
+        truncated: false,
+      });
+    },
+  );
+
   it.each(["NFC", "NFD"] as const)(
     "matches canonically equivalent %s text in live pages and compiled metadata",
     async (form) => {
