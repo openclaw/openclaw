@@ -336,6 +336,14 @@ describe("check-database-first-legacy-stores", () => {
       "allows fs copy calls reading from legacy store paths": fsPromisesCase`
         await fs.copyFile("sessions.json", "state/openclaw.sqlite.import");
       `(),
+      "flags only the exact retired trajectory events filename": sourceCase`
+        import { root } from "../infra/fs-safe.js";
+        const archive = await root(outputDir);
+        await archive.create("run/events.jsonl.zst", bytes);
+        await archive.create("run/events.jsonl", bytes);
+        await archive.create("run\\\\events.jsonl", bytes);
+        await archive.create("events.jsonl", bytes);
+      `(filesystemWriteViolations(5, 6, 7)),
       "flags legacy paths destructured from for-of tuple entries": sourceCase`
         import path from "node:path";
         import { root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
