@@ -28,6 +28,7 @@ export type FollowupReply = AgentWaitResult & {
     lifecycleRevision?: string;
     payloads: ReplyPayload[];
   };
+  wakeDelivery?: FinalDelivery;
   finalParts?: readonly FollowupReplyPart[];
   streamedParts?: readonly FollowupStreamedPart[];
 };

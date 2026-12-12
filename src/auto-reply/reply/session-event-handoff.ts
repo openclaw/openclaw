@@ -388,6 +388,11 @@ export function enqueueSessionEventForHost(
             ? {
                 ...result.terminalOutcome,
                 ...followupReply,
+                sourceReplyDelivered: undefined,
+                wakeDelivery:
+                  followupReply?.sourceReplyDelivered && route
+                    ? { status: "confirmed", route }
+                    : undefined,
                 finalParts: delivery.finalParts,
                 streamedParts: delivery.streamedParts,
               }

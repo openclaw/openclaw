@@ -976,7 +976,16 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
 
-test.for(["rejected", "suppressed", "confirmed", "pending", "streamed", "prior command"] as const)(
+test.for([
+  "rejected",
+  "suppressed",
+  "confirmed",
+  "pending",
+  "streamed",
+  "prior command",
+  "message same chat",
+  "message other chat",
+] as const)(
   "returns the command wake's answer to the follow-up that yielded when channel delivery is %s",
   async (mode, { signal }) => {
     const key = "agent:main:retained-command";
@@ -1007,6 +1016,7 @@ test.for(["rejected", "suppressed", "confirmed", "pending", "streamed", "prior c
     try {
       owner.markAccepted(runId);
       const multipart = mode === "confirmed" || mode === "pending";
+      const byMessage = mode === "message same chat" || mode === "message other chat";
       const blocks: string[] = [];
       if (mode === "streamed") {
         setRuntimeConfigSnapshot({
@@ -1056,14 +1066,31 @@ test.for(["rejected", "suppressed", "confirmed", "pending", "streamed", "prior c
           await params.onBlockReply?.({ text: answer });
           await params.onBlockReplyFlush?.({ reason: "message_end" });
         }
+        const ref = { provider: "mock-openai", model: "test" };
         return {
           payloads: [
             { text: "Status update", isStatusNotice: true },
-            { text: "Command finished" },
+            ...(byMessage ? [] : [{ text: "Command finished" }]),
             ...(multipart ? [{ mediaUrl }] : []),
           ],
           meta: {
             durationMs: 1,
+            agentMeta: byMessage
+              ? {
+                  ...ref,
+                  sessionId: params.sessionId,
+                  terminalReceipt: {
+                    runId: params.runId,
+                    sessionId: params.sessionId,
+                    turnId: "turn",
+                    requested: ref,
+                    effective: { ...ref, responseModel: ref.model },
+                    successfulToolNames: ["message"],
+                    sourceReplyDelivered: true,
+                    rerouted: false,
+                  },
+                }
+              : undefined,
             finalAssistantVisibleText: answer,
             terminalReply: { disposition: "visible", text: answer },
           },
@@ -1071,7 +1098,7 @@ test.for(["rejected", "suppressed", "confirmed", "pending", "streamed", "prior c
       });
       await backgroundExec(key, {
         agentId: "main",
-        runId: mode === "prior command" ? "prior-request" : runId,
+        runId: mode === "prior command" || byMessage ? "prior-request" : runId,
         messageProvider: "telegram",
         currentChannelId: "123",
       })("retained", waitForRelease(release));
@@ -1097,7 +1124,7 @@ test.for(["rejected", "suppressed", "confirmed", "pending", "streamed", "prior c
         requesterAgentId: "main",
         targetSessionKey: key,
         requesterSessionKey: key,
-        requesterOrigin: { channel: "telegram", to: "123" },
+        requesterOrigin: { channel: "telegram", to: mode === "message other chat" ? "456" : "123" },
         requesterDeliveryGeneration: chatRef({
           agentId: "main",
           sessionKey: key,
@@ -1109,18 +1136,22 @@ test.for(["rejected", "suppressed", "confirmed", "pending", "streamed", "prior c
       });
       if (mode === "streamed") {
         expect(blocks).toContain(answer);
+      }
+      if (mode === "streamed" || mode === "message same chat") {
         expect(callGateway).not.toHaveBeenCalled();
       } else {
         expect(callGateway.mock.calls.map(([call]) => call)).toMatchObject([
           {
             method: "send",
-            params: multipart ? { message: "", mediaUrls: [mediaUrl] } : { message: answer },
+            params: multipart
+              ? { message: "", mediaUrls: [mediaUrl] }
+              : { message: answer, to: mode === "message other chat" ? "456" : "123" },
           },
         ]);
       }
       await expect(receipts.at(-1)?.settled).resolves.toMatchObject({
         status: sendError ? "failed" : "completed",
-        delivered: true,
+        delivered: !byMessage,
         deliveryError: sendError,
       });
     } finally {

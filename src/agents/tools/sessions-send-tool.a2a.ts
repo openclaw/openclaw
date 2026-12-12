@@ -57,6 +57,9 @@ function resolveSelfReplyParts(
   retained: FollowupReply | undefined,
   target: SourceTarget,
 ): readonly FollowupReplyPart[] {
+  if (coversPart(retained?.wakeDelivery, target)) {
+    return [];
+  }
   const finals = retained?.finalParts ?? [];
   const blocks = retained?.streamedParts;
   if (!blocks?.length) {
