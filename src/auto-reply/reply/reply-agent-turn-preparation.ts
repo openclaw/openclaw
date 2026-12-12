@@ -355,14 +355,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const queuedSource = sources.length === 1 ? sources[0] : undefined;
       const lifecycle = queuedSource?.turnAdoptionLifecycle;
       const message = lifecycle?.queuedMessage;
+      const sourceBody = queuedSource?.summaryLine ?? message?.original;
       const recorder = queuedSource?.userTurnTranscriptRecorder;
       if (
         kind === "queued_followup" &&
         queuedSource &&
         lifecycle?.admission === "exclusive" &&
         message?.original &&
-        queuedSource.prompt.endsWith(message.original) &&
-        (queuedSource.transcriptPrompt ?? queuedSource.prompt).endsWith(message.original) &&
+        sourceBody?.startsWith(message.original) &&
+        queuedSource.prompt.endsWith(sourceBody) &&
+        (queuedSource.transcriptPrompt ?? queuedSource.prompt).endsWith(sourceBody) &&
         !recorder?.hasPersisted() &&
         !recorder?.getPendingInputMessage?.()
       ) {
@@ -378,8 +380,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
         }
         assertAdmissionCurrent();
         if (latest && latest !== message.original && !isFollowupRunAborted(queuedSource)) {
-          const update = (body: string) => body.slice(0, -message.original.length) + latest;
+          const summaryLine = latest + sourceBody.slice(message.original.length);
+          const update = (body: string) => body.slice(0, -sourceBody.length) + summaryLine;
           const edited = {
+            summaryLine,
             prompt: update(queuedSource.prompt),
             transcriptPrompt:
               queuedSource.transcriptPrompt === undefined

@@ -309,10 +309,15 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it("keeps the queued edit across lookup and staging retries", async ({ signal }) => {
+  it("keeps the queued edit and extracted file across lookup and staging retries", async ({
+    signal,
+  }) => {
     const { createFollowupRunner } = await import("./followup-runner.js");
+    const body = "BLUE\n\n<file>BLUE</file>";
+    const prompt = `[attachment: BLUE]\n${body}`;
+    const expected = "[attachment: BLUE]\nGREEN BLUE\n\n<file>BLUE</file>";
     const recorder = createUserTurnTranscriptRecorder({
-      input: { text: "BLUE", idempotencyKey: "edit:user" },
+      input: { text: prompt, idempotencyKey: "edit:user" },
       target: { ...scope(), sessionEntry: undefined, config },
       updateMode: "none",
     });
@@ -321,8 +326,9 @@ describe("followup queue durable input consumption", () => {
     const read = vi.fn(async () => "GREEN BLUE");
     const run = createQueueTestRun(
       {
-        prompt: "BLUE",
-        transcriptPrompt: "BLUE",
+        prompt,
+        transcriptPrompt: prompt,
+        summaryLine: body,
         messageId: "edit",
         userTurnTranscriptRecorder: recorder,
         turnAdoptionLifecycle: {
@@ -357,9 +363,9 @@ describe("followup queue durable input consumption", () => {
     expect(stage).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenCalledTimes(2);
     expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ commandBody: "GREEN BLUE", transcriptCommandBody: "GREEN BLUE" }),
+      expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
     );
-    expect(await loadMessages()).toMatchObject([{ message: { content: "GREEN BLUE" } }]);
+    expect(await loadMessages()).toMatchObject([{ message: { content: expected } }]);
   });
 
   it("keeps unstaged input out of an already-approved collect group", async () => {
