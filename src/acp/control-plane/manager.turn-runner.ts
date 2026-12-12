@@ -16,6 +16,7 @@ import type { SessionControllerProducer } from "../../sessions/session-controlle
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
 import {
+  ACP_METADATA_PERSIST_FAILED,
   AcpRuntimeError,
   formatAcpErrorChain,
   isAcpMetadataPersistError,
@@ -618,13 +619,20 @@ export async function runManagerTurn(params: {
                 .catch(cancellationCleanupFailed);
               return;
             } catch (error) {
-              const acpError = toAcpRuntimeError({
+              let acpError = toAcpRuntimeError({
                 error,
                 fallbackCode: activeTurnStarted ? "ACP_TURN_FAILED" : "ACP_SESSION_INIT_FAILED",
                 fallbackMessage: activeTurnStarted
                   ? "ACP turn failed before completion."
                   : "Could not initialize ACP session runtime.",
               });
+              if (!activeTurnStarted && isAcpMetadataPersistError(acpError)) {
+                acpError = new AcpRuntimeError(
+                  "ACP_SESSION_INIT_FAILED",
+                  "OpenClaw couldn't save the conversation change and did not send the message.",
+                  { cause: acpError.cause, detailCode: ACP_METADATA_PERSIST_FAILED },
+                );
+              }
               assertActorCurrent();
               if (
                 !activeTurnStarted &&

@@ -491,33 +491,39 @@ describe("AcpSessionManager backend failover", () => {
       f.primary.persisted.currentMeta.identity = resolvedIdentity({
         acpxSessionId: "acpx-sid-stale",
       });
-      f.primary.ensureSession
-        .mockRejectedValueOnce(new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume"))
-        .mockResolvedValueOnce({
-          ...runtimeHandle(f.primary.target.sessionKey, "fresh-runtime", { backend: "primary" }),
-          backendSessionId: "acpx-sid-fresh",
-        });
-      const upsert = hoisted.upsertAcpSessionMetaMock;
+      const fresh = {
+        ...runtimeHandle(f.primary.target.sessionKey, "fresh-runtime", { backend: "primary" }),
+        backendSessionId: "acpx-sid-fresh",
+      };
+      f.primary.ensureSession.mockImplementation(async ({ resumeSessionId }) => {
+        if (resumeSessionId) {
+          throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume");
+        }
+        return fresh;
+      });
       if (failureMode === "rejected") {
-        upsert.mockRejectedValueOnce(cause);
+        hoisted.upsertAcpSessionMetaMock.mockRejectedValue(cause);
       } else {
-        upsert.mockResolvedValueOnce(null);
+        hoisted.upsertAcpSessionMetaMock.mockResolvedValue(null);
       }
       await expect(f.turn(`persist-${failureMode}`)).rejects.toMatchObject({
         code: "ACP_SESSION_INIT_FAILED",
         message: "OpenClaw couldn't save the conversation change and did not send the message.",
         ...(failureMode === "rejected" ? { cause } : {}),
       });
-      expect(f.primary.close).toHaveBeenCalledOnce();
-      expect(f.primary.close.mock.calls[0]?.[0]).toEqual({
-        handle: expect.objectContaining({ backendSessionId: "acpx-sid-fresh" }),
-        reason: "ensure-meta-failed",
-      });
+      expect(f.primary.close.mock.calls).toEqual([
+        [{ handle: expect.objectContaining(fresh), reason: "ensure-meta-failed" }],
+      ]);
       expect(f.primary.runTurn).not.toHaveBeenCalled();
       expect(f.fallback.ensureSession).not.toHaveBeenCalled();
       expect(f.fallback.runTurn).not.toHaveBeenCalled();
       expect(f.primary.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
       expect(f.primary.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-stale");
+      await expect(f.primary.manager.getSessionStatus(f.primary.target)).rejects.toMatchObject({
+        code: "ACP_SESSION_INIT_FAILED",
+        message: "OpenClaw couldn't save the conversation change.",
+        ...(failureMode === "rejected" ? { cause } : {}),
+      });
     },
   );
 });
