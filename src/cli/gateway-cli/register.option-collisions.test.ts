@@ -42,20 +42,6 @@ vi.mock("../../infra/restart-handoff.js", async (importOriginal) => ({
 const { callGatewayCli, emitReachableGatewayAuthDiagnostic, gatewayStatusCommand, defaultRuntime } =
   mocks;
 
-vi.mock("../cli-utils.js", () => ({
-  runCommandWithRuntime: async (
-    _runtime: unknown,
-    action: () => Promise<void>,
-    onError: (err: unknown) => void,
-  ) => {
-    try {
-      await action();
-    } catch (err) {
-      onError(err);
-    }
-  },
-}));
-
 vi.mock("../../runtime.js", async () => ({
   ...(await vi.importActual<typeof import("../../runtime.js")>("../../runtime.js")),
   defaultRuntime: mocks.defaultRuntime,
@@ -75,18 +61,6 @@ vi.mock("../gateway-rpc.js", async () => ({
   callGatewayFromCliWithTransport: mocks.callGatewayCli,
 }));
 
-vi.mock("./run-command.js", () => ({
-  addGatewayRunCommand: (cmd: Command) =>
-    cmd
-      .option("--port <port>", "Port for the gateway WebSocket")
-      .option("--token <token>", "Gateway token")
-      .option("--password <password>", "Gateway password"),
-}));
-
-vi.mock("../daemon-cli/register-service-commands.js", () => ({
-  addGatewayServiceCommands: () => undefined,
-}));
-
 // mock-isolation: Control health presentation without probing live services.
 vi.mock("../../commands/health.js", () => ({
   emitReachableGatewayAuthDiagnostic: mocks.emitReachableGatewayAuthDiagnostic,
@@ -97,30 +71,6 @@ vi.mock("../../commands/health.js", () => ({
 vi.mock("../../config/read-best-effort-config.runtime.js", () => ({
   readBestEffortConfig: async () => ({}),
   readSourceConfigBestEffort: async () => ({}),
-}));
-
-vi.mock("../../../packages/terminal-core/src/health-style.js", () => ({
-  styleHealthChannelLine: (line: string) => line,
-}));
-vi.mock("../../../packages/terminal-core/src/links.js", () => ({
-  formatDocsLink: () => "docs.openclaw.ai/cli/gateway",
-}));
-
-vi.mock("../../../packages/terminal-core/src/theme.js", () => ({
-  colorize: (_rich: boolean, _fn: (value: string) => string, value: string) => value,
-  isRich: () => false,
-  theme: {
-    heading: (value: string) => value,
-    muted: (value: string) => value,
-    success: (value: string) => value,
-  },
-}));
-
-// mock-isolation: Keep help rendering out of the CLI routing fixture.
-vi.mock("../help-format.js", () => ({ formatHelpExamples: () => "" }));
-
-vi.mock("../progress.js", () => ({
-  withProgress: async (_opts: unknown, fn: () => Promise<unknown>) => await fn(),
 }));
 
 function expectCliError(message: unknown) {
