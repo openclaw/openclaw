@@ -100,8 +100,9 @@ describeControlUiE2e("plugin install button progress", () => {
     await expect.poll(() => new URL(page.url()).searchParams.get("intent")).toBe("featured");
     await page.reload();
     expect(new URL(page.url()).searchParams.get("intent")).toBe("featured");
-    await results.getByText("Installed", { exact: true }).waitFor();
-    expect(await results.getByRole("button", { name: /Install/iu }).count()).toBe(0);
+    const calendarCard = results.locator(cards);
+    await calendarCard.getByText("Installed", { exact: true }).waitFor();
+    expect(await calendarCard.getByRole("button", { name: /Install/iu }).count()).toBe(0);
   });
 
   it.each([

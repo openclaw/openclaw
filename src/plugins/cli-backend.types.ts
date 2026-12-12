@@ -262,6 +262,7 @@ export type CliBackendExecuteContext = {
   cwd: string;
   env: Record<string, string>;
   prompt: string;
+  images?: readonly CliBackendInputImage[];
   promptContext?: CliBackendPromptContext;
   /**
    * `host`: OpenClaw generated or forwarded this input, rather than a person
@@ -572,6 +573,21 @@ type CliBackendPluginBase = {
    * native effort flag.
    */
   resolveExecutionArgs?: CliBackendResolveExecutionArgs;
+  encodeInput?: (input: { prompt: string; images: readonly CliBackendInputImage[] }) =>
+    | {
+        stdin: string;
+        args: readonly string[];
+        output?: CliBackendConfig["output"];
+      }
+    | undefined;
+  validateExecution?: (input: {
+    command: string;
+    leadingArgv: readonly string[];
+    args?: readonly string[];
+    cwd: string;
+    env: Record<string, string | undefined>;
+    abortSignal?: AbortSignal;
+  }) => Promise<void>;
   /** Backend-owned native model id selected from validated session metadata. */
   resolveModelId?: (ctx: CliBackendResolveModelIdContext) => string;
   /** How this backend enforces an exact per-run `toolAvailability` contract. */
