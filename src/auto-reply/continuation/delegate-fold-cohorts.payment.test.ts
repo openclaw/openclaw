@@ -424,6 +424,36 @@ describe("fold payment across the state and agent databases", () => {
     },
   );
 
+  it("prunes ended carriers past retention with their memberships and the paid cohort", async () => {
+    const sessionKey = "agent:main:subagent:fold-retention";
+    await seedChild(sessionKey);
+    const row = await queuedWithCohort(sessionKey);
+    const later = await enqueuePendingDelegate(sessionKey, {
+      task: "B",
+      delayMs: 60_000,
+      originRunId: "run-B",
+    });
+    await annotateQueuedDelegatesChainTokensFold(
+      sessionKey,
+      77,
+      { queuedCreatedAtOrBefore: 0, queuedOriginRunIds: ["run-B"] },
+      "continuation-fold-still-owed",
+    );
+    await restart();
+    expect(await cohortStates()).toEqual([
+      [COHORT, "paid"],
+      ["continuation-fold-still-owed", "unpaid"],
+    ]);
+
+    vi.setSystemTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
+    await maintainContinuationCustody({ aliveSince: Date.now() });
+
+    expect(await readCustodyRecordForTest(row.recordId)).toBeUndefined();
+    expect(await readCustodyRecordForTest(later.recordId)).toMatchObject({ status: "queued" });
+    expect(await cohortStates()).toEqual([["continuation-fold-still-owed", "unpaid"]]);
+    expect(warnings("[continuation:fold-cohort-dropped]")).toHaveLength(0);
+  });
+
   it("keeps a fold no annotation named when a new annotation lands on its row", async () => {
     const sessionKey = "agent:main:subagent:fold-adopt";
     await seedChild(sessionKey);

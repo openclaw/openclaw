@@ -889,6 +889,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/continuation/delegate-fold-cohorts.behaviour.test.ts",
   "src/auto-reply/continuation/delegate-fold-cohorts.payment.test.ts",
   "src/auto-reply/continuation/custody/fold-cohort-cross-build.test.ts",
+  "src/auto-reply/continuation/custody/fold-cohort-fleet.cross-build.test.ts",
   "src/auto-reply/continuation/delegate-dispatch.admission-reset-race.test.ts",
   "src/auto-reply/continuation/delegate-dispatch.cost-cap-exhaustion.test.ts",
   "src/auto-reply/continuation/delegate-dispatch.chain-depth-exhaustion.test.ts",
