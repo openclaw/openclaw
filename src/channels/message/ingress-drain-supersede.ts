@@ -1,6 +1,6 @@
 import {
   activeClaimKey,
-  isPreAdoptionState,
+  isSupersedablePreAdoptionState,
   type ActiveHandlerState,
 } from "./ingress-drain-state.js";
 import type { ChannelIngressQueueClaim, ChannelIngressQueueRecord } from "./ingress-queue.types.js";
@@ -10,6 +10,7 @@ export type IngressSupersedeDecision = boolean | (() => boolean);
 type SupersedeActiveStatesParams<TPayload, TMetadata> = {
   candidate: ChannelIngressQueueRecord<TPayload, TMetadata>;
   laneKey: string;
+  orderBy?: "received" | "id";
   activeByClaim: Map<string, ActiveHandlerState<TPayload, TMetadata>>;
   laneOwnerByKey: Map<string, ActiveHandlerState<TPayload, TMetadata>>;
   shouldSupersedePending?: (
@@ -30,16 +31,22 @@ export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
 ): Promise<boolean> {
   const states = new Set(
     [...params.activeByClaim.values()].filter(
-      (state) => state.laneKey === params.laneKey && isPreAdoptionState(state),
+      (state) => state.laneKey === params.laneKey && isSupersedablePreAdoptionState(state),
     ),
   );
   const laneOwner = params.laneOwnerByKey.get(params.laneKey);
-  if (laneOwner && isPreAdoptionState(laneOwner)) {
+  if (laneOwner && isSupersedablePreAdoptionState(laneOwner)) {
     states.add(laneOwner);
   }
 
   let supersededAny = false;
   for (const pending of states) {
+    if (
+      params.orderBy === "id" &&
+      Buffer.compare(Buffer.from(params.candidate.id), Buffer.from(pending.claim.id)) < 0
+    ) {
+      continue;
+    }
     const decision = await params.shouldSupersedePending?.(params.candidate, pending.claim);
     // Async policy can expire before the drain resumes; check it at the effect boundary.
     if (!(typeof decision === "function" ? decision() : decision)) {
@@ -48,7 +55,7 @@ export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
     // Revalidate after the async predicate so a late true cannot kill adopted or replaced work.
     if (
       params.activeByClaim.get(activeClaimKey(pending.claim)) !== pending ||
-      !isPreAdoptionState(pending) ||
+      !isSupersedablePreAdoptionState(pending) ||
       (pending.occupiesLane && params.laneOwnerByKey.get(params.laneKey) !== pending)
     ) {
       continue;

@@ -149,6 +149,8 @@ export function createTelegramInboundMedia({
     settleSpooledReplayParticipants,
     resolveTelegramSessionState,
     processMessageWithReplyChain,
+    markMediaHydrationFailed,
+    clearMediaHydrationFailed,
   } = message;
   const timeoutMs =
     typeof opts.testTimings?.mediaGroupFlushMs === "number" &&
@@ -411,6 +413,7 @@ export function createTelegramInboundMedia({
         const nativeKind = resolveTelegramPrimaryMedia(msg)?.kind ?? "document";
         albumMediaKinds.add(nativeKind);
         let media;
+        let fetchError: unknown;
         try {
           media = await resolveMedia({ ctx, maxBytes: mediaMaxBytes, ...mediaRuntime });
         } catch (error) {
@@ -419,11 +422,18 @@ export function createTelegramInboundMedia({
           if (mediaRuntime.abortSignal?.aborted) {
             throw error;
           }
+          fetchError = error;
           runtime.log?.(
             warn(`media group: skipping ${nativeKind} that failed to fetch: ${String(error)}`),
           );
         }
+        const fileUniqueId = resolveTelegramPrimaryMedia(msg)?.fileRef.file_unique_id;
         if (media) {
+          clearMediaHydrationFailed?.({
+            chatId: msg.chat.id,
+            messageId: sourceMessageId,
+            fileUniqueId: media.fileUniqueId ?? fileUniqueId,
+          });
           await recordMessageResolvedMedia({ msg, media, botUserId: ctx.me?.id });
           allMedia.push({
             path: media.path,
@@ -436,6 +446,12 @@ export function createTelegramInboundMedia({
           });
           selection.set(sourceMessageId, "include");
         } else {
+          markMediaHydrationFailed?.({
+            chatId: msg.chat.id,
+            messageId: sourceMessageId,
+            fileUniqueId,
+            ...(fetchError !== undefined ? { error: fetchError } : { permanent: true }),
+          });
           allMedia.push({
             kind: nativeKind,
             sourceMessageId,

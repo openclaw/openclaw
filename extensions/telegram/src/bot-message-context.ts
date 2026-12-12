@@ -30,6 +30,7 @@ import type {
 import {
   buildTypingThreadParams,
   extractTelegramForumFlag,
+  getTelegramTextParts,
   resolveTelegramForumFlag,
   resolveTelegramBotHasTopicsEnabled,
   resolveTelegramMessageThreadSpec,
@@ -41,6 +42,7 @@ import {
   resolveTelegramConversationRoute,
 } from "./conversation-route.js";
 import { enforceTelegramDmAccess } from "./dm-access.js";
+import { isTelegramSpooledReplayUpdate } from "./bot-processing-outcome.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
@@ -93,6 +95,8 @@ export type TelegramMessageContext = {
   sendRecordVoice: () => Promise<void>;
   sendChatActionHandler: BuildTelegramMessageContextParams["sendChatActionHandler"];
   ackReactionPromise: Promise<boolean> | null;
+  startAckReaction?: (() => Promise<boolean>) | null;
+  clearAckReaction?: (() => Promise<void>) | null;
   statusReactionController: TelegramStatusReactionController | null;
   accountId: string;
   pluginCommandDispatch?: TelegramMessageContextOptions["pluginCommandDispatch"];
@@ -532,6 +536,9 @@ export const buildTelegramMessageContext = async ({
                 { type: "emoji", emoji: resolvedEmoji },
               ]);
             },
+            clearReaction: async () => {
+              await bot.api.setMessageReaction(chatId, msg.message_id, []);
+            },
           },
           initialEmoji: ackReaction,
           emojis: resolvedStatusReactionEmojis,
@@ -541,25 +548,58 @@ export const buildTelegramMessageContext = async ({
         })
       : null;
 
-  const ackReactionPromise: Promise<boolean> | null = statusReactionController
-    ? Promise.resolve(statusReactionController.setQueued()).then(
-        () => true,
-        () => false,
-      )
-    : shouldSendAckReaction && msg.message_id && ackReactionEmoji
-      ? withTelegramApiErrorLogging({
-          operation: "setMessageReaction",
-          fn: () =>
-            bot.api.setMessageReaction(chatId, msg.message_id, [
-              { type: "emoji", emoji: ackReactionEmoji },
-            ]),
-        }).then(
+  const isSpooledReplayReset =
+    (options?.spooledReplay === true || isTelegramSpooledReplayUpdate(primaryCtx.update)) &&
+    /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(
+      (bodyResult.commandSource ?? getTelegramTextParts(msg).text).trim(),
+    );
+  let ackReactionStarted = false;
+  let ackReactionTask: Promise<boolean> | null = null;
+  const startAckReaction = statusReactionController
+    ? () => {
+        ackReactionStarted = true;
+        return (ackReactionTask ??= Promise.resolve(statusReactionController.setQueued()).then(
           () => true,
-          (err: unknown) => {
-            logVerbose(`telegram react failed for chat ${chatId}: ${String(err)}`);
-            return false;
-          },
-        )
+          () => false,
+        ));
+      }
+    : shouldSendAckReaction && msg.message_id && ackReactionEmoji
+      ? () => {
+          ackReactionStarted = true;
+          return (ackReactionTask ??= withTelegramApiErrorLogging({
+            operation: "setMessageReaction",
+            fn: () =>
+              bot.api.setMessageReaction(chatId, msg.message_id, [
+                { type: "emoji", emoji: ackReactionEmoji },
+              ]),
+          }).then(
+            () => true,
+            (err: unknown) => {
+              logVerbose(`telegram react failed for chat ${chatId}: ${String(err)}`);
+              return false;
+            },
+          ));
+        }
+      : null;
+  const ackReactionPromise: Promise<boolean> | null =
+    startAckReaction && !isSpooledReplayReset ? startAckReaction() : null;
+  const clearAckReaction =
+    msg.message_id && (statusReactionController || (shouldSendAckReaction && ackReactionEmoji))
+      ? async () => {
+          if (!ackReactionStarted) {
+            return;
+          }
+          const sent = ackReactionTask ? await ackReactionTask.catch(() => false) : false;
+          if (statusReactionController) {
+            await statusReactionController.clear();
+            return;
+          }
+          if (sent) {
+            await bot.api.setMessageReaction(chatId, msg.message_id, []).catch((err: unknown) => {
+              logVerbose(`telegram clear-reaction failed for chat ${chatId}: ${String(err)}`);
+            });
+          }
+        }
       : null;
 
   return {
@@ -584,6 +624,8 @@ export const buildTelegramMessageContext = async ({
     sendRecordVoice,
     sendChatActionHandler,
     ackReactionPromise,
+    startAckReaction,
+    clearAckReaction,
     statusReactionController,
     accountId: account.accountId,
     ...(options?.pluginCommandDispatch

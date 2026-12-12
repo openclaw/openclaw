@@ -6,7 +6,9 @@ import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { getSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -249,11 +251,11 @@ describe("Telegram durable ingress coalescing", () => {
         vi.waitFor(
           async () => {
             monitor.requestDrain();
-            await vi.advanceTimersByTimeAsync(1_000);
+            await vi.advanceTimersByTimeAsync(250);
             expect(await queue.listPending({ limit: "all" })).toEqual([]);
             expect(await queue.listClaims()).toEqual([]);
           },
-          { timeout: 10_000 },
+          { timeout: 30_000 },
         ),
         signal,
       );
@@ -309,11 +311,11 @@ describe("Telegram durable ingress coalescing", () => {
         vi.waitFor(
           async () => {
             monitor.requestDrain();
-            await vi.advanceTimersByTimeAsync(1_000);
+            await vi.advanceTimersByTimeAsync(250);
             expect(await queue.listPending({ limit: "all" })).toEqual([]);
             expect(await queue.listClaims()).toEqual([]);
           },
-          { timeout: 10_000 },
+          { timeout: 30_000 },
         ),
         signal,
       );
@@ -878,5 +880,543 @@ describe("Telegram durable ingress coalescing", () => {
     expect(downstreamTurns).toHaveBeenCalledOnce();
     expect(downstreamTurns.mock.calls[0]?.[0].Body).toContain("Forwarded context");
     await tombstones(601, 602);
+  });
+
+  it.each([false, true])(
+    "replays an aged topic reconnect backlog across /new barrier, PDF+caption, and multi-sender coalescing (forwarded=%s)",
+    async (forwarded) => {
+      const chatId = -1001234567890;
+      const topicId = 42;
+      const otherTopicId = 99;
+      const storePath = path.join(stateDir, "sessions.json");
+      const topicSessionKey = `agent:main:telegram:group:${chatId}:topic:${topicId}`;
+      const oldStartedAtMs = Date.now() - 600_000;
+      await upsertSessionEntry({
+        storePath,
+        sessionKey: topicSessionKey,
+        entry: {
+          sessionId: "pre-reset-session",
+          updatedAt: oldStartedAtMs,
+          sessionStartedAt: oldStartedAtMs,
+        },
+      });
+
+      const groupCfg: OpenClawConfig = {
+        session: { store: storePath },
+        messages: {
+          ackReaction: "👀",
+          ackReactionScope: "group-all",
+          inbound: { debounceMs: 50 },
+        },
+        channels: {
+          telegram: {
+            groupPolicy: "open",
+            allowFrom: ["*"],
+            groups: {
+              [String(chatId)]: {
+                requireMention: false,
+                topics: {
+                  [String(topicId)]: { requireMention: false },
+                  [String(otherTopicId)]: { requireMention: false },
+                },
+              },
+            },
+          },
+        },
+      };
+
+      const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+        const method = url.split("/").pop() ?? "";
+        const body =
+          typeof init?.body === "string"
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : {};
+        apiCalls.push({ method, body });
+        if (method === "getFile") {
+          return Response.json({
+            ok: true,
+            result: {
+              file_id: "pdf-202",
+              file_unique_id: "pdf-u-202",
+              file_size: 42,
+              file_path: "documents/quarterly-report.pdf",
+            },
+          });
+        }
+        return Response.json({ ok: true, result: true });
+      }) as unknown as typeof fetch;
+      saveRemoteMedia.mockImplementation(async () => ({
+        id: "quarterly-report.pdf",
+        path: "/tmp/quarterly-report.pdf",
+        size: 42,
+        contentType: "application/pdf",
+      }));
+
+      const nowMs = Date.now();
+      const agedDate = Math.floor((nowMs - 180_000) / 1000);
+      const forumGroupChat = {
+        id: chatId,
+        type: "supergroup" as const,
+        title: "Team Chat",
+        is_forum: true,
+      };
+      const topicUpdate = (params: {
+        updateId: number;
+        messageId: number;
+        senderId: number;
+        senderName: string;
+        threadId: number;
+        extra: Record<string, unknown>;
+      }) => ({
+        update_id: params.updateId,
+        message: {
+          message_id: params.messageId,
+          date: agedDate + (params.messageId - 200),
+          chat: forumGroupChat,
+          from: { id: params.senderId, is_bot: false, first_name: params.senderName },
+          message_thread_id: params.threadId,
+          is_topic_message: true,
+          ...params.extra,
+        },
+      });
+
+      const spooledUpdates: Array<Record<string, unknown>> = [
+        topicUpdate({
+          updateId: 200,
+          messageId: 200,
+          senderId: 1001,
+          senderName: "Alice",
+          threadId: topicId,
+          extra: { text: "draft /new" },
+        }),
+        topicUpdate({
+          updateId: 201,
+          messageId: 201,
+          senderId: 1002,
+          senderName: "Bob",
+          threadId: topicId,
+          extra: {
+            text: "/new@openclaw_bot",
+            entities: [{ type: "bot_command", offset: 0, length: 17 }],
+          },
+        }),
+        topicUpdate({
+          updateId: 202,
+          messageId: 202,
+          senderId: 1001,
+          senderName: "Alice",
+          threadId: topicId,
+          extra: {
+            caption: "please summarize the attached report",
+            document: {
+              file_id: "pdf-202",
+              file_unique_id: "pdf-u-202",
+              file_name: "quarterly-report.pdf",
+              mime_type: "application/pdf",
+            },
+            ...(forwarded
+              ? {
+                  forward_origin: {
+                    type: "user",
+                    date: agedDate - 60,
+                    sender_user: { id: 555, is_bot: false, first_name: "Client" },
+                  },
+                }
+              : {}),
+          },
+        }),
+      ];
+      for (let idx = 0; idx < 13; idx += 1) {
+        const msgId = 203 + idx;
+        spooledUpdates.push(
+          topicUpdate({
+            updateId: msgId,
+            messageId: msgId,
+            senderId: idx % 2 === 0 ? 1001 : 1003,
+            senderName: idx % 2 === 0 ? "Alice" : "Carol",
+            threadId: topicId,
+            extra: { text: `detail ${msgId}` },
+          }),
+        );
+      }
+      spooledUpdates.push(
+        topicUpdate({
+          updateId: 301,
+          messageId: 301,
+          senderId: 1001,
+          senderName: "Alice",
+          threadId: otherTopicId,
+          extra: { text: "other topic concurrent update" },
+        }),
+      );
+
+      for (const update of spooledUpdates) {
+        await writeTelegramSpooledUpdate({
+          stateDir,
+          update: update as Parameters<typeof writeTelegramSpooledUpdate>[0]["update"],
+          receivedAt: nowMs,
+        });
+      }
+
+      const observedTurns: Array<{
+        threadId?: unknown;
+        rawBody?: string;
+        body?: string;
+        media?: unknown[];
+        structuredContext?: unknown;
+      }> = [];
+      let resetNewSessionStartedAt = 0;
+
+      downstreamTurns.mockImplementation(async (ctx, _abortSignal, lifecycle) => {
+        const threadId = ctx.MessageThreadId;
+        const rawBody = ctx.RawBody ?? ctx.CommandBody;
+        if (rawBody === "/new@openclaw_bot" && threadId === topicId) {
+          resetNewSessionStartedAt = Date.now();
+          await upsertSessionEntry({
+            storePath,
+            sessionKey: topicSessionKey,
+            entry: {
+              sessionId: "post-reset-session",
+              updatedAt: resetNewSessionStartedAt,
+              sessionStartedAt: resetNewSessionStartedAt,
+            },
+          });
+        }
+        await lifecycle?.onAdopted();
+        observedTurns.push({
+          threadId,
+          rawBody,
+          body: ctx.Body,
+          media: ctx.media,
+          structuredContext: ctx.ChannelStructuredContext,
+        });
+        return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+      });
+
+      const { monitor } = await createMonitor({
+        cfg: groupCfg,
+        telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
+        onRuntimeError: vi.fn(),
+      });
+      try {
+        monitor.start();
+        await vi.waitFor(
+          () => {
+            const topicTurns = observedTurns.filter((turn) => turn.threadId === topicId);
+            const otherTopicTurns = observedTurns.filter((turn) => turn.threadId === otherTopicId);
+            expect(topicTurns).toHaveLength(3);
+            expect(otherTopicTurns).toHaveLength(1);
+          },
+          { timeout: 30_000, interval: 20 },
+        );
+        await monitor.waitForDeferredClaims();
+      } finally {
+        await monitor.stop();
+      }
+
+      const topicTurns = observedTurns.filter((turn) => turn.threadId === topicId);
+      expect(topicTurns[0]?.rawBody).toBe("draft /new");
+      expect(topicTurns[1]?.rawBody).toBe("/new@openclaw_bot");
+      expect(resetNewSessionStartedAt).toBeGreaterThan(oldStartedAtMs);
+      expect(getSessionEntry({ storePath, sessionKey: topicSessionKey })?.sessionStartedAt).toBe(
+        resetNewSessionStartedAt,
+      );
+
+      const coalesced = topicTurns[2];
+      expect(coalesced?.rawBody).toContain("please summarize the attached report");
+      expect(coalesced?.rawBody).toContain("detail 203");
+      expect(coalesced?.rawBody).toContain("detail 215");
+      expect(coalesced?.media).toMatchObject([
+        { path: "/tmp/quarterly-report.pdf", kind: "document", contentType: "application/pdf" },
+      ]);
+      expect(JSON.stringify(coalesced?.structuredContext ?? [])).not.toContain("draft /new");
+      expect(
+        apiCalls.filter((call) => call.method === "getFile"),
+      ).toHaveLength(1);
+      await tombstones(...spooledUpdates.map((u) => Number(u.update_id)));
+    },
+  );
+
+  it("evicts an aborted spooled sibling from a shared debounce buffer without poisoning healthy siblings", async () => {
+    await spool(
+      forwardedTextUpdate({ updateId: 2_101, messageId: 1, text: "aborted first" }),
+    );
+    const { monitor } = await createMonitor({
+      adoptionStallTimeoutMs: 500,
+      pollIntervalMs: 60_000,
+      onRuntimeError: vi.fn(),
+    });
+    const dispatched = captureNextDownstreamTurn();
+    useIngressTimers();
+    const fakeSetTimeout = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: (...args: unknown[]) => unknown,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 1_000) {
+        return fakeSetTimeout(() => {}, 60_000);
+      }
+      return fakeSetTimeout(callback as (...a: unknown[]) => void, delay, ...(args as []));
+    }) as unknown as typeof setTimeout);
+    try {
+      monitor.start();
+      await vi.waitFor(async () => {
+        const queue = openTelegramIngressQueue({ stateDir });
+        expect(await queue.listClaims()).toHaveLength(1);
+      });
+      await vi.advanceTimersByTimeAsync(400);
+
+      await monitor.admit(
+        forwardedTextUpdate({ updateId: 2_102, messageId: 2, text: "healthy sibling" }),
+      );
+      await monitor.waitForIdle();
+      await vi.advanceTimersByTimeAsync(200);
+      flushHeldQuietWindow(timers, 1_000);
+      await dispatched;
+      await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+    } finally {
+      timers.mockRestore();
+      await monitor.stop();
+    }
+
+    expect(downstreamTurns.mock.calls[0]?.[0].RawBody).toBe("healthy sibling");
+    const queue = openTelegramIngressQueue({ stateDir });
+    expect((await queue.enqueue(telegramQueueEventId(2_102), {} as never)).kind).toBe("completed");
+  });
+
+  it("clears 👀 ack reaction if a spooled /new command aborts prior to adoption", async () => {
+    const reactionCalls: Array<{ messageId: unknown; reaction: unknown }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const method = url.split("/").pop() ?? "";
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : {};
+      if (method === "setMessageReaction") {
+        reactionCalls.push({ messageId: body.message_id, reaction: body.reaction });
+      }
+      return Response.json({ ok: true, result: true });
+    }) as unknown as typeof fetch;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ackCfg: OpenClawConfig = {
+      messages: { ackReaction: "👀", ackReactionScope: "direct" },
+      channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+    };
+    const resetGate = createDeferred<void>();
+    const enteredReset = createDeferred<void>();
+    downstreamTurns.mockImplementationOnce(async (_ctx, abortSignal) => {
+      enteredReset.resolve();
+      abortSignal?.addEventListener("abort", () => resetGate.resolve(), { once: true });
+      await resetGate.promise;
+      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+    });
+
+    const { monitor } = await createMonitor({
+      cfg: ackCfg,
+      adoptionStallTimeoutMs: 200,
+      pollIntervalMs: 60_000,
+      telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
+      onRuntimeError: vi.fn(),
+    });
+    useIngressTimers();
+    try {
+      monitor.start();
+      await monitor.admit({
+        update_id: 3_101,
+        message: {
+          message_id: 3_101,
+          date: nowSec,
+          chat: { id: 111, type: "private", first_name: "Ada" },
+          from: { id: 111, is_bot: false, first_name: "Ada" },
+          text: "/new",
+          entities: [{ type: "bot_command", offset: 0, length: 4 }],
+        },
+      });
+      await enteredReset.promise;
+      await vi.advanceTimersByTimeAsync(250);
+      for (let step = 0; step < 40; step += 1) {
+        const latest = reactionCalls.findLast((call) => call.messageId === 3_101)?.reaction;
+        if (Array.isArray(latest) && latest.length === 0) {
+          break;
+        }
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      const latestResetReaction = reactionCalls.findLast(
+        (call) => call.messageId === 3_101,
+      )?.reaction;
+      expect(latestResetReaction).toEqual([]);
+      await monitor.waitForDeferredClaims();
+    } finally {
+      resetGate.resolve();
+      await monitor.stop();
+    }
+
+    const reactionsForReset = reactionCalls.filter((call) => call.messageId === 3_101);
+    expect(reactionsForReset.at(-1)?.reaction).toEqual([]);
+  });
+
+  it("cancels only the requesting sender's entries inside a shared telegram-backlog buffer on live /stop", async () => {
+    const chatId = -1001234567890;
+    const topicId = 42;
+    const groupCfg: OpenClawConfig = {
+      channels: {
+        telegram: {
+          groupPolicy: "open",
+          allowFrom: ["*"],
+          groups: {
+            [String(chatId)]: {
+              requireMention: false,
+              topics: {
+                [String(topicId)]: { requireMention: false },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const method = url.split("/").pop() ?? "";
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : {};
+      apiCalls.push({ method, body });
+      return Response.json({ ok: true, result: true });
+    }) as unknown as typeof fetch;
+
+    const nowMs = Date.now();
+    const agedDate = Math.floor((nowMs - 180_000) / 1000);
+    const liveDate = Math.floor(nowMs / 1000);
+    const forumGroupChat = {
+      id: chatId,
+      type: "supergroup" as const,
+      title: "Team Chat",
+      is_forum: true,
+    };
+    const makeTopicMsg = (params: {
+      updateId: number;
+      senderId: number;
+      senderName: string;
+      date: number;
+      extra: Record<string, unknown>;
+    }) => ({
+      update_id: params.updateId,
+      message: {
+        message_id: params.updateId,
+        date: params.date,
+        chat: forumGroupChat,
+        from: { id: params.senderId, is_bot: false, first_name: params.senderName },
+        message_thread_id: topicId,
+        is_topic_message: true,
+        ...params.extra,
+      },
+    });
+
+    await writeTelegramSpooledUpdate({
+      stateDir,
+      receivedAt: nowMs,
+      update: makeTopicMsg({
+        updateId: 4_101,
+        senderId: 1001,
+        senderName: "Alice",
+        date: agedDate,
+        extra: { text: "alice queued one" },
+      }),
+    });
+    await writeTelegramSpooledUpdate({
+      stateDir,
+      receivedAt: nowMs,
+      update: makeTopicMsg({
+        updateId: 4_102,
+        senderId: 1002,
+        senderName: "Bob",
+        date: agedDate + 1,
+        extra: { text: "bob stays queued" },
+      }),
+    });
+    await writeTelegramSpooledUpdate({
+      stateDir,
+      receivedAt: nowMs,
+      update: makeTopicMsg({
+        updateId: 4_103,
+        senderId: 1001,
+        senderName: "Alice",
+        date: agedDate + 2,
+        extra: { text: "alice queued two" },
+      }),
+    });
+
+    const { monitor } = await createMonitor({
+      cfg: groupCfg,
+      pollIntervalMs: 60_000,
+      telegramTransport: { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} },
+      onRuntimeError: (err) => runtimeErrors.push(err),
+    });
+    useIngressTimers();
+    const fakeSetTimeout = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: (...args: unknown[]) => unknown,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 80) {
+        return fakeSetTimeout(() => {}, 60_000);
+      }
+      return fakeSetTimeout(callback as (...a: unknown[]) => void, delay, ...(args as []));
+    }) as unknown as typeof setTimeout);
+    try {
+      monitor.start();
+      await vi.waitFor(() => {
+        expect(timers.mock.calls.filter((call) => call[1] === 80).length).toBeGreaterThanOrEqual(3);
+      });
+      await monitor.waitForIdle();
+
+      await monitor.admit(
+        makeTopicMsg({
+          updateId: 4_104,
+          senderId: 1001,
+          senderName: "Alice",
+          date: liveDate,
+          extra: {
+            text: "/stop",
+            entities: [{ type: "bot_command", offset: 0, length: 5 }],
+          },
+        }),
+      );
+      await vi.waitFor(
+        async () => {
+          monitor.requestDrain();
+          await vi.advanceTimersByTimeAsync(25);
+          expect(downstreamTurns, runtimeErrors.map(String).join("\n")).toHaveBeenCalledTimes(1);
+        },
+        { timeout: 10_000 },
+      );
+      const stopTurn = downstreamTurns.mock.calls[0]?.[0];
+      expect(stopTurn?.RawBody).toBe("/stop");
+      expect(stopTurn?.CommandCancelledQueuedCount).toBe(2);
+
+      const bobDispatched = captureNextDownstreamTurn();
+      flushHeldQuietWindow(timers, 80);
+      await bobDispatched;
+      await monitor.waitForDeferredClaims();
+    } finally {
+      timers.mockRestore();
+      await monitor.stop();
+    }
+
+    expect(downstreamTurns).toHaveBeenCalledTimes(2);
+    const bobTurn = downstreamTurns.mock.calls[1]?.[0];
+    expect(bobTurn?.RawBody).toContain("bob stays queued");
+    expect(bobTurn?.RawBody).not.toContain("alice queued");
+    await tombstones(4_101, 4_102, 4_103, 4_104);
   });
 });

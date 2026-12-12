@@ -422,6 +422,7 @@ export function createChannelIngressDrainOwner<
         }
         // Adoption finalization (settlement hold) owns the claim; do not let a
         // stall watchdog race and dead-letter an about-to-complete event.
+        state.finalizingAdoption = true;
         clearStallTimer(state);
       },
       onFailed,
@@ -442,6 +443,7 @@ export function createChannelIngressDrainOwner<
     await supersedeActiveStatesIfNeeded({
       candidate,
       laneKey,
+      orderBy,
       activeByClaim,
       laneOwnerByKey,
       shouldSupersedePending: options.shouldSupersedePending,
@@ -468,6 +470,7 @@ export function createChannelIngressDrainOwner<
       occupiesLane: true,
       guillotined: false,
       superseded: false,
+      finalizingAdoption: false,
       task: Promise.resolve(),
       settleOnce: async () => {},
     } as ActiveHandlerState<TPayload, TMetadata>;

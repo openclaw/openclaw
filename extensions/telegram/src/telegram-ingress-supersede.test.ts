@@ -345,4 +345,103 @@ describe("telegram ingress supersede policy", () => {
 
     expect(await shouldSupersedeOwner(candidate("/stop", ownerId), pending(ownerId))).toBe(true);
   });
+
+  it("never supersedes an active /new or /reset claim with another /new or /reset", async () => {
+    const botAuth = authFor({ allowFrom: ["*"] });
+    botAuth.botUsername = "openclaw_bot";
+    const shouldSupersedeOurBot = supersedeFor(botAuth);
+
+    expect(
+      await shouldSupersedeOurBot(
+        record("2", messageUpdate({ updateId: 2, text: "/new", senderId: OWNER_ID })),
+        claim("1", messageUpdate({ updateId: 1, text: "/new@openclaw_bot", senderId: OWNER_ID })),
+      ),
+    ).toBe(false);
+
+    expect(
+      await shouldSupersedeOurBot(
+        record("3", messageUpdate({ updateId: 3, text: "/reset@openclaw_bot", senderId: OWNER_ID })),
+        claim("1", messageUpdate({ updateId: 1, text: "/reset", senderId: OWNER_ID })),
+      ),
+    ).toBe(false);
+  });
+
+  it("fences aged offline-backlog updates off command/reset supersede while preserving live /stop and ambient supersede", async () => {
+    const botAuth = authFor({ allowFrom: ["*"] });
+    botAuth.botUsername = "openclaw_bot";
+    const shouldSupersedeOurBot = supersedeFor(botAuth);
+
+    const agedReceivedAtMs = 1_736_500_000_000;
+    const agedDateSeconds = Math.floor((agedReceivedAtMs - 120_000) / 1000);
+    const liveDateSeconds = Math.floor((agedReceivedAtMs - 2_000) / 1000);
+
+    const makeTimedRecord = (id: string, text: string, date: number, receivedAt = agedReceivedAtMs) => {
+      const update = messageUpdate({ updateId: Number(id), text, senderId: OWNER_ID });
+      return {
+        ...record(id, {
+          ...update,
+          message: { ...update.message, date },
+        }),
+        receivedAt,
+        payload: {
+          version: 1,
+          updateId: Number(id),
+          receivedAt,
+          update: {
+            ...update,
+            message: { ...update.message, date },
+          },
+        },
+      };
+    };
+
+    const makeTimedClaim = (id: string, text: string, date: number, receivedAt = agedReceivedAtMs) => ({
+      ...makeTimedRecord(id, text, date, receivedAt),
+      claim: { token: "t1", ownerId: "o1", claimedAt: receivedAt },
+    });
+
+    expect(
+      await shouldSupersedeOurBot(
+        makeTimedRecord("2", "/new@openclaw_bot", agedDateSeconds),
+        makeTimedClaim("1", "hello", agedDateSeconds),
+      ),
+    ).toBe(false);
+
+    expect(
+      await shouldSupersedeOurBot(
+        makeTimedRecord("3", "/new", liveDateSeconds),
+        makeTimedClaim("1", "hello", agedDateSeconds),
+      ),
+    ).toBe(false);
+
+    expect(
+      await shouldSupersedeOurBot(
+        makeTimedRecord("4", "/stop", agedDateSeconds),
+        makeTimedClaim("1", "hello", agedDateSeconds),
+      ),
+    ).toBe(false);
+
+    expect(
+      await shouldSupersedeOurBot(
+        makeTimedRecord("5", "/stop", liveDateSeconds),
+        makeTimedClaim("1", "hello", agedDateSeconds),
+      ),
+    ).toBe(true);
+
+    const ambientClaim = claim("1", {
+      update_id: 1,
+      message_reaction: {
+        chat: { id: Number(OWNER_ID), type: "private" },
+        message_id: 1,
+        user: { id: Number(OWNER_ID) },
+        date: agedDateSeconds,
+      },
+    });
+    expect(
+      await shouldSupersedeOurBot(
+        makeTimedRecord("6", "normal followup", liveDateSeconds),
+        ambientClaim,
+      ),
+    ).toBe(true);
+  });
 });

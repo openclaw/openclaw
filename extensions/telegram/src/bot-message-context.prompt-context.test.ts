@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { GrammyError } from "grammy";
 import type { Message, Update } from "grammy/types";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -8,6 +9,7 @@ import {
   type SessionBindingAdapter,
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import {
   getSessionEntry,
   resolveAmbientTranscriptWatermarkKey,
@@ -15,7 +17,7 @@ import {
   upsertSessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createTelegramMessageContextRuntime } from "./bot-handlers.message-context.js";
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
 import type { TelegramPromptContextEntry } from "./bot-message-context.types.js";
@@ -1007,4 +1009,353 @@ describe("Telegram registered topic recovery", () => {
       }
     },
   );
+
+  it("emits media_path for non-reply Conversation context entries that already have resolvedMedia", async () => {
+    const telegramCfg: TelegramAccountConfig = { dmPolicy: "open", dmHistoryLimit: 10 };
+    const { runtime, cfg } = createRuntime(telegramCfg);
+    const olderDocument = {
+      ...message(10, ""),
+      text: undefined,
+      caption: "monthly report",
+      document: {
+        file_id: "doc-10",
+        file_unique_id: "doc-u-10",
+        file_name: "quarterly-report.pdf",
+        mime_type: "application/pdf",
+      },
+    } satisfies Message.DocumentMessage;
+    await runtime.recordMessageForReplyChain(olderDocument);
+    await runtime.recordMessageResolvedMedia({
+      msg: olderDocument,
+      media: {
+        id: "report-inbound.pdf",
+        fileUniqueId: "doc-u-10",
+        size: 1024,
+        savedAt: Date.now(),
+        kind: "document",
+        contentType: "application/pdf",
+      },
+    });
+    const current = message(20, "please summarize that pdf");
+    await runtime.recordMessageForReplyChain(current);
+
+    const context = await runtime.buildPromptContextForMessage(
+      { message: current, getFile: async () => ({ file_id: "unused", file_unique_id: "unused" }) },
+      current,
+      [],
+      cfg,
+      telegramCfg,
+    );
+    expect(context).toMatchObject([
+      {
+        label: "Conversation context",
+        payload: {
+          messages: [
+            {
+              message_id: "10",
+              body: "monthly report",
+              media_type: "application/pdf",
+              media_path: "media://inbound/report-inbound.pdf",
+            },
+          ],
+        },
+      },
+    ]);
+    const olderEntry = (
+      context[0]?.payload as { messages: Array<Record<string, unknown>> } | undefined
+    )?.messages[0];
+    expect(olderEntry?.media_ref).toBeUndefined();
+  });
+
+  it("lazily hydrates active-session Conversation context documents while failing closed on unauthorized or pre-reset nodes", async () => {
+    const storePath = createStorePath();
+    const accountId = "default";
+    const topic = 42;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const sessionStartedAtMs = (nowSec - 60) * 1000;
+    const topicSessionKey = `agent:main:telegram:group:${forumChat.id}:topic:${topic}`;
+    await upsertSessionEntry({
+      storePath,
+      sessionKey: topicSessionKey,
+      entry: {
+        sessionId: "active-session",
+        updatedAt: sessionStartedAtMs,
+        sessionStartedAt: sessionStartedAtMs,
+      },
+    });
+    const telegramCfg: TelegramAccountConfig = {
+      groupPolicy: "allowlist",
+      groupAllowFrom: [String(from.id)],
+      historyLimit: 10,
+      groups: {
+        [String(forumChat.id)]: {
+          allowFrom: [String(from.id)],
+          requireMention: false,
+          topics: {
+            [String(topic)]: { requireMention: false },
+          },
+        },
+      },
+    };
+    const bot = await createBot(false, true, {
+      session: { store: storePath },
+      channels: { telegram: telegramCfg },
+      messages: { groupChat: { mentionPatterns: [] } },
+    });
+    const cache = createTelegramMessageCache({
+      scope: resolveTelegramMessageCacheScope(storePath),
+    });
+    const topicDoc = (
+      msgId: number,
+      date: number,
+      fileId: string,
+      docSender: Message["from"],
+      caption: string,
+    ): Message.DocumentMessage => ({
+      message_id: msgId,
+      date,
+      chat: { ...forumChat, is_forum: true },
+      from: docSender,
+      message_thread_id: topic,
+      is_topic_message: true,
+      caption,
+      document: {
+        file_id: fileId,
+        file_unique_id: fileId,
+        file_name: `${fileId}.pdf`,
+        mime_type: "application/pdf",
+      },
+    });
+    await cache.record({
+      accountId,
+      chatId: forumChat.id,
+      threadId: topic,
+      historyEligible: true,
+      msg: topicDoc(100, nowSec - 120, "pre-reset-pdf", from, "before reset"),
+    });
+    await cache.record({
+      accountId,
+      chatId: forumChat.id,
+      threadId: topic,
+      historyEligible: true,
+      msg: topicDoc(
+        101,
+        nowSec - 20,
+        "unauth-pdf",
+        { id: 999_999, is_bot: false, first_name: "Stranger" },
+        "unauthorized pdf",
+      ),
+    });
+    await cache.record({
+      accountId,
+      chatId: forumChat.id,
+      threadId: topic,
+      historyEligible: true,
+      msg: topicDoc(102, nowSec - 10, "active-pdf-202", from, "please summarize the attached report"),
+    });
+
+    await deliverTelegramUpdate(bot, {
+      update_id: 2001,
+      message: {
+        message_id: 103,
+        date: nowSec,
+        chat: { ...forumChat, is_forum: true },
+        from,
+        message_thread_id: topic,
+        is_topic_message: true,
+        text: "please check the PDF",
+      },
+    });
+
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    const observed = harness.replySpy.mock.calls[0]![0];
+    const downloadedFileIds = apiCalls.mock.calls
+      .filter(([method]) => method === "getFile")
+      .map(([, fields]) => (fields as { file_id?: string })?.file_id);
+    expect(downloadedFileIds).toEqual(["active-pdf-202"]);
+
+    const serializedContext = JSON.stringify(observed.ChannelStructuredContext);
+    expect(serializedContext).toContain("please summarize the attached report");
+    expect(serializedContext).not.toContain("telegram:file/active-pdf-202");
+    expect(serializedContext).not.toContain("before reset");
+    expect(serializedContext).not.toContain("unauthorized pdf");
+    expect(observed.ChannelStructuredContext).toMatchObject([
+      {
+        label: "Conversation context",
+        payload: {
+          messages: [
+            {
+              message_id: "102",
+              body: "please summarize the attached report",
+              media_path: "media://inbound/replied-photo.jpg",
+            },
+          ],
+        },
+      },
+    ]);
+    const activeNode = await cache.get({
+      accountId,
+      chatId: forumChat.id,
+      messageId: "102",
+    });
+    expect(activeNode?.resolvedMedia).toMatchObject({
+      fileUniqueId: "active-pdf-202",
+      kind: "image",
+    });
+  });
+
+  it("recovers Conversation context media after transient 502 cooldown while keeping permanent failures suppressed", async () => {
+    const storePath = createStorePath();
+    const accountId = "default";
+    const topic = 42;
+    const baseMs = 1_750_000_000_000;
+    const nowSec = Math.floor(baseMs / 1000);
+    const sessionStartedAtMs = (nowSec - 60) * 1000;
+    const topicSessionKey = `agent:main:telegram:group:${forumChat.id}:topic:${topic}`;
+    let fakeNowMs = baseMs;
+    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNowMs);
+    try {
+      await upsertSessionEntry({
+        storePath,
+        sessionKey: topicSessionKey,
+        entry: {
+          sessionId: "active-session",
+          updatedAt: sessionStartedAtMs,
+          sessionStartedAt: sessionStartedAtMs,
+        },
+      });
+      const telegramCfg: TelegramAccountConfig = {
+        groupPolicy: "allowlist",
+        groupAllowFrom: [String(from.id)],
+        historyLimit: 10,
+        groups: {
+          [String(forumChat.id)]: {
+            allowFrom: [String(from.id)],
+            requireMention: false,
+            topics: {
+              [String(topic)]: { requireMention: false },
+            },
+          },
+        },
+      };
+      const bot = await createBot(false, true, {
+        session: { store: storePath },
+        channels: { telegram: telegramCfg },
+        messages: { groupChat: { mentionPatterns: [] } },
+      });
+      const cache = createTelegramMessageCache({
+        scope: resolveTelegramMessageCacheScope(storePath),
+      });
+      const topicDoc = (msgId: number, fileId: string, caption: string): Message.DocumentMessage => ({
+        message_id: msgId,
+        date: nowSec - 10,
+        chat: { ...forumChat, is_forum: true },
+        from,
+        message_thread_id: topic,
+        is_topic_message: true,
+        caption,
+        document: {
+          file_id: fileId,
+          file_unique_id: fileId,
+          file_name: `${fileId}.pdf`,
+          mime_type: "application/pdf",
+        },
+      });
+      await cache.record({
+        accountId,
+        chatId: forumChat.id,
+        threadId: topic,
+        historyEligible: true,
+        msg: topicDoc(102, "transient-pdf", "report with temporary outage"),
+      });
+      await cache.record({
+        accountId,
+        chatId: forumChat.id,
+        threadId: topic,
+        historyEligible: true,
+        msg: topicDoc(103, "permanent-pdf", "invalid file"),
+      });
+
+      const originalGetFile = bot.api.getFile.bind(bot.api);
+      const getFileAttempts: string[] = [];
+      let allowTransientRecovery = false;
+      const getFileSpy = vi
+        .spyOn(bot.api, "getFile")
+        .mockImplementation(async (fileId, signal) => {
+          getFileAttempts.push(fileId);
+          if (fileId === "permanent-pdf") {
+            throw new GrammyError(
+              "Call to 'getFile' failed! (400: Bad Request: wrong file_id)",
+              { ok: false, error_code: 400, description: "Bad Request: wrong file_id" },
+              "getFile",
+              {},
+            );
+          }
+          if (fileId === "transient-pdf" && !allowTransientRecovery) {
+            throw new MediaFetchError("http_error", "HTTP 502 Bad Gateway", { status: 502 });
+          }
+          return await originalGetFile(fileId, signal);
+        });
+
+      const sendTurn = async (msgId: number, text: string) => {
+        await deliverTelegramUpdate(bot, {
+          update_id: 2_000 + msgId,
+          message: {
+            message_id: msgId,
+            date: nowSec + msgId,
+            chat: { ...forumChat, is_forum: true },
+            from,
+            message_thread_id: topic,
+            is_topic_message: true,
+            text,
+          },
+        });
+      };
+
+      await sendTurn(201, "turn 1");
+      expect(getFileAttempts).toEqual(["permanent-pdf", "transient-pdf"]);
+
+      getFileAttempts.length = 0;
+      fakeNowMs += 5_000;
+      allowTransientRecovery = true;
+      await sendTurn(202, "turn 2 inside cooldown");
+      expect(getFileAttempts).toEqual([]);
+
+      fakeNowMs += 60_000;
+      await sendTurn(203, "turn 3 after cooldown");
+      expect(getFileAttempts).toEqual(["transient-pdf"]);
+
+      const thirdObserved = harness.replySpy.mock.calls[2]![0];
+      expect(thirdObserved.ChannelStructuredContext).toMatchObject([
+        {
+          label: "Conversation context",
+          payload: {
+            messages: [
+              {
+                message_id: "102",
+                body: "report with temporary outage",
+                media_path: "media://inbound/replied-photo.jpg",
+              },
+              {
+                message_id: "103",
+                body: "invalid file",
+                media_ref: "telegram:file/permanent-pdf",
+              },
+              {
+                message_id: "201",
+                body: "turn 1",
+              },
+              {
+                message_id: "202",
+                body: "turn 2 inside cooldown",
+              },
+            ],
+          },
+        },
+      ]);
+      expect(getFileSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
 });

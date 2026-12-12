@@ -276,25 +276,102 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     await flushBuffer(key, buffer);
   };
 
-  const cancelKey = (key: string): boolean => {
+  const flushKeysMatching = async (predicate: (key: string) => boolean) => {
+    while (true) {
+      const matchingBufferedKeys = [...buffers.keys()].filter(predicate);
+      const matchingPendingKeys = [...pendingBuffers.keys()].filter(predicate);
+      const matchingChainKeys = [...keyChains.keys()].filter(predicate);
+      if (
+        matchingBufferedKeys.length === 0 &&
+        matchingPendingKeys.length === 0 &&
+        matchingChainKeys.length === 0
+      ) {
+        break;
+      }
+      const tasks: Promise<unknown>[] = [];
+      for (const key of matchingBufferedKeys) {
+        tasks.push(flushKey(key));
+      }
+      for (const key of matchingPendingKeys) {
+        for (const buffer of pendingBuffers.get(key) ?? []) {
+          buffer.releaseReady();
+          tasks.push(buffer.task);
+        }
+      }
+      for (const key of matchingChainKeys) {
+        const chain = keyChains.get(key);
+        if (chain) {
+          tasks.push(chain);
+        }
+      }
+      await Promise.allSettled(tasks);
+    }
+  };
+
+  const partitionCanceledItems = (items: readonly T[], shouldCancel: (item: T) => boolean) => {
+    const canceled: T[] = [];
+    const kept: T[] = [];
+    for (const item of items) {
+      (shouldCancel(item) ? canceled : kept).push(item);
+    }
+    return { canceled, kept };
+  };
+
+  const cancelKey = (key: string, shouldCancel?: (item: T) => boolean): boolean => {
     const pending = pendingBuffers.get(key);
-    if (!pending?.size && !keyChains.has(key)) {
-      return false;
+    const immediate = pendingImmediate.get(key);
+    if (!shouldCancel) {
+      if (!pending?.size && !keyChains.has(key)) {
+        return false;
+      }
+      for (const buffer of pending ?? []) {
+        detachBuffer(key, buffer);
+        const canceledItems = buffer.items;
+        buffer.items = [];
+        cancelItems(canceledItems);
+        buffer.releaseReady();
+      }
+      for (const items of immediate ?? []) {
+        if (items.length > 0) {
+          cancelItems(items.splice(0));
+        }
+      }
+      pendingBuffers.delete(key);
+      return true;
     }
+    let cancelled = false;
     for (const buffer of pending ?? []) {
-      detachBuffer(key, buffer);
-      const canceledItems = buffer.items;
-      buffer.items = [];
-      cancelItems(canceledItems);
-      buffer.releaseReady();
-    }
-    for (const items of pendingImmediate.get(key) ?? []) {
-      if (items.length > 0) {
-        cancelItems(items.splice(0));
+      const { canceled, kept } = partitionCanceledItems(buffer.items, shouldCancel);
+      if (canceled.length === 0) {
+        continue;
+      }
+      cancelled = true;
+      if (kept.length === 0) {
+        detachBuffer(key, buffer);
+        buffer.items = [];
+        pending?.delete(buffer);
+        cancelItems(canceled);
+        buffer.releaseReady();
+      } else {
+        buffer.items = kept;
+        cancelItems(canceled);
       }
     }
-    pendingBuffers.delete(key);
-    return true;
+    if (pending?.size === 0) {
+      pendingBuffers.delete(key);
+    }
+    for (const items of immediate ?? []) {
+      if (items.length === 0) {
+        continue;
+      }
+      const { canceled, kept } = partitionCanceledItems(items, shouldCancel);
+      if (canceled.length > 0) {
+        cancelled = true;
+        items.splice(0, items.length, ...kept);
+        cancelItems(canceled);
+      }
+    }
+    return cancelled;
   };
 
   const settleQuietFlush = async (key: string, buffer: DebounceBuffer<T>): Promise<void> => {
@@ -427,5 +504,7 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     }
   };
 
-  return { enqueue, shouldBuffer, flushKey, cancelKey, drain };
+  const hasKey = (key: string): boolean => buffers.has(key);
+
+  return { enqueue, shouldBuffer, hasKey, flushKey, flushKeysMatching, cancelKey, drain };
 }

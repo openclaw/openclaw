@@ -581,4 +581,42 @@ describe("createInboundDebouncer", () => {
     debouncer.cancelKey("c");
     await debouncer.drain();
   });
+
+  it("cancels only matching entries from a shared key buffer when cancelKey receives a predicate", async () => {
+    const flushed: Array<Array<{ key: string; sender: string; id: string }>> = [];
+    const canceled: Array<Array<{ key: string; sender: string; id: string }>> = [];
+    const debouncer = createInboundDebouncer<{ key: string; sender: string; id: string }>({
+      debounceMs: 50,
+      buildKey: (item) => item.key,
+      onFlush: (items) => flushOnCompletion(() => void flushed.push(items)),
+      onCancel: (items) => canceled.push(items),
+    });
+
+    await debouncer.enqueue({ key: "shared", sender: "alice", id: "1" });
+    await debouncer.enqueue({ key: "shared", sender: "bob", id: "2" });
+    await debouncer.enqueue({ key: "shared", sender: "alice", id: "3" });
+    expect(debouncer.hasKey("shared")).toBe(true);
+
+    expect(debouncer.cancelKey("shared", (item) => item.sender === "carol")).toBe(false);
+    expect(debouncer.cancelKey("shared", (item) => item.sender === "alice")).toBe(true);
+    expect(canceled).toEqual([
+      [
+        { key: "shared", sender: "alice", id: "1" },
+        { key: "shared", sender: "alice", id: "3" },
+      ],
+    ]);
+    expect(debouncer.hasKey("shared")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(50);
+    await debouncer.drain();
+    expect(flushed).toEqual([[{ key: "shared", sender: "bob", id: "2" }]]);
+    expect(debouncer.hasKey("shared")).toBe(false);
+
+    await debouncer.enqueue({ key: "shared", sender: "alice", id: "4" });
+    expect(debouncer.cancelKey("shared", (item) => item.sender === "alice")).toBe(true);
+    expect(debouncer.hasKey("shared")).toBe(false);
+    await vi.advanceTimersByTimeAsync(50);
+    await debouncer.drain();
+    expect(flushed).toHaveLength(1);
+  });
 });

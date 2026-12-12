@@ -194,6 +194,10 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   let rollover = await runLockedAttempt(undefined, storeWriterIdentity);
   while (rollover.kind !== "complete") {
     const candidate = rollover;
+    if (candidate.resetTriggered) {
+      params.signal?.throwIfAborted();
+      params.onAdoptionFinalizing?.();
+    }
     let preparedOutcome: InitSessionStateAttemptOutcome | undefined;
     let stopResetSubagents = async (applyParentStop: () => Promise<boolean>) => {
       await applyParentStop();
@@ -743,6 +747,10 @@ async function initSessionStateAttemptLocked(
         }
       }
       return { ok: true as const, sessionEntry: entry, sessionStoreView };
+    }
+    if (resetTriggered) {
+      params.signal?.throwIfAborted();
+      params.onAdoptionFinalizing?.();
     }
     return commitReplySessionInitialization({
       bindCreation: params.bindSessionCreation,
