@@ -63,6 +63,7 @@ import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steer
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import type { HistoryEntry } from "./history.types.js";
 import {
   enqueueFollowupRun,
   scheduleFollowupDrain,
@@ -1487,7 +1488,7 @@ describe("runReplyAgent active steering", () => {
     }
   });
 
-  it("admits a rejected steer with the latest group edit when the queue drains", async () => {
+  it("queues a rejected steer with the group edit made while awaiting rejection", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onAdopted = vi.fn();
     state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
@@ -1511,6 +1512,7 @@ describe("runReplyAgent active steering", () => {
       storePath,
     });
     const entry = { sender: "Ada", body: "Thursday" };
+    let pending: () => readonly HistoryEntry[] = () => [];
     followupRun.currentInboundContext = { text: entry.body };
     bindQueuedGroupHistory(followupRun, {
       owner: Symbol("group-history"),
@@ -1520,13 +1522,21 @@ describe("runReplyAgent active steering", () => {
       own: [{ senderIds: ["ada"], line: entry.body, editable: { entry, format: (body) => body } }],
       carried: [],
       spare: 0,
-      retainQueuedRows: () => (row) => row.body,
+      retainQueuedRows: (rows) => {
+        pending = rows;
+        return (row) => row.body;
+      },
     });
     let submitted: string | undefined;
     state.backendQueueMessageMock.mockImplementationOnce(
       (_session, _prompt, options: ReplyBackendQueueMessageOptions) => {
-        entry.body = "Friday";
+        for (const row of pending()) {
+          row.body = "Friday";
+        }
         submitted = options.currentInboundContext?.consumeForSubmission?.().text;
+        for (const row of pending()) {
+          row.body = "Saturday";
+        }
         return false;
       },
     );
@@ -1539,7 +1549,6 @@ describe("runReplyAgent active steering", () => {
       expect(state.beforeAgentReplyRunMock).not.toHaveBeenCalled();
       expect(parkedSteer.fallback).toHaveBeenCalledOnce();
       expect(parkedSteer.consume).not.toHaveBeenCalled();
-      entry.body = "Saturday";
       active.complete();
       await requireScheduledFollowupRunner()(followupRun);
       expect(onAdopted).toHaveBeenCalledOnce();
