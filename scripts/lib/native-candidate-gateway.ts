@@ -47,7 +47,7 @@ export async function prepareNativeCandidateGateway(options: {
       cwd: path.resolve(options.candidateDir),
       env: { PATH: process.env.PATH, LANG: "en_US.UTF-8" },
       signal,
-      timeoutMs: args[0] === "build" ? 1_860_000 : 60_000,
+      timeoutMs: args[0] === "build" ? 1_860_000 : args[0] === "cleanup" ? 300_000 : 60_000,
       requireProcessTreeExit: true,
       stdio: ["ignore", "pipe", "pipe"],
       onReady(child) {
