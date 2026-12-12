@@ -723,6 +723,53 @@ it.for([
   expect(backend.createTemplate).toHaveBeenCalledTimes(sourceChanged ? 2 : 1);
 });
 
+it("rebuilds source when an installer populates a submodule", async ({ signal }) => {
+  const root = directories.make("openclaw-nested-dependency-");
+  const nested = path.join(root, "nested");
+  const marker = path.join(root, "filter-ran");
+  const filter = path.join(root, "filter.cjs");
+  const backend = createCopyWorktreeBackend();
+  mocks.backend.mockResolvedValue(backend);
+  await fs.mkdir(nested);
+  await git(nested, "init", "--quiet", "--template=", "-b", "main");
+  await git(nested, "config", "user.name", "OpenClaw Test");
+  await git(nested, "config", "user.email", "test@example.invalid");
+  await write(nested, "notes.txt", "initial\n");
+  await git(nested, "add", ".");
+  await git(nested, "commit", "--quiet", "-m", "nested fixture");
+  const nestedCommit = await git(nested, "rev-parse", "HEAD");
+  const privateIndex = { env: { ...process.env, GIT_INDEX_FILE: path.join(root, "index") } };
+  await worktreeGit.requireGit(source, ["read-tree", baseCommit], privateIndex);
+  await worktreeGit.requireGit(
+    source,
+    ["update-index", "--add", "--cacheinfo", `160000,${nestedCommit},embedded`],
+    privateIndex,
+  );
+  const tree = await worktreeGit.requireGit(source, ["write-tree"], privateIndex);
+  const commit = await git(source, "commit-tree", tree, "-p", baseCommit, "-m", "nested source");
+  await fs.writeFile(
+    filter,
+    `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(marker)}, "ran"); process.stdout.write(fs.readFileSync(0));`,
+  );
+  mocks.install.mockImplementation(async ({ directory }) => {
+    const embedded = path.join(directory, "embedded");
+    await git(directory, "clone", "--quiet", "--template=", nested, embedded);
+    await git(embedded, "config", "filter.nested.clean", `node "${filter}"`);
+    await write(embedded, ".git/info/attributes", "notes.txt filter=nested\n");
+    await write(embedded, "notes.txt", "changed\n");
+    return installFiles(directory, { [dependencyFile]: "installer output\n" });
+  });
+  const clone = await fixture(signal);
+  for (const name of ["first", "second"]) {
+    const checkout = await clone(name, commit);
+    expect(await git(checkout, "rev-parse", "HEAD")).toBe(commit);
+    await expectMissing(checkout, "embedded/.git", "embedded/notes.txt", "node_modules");
+  }
+  await expectMissing(root, "filter-ran");
+  expect(mocks.install).toHaveBeenCalledOnce();
+  expect(backend.createTemplate).toHaveBeenCalledTimes(2);
+});
+
 function prewarmFixture() {
   const state = directories.make("openclaw-dependency-prewarm-");
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
