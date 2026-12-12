@@ -342,7 +342,7 @@ async function runInstallationCase(params: {
             ? { kind: "unknown", reason: "unsafe-permissions", path: "/fixture/service.d" }
             : { kind: "writable" },
         readCommand: async (_env, options) =>
-          sourcePath && !params.windowsStartupEntry && options?.requireLoaded
+          sourcePath && options?.requireLoaded
             ? {
                 ...command,
                 workingDirectory: path.dirname(sourcePath),
