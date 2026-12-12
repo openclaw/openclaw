@@ -121,7 +121,8 @@ it.each([
   "compatibility",
   "default",
   "build-failure",
-  "phone-review-build-failure",
+  "phone-review-v2026.12.9-build-failure",
+  "phone-review-v2026.12.10-build-failure",
   "dirty-client",
   "wrong-client-head",
   "changed-client",
@@ -143,8 +144,8 @@ it.each([
         : candidateSha;
     const client = path.join(root, "stable");
     const clientSha = checkout(client);
-    const needsPhoneReviewFixture = scenario === "phone-review-build-failure";
-    const clientTag = needsPhoneReviewFixture ? "v2026.12.9" : tag;
+    const clientTag = /^phone-review-(v[\d.]+)-build-failure$/u.exec(scenario)?.[1] ?? tag;
+    const needsPhoneReviewFixture = clientTag !== tag;
     git(client, "tag", clientTag);
     const sdk = path.join(root, "sdk");
     mkdirSync(path.join(sdk, "build-tools/36"), { recursive: true });
