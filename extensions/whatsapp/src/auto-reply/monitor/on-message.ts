@@ -234,7 +234,10 @@ export function createWebOnMessageHandler(params: {
         edit,
         account.authDir,
       );
-    if (msg.event.isEdit && msg.wasMentioned === false) {
+    if (
+      msg.event.revision === "revoke" ||
+      (msg.event.revision === "edit" && msg.wasMentioned === false)
+    ) {
       const messageId = msg.event.id;
       if (
         !messageId ||
@@ -262,13 +265,20 @@ export function createWebOnMessageHandler(params: {
         account.authDir,
         getSenderIdentity(msg, account.authDir),
         messageId,
-        msg.payload.body,
+        msg.event.revision === "revoke" ? null : msg.payload.body,
       );
       if (pending) {
-        cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, messageId, {
-          body: msg.payload.body,
-          participant: msg.platform.senderJid,
-        });
+        cacheInboundMessageEdit(
+          admission.accountId,
+          msg.platform.chatJid,
+          messageId,
+          msg.event.revision === "revoke"
+            ? null
+            : {
+                body: msg.payload.body,
+                participant: msg.platform.senderJid,
+              },
+        );
       }
       return;
     }
@@ -276,8 +286,8 @@ export function createWebOnMessageHandler(params: {
     if (conversationKind === "group" && !groupAccess) {
       return;
     }
-    using editHistory = msg.event.isEdit ? snapshotHistory(msg) : undefined;
-    if (msg.event.isEdit) {
+    using editHistory = msg.event.revision === "edit" ? snapshotHistory(msg) : undefined;
+    if (msg.event.revision === "edit") {
       if (!editHistory || !msg.event.id) {
         return;
       }
@@ -397,7 +407,7 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        if (msg.event.isEdit) {
+        if (msg.event.revision === "edit") {
           return { shouldProcess: false } as const;
         }
         const senderIdentity = groupSender;

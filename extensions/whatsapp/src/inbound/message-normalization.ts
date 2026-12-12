@@ -74,21 +74,23 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
     // Receipts, presence, and protocol messages share the upsert stream. Gate
     // access control on actual user content to avoid unsolicited pairing replies.
-    let groupEdit: { id: string; message: proto.IMessage } | undefined;
+    let revision: { id: string; message: proto.IMessage | null } | undefined;
     if (!hasInboundUserContent(msg.message ?? undefined)) {
-      const protocol = group
-        ? normalizeMessageContent(msg.message ?? undefined)?.protocolMessage
-        : undefined;
-      if (
-        !protocol ||
-        protocol.type !== proto.Message.ProtocolMessage.Type.MESSAGE_EDIT ||
-        !protocol.key?.id ||
-        !protocol.editedMessage ||
-        !hasInboundUserContent(protocol.editedMessage)
-      ) {
+      const protocol = normalizeMessageContent(msg.message ?? undefined)?.protocolMessage;
+      if (!protocol?.key?.id) {
         return null;
       }
-      groupEdit = { id: protocol.key.id, message: protocol.editedMessage };
+      if (protocol.type === proto.Message.ProtocolMessage.Type.REVOKE) {
+        revision = { id: protocol.key.id, message: null };
+      } else if (
+        protocol.type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT &&
+        protocol.editedMessage &&
+        hasInboundUserContent(protocol.editedMessage)
+      ) {
+        revision = { id: protocol.key.id, message: protocol.editedMessage };
+      } else {
+        return null;
+      }
     }
 
     const participantJid = msg.key?.participant ?? undefined;
@@ -182,6 +184,9 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         return null;
       }
       if (senderAccess.decision === "pairing" && !policy.isSamePhone(from)) {
+        if (revision) {
+          return null;
+        }
         const candidate = from;
         if (suppressPairingReply) {
           logWhatsAppVerbose(
@@ -242,7 +247,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     };
 
     return {
-      groupEdit,
+      revision,
       id,
       remoteJid,
       group,

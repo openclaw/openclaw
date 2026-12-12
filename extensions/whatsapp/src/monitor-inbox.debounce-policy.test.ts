@@ -31,6 +31,48 @@ function groupMessage(id: string, text: string, n: number, sender = "111", group
   }).messages[0]!;
 }
 
+function revoke(id: string, target: string, group: string, n: number, sender = "111") {
+  return {
+    ...groupMessage(id, "", n, sender, group),
+    message: { protocolMessage: { type: 0, key: { id: target } } },
+  };
+}
+
+it("applies direct chat edits and withdrawals only to buffered messages", async () => {
+  const onMessage = vi.fn<InboxOnMessage>(async () => {});
+  const { listener, sock } = await startInboxMonitor(onMessage, { debounceMs: 250 });
+  const direct = (id: string, n: number, message: proto.IMessage) => ({
+    key: { remoteJid: "999@s.whatsapp.net", fromMe: false, id },
+    messageTimestamp: 1_700_000_000 + n,
+    message,
+  });
+  try {
+    sock.ev.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        direct("a", 0, { conversation: "old answer" }),
+        direct("b", 1, { conversation: "withdrawn" }),
+        direct("revision", 2, {
+          editedMessage: {
+            message: {
+              protocolMessage: {
+                type: 14,
+                key: { id: "a" },
+                editedMessage: { conversation: "corrected" },
+              },
+            },
+          },
+        }),
+        direct("withdraw", 3, { protocolMessage: { type: 0, key: { id: "b" } } }),
+      ],
+    });
+    await waitForInboundWorkDrained();
+  } finally {
+    await listener.close();
+  }
+  expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual(["corrected"]);
+});
+
 it("uses the latest text and native mention for edits to buffered group messages", async () => {
   const cfg: OpenClawConfig = {
     channels: { whatsapp: { groupPolicy: "open" } },
@@ -79,6 +121,9 @@ it("uses the latest text and native mention for edits to buffered group messages
       type: "notify",
       messages: [
         message("control", "401", tagged("control @123"), 0),
+        message("withdraw", "404", tagged("withdrawn @123"), 0),
+        revoke("withdraw-event", "withdraw", "404", 1),
+        revoke("other-author", "control", "401", 1, "222"),
         message("remove", "402", tagged("old @123"), 0),
         edit("remove-edit", "402", "remove", { conversation: "corrected without a tag" }),
         message("keep", "403", tagged("old @123"), 0),
@@ -90,6 +135,7 @@ it("uses the latest text and native mention for edits to buffered group messages
     await listener.close();
     await Promise.allSettled(backgroundTasks);
   }
+  expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "404@g.us", "withdraw")).toBeUndefined();
   expect(turns.toSorted(([left], [right]) => (left ?? "").localeCompare(right ?? ""))).toEqual([
     ["control", "control @123"],
     ["keep", "corrected @123"],
@@ -148,8 +194,10 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
         groupMessage("original", "quiet draft", 0),
         groupMessage("sibling", "keep this detail", 1),
         edit("quiet-edit", 2, "sibling", { conversation: "bring the @123 file" }),
+        groupMessage("withdrawn", "obsolete", 2),
         groupMessage("next-sibling", "and this one", 3),
         edit("unmatched-edit", 4, "missing", editedMessage),
+        revoke("withdraw-event", "withdrawn", "123", 5),
         edit("stored-edit", 5, "next-sibling", { conversation: "and the revised note" }),
         edit("edit", 6, "original", editedMessage),
         edit("later-edit", 7, "original", editedMessage),
@@ -180,6 +228,7 @@ it("keeps linked-number and participant edits current without admitting outbound
   let current = cfg;
   const until = new AbortController();
   let read = () => "";
+  let readId: () => string | undefined = () => undefined;
   const turns: Array<[string | undefined, string[]]> = [];
   const backgroundTasks = new Set<Promise<unknown>>();
   const handler = createWebOnMessageHandler({
@@ -203,6 +252,7 @@ it("keeps linked-number and participant edits current without admitting outbound
           until.signal,
         );
         read = () => readBody(entries[0]!);
+        readId = () => entries[0]!.messageId;
       }
       turns.push([ctx.MessageSid, ctx.InboundHistory?.map((entry) => entry.body) ?? []]);
       return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
@@ -308,11 +358,19 @@ it("keeps linked-number and participant edits current without admitting outbound
         expect(read()).toBe("The delivery is Friday.");
         await edit("Saturday");
         expect(read()).toBe("Saturday");
+        expect(readId()).toBe("original");
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: [revoke("queued-revoke", "original", "502", 10)],
+        });
+        await waitForInboundWorkDrained();
+        expect(read()).toBe("");
+        expect(readId()).toBeUndefined();
         until.abort();
         await edit("Sunday");
-        expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body).toBe(
-          "Saturday",
-        );
+        expect(
+          lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original"),
+        ).toBeUndefined();
       }
     }
   } finally {

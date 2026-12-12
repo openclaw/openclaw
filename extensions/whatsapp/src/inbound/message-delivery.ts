@@ -300,8 +300,9 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
-      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
+      msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
+      revoke: inbound.revision?.message === null,
       mediaMaxMb: options.mediaMaxMb,
     });
     if (!enriched) {
@@ -389,8 +390,12 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.groupEdit?.id ?? inbound.id,
-        ...(inbound.groupEdit ? { isEdit: true } : {}),
+        id: inbound.revision?.id ?? inbound.id,
+        revision: inbound.revision
+          ? inbound.revision.message === null
+            ? "revoke"
+            : "edit"
+          : undefined,
         timestamp,
       },
       payload: {
@@ -440,7 +445,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inbound.groupEdit) {
+    if (inbound.revision) {
       inboundMessage.wasMentioned =
         mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
     } else if (inbound.id) {

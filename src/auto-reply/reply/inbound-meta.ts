@@ -579,16 +579,16 @@ export function buildInboundUserContext(
       : undefined;
   if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
     const historyLines = boundedHistory.flatMap((entry, index) => {
-      const mediaTypes = [
-        ...new Set(
-          entry.media?.flatMap((media) => {
-            const contentType = normalizePromptMetadataString(media.contentType);
-            return contentType ? [contentType] : [];
-          }) ?? [],
-        ),
-      ];
-      const formatLine = (body: string) =>
-        formatChatWindowMessage(
+      const formatLine = (body: string) => {
+        const mediaTypes = [
+          ...new Set(
+            entry.media?.flatMap((media) => {
+              const contentType = normalizePromptMetadataString(media.contentType);
+              return contentType ? [contentType] : [];
+            }) ?? [],
+          ),
+        ];
+        return formatChatWindowMessage(
           {
             message_id: entry.messageId,
             sender: entry.sender,
@@ -598,6 +598,7 @@ export function buildInboundUserContext(
           },
           envelope,
         );
+      };
       const line = formatLine(entry.body);
       if (
         line &&

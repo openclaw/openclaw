@@ -749,6 +749,33 @@ describe("buildInboundUserContext", () => {
     expect(historyLines.at(-1)).toContain("sender-24: body-24");
   });
 
+  it("drops the media marker when a pending history row is withdrawn", () => {
+    const entry = {
+      sender: "Sam",
+      body: "see image",
+      messageId: "removed",
+      media: [{ contentType: "image/png", kind: "image" as const, path: "/tmp/sample.png" }],
+    };
+    const { pendingGroupHistory } = buildInboundUserContext(
+      { ChatType: "group", InboundHistory: [entry] },
+      undefined,
+      undefined,
+      {
+        owner: Symbol("queued history"),
+        key: "group",
+        limit: 1,
+        rowCount: 1,
+        senders: new WeakMap([[entry, ["sam"]]]),
+        includesSender: () => true,
+        retainQueuedRows: () => (row) => row.body,
+      },
+    );
+    const line = pendingGroupHistory!.own[0]!.editable!;
+    expect(line.format(entry.body)).toContain("image/png");
+    delete line.entry.media;
+    expect(line.format("")).toBeUndefined();
+  });
+
   it("preserves every media content type for a history message with multiple attachments", () => {
     const text = buildInboundUserContext({
       ChatType: "group",

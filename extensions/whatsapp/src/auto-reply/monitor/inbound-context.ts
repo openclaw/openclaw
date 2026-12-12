@@ -69,7 +69,15 @@ export function groupHistoryScope(
         },
         { once: true },
       );
-      return (entry: HistoryEntry) => sources.get(entry)?.body ?? entry.body;
+      return (entry: HistoryEntry) => {
+        const row = sources.get(entry);
+        if (row?.batchedMessages && row.id !== entry.messageId) {
+          entry.messageId = row.id;
+          entry.timestamp = row.timestamp;
+          delete entry.media;
+        }
+        return row?.body ?? entry.body;
+      };
     },
   };
 }
@@ -95,7 +103,7 @@ export function editGroupHistory(
   authDir: string | undefined,
   sender: Parameters<typeof identitiesOverlap>[1],
   messageId: string,
-  body: string,
+  body: string | null,
 ): boolean {
   const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
   const owner = historyOwners.get(histories);
@@ -109,10 +117,35 @@ export function editGroupHistory(
   }
   let changed = false;
   for (const row of rows) {
-    if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
-      editGroupHistoryEntry(row, messageId, body);
-      changed = true;
+    if (!matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
+      continue;
     }
+    if (body !== null) {
+      editGroupHistoryEntry(row, messageId, body);
+    } else {
+      const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
+      if (row.id === messageId) {
+        delete row.media;
+      }
+      row.batchedMessages = siblings;
+      row.body = siblings.map((part) => part.body).join("\n");
+      const last = siblings.at(-1);
+      if (last) {
+        row.id = last.id;
+        row.timestamp = last.timestamp;
+      } else {
+        delete row.id;
+        delete row.timestamp;
+        const current = histories.get(key);
+        if (current?.includes(row)) {
+          histories.set(
+            key,
+            current.filter((entry) => entry !== row),
+          );
+        }
+      }
+    }
+    changed = true;
   }
   return changed;
 }
