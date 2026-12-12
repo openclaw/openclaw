@@ -642,6 +642,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     // Transient projection fields; deliberately absent from CodingKeys.
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
+    var isTransientNarration = false
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
     public var id: UUID = .init()

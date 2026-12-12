@@ -7,6 +7,40 @@ import XCTest
 
 @MainActor
 final class ChatReaderHistoryRetentionTests: XCTestCase {
+    func testReadingKeepsTheEditedReplyWhenTheWindowShortens() throws {
+        let first = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1)
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next?")], timestamp: 2)
+        var narration = ChatNarration()
+        narration.receive(.init(
+            runId: "run",
+            seq: 1,
+            stream: "item",
+            ts: 1,
+            data: ["itemId": .init("note"), "progressText": .init("Note")]), history: [])
+        let live = try XCTUnwrap(narration.projecting([]).first)
+        let note = try XCTUnwrap(narration.reconcile([live], settled: false).messages.first)
+        let held = ChatReaderHistorySnapshot(messages: [first, note, next], deletionRevision: 0)
+        var edited = first
+        edited.content[0].text = "Corrected"
+        let recent = [edited, next]
+        let projected = [edited, live, next]
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 0, previous: projected), recent)
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 0, previous: recent), recent)
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 1, previous: recent), [next])
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 0, previous: [edited]), [next])
+        XCTAssertEqual(held.presentation(current: [next, edited], deletionRevision: 0), [note, next, edited])
+        let late = ChatReaderHistorySnapshot(messages: [first, next, live], deletionRevision: 0)
+        XCTAssertEqual(late.presentation(current: [next], deletionRevision: 0, previous: recent), recent)
+        XCTAssertEqual(late.presentation(current: [next, edited], deletionRevision: 0), [next, edited])
+        XCTAssertEqual(held.presentation(current: [note], deletionRevision: 0), [note])
+        let later = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Reply")], timestamp: 3)
+        let withNote = [next, note, later]
+        let inserted = ChatReaderHistorySnapshot(messages: [first, next, later], deletionRevision: 0)
+        XCTAssertEqual(inserted.presentation(current: withNote, deletionRevision: 0), [first] + withNote)
+        let moved = ChatReaderHistorySnapshot(messages: [note, next, later], deletionRevision: 0)
+        XCTAssertEqual(moved.presentation(current: withNote, deletionRevision: 0), withNote)
+    }
+
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [

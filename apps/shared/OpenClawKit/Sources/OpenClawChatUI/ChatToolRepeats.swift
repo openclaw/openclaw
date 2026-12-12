@@ -167,6 +167,13 @@ struct ChatTranscriptPresentation {
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
         private var replies: (history: HistorySource, lines: [UUID: ChatReplyLine])?
 
+        func previousMessages(for model: OpenClawChatViewModel) -> [OpenClawChatMessage] {
+            guard let history = self.last?.inputs.history, history.owner == ObjectIdentifier(model),
+                  history.session == model.currentSessionTarget, history.sessionID == model.sessionId
+            else { return [] }
+            return history.messages
+        }
+
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
             let prepared: PreparedHistory
             if let last, last.inputs.history == inputs.history {
