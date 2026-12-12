@@ -1,9 +1,14 @@
-import { createServer } from "node:http";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createServer, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { text } from "node:stream/consumers";
 import { Client } from "@modelcontextprotocol/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  withGuardedFetchBeforeRequest,
+  withGuardedFetchRequestAuthority,
+} from "../infra/net/fetch-request-authority.js";
 import {
   globalUndiciStreamTimeoutMs,
   setGlobalUndiciStreamTimeoutMs,
@@ -100,6 +105,87 @@ it.for(["headers", "body"] as const)("survives silent %s", async (stage, { signa
   } finally {
     finishTool.resolve();
     await client.close();
+    fixture.listener.closeAllConnections();
+    await fixture.releaseListener();
+    await fixture.claim.release();
+  }
+});
+
+it("checks current request authority before opening or writing to a shared SSE stream", async ({
+  signal,
+}) => {
+  const requests: (string | undefined)[] = [];
+  let stream: ServerResponse | undefined;
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        requests.push(request.method);
+        if (request.method === "GET") {
+          stream = response;
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write("retry: 1\n\nevent: endpoint\ndata: /messages\n\n");
+        } else {
+          request.resume();
+          response.writeHead(202).end();
+        }
+      }),
+  });
+  const open = () => {
+    const result = resolveMcpTransport("guarded", {
+      url: `http://127.0.0.1:${fixture.claim.port}/mcp`,
+      transport: "sse",
+    });
+    if (result?.transportType !== "sse") {
+      throw new Error("Expected SSE MCP transport");
+    }
+    return result.transport;
+  };
+  const denied = open();
+  const shared = open();
+  const reconnectRefusal = createDeferred();
+  Object.assign(shared, {
+    onerror(error: Error) {
+      if (error.message.includes("The guarded request ended")) {
+        reconnectRefusal.resolve();
+      }
+    },
+  });
+  const deny = () => {
+    throw new Error("Fixture request authority ended");
+  };
+  const message = { jsonrpc: "2.0", method: "notifications/initialized" } as const;
+  try {
+    await withinTest(
+      expect(withGuardedFetchBeforeRequest(deny, () => denied.start())).rejects.toThrow(
+        "Fixture request authority ended",
+      ),
+      signal,
+    );
+    expect(requests).toEqual([]);
+    const callerContext = new AsyncLocalStorage<boolean>();
+    const authorize = vi.fn(() => expect(callerContext.getStore()).toBeUndefined());
+    await withinTest(
+      callerContext.run(true, () =>
+        withGuardedFetchRequestAuthority(undefined, () => shared.start(), authorize),
+      ),
+      signal,
+    );
+    expect(authorize).toHaveBeenCalledOnce();
+    await withinTest(
+      expect(withGuardedFetchBeforeRequest(deny, () => shared.send(message))).rejects.toThrow(
+        "Fixture request authority ended",
+      ),
+      signal,
+    );
+    expect(requests).toEqual(["GET"]);
+    await withinTest(shared.send(message), signal);
+    expect(requests).toEqual(["GET", "POST"]);
+    stream?.end();
+    await withinTest(reconnectRefusal.promise, signal);
+    expect(requests).toEqual(["GET", "POST"]);
+  } finally {
+    await Promise.all([denied.close(), shared.close()]);
     fixture.listener.closeAllConnections();
     await fixture.releaseListener();
     await fixture.claim.release();

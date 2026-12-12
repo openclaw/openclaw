@@ -129,7 +129,7 @@ export async function waitForMcpAppInitialization(
   }
 }
 
-export async function waitForMcpAppHandlerRegistration(): Promise<void> {
+export async function waitForMcpAppPaint(): Promise<void> {
   await Promise.race([
     new Promise<void>((resolve) => {
       window.requestAnimationFrame(() => {

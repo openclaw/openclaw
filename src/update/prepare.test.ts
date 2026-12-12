@@ -98,6 +98,27 @@ describe("release preparation", () => {
 
   registerGitBuildContextTests();
 
+  it("keeps newer pins connected and older pins shallow", async () => {
+    const { source } = await repository();
+    const git = async (cwd: string, ...args: string[]) =>
+      (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+    await git(source, "commit", "--allow-empty", "-m", "target");
+    const sha = await git(source, "rev-parse", "HEAD");
+    await git(source, "commit", "--allow-empty", "-m", "tip");
+    const checkout = path.join(root, "shallow");
+    await git(root, "clone", "--no-local", "--depth=1", source, checkout);
+
+    const pin = (ref: string) => resolveTarget({ kind: "git", channel: "dev", checkout, sha: ref });
+    const base = await git(checkout, "rev-parse", "HEAD");
+    await git(source, "commit", "--allow-empty", "-m", "upstream");
+    const upstream = await git(source, "rev-parse", "HEAD");
+    await expect(pin(upstream)).resolves.toMatchObject({ sha: upstream });
+    expect(await git(checkout, "merge-base", "main", upstream)).toBe(base);
+
+    await expect(pin(sha)).resolves.toMatchObject({ sha });
+    expect(await git(checkout, "rev-list", sha)).toBe(sha);
+  });
+
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     // Installers bootstrap pnpm only for their own build; the update must provision it again.
     const target = await repository();

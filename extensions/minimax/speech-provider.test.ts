@@ -63,6 +63,17 @@ describe("resolveConfig", () => {
     ).toMatchObject({ baseUrl });
   });
 
+  it("leaves the Talk model unset for shared voice model selection", () => {
+    vi.stubEnv("MINIMAX_TTS_MODEL", undefined);
+    const config = provider.resolveTalkConfig?.({
+      cfg: {},
+      baseTtsConfig: {},
+      talkProviderConfig: {},
+      timeoutMs: 30_000,
+    });
+    expect(config?.model).toBeUndefined();
+  });
+
   it("reads from providers.minimax in rawConfig", () => {
     const minimax = {
       baseUrl: "https://custom.api.com",
@@ -218,9 +229,10 @@ describe("MiniMax auth and synthesis", () => {
     [
       "providerConfig",
       { apiKey: "sk-test", speed: 3, vol: -1, pitch: 20 },
-      { voice_setting: { speed: 1, vol: 1, pitch: 0 } },
+      { model: "speech-2.8-hd", voice_setting: { speed: 1, vol: 1, pitch: 0 } },
     ],
   ] as const)("normalizes %s synthesis settings", async (field, settings, expected) => {
+    vi.stubEnv("MINIMAX_TTS_MODEL", undefined);
     mockAudioResponse();
     await synthesize(
       field === "providerOverrides"

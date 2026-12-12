@@ -4365,17 +4365,15 @@ separate contract; incognito resets use the memory actor's selected rows. These
 changes require no schema, durability,
 retention, configuration, or update migration.
 
-Durable Goal management commits its current session reread, reducer, receipt replay,
-expiry pruning, and capacity check in the existing agent executor. Prepared sharing
-and target predicates run in that transaction; host grants retain current caller
-authority without rereading the same database. The existing native receipt publishes
-entry facts before releasing FIFO custody, and close joins accepted persistence.
-Receipt insertion checks capacity in the same SQL statement; rejection rolls back
-the Goal and turn without evicting a still-valid retry receipt.
+Durable Goal management commits its current session reread and compare-and-set
+reducer in the existing agent executor. Prepared sharing and target predicates
+run in that transaction; host grants retain current caller authority without
+rereading the same database. Entry facts publish before FIFO custody is released,
+and close joins accepted persistence.
 Incognito Goals use the memory actor. All durable management calls use the writer;
 opaque SDK lifetime guards run through its existing host grants rather than a native
 fallback. Prepared storage predicates must belong to the selected agent store.
-Receipt validity, retry behavior, schemas, retention, and update behavior are unchanged.
+Schemas, retention, and update behavior are unchanged.
 
 Gateway Board operations prepare their physical target once before selecting the memory
 or durable owner. Custom stores resolve registry rows and physical ownership through the
@@ -7170,11 +7168,12 @@ the existing commit receipts. Manager ordering, live write authority, and commit
 view adoption remain unchanged. Released synchronous persistence methods retain
 their separate native adapter.
 
-The hydration owner freezes decoded transcript snapshots once, including navigation
-maps. Actor seeding, retained exact reads, and identical in-flight readers share the
-same snapshot; bounded selections own their navigation containers and share frozen
-payloads. Public SessionManager getters detach only the hydrated entries they expose, and
-extension context hooks retain writable copies. Rewrite preparation, publication,
+The hydration owner freezes shared bounded transcript snapshots, including navigation
+maps. Actor seeding consumes row sizes and sequences before publishing the shared
+read. Actor replicas and identical in-flight readers share sealed event payloads.
+Full exports and compaction reads each own their decoded events. Public SessionManager
+getters detach shared hydrated entries before exposing them, and extension context
+hooks retain writable copies. Rewrite preparation, publication,
 and rollback keep their separate writable snapshots. Opaque structured-cloneable
 SDK data retains native snapshot semantics. Worker ordering and stored bytes are unchanged.
 
