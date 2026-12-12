@@ -59,61 +59,64 @@ export type SandboxMountPlanInput = {
 export async function prepareSandboxMountPlanFilesystem(
   params: SandboxMountPlanInput,
   assertCurrent?: () => void,
+  prepareSources = true,
 ): Promise<SandboxMountPlan> {
   const selection = resolveSandboxMountSelection(params);
   const namespace = params.namespace;
-  const relativeSkillMount = `${MATERIALIZED_SANDBOX_SKILLS_WORKSPACE}/skills`;
-  const skillTarget = normalizeMountContainerPath(`${params.workdir}/${relativeSkillMount}`);
-  const managedSkillMount =
-    params.workspaceSource === "managed-worktree" &&
-    selection.readOnlyWorkspaceSkillMounts.some((mount) => mount.containerPath === skillTarget)
-      ? path.join(params.workspaceDir, relativeSkillMount)
-      : undefined;
   // A Gateway read-only bind under the workspace is already projected as its own
   // mountpoint (with its writable children intact), so it needs no extra pin.
   const ancestors = resolveProtectedMountAncestors(selection.mounts).filter(
     (ancestor) => !namespace || !gatewaySourceIsReadOnly(namespace, ancestor.hostPath),
   );
-  for (const ancestor of ancestors) {
-    // The managed scaffold below admits its whole ancestor chain once.
-    if (managedSkillMount && isPathInside(ancestor.hostPath, managedSkillMount)) {
-      continue;
-    }
-    // Bind sources must exist before create; engines would otherwise create them
-    // root-owned (Docker) or refuse the bind (Podman). Symlinked ancestors fail closed.
-    const owner = await openFsSafeRoot(ancestor.ownerHostPath, {
-      mode: 0o755,
-      mutationSymlinks: "reject",
-      assertBeforeMutation: assertCurrent,
-    });
-    await owner.mkdir(ancestor.relativePath);
-  }
-  if (managedSkillMount) {
-    // Engine-created nested mountpoints can be owned by a different user namespace.
-    // Allocate the empty scaffold as its workspace owner before mounting read-only
-    // instructions, so normal workspace retention can later remove it without chmod.
-    try {
-      const workspace = await openFsSafeRoot(params.workspaceDir, {
+  if (prepareSources) {
+    const relativeSkillMount = `${MATERIALIZED_SANDBOX_SKILLS_WORKSPACE}/skills`;
+    const skillTarget = normalizeMountContainerPath(`${params.workdir}/${relativeSkillMount}`);
+    const managedSkillMount =
+      params.workspaceSource === "managed-worktree" &&
+      selection.readOnlyWorkspaceSkillMounts.some((mount) => mount.containerPath === skillTarget)
+        ? path.join(params.workspaceDir, relativeSkillMount)
+        : undefined;
+    for (const ancestor of ancestors) {
+      // The managed scaffold below admits its whole ancestor chain once.
+      if (managedSkillMount && isPathInside(ancestor.hostPath, managedSkillMount)) {
+        continue;
+      }
+      // Bind sources must exist before create; engines would otherwise create them
+      // root-owned (Docker) or refuse the bind (Podman). Symlinked ancestors fail closed.
+      const owner = await openFsSafeRoot(ancestor.ownerHostPath, {
         mode: 0o755,
         mutationSymlinks: "reject",
         assertBeforeMutation: assertCurrent,
       });
-      await workspace.mkdir(relativeSkillMount);
-    } catch (error) {
-      // Older fs-safe versions wrap traversal denials as path-alias failures.
-      const permissionError = collectNestedErrorCandidates(error).find(
-        (candidate) => hasErrnoCode(candidate, "EACCES") || hasErrnoCode(candidate, "EPERM"),
-      );
-      if (!permissionError) {
-        throw error;
+      await owner.mkdir(ancestor.relativePath);
+    }
+    if (managedSkillMount) {
+      // Engine-created nested mountpoints can be owned by a different user namespace.
+      // Allocate the empty scaffold as its workspace owner before mounting read-only
+      // instructions, so normal workspace retention can later remove it without chmod.
+      try {
+        const workspace = await openFsSafeRoot(params.workspaceDir, {
+          mode: 0o755,
+          mutationSymlinks: "reject",
+          assertBeforeMutation: assertCurrent,
+        });
+        await workspace.mkdir(relativeSkillMount);
+      } catch (error) {
+        // Older fs-safe versions wrap traversal denials as path-alias failures.
+        const permissionError = collectNestedErrorCandidates(error).find(
+          (candidate) => hasErrnoCode(candidate, "EACCES") || hasErrnoCode(candidate, "EPERM"),
+        );
+        if (!permissionError) {
+          throw error;
+        }
+        const target = path.join(params.workspaceDir, relativeSkillMount);
+        throw new Error(
+          `Cannot prepare sandbox skills mountpoint "${target}": permission denied. ` +
+            "Fix ownership or ACLs on the existing directory and its parents so the gateway user " +
+            "has search (execute) and write access, then retry.",
+          { cause: error },
+        );
       }
-      const target = path.join(params.workspaceDir, relativeSkillMount);
-      throw new Error(
-        `Cannot prepare sandbox skills mountpoint "${target}": permission denied. ` +
-          "Fix ownership or ACLs on the existing directory and its parents so the gateway user " +
-          "has search (execute) and write access, then retry.",
-        { cause: error },
-      );
     }
   }
   const ancestorsByProtectedTarget = new Map(

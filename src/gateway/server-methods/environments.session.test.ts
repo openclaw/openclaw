@@ -1,21 +1,38 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { computeSandboxBrowserRuntimeHash } from "../../agents/sandbox/browser-config-hash.js";
+import {
+  resolveSandboxBrowserDockerCreateConfig,
+  resolveSandboxConfigForAgent,
+} from "../../agents/sandbox/config.js";
+import * as containerEngine from "../../agents/sandbox/container-engine.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
   createPersonalToolParticipant as participant,
   withPersonalToolTurn,
 } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
-import { ensureSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  ensureSessionEntrySync,
+  replaceSessionEntrySync,
+  resetSessionEntryLifecycle,
+} from "../../config/sessions/session-accessor.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
+import { withEnvAsync } from "../../test-utils/env.js";
+import { expectUnauthorizedUpgrade } from "../desktop/desktop.test-support.js";
+import { startObserveGateway } from "../desktop/observe.test-support.js";
+import { createDesktopSessionRegistry } from "../desktop/session-registry.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import * as support from "../worker-environments/service.test-support.js";
 import { environmentsSessionHandlers } from "./environments.session.js";
+import { invokeEnvironment, workerRecord, workerService } from "./environments.test-support.js";
 
 const owner = participant("alice", "Alice");
 const steerer = participant("bob", "Bob");
@@ -88,6 +105,261 @@ function fixture() {
   };
   return { call, service, context, expectRejected, expectAvailable };
 }
+
+it("discovers and observes an existing sandbox browser through the session operator surface", async () => {
+  const config = support.testState.config;
+  const workspace = path.resolve("sandbox-observer-fixture");
+  const skillLibrarySelections = [
+    { skillId: "sample-skill", revision: "a".repeat(64), name: "sample", ownerProfileId: null },
+  ];
+  replaceSessionEntrySync(
+    { ...identity, storePath: config.session!.store },
+    {
+      sessionId: identity.sessionId,
+      updatedAt: 1,
+      spawnedBy: "agent:main:parent",
+      spawnedWorkspaceDir: workspace,
+      spawnedCwd: path.join(workspace, "nested"),
+      skillLibrarySelections,
+    },
+  );
+  config.agents = {
+    ...config.agents,
+    defaults: {
+      ...config.agents?.defaults,
+      sandbox: {
+        mode: "all",
+        scope: "session",
+        browser: { enabled: true },
+        docker: { user: "1000:1000" },
+      },
+    },
+  };
+  config.tools = { sandbox: { tools: { allow: ["browser"] } } };
+  const cfg = {
+    ...resolveSandboxConfigForAgent(config, identity.agentId),
+    scope: "agent" as const,
+  };
+  const skillsHash = createHash("sha256")
+    .update(JSON.stringify(skillLibrarySelections))
+    .digest("hex");
+  const layout = resolveSandboxWorkspaceLayoutPaths({
+    cfg,
+    rawSessionKey: identity.sessionKey,
+    agentId: identity.agentId,
+    workspaceDir: workspace,
+    isolationSubject: {
+      kind: "session",
+      sessionKey: `${identity.sessionKey}:skills:${skillsHash}`,
+    },
+  });
+  const docker = resolveSandboxBrowserDockerCreateConfig({
+    docker: cfg.docker,
+    browser: cfg.browser,
+  });
+  const configHash = computeSandboxBrowserRuntimeHash({
+    ...layout,
+    cfg,
+    docker,
+    managedMounts: [`${layout.workspaceDir}:${docker.workdir}:z`],
+  });
+  const id = "a".repeat(64);
+  const inspect = {
+    Id: id,
+    State: { Running: true, Paused: false },
+    Labels: {
+      "openclaw.sessionKey": layout.scopeKey,
+      "openclaw.sandboxBrowser": "1",
+      "openclaw.configHash": configHash,
+    },
+    Mounts: [{ Type: "bind", Source: layout.workspaceDir, Destination: docker.workdir, RW: true }],
+    Tmpfs: {},
+    Env: ["OPENCLAW_BROWSER_NOVNC_PASSWORD=example1"],
+    Ports: { [`${cfg.browser.noVncPort}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: "40608" }] },
+  };
+  const execute = vi
+    .spyOn(containerEngine, "execContainer")
+    .mockImplementation(async (_engine, args) => {
+      if (args[0] === "context") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ Host: "unix:///var/run/docker.sock" }),
+          stderr: "",
+        };
+      }
+      if (args[0] === "inspect" && args[2]?.includes('"Id"')) {
+        return { code: 0, stdout: JSON.stringify(inspect), stderr: "" };
+      }
+      throw new Error(`Unexpected Docker operation: ${JSON.stringify(args)}`);
+    });
+  const desktopSessionRegistry = createDesktopSessionRegistry();
+  const environment = workerRecord({ state: "attached" });
+  const service = workerService({
+    getSessionAttachmentStatus: () => ({
+      attachment: {
+        ...identity,
+        environmentId: environment.environmentId,
+        ownerEpoch: 1,
+        generation: 1,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        closedAtMs: null,
+      },
+      environment,
+    }),
+  });
+  const context = createDirectChatContext({
+    getRuntimeConfig: () => config,
+    desktopSessionRegistry,
+    workerEnvironmentService: { ...service, startTunnel: vi.fn(), stopTunnel: vi.fn() },
+  });
+  const client = createOperatorClient({ profileId: owner.profileId, scopes: ["operator.admin"] });
+  const cleanup: Array<() => Promise<void>> = [];
+  const statusRequest = { sessionKey: identity.sessionKey, includeSandboxBrowser: true };
+  const status = (operator = client, isCurrent?: () => boolean) =>
+    invokeEnvironment("environments.session.status", statusRequest, context, operator, isCurrent);
+  const expectWorkerStatusWithoutSandbox = async (operator = client) => {
+    const [ok, body] = await status(operator);
+    expect(ok).toBe(true);
+    expect(body).toMatchObject({ closed: false });
+    expect(body).not.toHaveProperty("sandboxBrowser");
+  };
+  try {
+    expect(await status()).toMatchObject([
+      true,
+      {
+        closed: false,
+        sandboxBrowser: {
+          sessionId: identity.sessionId,
+          environment: { id: `sandbox:${identity.sessionKey}`, desktop: true },
+        },
+      },
+    ]);
+    environment.desktopAvailable = true;
+    execute.mockClear();
+    await expectWorkerStatusWithoutSandbox();
+    expect(execute).not.toHaveBeenCalled();
+    environment.desktopAvailable = false;
+    const nonAdmin = createOperatorClient({
+      profileId: owner.profileId,
+      scopes: ["operator.read"],
+    });
+    await expectWorkerStatusWithoutSandbox(nonAdmin);
+    expect(execute).not.toHaveBeenCalled();
+
+    const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
+    bindings.push({ HostIp: "0.0.0.0", HostPort: "40608" });
+    await expectWorkerStatusWithoutSandbox();
+    bindings.pop();
+    inspect.Labels["openclaw.configHash"] = "stale";
+    await expectWorkerStatusWithoutSandbox();
+    inspect.Labels["openclaw.configHash"] = configHash;
+    const [mount] = inspect.Mounts.splice(0);
+    await expectWorkerStatusWithoutSandbox();
+    if (mount) {
+      inspect.Mounts.push(mount);
+    }
+
+    const inspectDocker = execute.getMockImplementation()!;
+    execute.mockImplementation(async (engine, args, options) =>
+      args[0] === "inspect"
+        ? { code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" }
+        : inspectDocker(engine, args, options),
+    );
+    await expectWorkerStatusWithoutSandbox();
+    execute.mockRejectedValueOnce(Object.assign(new Error("docker not found"), { code: "ENOENT" }));
+    await expectWorkerStatusWithoutSandbox();
+    execute.mockImplementation(inspectDocker);
+    await withEnvAsync(
+      { DOCKER_CONTEXT: undefined, DOCKER_HOST: "ssh://docker.example.test" },
+      async () => {
+        execute.mockClear();
+        await expectWorkerStatusWithoutSandbox();
+        expect(execute).not.toHaveBeenCalled();
+      },
+    );
+    let current = true;
+    execute.mockImplementation(async (engine, args, options) => {
+      if (args[0] === "inspect") {
+        current = false;
+      }
+      return inspectDocker(engine, args, options);
+    });
+    expect(await status(client, () => current)).toMatchObject([
+      false,
+      undefined,
+      { message: "Conversation environment access expired. Reconnect and retry." },
+    ]);
+    execute.mockImplementation(inspectDocker);
+    const [observed, result] = await invokeEnvironment(
+      "desktop.observe",
+      {
+        source: { kind: "sandbox", sessionKey: identity.sessionKey },
+      },
+      context,
+      client,
+    );
+    expect(observed).toBe(true);
+    expect(result).toMatchObject({
+      transport: "rfb",
+      control: false,
+      preauthenticated: true,
+      wsPath: expect.stringMatching(/^\/desktop\/observe\?token=/),
+    });
+    expect(JSON.stringify(result)).not.toContain("example1");
+    expect(result).not.toHaveProperty("vncPassword");
+    const observerUrl = await startObserveGateway(cleanup, desktopSessionRegistry);
+    await resetSessionEntryLifecycle({
+      agentId: identity.agentId,
+      storePath: config.session!.store!,
+      target: { canonicalKey: identity.sessionKey, storeKeys: [identity.sessionKey] },
+      buildNextEntry: () => ({
+        sessionId: identity.sessionId,
+        lifecycleRevision: "reset",
+        updatedAt: 2,
+      }),
+    });
+    await expectUnauthorizedUpgrade(observerUrl + result.wsPath, cleanup);
+    config.agents.defaults!.sandbox!.browser!.enabled = false;
+    execute.mockClear();
+    const [disabled, , error] = await invokeEnvironment(
+      "desktop.observe",
+      {
+        source: { kind: "sandbox", sessionKey: identity.sessionKey },
+      },
+      context,
+      client,
+    );
+    expect(disabled).toBe(false);
+    expect(error.message).toContain("No running headed sandbox browser");
+    expect(execute).not.toHaveBeenCalled();
+
+    config.agents.defaults!.sandbox!.browser!.enabled = true;
+    replaceSessionEntrySync(
+      { ...identity, storePath: config.session!.store },
+      {
+        sessionId: identity.sessionId,
+        lifecycleRevision: "reset",
+        updatedAt: 3,
+        localWorkspaceHandoff: {
+          worktreeId: "unfinished-checkout",
+          fromSessionId: "predecessor",
+          toSessionId: identity.sessionId,
+          lifecycleRevision: "reset",
+          projectionRevision: 1,
+        },
+      },
+    );
+    await expectWorkerStatusWithoutSandbox();
+    expect(execute).not.toHaveBeenCalled();
+  } finally {
+    execute.mockRestore();
+    await desktopSessionRegistry.stopAll();
+    for (const dispose of cleanup.toReversed()) {
+      await dispose();
+    }
+  }
+});
 
 it("rejects ambiguous presentation but permits creation without presentation", async () => {
   const test = fixture();

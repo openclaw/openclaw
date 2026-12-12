@@ -219,7 +219,7 @@ copies stream from disk. SSH and remote workspace transfers still buffer each fi
 **`docker.binds`** mounts additional host directories; global and per-agent binds are merged.
 
 **Sandboxed browser** (`sandbox.browser.enabled`, default `false`): Chromium + CDP in a container. Does not require `browser.enabled` in `openclaw.json`.
-noVNC observer access is password-protected and brokered through a one-time, authenticated bootstrap URL. The observer URL is deliberately omitted from model-visible system prompt context.
+For a running headed Docker sandbox browser, an `operator.admin` can open the session’s **Desktop** pane to watch or explicitly **Take control**. The Gateway issues a fresh single-use observer ticket for each connection and relays the existing loopback noVNC transport, keeping the VNC password server-side. Observer tickets and credentials stay out of model-visible context. Opening the pane does not provision a browser; `headless` must be `false` and `noVncEnabled` must be `true`. See [Sandboxed browser](/gateway/sandboxing/docker-backend#sandboxed-browser).
 
 - `allowHostControl: false` (default) blocks sandboxed sessions from targeting the host browser.
 - `network` defaults to `openclaw-sandbox-browser` (dedicated bridge network). Set to `bridge` only when you explicitly want global bridge connectivity. `"none"` is unsupported because CDP ports must be published to the host; `"host"` is blocked too. On upgrade, `openclaw doctor --fix` disables sidecars affected by a persisted `"none"` value and restores the dedicated network without silently enabling egress.

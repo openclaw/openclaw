@@ -27,12 +27,11 @@ import {
   stopCachedBrowserBridge,
   stopCachedBrowserBridgesForContainer,
 } from "./browser-bridges.js";
-import { computeSandboxBrowserConfigHash } from "./config-hash.js";
+import { computeSandboxBrowserRuntimeHash } from "./browser-config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import {
   SANDBOX_BROWSER_IMAGE_CONTRACT_EPOCH,
   SANDBOX_BROWSER_SECURITY_HASH_EPOCH,
-  SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
 } from "./constants.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
@@ -45,7 +44,6 @@ import {
   readDockerContainerEnvVar,
   readDockerContainerLabel,
   readDockerPort,
-  resolveDockerEnvPolicyEpoch,
 } from "./docker.js";
 import { compareSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
 import {
@@ -61,7 +59,6 @@ import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import { isToolAllowed } from "./tool-policy.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import { validateNetworkMode } from "./validate-sandbox-security.js";
-import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 const HOT_BROWSER_WINDOW_MS = 5 * 60 * 1000;
 const CDP_SOURCE_RANGE_ENV_KEY = "OPENCLAW_BROWSER_CDP_SOURCE_RANGE";
@@ -268,24 +265,11 @@ async function ensureSandboxBrowserContainer(
     tmpfs: browserDockerCfg.tmpfs,
   });
   params.assertCurrent?.();
-  const expectedHash = computeSandboxBrowserConfigHash({
+  const expectedHash = computeSandboxBrowserRuntimeHash({
+    cfg: params.cfg,
     docker: browserDockerCfg,
-    dockerEnvPolicyEpoch: resolveDockerEnvPolicyEpoch(browserDockerCfg.env),
-    browser: {
-      cdpPort: params.cfg.browser.cdpPort,
-      vncPort: params.cfg.browser.vncPort,
-      noVncPort: params.cfg.browser.noVncPort,
-      headless: params.cfg.browser.headless,
-      noVncEnabled: params.cfg.browser.noVncEnabled,
-      autoStartTimeoutMs: params.cfg.browser.autoStartTimeoutMs,
-      cdpSourceRange,
-    },
-    securityEpoch: SANDBOX_BROWSER_SECURITY_HASH_EPOCH,
-    workspaceAccess: params.cfg.workspaceAccess,
     workspaceDir: params.workspaceDir,
     agentWorkspaceDir: params.agentWorkspaceDir,
-    mountFormatVersion: SANDBOX_MOUNT_FORMAT_VERSION,
-    createArgsEpoch: SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
     managedMounts: mountPlan.binds,
   });
 

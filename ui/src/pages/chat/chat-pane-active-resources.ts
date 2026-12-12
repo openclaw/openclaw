@@ -1,11 +1,11 @@
+import type { EnvironmentSummary } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import {
-  desktopSourceForEnvironment,
-  loadDesktopEnvironments,
+  desktopNodeId,
   resolveChatPaneDesktopTarget,
 } from "../../components/desktop/desktop-source.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -402,22 +402,19 @@ export class ChatPaneActiveResources {
       if (
         typeof source !== "string" ||
         source === "gateway" ||
-        (desktopSourceForEnvironment({ id: source }).kind === "environment" && !session.sessionId)
+        (!session.sessionId && !desktopNodeId(source))
       ) {
         this.publishDesktop(owner, null);
         return;
       }
-      const target = await loadDesktopEnvironments(owner.client, {
-        target: Promise.resolve(source),
-        isCurrent: current,
-        recoverToPicker: false,
+      const environment = await owner.client.request<EnvironmentSummary>("environments.status", {
+        environmentId: source,
       });
       if (!current()) {
         return;
       }
-      const environment = target?.environments.find((entry) => entry.id === source);
       if (
-        !environment ||
+        environment.id !== source ||
         environment.status !== "available" ||
         environment.desktop !== true ||
         (environment.type === "worker" &&

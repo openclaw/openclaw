@@ -63,7 +63,12 @@ describe("session desktop connection", () => {
     options: Partial<
       Pick<
         ReturnType<typeof createPanel>,
-        "embedded" | "documentMode" | "sessionKey" | "requestedSource" | "onFocusTargetChange"
+        | "embedded"
+        | "documentMode"
+        | "documentControl"
+        | "sessionKey"
+        | "requestedSource"
+        | "onFocusTargetChange"
       >
     > = {},
     authenticate = true,
@@ -90,6 +95,73 @@ describe("session desktop connection", () => {
     await mountPanel(panel);
     return { panel, gateway, connect, disconnect };
   }
+
+  it.each(["session", "pop-out"] as const)(
+    "opens the sandbox browser %s view-only and requests explicit takeover",
+    async (surface) => {
+      const sessionKey = "global";
+      const agentId = "research";
+      const source = { kind: "sandbox", sessionKey, agentId };
+      const environment = {
+        id: `sandbox:${agentId}/${sessionKey}`,
+        type: "local",
+        label: "Sandbox browser",
+        status: "available",
+        desktop: true,
+      } satisfies EnvironmentSummary;
+      const request = requests({
+        "environments.session.status": () => ({
+          attachment: { sessionId: "sandbox-session" },
+          closed: false,
+          environment: { ...desktopEnvironment, desktop: false },
+          sandboxBrowser: { sessionId: "sandbox-session", environment },
+        }),
+      });
+      const onFocusTargetChange = vi.fn();
+      const { panel, connect } = await mount(request, {
+        sessionKey,
+        onFocusTargetChange,
+        ...(surface === "session"
+          ? { requestedSource: { sessionKey, agentId, sessionId: "sandbox-session" } }
+          : { requestedSource: environment.id, documentMode: true, documentControl: true }),
+      });
+      await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
+      expect(request).toHaveBeenCalledWith("environments.session.status", {
+        sessionKey,
+        agentId,
+        includeSandboxBrowser: true,
+      });
+      expect(request).toHaveBeenLastCalledWith("desktop.observe", { source, control: false });
+      clickPanelButton(panel, 'button[aria-label="Take control"]');
+      await waitForSolid(() =>
+        expect(request).toHaveBeenLastCalledWith("desktop.observe", {
+          source,
+          control: true,
+        }),
+      );
+      expect(onFocusTargetChange).toHaveBeenLastCalledWith({
+        kind: "desktop",
+        source: environment.id,
+        control: false,
+      });
+    },
+  );
+
+  it("keeps a stale closed attachment from opening Host Desktop", async () => {
+    const request = requests({
+      "environments.session.status": () => ({
+        attachment: { sessionId: "previous-session" },
+        closed: true,
+        environment: desktopEnvironment,
+      }),
+    });
+    const { panel, connect } = await mount(request, {
+      requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
+    });
+    await waitForSolid(() => expect(panel.textContent).toContain("This desktop is unavailable"));
+    expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+    expect(connect).not.toHaveBeenCalled();
+  });
 
   it("keeps a live source when a property burst restores the same connection inputs", async () => {
     const request = requests({ "environments.status": () => desktopEnvironment });

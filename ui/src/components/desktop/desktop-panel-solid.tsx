@@ -17,6 +17,7 @@ import { createDesktopAudio } from "./desktop-audio.ts";
 import { desktopCanvas, DesktopClient } from "./desktop-client.ts";
 import { DesktopDocumentView } from "./desktop-document-view.tsx";
 import { openDesktopFocus } from "./desktop-focus-window.ts";
+import { desktopSourceForEnvironment, sandboxDesktopSource } from "./desktop-inventory.ts";
 import { createDesktopMobileKeyboard } from "./desktop-mobile-keyboard.ts";
 import type {
   DesktopPanelInputs,
@@ -35,7 +36,6 @@ import {
   createDesktopPictureInPicture,
   type DesktopPictureInPicture,
 } from "./desktop-picture-in-picture.ts";
-import { desktopSourceForEnvironment } from "./desktop-source.ts";
 import sessionPanelRailStyles from "../../styles/session-panel-rail.css?inline";
 import desktopStyles from "./desktop-panel.css?inline";
 
@@ -360,7 +360,9 @@ function DesktopPresentation(props: {
     openDesktopFocus(
       target.basePath,
       target.source,
-      target.workspaceControls ? false : target.control,
+      target.control &&
+        !target.workspaceControls &&
+        !(target.source && sandboxDesktopSource(target.source)),
     );
   };
   // Stable options identity; getters consume current owner facts without remounting the viewer.

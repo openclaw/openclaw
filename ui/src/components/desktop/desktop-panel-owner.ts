@@ -11,6 +11,7 @@ import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { createDockLayout } from "../dock-layout.ts";
 import type { DesktopPanelToggleDetail } from "../panel-toggle-contract.ts";
 import * as desktopTransport from "./desktop-client.ts";
+import { desktopSourceForEnvironment, sandboxDesktopSource } from "./desktop-inventory.ts";
 import {
   DesktopConnectionHandoff,
   releaseDesktopObservation,
@@ -28,7 +29,7 @@ import {
 import type { DesktopPanelState, DesktopSizingMode } from "./desktop-panel-state.ts";
 import { projectDesktopPanelView } from "./desktop-panel-view-data.ts";
 import { DesktopSessionOwner } from "./desktop-session-owner.ts";
-import { desktopSourceForEnvironment, sameDesktopTarget } from "./desktop-source.ts";
+import { sameDesktopTarget } from "./desktop-source.ts";
 import { createDesktopHostSetupOwner } from "./host-desktop-setup.ts";
 
 registerDesktopEnglish();
@@ -210,12 +211,13 @@ export function createDesktopPanel(
       void refreshEnvironments();
     }
     dockLayout.syncReservation();
+    const sandbox = currentSource?.kind === "sandbox";
     host.onFocusTargetChange?.({
       kind: "desktop",
-      control: controlling,
+      control: !sandbox && controlling,
       ...(selection === "picker"
         ? {}
-        : selection === "explicit" || host.sessionKey === null
+        : sandbox || selection === "explicit" || host.sessionKey === null
           ? { source: currentId }
           : { session: host.sessionKey }),
     });
@@ -361,7 +363,10 @@ export function createDesktopPanel(
       if (requestedSource !== undefined) {
         selection = "resolved";
         notify();
-        await connectEnvironment(requestedSource, host.documentControl);
+        await connectEnvironment(
+          requestedSource,
+          host.documentControl && !sandboxDesktopSource(requestedSource),
+        );
       } else if (host.requestedSource !== null || host.sessionKey !== null) {
         noticeText = hostSetup.view() ? null : t("desktop.sourceUnavailable");
         notify();
