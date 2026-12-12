@@ -10,6 +10,7 @@ import {
   createTempDirTracker,
   useAutoCleanupTempDirTracker,
 } from "../../../test/helpers/temp-dir.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import * as directoryDurability from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { createVerifiedSqliteSnapshot } from "../../infra/sqlite-snapshot.js";
@@ -475,6 +476,74 @@ async function runAction(action: Action, fixture: Fixture) {
 }
 
 describe("cold current transcript lifecycle", () => {
+  it("detaches an archived session while a second connection admits unrelated work", async () => {
+    const { scope, entry } = await createColdCurrentSession();
+    await replaceSessionEntry(scope, { ...entry, archivedAt: 1 });
+    const config = {
+      ...maintenanceConfig(scope.storePath),
+      session: {
+        store: scope.storePath,
+        maintenance: { coldStorage: { enabled: true, afterDays: 30, detachArchivedAfterDays: 1 } },
+      },
+    };
+    using connection = new DatabaseSync(scope.storePath, { timeout: 0 });
+    const run = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
+    const sessionId = "unrelated-admission";
+    const sessionKey = `agent:main:${sessionId}`;
+    let admitted = false;
+    vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
+      (params) =>
+        run(
+          params.expectedMessageType === "reclaimed" && params.diagnostics?.kind === "cold-detach"
+            ? {
+                ...params,
+                withWriteAdmission: (execute, diagnostics, operation) =>
+                  params.withWriteAdmission(
+                    (refusal) => {
+                      if (!admitted) {
+                        const updatedAt = Date.now();
+                        connection
+                          .prepare(
+                            "INSERT INTO session_nodes (session_key, current_session_id, entry_json, entry_valid, updated_at) VALUES (?, ?, ?, 1, ?)",
+                          )
+                          .run(
+                            sessionKey,
+                            sessionId,
+                            JSON.stringify({ sessionId, updatedAt }),
+                            updatedAt,
+                          );
+                        registerAgentRunContext(sessionId, {
+                          sessionKey,
+                          sessionId,
+                          projectSessionActive: true,
+                        });
+                        admitted = true;
+                      }
+                      return execute(refusal);
+                    },
+                    diagnostics,
+                    operation,
+                  ),
+              }
+            : params,
+        ),
+    );
+    try {
+      await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+        detachedSessions: 1,
+      });
+      expect(admitted).toBe(true);
+      expect(loadSessionEntry(scope)).toBeUndefined();
+      expect(
+        connection
+          .prepare("SELECT current_session_id FROM session_nodes WHERE session_key = ?")
+          .get(sessionKey),
+      ).toMatchObject({ current_session_id: sessionId });
+    } finally {
+      clearAgentRunContext(sessionId);
+    }
+  });
+
   it("detaches an old archived file-backed session only when opted in", async () => {
     const { archivePath, scope, entry, database, descriptor } = await createColdCurrentSession();
     const chunks = readSessionColdChunks(database(), descriptor);
@@ -511,9 +580,10 @@ describe("cold current transcript lifecycle", () => {
       code: "ENOENT",
     });
     await fs.writeFile(manifestPath, "conflicting manifest");
-    await expect(runSessionColdStorageMaintenance({ config: enabled })).rejects.toThrow(
-      /archive collision/,
-    );
+    await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
+      detachedSessions: 0,
+      detachError: expect.stringContaining("Archived session detachment failed"),
+    });
     expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
     expect(await fs.readFile(archivePath)).toEqual(bytes);
     await fs.unlink(manifestPath);
