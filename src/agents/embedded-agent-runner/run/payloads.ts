@@ -488,6 +488,8 @@ export function buildEmbeddedRunPayloads(params: {
     textStart = segment.textEnd;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
+  hasIntentionalSilentFinal ||=
+    !hasUserFacingReply && params.preparedTerminalReply?.terminalReply.disposition === "silent";
   // Native projections with no assistant text still deliver their committed reply.
   replyItems.push(...sourceReplyStateFor([...pendingAuthoredReplies]).replyItems);
   // A conversational NO_REPLY is an authored outcome, not a missing answer.

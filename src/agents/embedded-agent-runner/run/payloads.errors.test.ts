@@ -18,6 +18,7 @@ import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { formatBillingErrorMessage } from "../../failover/user-copy.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../sandbox/runtime-status.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
@@ -42,6 +43,16 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
       expect(buildPayloads({ assistantTexts: ["NO_REPLY"], lastToolError })).toHaveLength(0);
     },
   );
+
+  it("does not append a bash warning when only the prepared terminal reply is silent", () => {
+    expect(
+      buildPayloads({
+        assistantTexts: [],
+        preparedTerminalReply: prepareAgentRunTerminalReply({ rawText: "NO_REPLY" }),
+        lastToolError: { toolName: "bash", error: "ls: No such file or directory" },
+      }),
+    ).toHaveLength(0);
+  });
 
   it("does not append a bash warning after the agent edits its Slack answer and finishes silently", () => {
     expect(
