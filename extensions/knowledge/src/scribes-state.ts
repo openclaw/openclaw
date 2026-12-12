@@ -402,6 +402,9 @@ async function readMessages(host: ScribeReader, session: ScribeSession, agentId:
 const messageTime = (message: unknown) =>
   isRecord(message) && typeof message.timestamp === "number" ? message.timestamp : undefined;
 
+const reportsCompletion = (result?: ScribeResult) =>
+  result?.state === "done" || result?.state === "on";
+
 async function findSavedRecords(
   feature: Page["feature"],
   sessionKey: string | undefined,
@@ -488,13 +491,14 @@ export async function loadScribes(
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
-      if (feature && (result?.state === "done" || result?.state === "on")) {
+      if (feature && reportsCompletion(result)) {
+        const bounds = latest ? loaded?.bounds : reply;
         snapshot.savedRecords = await findSavedRecords(
           feature,
           latest ? latest.sessionKey : session?.key,
           latest ? latest.sessionId : session?.sessionId,
-          latest ? latest.runAtMs : reply?.since,
-          latest ? latest.ts : reply?.until,
+          bounds?.since,
+          bounds?.until,
         );
       }
       if (job?.payload?.message !== undefined) {
@@ -525,13 +529,14 @@ async function loadRuns(
   const runs = result?.entries ?? [];
   const at = job.state.lastRunAtMs;
   const latest = at === undefined ? undefined : runs.find((run) => run.runAtMs === at);
+  let bounds: { since?: number; until?: number } | undefined;
   await Promise.all(
     (detail ? runs : latest ? [latest] : []).map(async (run) => {
       if (run.status === "skipped") {
         return;
       }
       run.report = statusFromText(run.summary ?? "");
-      if (run.report || !run.sessionKey || run.runAtMs === undefined) {
+      if (!run.sessionKey || run.runAtMs === undefined) {
         return;
       }
       const execution = {
@@ -539,10 +544,16 @@ async function loadRuns(
         end: run.ts,
         shared: !isCronRunSessionKey(run.sessionKey),
       };
-      if (run.sessionKey === session?.key) {
-        run.report = parseScribeResult(messages, execution).result;
+      if (run === latest && !execution.shared) {
+        bounds = { since: execution.start, until: execution.end };
       }
-      if (!run.report) {
+      const needsTurn = run === latest && execution.shared && Boolean(run.sessionId);
+      if (run.report && (!needsTurn || !reportsCompletion(run.report))) {
+        return;
+      }
+      let turn =
+        run.sessionKey === session?.key ? parseScribeResult(messages, execution) : undefined;
+      if (!turn?.result) {
         const history = await host
           .request<{ messages?: unknown[] }>("cron.history", {
             id: job.id,
@@ -551,11 +562,15 @@ async function loadRuns(
             limit: 20,
           })
           .catch(() => undefined);
-        run.report = parseScribeResult(history?.messages ?? [], execution).result;
+        turn = parseScribeResult(history?.messages ?? [], execution);
+      }
+      run.report ??= turn.result;
+      if (needsTurn) {
+        bounds = turn;
       }
     }),
   );
-  return { runs, latest };
+  return { runs, latest, bounds };
 }
 
 // Total rows of one sessions.list query; undefined when the Gateway did not count them.

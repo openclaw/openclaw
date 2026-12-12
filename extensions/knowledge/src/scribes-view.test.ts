@@ -727,7 +727,7 @@ it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
       ],
     });
     invoke.mockResolvedValue({
-      items: [reviewClaim(40)],
+      items: [5, 40, 60].map(reviewClaim),
       nextBefore: null,
     });
     expect(statusText(await render())).toContain(
@@ -735,6 +735,19 @@ it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
     );
   },
 );
+
+it("counts only the scheduled turn in a shared chat even with a complete summary", async () => {
+  const run = { ...childRun(), sessionKey: "s-review" };
+  const messages = scheduledReply();
+  const { render, invoke } = reviewHistory([run], { "s-review": messages });
+  invoke.mockResolvedValue({ items: [5, 60].map(reviewClaim), nextBefore: null });
+  const view = await render();
+  expect(statusText(view)).toContain("No saves found for this run");
+  expect(view.textContent).toContain("Scribe reported: 9 claims written");
+  messages.length = 0;
+  expect(statusText(await render())).toContain("Couldn’t check what was saved");
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
 
 it("ignores an ordinary reply while a run in the former conversation waited to start", async () => {
   const run = { ...childRun(), sessionKey: "s-old", summary: "Checked" };
