@@ -263,26 +263,18 @@ function expectSessionDeleted() {
 describe("dispatchCronDelivery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    deliverOutboundPayloadsMock.mockReset().mockImplementation(async (delivery) => {
-      const results = delivery.payloads.map(
-        (payload: DispatchCronDeliveryParams["deliveryPayloads"][number], index: number) => {
+    deliverOutboundPayloadsMock
+      .mockReset()
+      .mockImplementation(async (delivery: InternalDeliverOutboundPayloadsParams) => {
+        const results = delivery.payloads.map((payload, index) => {
           delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
-          return { channel: delivery.channel, messageId: `delivered-report-${index}` };
-        },
-      );
-      const payloadOutcomes = results.map(
-        (result: { channel: string; messageId: string }, index: number) => ({
-          index,
-          status: "sent" as const,
-          results: [result],
-        }),
-      );
-      for (const outcome of payloadOutcomes) {
-        delivery.onPayloadDeliveryOutcome?.(outcome);
-      }
-      delivery.onDeliveryBatch?.(true);
-      return results;
-    });
+          const result = { channel: delivery.channel, messageId: `delivered-report-${index}` };
+          delivery.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+          return result;
+        });
+        delivery.onDeliveryBatch?.(true);
+        return results;
+      });
     vi.spyOn(deliveryQueueSqlite, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,

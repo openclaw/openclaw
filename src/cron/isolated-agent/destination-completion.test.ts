@@ -238,54 +238,40 @@ it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] 
   "preserves only confirmed provider delivery after bookkeeping failure: %s",
   (kind) =>
     withCompletionFixture(async (fixture) => {
+      const { params } = fixture;
       const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(
         async ({ onPlatformSendDispatch }) => {
           await onPlatformSendDispatch?.();
+          const result = { channel: "telegram" as const, messageId: "confirmed-report" };
           return {
-            channel: "telegram",
-            messageId: "confirmed-report",
+            ...result,
             target: { kind: "chat", id: "12345" },
-            ...(kind === "incomplete aggregate"
-              ? {
-                  receipt: createMessageReceiptFromOutboundResults({
-                    results: [
-                      { channel: "telegram", messageId: "confirmed-report" },
-                      { channel: "telegram", messageId: "" },
-                    ],
-                  }),
-                }
-              : {}),
+            receipt:
+              kind === "incomplete aggregate"
+                ? createMessageReceiptFromOutboundResults({
+                    results: [result, { channel: "telegram", messageId: "" }],
+                  })
+                : undefined,
           };
         },
       );
       installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
-      fixture.params.deliveryBestEffort = kind === "best-effort";
-      usePerPeerSessions(fixture.params);
+      params.deliveryBestEffort = kind === "best-effort";
+      usePerPeerSessions(params);
       await prepareDelivery(fixture, { mode: "announce", channel: "telegram", to: "12345" });
       setReport(fixture, "ACK report");
-      const route =
-        fixture.params.resolvedDelivery.ok && fixture.params.resolvedDelivery.sessionRoute;
+      const route = params.resolvedDelivery.ok && params.resolvedDelivery.sessionRoute;
       assert(route);
-      const execution = {
-        ...fixture.scope,
-        sessionKey: route.sessionKey,
-        sessionId: "persistent-run",
-      };
+      const execution = { ...fixture.scope, sessionKey: route.sessionKey };
       await replaceSessionEntry(execution, {
-        sessionId: execution.sessionId,
-        lifecycleRevision: "run-generation",
+        sessionId: params.sessionId,
+        lifecycleRevision: params.lifecycleRevision,
         updatedAt: 1,
       });
-      Object.assign(fixture.params, {
-        agentSessionKey: route.sessionKey,
-        runSessionKey: route.sessionKey,
-        sessionId: execution.sessionId,
-      });
+      params.agentSessionKey = route.sessionKey;
+      params.runSessionKey = route.sessionKey;
       fixture.job.sessionTarget = `session:${route.sessionKey}`;
-      fixture.params.deliveryPayloads = [
-        { text: "Hidden canceled payload" },
-        { text: "ACK report" },
-      ];
+      params.deliveryPayloads.unshift({ text: "Hidden canceled payload" });
       const registry = getActivePluginRegistry();
       assert(registry);
       const cancelHidden: PluginHookHandlerMap["message_sending"] = (event) =>
@@ -310,17 +296,13 @@ it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] 
         )
         .mockRejectedValueOnce(new Error(warning));
       try {
-        const result = await dispatchCronDelivery(fixture.params);
+        const result = await dispatchCronDelivery(params);
         expect(sendText).toHaveBeenCalledOnce();
         if (kind !== "incomplete aggregate") {
           expect(ack).toHaveBeenCalledOnce();
           expectDeliveryWarning(result, expect.stringContaining(warning));
           expect(result.deliveryState.status).toBe("delivered");
-          const visible = (await readConversationMessages(execution)).map(
-            readTranscriptEventMessage,
-          );
-          expect(visible).toHaveLength(1);
-          expect(visible[0]?.content).toEqual([{ type: "text", text: "ACK report" }]);
+          await expectReport(execution, "ACK report");
         } else {
           expect(result.delivered).not.toBe(true);
           expect(result.deliveryState.status).toBe("unknown");

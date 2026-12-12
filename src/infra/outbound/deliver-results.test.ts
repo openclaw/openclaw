@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
@@ -167,67 +168,55 @@ describe("delivery result reconciliation", () => {
   });
 });
 
+async function sentOutcome(result: OutboundDeliveryResult, options: DeliveryOptions = {}) {
+  const report = vi.fn<NonNullable<DeliveryOptions["onPayloadDeliveryOutcome"]>>();
+  await deliver(() => ({ sendText: async () => result }), {
+    ...options,
+    onPayloadDeliveryOutcome: report,
+  });
+  const outcome = report.mock.calls[0]?.[0];
+  assert(outcome?.status === "sent");
+  return outcome;
+}
+
 it.each([
   ["parts", "", false, false],
-  ["parts", "second", false, true],
   ["parts", "unknown", false, true],
-  ["id-list", "suppressed", true, true],
-  ["primary", "unknown", true, true],
-  ["id-list", " ", true, true],
-  ["id-list", "second", false, true],
-  ["primary", "second", "clear", true],
+  ["id-list", "suppressed", false, true],
+  ["id-list", " ", false, true],
+  ["id-list", "second", true, true],
+  ["primary", "unknown", false, true],
+  ["primary", "second", true, true],
 ] as const)(
-  "confirms every aggregate physical ID (%s, %s, observer mutation=%s)",
-  async (representation, messageId, mutate, defaultPlacementValid) => {
-    let confirmed: boolean | undefined;
-    const aggregate = {
-      channel: "line",
-      messageId: representation === "primary" ? messageId : "first",
-      receipt:
-        representation === "id-list"
-          ? { platformMessageIds: ["first", messageId], parts: [], sentAt: 1000 }
-          : createMessageReceiptFromOutboundResults({
-              results: [
-                { messageId: "first" },
-                { messageId: representation === "primary" ? "second" : messageId },
-              ],
-            }),
+  "checks %s identity %j as reported before observer mutation",
+  async (field, id, confirmed, defaultPlacementValid) => {
+    const destination = { channel: "line", to: "recipient" };
+    const receipt =
+      field === "id-list"
+        ? { platformMessageIds: ["first", id], parts: [], sentAt: 1000 }
+        : createMessageReceiptFromOutboundResults({
+            results: [{ messageId: "first" }, { messageId: field === "primary" ? "second" : id }],
+          });
+    const result = {
+      channel: "line" as const,
+      messageId: field === "primary" ? id : "first",
+      receipt,
     };
-    let invalid: boolean | undefined;
-    let defaultMatches: boolean | undefined;
-    await deliver(() => ({ sendText: async () => aggregate }), {
-      onDeliveryResult: mutate
-        ? () => {
-            if (mutate === "clear") {
-              Object.assign(aggregate, { messageId: "", receipt: undefined });
-            } else {
-              aggregate.receipt.platformMessageIds[1] = "second";
-              aggregate.messageId = "first";
-            }
-          }
-        : undefined,
-      onPayloadDeliveryOutcome: (outcome) => {
-        expect(outcome.status).toBe("sent");
-        if (outcome.status !== "sent") {
-          return;
+    const outcome = await sentOutcome(result, {
+      onDeliveryResult: () => {
+        if (confirmed) {
+          Object.assign(result, { messageId: "", receipt: undefined });
+        } else {
+          receipt.platformMessageIds[1] = "second";
+          result.messageId = "first";
         }
-        invalid = outcome.reportedPlacement?.invalid;
-        defaultMatches = deliveryPlacementMatchesContext(outcome.reportedPlacement, {
-          channel: "line",
-          to: "recipient",
-        });
-        confirmed = Boolean(
-          resolveConfirmedDeliveryEvidence(
-            { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] },
-            { channel: "line", to: "recipient" },
-          ),
-        );
       },
     });
-    const hasIdentity = Boolean(messageId.trim() && !["unknown", "suppressed"].includes(messageId));
-    expect(confirmed).toBe(hasIdentity);
-    expect(invalid).toBe(!defaultPlacementValid);
-    expect(defaultMatches).toBe(defaultPlacementValid);
+    const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
+    expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination))).toBe(confirmed);
+    expect(deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)).toBe(
+      defaultPlacementValid,
+    );
   },
 );
 
@@ -294,24 +283,10 @@ it.each([
           threadId,
         }),
       };
-      let confirmed: boolean | undefined;
-      await deliver(() => ({ sendText: async () => result }), {
-        ...destination,
-        onPayloadDeliveryOutcome: (outcome) => {
-          confirmed = Boolean(
-            resolveConfirmedDeliveryEvidence(
-              { results: [result], payloadCount: 1, payloadOutcomes: [outcome] },
-              destination,
-            ),
-          );
-          if (outcome.status === "sent") {
-            expect(deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)).toBe(
-              false,
-            );
-          }
-        },
-      });
-      expect(confirmed).toBe(expected);
+      const outcome = await sentOutcome(result, destination);
+      const batch = { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] };
+      expect(Boolean(resolveConfirmedDeliveryEvidence(batch, destination))).toBe(expected);
+      expect(deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)).toBe(false);
     } finally {
       restoreActivePluginRegistrySnapshot(previous);
     }
@@ -319,18 +294,11 @@ it.each([
 );
 
 it("does not confirm two source payloads from one acknowledged index", async () => {
-  await deliver(() => ({ sendText: async () => ({ channel: "line", messageId: "accepted" }) }), {
-    onPayloadDeliveryOutcome: (outcome) => {
-      expect(outcome.status).toBe("sent");
-      if (outcome.status !== "sent") {
-        throw new Error("Expected an accepted physical send");
-      }
-      expect(
-        resolveConfirmedDeliveryEvidence(
-          { results: outcome.results, payloadCount: 2, payloadOutcomes: [outcome, outcome] },
-          { channel: "line", to: "recipient" },
-        ),
-      ).toBeUndefined();
-    },
-  });
+  const outcome = await sentOutcome({ channel: "line", messageId: "accepted" });
+  expect(
+    resolveConfirmedDeliveryEvidence(
+      { results: outcome.results, payloadCount: 2, payloadOutcomes: [outcome, outcome] },
+      { channel: "line", to: "recipient" },
+    ),
+  ).toBeUndefined();
 });

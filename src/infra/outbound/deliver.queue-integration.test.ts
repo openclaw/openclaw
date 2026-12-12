@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { listenLoopback, replyJson } from "../../../test/telegram-http.test-support.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
@@ -22,7 +22,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
-import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import {
   captureDeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
@@ -569,34 +569,23 @@ describe("durable outbound queue delivery", () => {
   );
   it("keeps an adapter-selected thread across the actual Cron batch", async () => {
     const threads: Array<string | number | null | undefined> = [];
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "matrix",
-          source: "test",
-          plugin: createOutboundTestPlugin({
-            id: "matrix",
-            outbound: {
-              deliveryMode: "direct",
-              sendText: async ({ threadId, onPlatformSendDispatch }) => {
-                await onPlatformSendDispatch?.();
-                threads.push(threadId);
-                return {
-                  channel: "matrix",
-                  messageId: `part-${threads.length}`,
-                  receipt: createMessageReceiptFromOutboundResults({
-                    results: [{ channel: "matrix", messageId: `part-${threads.length}` }],
-                    threadId: "adapter-created-thread",
-                  }),
-                };
-              },
-              adoptTargetFromDelivery: ({ result }) =>
-                result.receipt?.threadId ? { threadId: result.receipt.threadId } : null,
-            },
+    registerMatrix({
+      deliveryMode: "direct",
+      sendText: async ({ threadId, onPlatformSendDispatch }) => {
+        await onPlatformSendDispatch?.();
+        threads.push(threadId);
+        const result = { channel: "matrix" as const, messageId: `part-${threads.length}` };
+        return {
+          ...result,
+          receipt: createMessageReceiptFromOutboundResults({
+            results: [result],
+            threadId: "adapter-created-thread",
           }),
-        },
-      ]),
-    );
+        };
+      },
+      adoptTargetFromDelivery: ({ result }) =>
+        result.receipt?.threadId ? { threadId: result.receipt.threadId } : null,
+    });
     expect(
       await sendCronAnnouncePayloadStrict({
         deps: {},
@@ -658,22 +647,20 @@ describe("durable outbound queue delivery", () => {
                       message_thread_id: fields.message_thread_id,
                     }
                   : undefined;
-          response.setHeader("content-type", "application/json");
-          response.statusCode = result === undefined ? 400 : 200;
-          response.end(
-            JSON.stringify(
-              result === undefined
-                ? { ok: false, error_code: 400, description: `Unexpected fixture method ${method}` }
-                : { ok: true, result },
-            ),
-          );
+          if (result === undefined) {
+            replyJson(
+              response,
+              { ok: false, error_code: 400, description: `Unexpected fixture method ${method}` },
+              400,
+            );
+          } else {
+            replyJson(response, { ok: true, result });
+          }
         })().catch((error: unknown) =>
           response.destroy(error instanceof Error ? error : new Error(String(error))),
         );
       });
-      await new Promise<void>((resolve) => {
-        server.listen(0, "127.0.0.1", resolve);
-      });
+      const http = await listenLoopback(server);
       try {
         const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
           {
@@ -717,7 +704,7 @@ describe("durable outbound queue delivery", () => {
               telegram: {
                 botToken: "123456:source-prep-fixture",
                 richMessages: false,
-                apiRoot: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+                apiRoot: http.url,
               },
             },
           },
@@ -746,15 +733,10 @@ describe("durable outbound queue delivery", () => {
           (value) => ({ value }),
           (error: unknown) => ({ error }),
         );
-        expect(requests.filter(({ method }) => method === "getChat")).toMatchObject([
-          { fields: { chat_id: "@OPSUpdates" } },
+        expect(requests.filter(({ method }) => method !== "getMe")).toMatchObject([
+          { method: "getChat", fields: { chat_id: "@OPSUpdates" } },
+          { method: "sendMessage", fields: { chat_id: "-100123", message_thread_id: 71 } },
         ]);
-        expect(requests.filter(({ method }) => method === "sendMessage")).toMatchObject([
-          { fields: { chat_id: "-100123", message_thread_id: 71 } },
-        ]);
-        expect(requests.findIndex(({ method }) => method === "getChat")).toBeLessThan(
-          requests.findIndex(({ method }) => method === "sendMessage"),
-        );
         expect(receipts).toHaveBeenCalledWith(
           expect.objectContaining({ to: String(reportedChat), messageId: "501" }),
         );
@@ -795,10 +777,7 @@ describe("durable outbound queue delivery", () => {
         cron?.stop();
         await cron?.waitForIdle();
         vi.unstubAllEnvs();
-        server.closeAllConnections();
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        });
+        await http.close();
       }
     },
   );
