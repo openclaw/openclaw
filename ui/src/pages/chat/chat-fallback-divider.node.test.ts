@@ -141,6 +141,23 @@ describe("model fallback transcript dividers", () => {
     expect(items.filter((item) => item.kind === "group")).toHaveLength(0);
   });
 
+  it("does not repeat a fallback whose only change is the requested speed", () => {
+    const standard = {
+      ...notice,
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: false },
+    };
+    const ultrafast = {
+      ...notice,
+      timestamp: 3000,
+      __openclaw: { id: "switch-2", runId: "run-1", seq: 3 },
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: "ultrafast" },
+    };
+    const items = buildItems({ messages: [standard, ultrafast] });
+    expect(items.filter((item) => item.kind === "divider")).toEqual([
+      expect.objectContaining({ key: expect.stringContaining("switch-1") }),
+    ]);
+  });
+
   it("does not interpret an unknown phase as a transition", () => {
     const items = buildItems({
       messages: [
