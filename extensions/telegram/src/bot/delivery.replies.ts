@@ -23,8 +23,6 @@ import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import { danger, logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { LocalMediaAccessError, loadWebMedia } from "openclaw/plugin-sdk/web-media";
-import { resolveTelegramAccountConfig } from "../accounts.js";
-import { resolveTelegramMediaPlatformMaxMb } from "../api-root.js";
 import { resolveTelegramInlineButtons, type TelegramInlineButtons } from "../button-types.js";
 import {
   canonicalizeTelegramPresentationPayload,
@@ -269,10 +267,6 @@ function createReplyDeliverer(
             channel: "telegram",
             accountId: config.accountId,
             direction: "outbound",
-            platformMaxMb: resolveTelegramMediaPlatformMaxMb(
-              resolveTelegramAccountConfig(config.cfg ?? {}, config.accountId ?? "default"),
-              "outbound",
-            ),
           }).maxBytes,
         }),
       );

@@ -24,6 +24,8 @@ import { resolveChannelId, resolveWorkspaceId } from "./resolve.js";
 import { parseClickClackTarget } from "./target.js";
 import type { ClickClackMessage, ClickClackMessageProvenance, CoreConfig } from "./types.js";
 
+const CLICKCLACK_MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+
 async function createTargetMessage(params: {
   client: ClickClackClient;
   workspaceId: string;
@@ -222,12 +224,15 @@ export async function sendClickClackMedia(
 ): Promise<string> {
   const nonces = mediaDeliveryNonces(params);
   const { account, client } = await createOutboundContext(params);
-  const { maxBytes } = resolveChannelMediaLimit({
-    cfg: params.cfg,
-    channel: "clickclack",
-    accountId: account.accountId,
-    direction: "outbound",
-  });
+  const maxBytes = Math.min(
+    resolveChannelMediaLimit({
+      cfg: params.cfg,
+      channel: "clickclack",
+      accountId: account.accountId,
+      direction: "outbound",
+    }).maxBytes,
+    CLICKCLACK_MAX_UPLOAD_BYTES,
+  );
   const mediaLoadOptions = {
     maxBytes,
     mediaAccess: params.mediaAccess,

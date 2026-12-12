@@ -58,7 +58,7 @@ function decodeAttachmentBase64(value: string): Buffer | null {
 
 async function resolveQaInboundMediaFacts(
   attachments: QaBusMessage["attachments"],
-  maxBytes?: number,
+  resolveMaxBytes: () => number,
 ) {
   let unavailableCount = 0;
   if (!Array.isArray(attachments) || attachments.length === 0) {
@@ -67,6 +67,7 @@ async function resolveQaInboundMediaFacts(
   const mediaList: Array<{ path?: string; url?: string; contentType?: string | null }> = [];
   for (const attachment of attachments) {
     try {
+      const maxBytes = resolveMaxBytes();
       if (!attachment?.mimeType) {
         throw new Error("attachment MIME type is missing");
       }
@@ -355,11 +356,12 @@ export async function handleQaInbound(params: {
   }
   const { media, unavailableCount } = await resolveQaInboundMediaFacts(
     inbound.attachments,
-    resolveChannelMediaLimit({
-      cfg: params.config,
-      channel: "qa-channel",
-      accountId: params.account.accountId,
-    }).maxBytes,
+    () =>
+      resolveChannelMediaLimit({
+        cfg: params.config,
+        channel: "qa-channel",
+        accountId: params.account.accountId,
+      }).maxBytes,
   );
   const bodyForAgent = unavailableCount
     ? formatInboundMediaUnavailableText({

@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import type { ChannelCapabilities } from "../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -96,7 +97,7 @@ describe("resolveChannelMediaLimit", () => {
     resetPluginRuntimeStateForTest();
   });
 
-  function registerChannel(mediaMaxMb?: { inbound?: number; outbound?: number }) {
+  function registerChannel(mediaMaxMb?: ChannelCapabilities["mediaMaxMb"]) {
     const plugin = createChannelTestPluginBase({
       id: "roomchat",
       capabilities: { chatTypes: ["direct"], ...(mediaMaxMb ? { mediaMaxMb } : {}) },
@@ -177,15 +178,18 @@ describe("resolveChannelMediaLimit", () => {
     });
   });
 
-  it("uses the declared outbound limit for sends and a runtime platform limit over the declared one", () => {
+  it("uses the declared outbound limit for sends and an account-specific platform limit", () => {
     registerChannel({ inbound: 20, outbound: 50 });
     expect(
       resolveChannelMediaLimit({ cfg: {}, channel: "roomchat", direction: "outbound" }),
     ).toMatchObject({ maxBytes: 50 * MB, source: "platform" });
     expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" }).maxBytes).toBe(20 * MB);
+    registerChannel(({ accountId }) => (accountId === "local" ? { inbound: 2000 } : {}));
     expect(
-      resolveChannelMediaLimit({ cfg: {}, channel: "roomchat", platformMaxMb: 2000 }).maxBytes,
+      resolveChannelMediaLimit({ cfg: {}, channel: "roomchat", accountId: "local" }).maxBytes,
     ).toBe(2000 * MB);
+    expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" }).source).toBe("default");
+    registerChannel({ inbound: 20, outbound: 50 });
     expect(
       resolveChannelMediaLimit({
         cfg: { agents: { defaults: { mediaMaxMb: 8 } } },

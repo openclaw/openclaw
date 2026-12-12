@@ -9,7 +9,6 @@ import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
-import { resolveTelegramMediaPlatformMaxMb } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import {
   createTelegramMessageContextRuntime,
@@ -140,12 +139,7 @@ export function createTelegramMessagePipeline({
     return {
       ...mediaRuntimeOptions,
       get limit() {
-        return resolveChannelMediaLimit({
-          cfg,
-          channel: "telegram",
-          accountId,
-          platformMaxMb: resolveTelegramMediaPlatformMaxMb(mediaRuntimeOptions),
-        });
+        return resolveChannelMediaLimit({ cfg, channel: "telegram", accountId });
       },
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
       budget: createMediaBatchBudget(),

@@ -35,7 +35,8 @@ export function createScopedChannelMediaMaxBytesResolver(channel: string) {
       accountId: normalizeAccountId(accountId),
       direction: "outbound",
     });
-    return limit.source === "default" ? undefined : limit.maxBytes;
+    // Configured limits only, as before; platform and core defaults stay with the caller's loader.
+    return limit.source === "default" || limit.source === "platform" ? undefined : limit.maxBytes;
   };
 }
 

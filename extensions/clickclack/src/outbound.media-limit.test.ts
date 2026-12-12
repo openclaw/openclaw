@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -77,6 +77,11 @@ describe("ClickClack media limits at the upload boundary", () => {
             await writeFile(file, "x".repeat(1536));
             await expect(sendClickClackMedia(params)).rejects.toThrow(/exceeds.*limit/i);
             expect(writes).toEqual([]);
+            setRuntimeConfigSnapshot({ agents: { defaults: { mediaMaxMb: 100 } } }, params.cfg);
+            await truncate(file, 70 * 1024 * 1024);
+            await expect(sendClickClackMedia(params)).rejects.toThrow(/exceeds.*limit/i);
+            expect(writes).toEqual([]);
+            await writeFile(file, "x".repeat(1536));
             setRuntimeConfigSnapshot({ channels: { clickclack: { mediaMaxMb: 1 } } }, params.cfg);
             await expect(sendClickClackMedia(params)).resolves.toBe("msg_cap");
             expect(writes).toHaveLength(3);

@@ -15,7 +15,6 @@ import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
-import { resolveTelegramMediaPlatformMaxMb } from "./api-root.js";
 import { telegramCaptionDeliveryMetadata } from "./caption.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 import { planTelegramMediaBatches } from "./outbound-media-batches.js";
@@ -278,7 +277,6 @@ export async function sendMessageTelegram(
             channel: "telegram",
             accountId: account.accountId,
             direction: "outbound",
-            platformMaxMb: resolveTelegramMediaPlatformMaxMb(account.config, "outbound"),
           }).maxBytes,
           mediaAccess: opts.mediaAccess,
           mediaLocalRoots: opts.mediaLocalRoots,

@@ -21,7 +21,6 @@ import {
   resolveConfiguredBindingRoute,
   resolveRuntimeConversationBindingRouteAsync,
 } from "openclaw/plugin-sdk/conversation-binding-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import {
   resolvePromptHistoryLimit,
   parseStrictNonNegativeInteger,
@@ -738,17 +737,11 @@ export async function handleFeishuMessage(params: {
       mode: contextVisibilityMode,
     };
 
-    const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
-      cfg,
-      channel: "feishu",
-      accountId: account.accountId,
-    });
     const mediaList = await resolveFeishuMediaList({
       cfg,
       messageId: ctx.messageId,
       messageType: event.message.message_type,
       content: event.message.content,
-      maxBytes: mediaMaxBytes,
       log,
       accountId: account.accountId,
     });

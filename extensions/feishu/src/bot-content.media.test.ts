@@ -14,7 +14,6 @@ const download = (content: unknown, messageType = "post") =>
     messageId: "msg-files",
     messageType,
     content: JSON.stringify(content),
-    maxBytes: 1024,
   });
 const document = (path: string, contentType: string) => ({
   path: `/tmp/${path}`,

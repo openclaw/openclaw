@@ -324,8 +324,11 @@ attachment in MiB. `accounts.<id>.mediaMaxMb` overrides the channel root, then
 `agents.defaults.mediaMaxMb` supplies the fallback. Without any configured cap,
 the limit is 100 MiB, matching Mattermost's default maximum file size.
 Changes apply to the next transfer without restarting the channel.
-Outbound images may be optimized. Download or upload failures fail the send
-instead of posting the unchecked original URL.
+Outbound images may be optimized. With an explicit `mediaMaxMb` at any of these
+levels, download or upload failures fail the send instead of posting the original URL.
+Without a configured cap, failures fall back to appending the original HTTP(S) URL
+to the message unless the caller requires an upload (`requireMediaUpload`).
+Local paths and other non-HTTP(S) media references always require a successful upload.
 
 <Warning>
 Bare opaque IDs (like `64ifufp...`) are **ambiguous** in Mattermost (user ID vs channel ID).

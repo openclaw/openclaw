@@ -249,6 +249,14 @@ describe("sendMediaFeishu msg_type routing", () => {
     ).rejects.toThrow("Feishu image exceeds its 10485760-byte upload limit");
     expectNotCalled(imageCreateMock, messageCreateMock);
   });
+  it("retains the platform file-upload ceiling when the runtime cap is higher", async () => {
+    setRuntimeConfigSnapshot({ agents: { defaults: { mediaMaxMb: 100 } } }, emptyConfig);
+    await expect(
+      sendMedia({ mediaBuffer: Buffer.alloc(30 * 1024 * 1024 + 1), fileName: "oversized.txt" }),
+    ).rejects.toThrow("Feishu file exceeds its 31457280-byte upload limit");
+    expectNotCalled(fileCreateMock, messageCreateMock);
+  });
+
   it("applies a changed runtime cap to the next send", async () => {
     expect(
       resolveChannelMediaLimit({ cfg: {}, channel: "feishu", direction: "outbound" }).maxBytes,

@@ -232,7 +232,6 @@ it("authenticates Feishu reads and sticker sends over the real SDK without expos
           messageId: "om_received_sticker",
           messageType: "sticker",
           content: JSON.stringify({ file_key: "file_sticker_received" }),
-          maxBytes: 1024,
         }),
       ).resolves.toEqual([]);
       expect(requests).toHaveLength(requestCountBeforeSticker);

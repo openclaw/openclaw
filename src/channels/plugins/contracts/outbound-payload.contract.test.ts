@@ -2,6 +2,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "../../../plugins/runtime.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../../test-utils/channel-plugins.js";
+import {
   createDirectTextMediaOutbound,
   createScopedChannelMediaMaxBytesResolver,
 } from "../outbound/direct-text-media.js";
@@ -99,6 +107,23 @@ describe("scoped channel media limits", () => {
       [2, 2097152],
     ] as const) {
       expect(resolveLimit({ cfg: channelLimit(limit, false) })).toBe(expected);
+    }
+  });
+
+  it("returns undefined for a registered channel's platform limit when nothing is configured", () => {
+    const plugin = createChannelTestPluginBase({
+      id: "media-limit-fixture",
+      capabilities: { chatTypes: ["direct"], mediaMaxMb: { outbound: 20 } },
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "media-limit-fixture", source: "test", plugin }]),
+    );
+    try {
+      const resolveLimit = createScopedChannelMediaMaxBytesResolver("media-limit-fixture");
+      expect(resolveLimit({ cfg: {} })).toBeUndefined();
+      expect(resolveLimit({ cfg: channelLimit(2, false) })).toBe(2097152);
+    } finally {
+      resetPluginRuntimeStateForTest();
     }
   });
 
