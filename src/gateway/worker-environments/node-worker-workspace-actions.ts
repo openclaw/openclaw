@@ -7,6 +7,7 @@ import {
   type NodeWorkerWorkspaceExecResult,
 } from "../../worker/node-workspace-protocol.js";
 import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../../worker/node-workspace-transfer-protocol.js";
+import { workerGitInspectionArgv } from "../../worker/workspace-git-policy.js";
 import { prepareNodeWorkerPublicationIntegration } from "./node-worker-publication-transfer.js";
 import {
   createNodeWorkerRepositoryPreparation,
@@ -313,7 +314,11 @@ export function createNodeWorkerWorkspaceActions(params: {
           }
           if (uploaded.gitHistory && !uploaded.gitHistory.unavailableReason) {
             const head = await exec({
-              argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+              argv: workerGitInspectionArgv(
+                request.remoteWorkspaceDir,
+                uploaded.gitHistory.baseCommit,
+                "head",
+              ),
               transportRetry: "never",
               assertCurrent: authorize,
             });
@@ -440,7 +445,11 @@ export function createNodeWorkerWorkspaceActions(params: {
         }
         if (uploaded.gitHistory && !uploaded.gitHistory.unavailableReason) {
           const head = await exec({
-            argv: ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+            argv: workerGitInspectionArgv(
+              request.remoteWorkspaceDir,
+              uploaded.gitHistory.baseCommit,
+              "head",
+            ),
             transportRetry: "never",
             assertCurrent: request.assertCurrent,
           });
