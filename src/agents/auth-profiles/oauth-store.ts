@@ -1,4 +1,3 @@
-import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
@@ -22,7 +21,7 @@ import type { OAuthRefreshPeerClaim } from "./oauth-refresh-peers.js";
 import {
   hasMatchingOAuthIdentity,
   isSafeOAuthPostClaimSettlement,
-  isSafeToAdoptMainStoreOAuthIdentity,
+  selectNewerMainOAuthCredential,
 } from "./oauth-shared.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import type { PersonalAuthProfileStore } from "./personal-store.js";
@@ -93,21 +92,8 @@ export async function adoptNewerMainOAuthCredential(params: {
     const mainStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(undefined, {
       allowKeychainPrompt: false,
     });
-    const mainCred = mainStore.profiles[params.profileId];
-    if (mainCred?.type !== "oauth") {
-      return null;
-    }
-    const mainExpires = asDateTimestampMs(mainCred.expires);
-    const localExpires = asDateTimestampMs(params.credential.expires);
-    if (
-      mainCred.provider === params.credential.provider &&
-      hasUsableOAuthCredential(mainCred) &&
-      mainExpires !== undefined &&
-      (localExpires === undefined || mainExpires > localExpires) &&
-      isSafeToAdoptMainStoreOAuthIdentity(params.credential, mainCred)
-    ) {
-      return mainCred;
-    }
+    const main = mainStore.profiles[params.profileId];
+    return main?.type === "oauth" ? selectNewerMainOAuthCredential(params.credential, main) : null;
   } catch (err) {
     authProfilesLog.debug("adoptNewerMainOAuthCredential failed", {
       profileId: params.profileId,

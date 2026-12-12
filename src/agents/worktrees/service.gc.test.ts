@@ -32,6 +32,7 @@ import { requireGit } from "./git.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { findLiveRegistryWorktreeByPath, getRegistryWorktree } from "./registry.test-support.js";
 import * as retiredCleanup from "./removal-git.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { managedWorktreeGcEntrypoint } from "./service-gc-runtime.test-support.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
@@ -39,6 +40,8 @@ import {
   useManagedWorktreeTestRepository,
   materializeManagedWorktreeFixture,
 } from "./service.test-support.js";
+import { prepareWorktreeTemplate } from "./template-cache.js";
+import { listTemplatesAsync } from "./template-registry-async.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -132,6 +135,85 @@ describe("ManagedWorktreeService garbage collection", () => {
     } finally {
       acquire.mockRestore();
     }
+  });
+
+  it("lets its caller stop between the last template removal and orphan cleanup", async () => {
+    const template = await prepareWorktreeTemplate({
+      env,
+      now: () => 1,
+      options: { commitGuard: () => {} },
+      cacheKey: "runtime",
+      contentKey: "commit",
+      repoRoot: repo,
+      commonDir: path.join(repo, ".git"),
+      worktreeRoot: path.join(root, "templates"),
+      sourceCommit: "commit",
+      backend: "sandbox-test",
+      requireSpace: async () => {},
+      validate: async () => true,
+      prepare: async (record) => void (await fs.mkdir(record.path, { recursive: true })),
+    });
+    await template!.release();
+    const orphan = path.join(stateDir, "worktrees", "another-fingerprint", "orphan");
+    await fs.mkdir(orphan, { recursive: true });
+    let removing = false;
+    let stopping = false;
+
+    await expect(
+      service.gc({
+        beforeTemplateRemoval: async () => {
+          removing = true;
+        },
+        checkpoint: async () => {
+          stopping = removing;
+        },
+        commitGuard: () => {
+          if (stopping) {
+            throw new Error("stopped");
+          }
+        },
+      }),
+    ).rejects.toThrow("stopped");
+    expect(await listTemplatesAsync(env)).toEqual([]);
+    expect(await fs.stat(orphan)).toBeTruthy();
+  });
+
+  it("lets its caller stop between two orphan removals", async () => {
+    const orphans = ["first", "second"].map((name) =>
+      path.join(stateDir, "worktrees", "another-fingerprint", name),
+    );
+    await Promise.all(orphans.map((orphan) => fs.mkdir(orphan, { recursive: true })));
+    let started = 0;
+    let stopping = false;
+
+    const warnings = createWarnLogCapture("openclaw-orphan-suspend");
+    await expect(
+      service.gc({
+        beforeArtifactRemoval: () => {
+          if (started++ > 0) {
+            stopping = true;
+            throw new Error("stopped");
+          }
+        },
+        commitGuard: () => {
+          if (stopping) {
+            throw new Error("stopped");
+          }
+        },
+      }),
+    ).rejects.toThrow("stopped");
+    const kept = await Promise.all(
+      orphans.map((orphan) =>
+        fs.stat(orphan).then(
+          () => orphan,
+          () => "",
+        ),
+      ),
+    );
+    expect(kept.filter(Boolean)).toHaveLength(1);
+    // Stopping is not a cleanup failure.
+    expect(await warnings.findText("worktree orphan cleanup deferred")).toBeUndefined();
+    warnings.cleanup();
   });
 
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
@@ -255,6 +337,141 @@ describe("ManagedWorktreeService garbage collection", () => {
     ).toHaveLength(2);
     await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
+  });
+
+  it("resumes a registered retirement only after removal is recorded", async () => {
+    const { fingerprint: repoFingerprint } = await resolveRegisteredRepository(repo);
+    const record = await materializeManagedWorktreeFixture({
+      env,
+      name: "interrupted",
+      now,
+      repoRoot: repo,
+      repoFingerprint,
+      stateDir,
+    });
+    const retired = path.join(
+      path.dirname(record.path),
+      `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    const marker = await fs.readFile(path.join(record.path, ".git"));
+    await fs.rename(record.path, retired);
+    await fs.mkdir(record.path);
+    await fs.writeFile(path.join(record.path, ".git"), marker);
+    expect((await service.gc()).orphansDeleted).toBe(0);
+    expect(await fs.readFile(path.join(retired, "README.md"), "utf8")).toBe("base\n");
+
+    await git(repo, "worktree", "remove", "--force", "--", record.path);
+    await fs.mkdir(record.path);
+    expect((await service.gc()).orphansDeleted).toBe(0);
+    expect(getRegistryWorktree(env, record.id)?.removedAt).toBeUndefined();
+    await fs.rmdir(record.path);
+
+    const interrupted = await service.gc({
+      beforeOrphanRemoval: async () => {
+        throw new SpawnBrokerError("Spawn broker is unavailable");
+      },
+    });
+    expect(interrupted).toMatchObject({ orphansRetired: 1, orphansDeleted: 0 });
+    const parent = path.dirname(record.path);
+    const [claimed] = await fs.readdir(parent);
+    expect(claimed).toMatch(new RegExp(`^\\.openclaw-removing-${record.id}\\.`, "u"));
+    await expect(fs.readFile(path.join(parent, claimed!, ".git"))).resolves.toEqual(marker);
+
+    expect((await service.gc()).orphansDeleted).toBe(1);
+    await expect(fs.readdir(parent)).resolves.toEqual([]);
+  });
+
+  it.each([
+    "legacy name",
+    "unknown record",
+    "wrong sibling",
+    "wrong repository identity",
+    "foreign pointer",
+    "existing gitdir",
+    ".git directory",
+    ".git symlink",
+    "registered original",
+    "registered retirement",
+    "failed Git inventory",
+  ])("preserves a marker-bearing retirement with %s", async (guard) => {
+    if (guard === ".git symlink" && process.platform === "win32") {
+      return;
+    }
+    const { commonDir, fingerprint } = await resolveRegisteredRepository(repo);
+    const record = await materializeManagedWorktreeFixture({
+      env,
+      name: "interrupted",
+      now,
+      repoRoot: repo,
+      repoFingerprint:
+        guard === "wrong repository identity" ? "different-fingerprint" : fingerprint,
+      stateDir,
+    });
+    const parent =
+      guard === "wrong sibling"
+        ? path.join(stateDir, "worktrees", "other-repository")
+        : path.dirname(record.path);
+    const id =
+      guard === "legacy name" ? "" : guard === "unknown record" ? "unregistered." : record.id + ".";
+    const retired = path.join(
+      parent,
+      `.openclaw-removing-${id}01234567-89ab-4def-8abc-0123456789ab`,
+    );
+    const pointer = await fs.readFile(path.join(record.path, ".git"), "utf8");
+    await git(repo, "worktree", "remove", "--force", "--", record.path);
+    await updateRegistryWorktree(env, record.id, { removedAt: now });
+
+    const elsewhere = path.join(root, "replacement");
+    if (["existing gitdir", "registered original", "registered retirement"].includes(guard)) {
+      await git(repo, "worktree", "add", "--detach", elsewhere);
+      if (guard !== "existing gitdir") {
+        await git(
+          repo,
+          "worktree",
+          "move",
+          elsewhere,
+          guard === "registered original" ? record.path : retired,
+        );
+      }
+    }
+    await fs.mkdir(retired, { recursive: true });
+    const marker = path.join(retired, ".git");
+    switch (guard) {
+      case "foreign pointer":
+        await fs.writeFile(marker, `gitdir: ${path.join(commonDir, "foreign", "missing")}\n`);
+        break;
+      case "existing gitdir":
+        await fs.copyFile(path.join(elsewhere, ".git"), marker);
+        break;
+      case ".git directory":
+        await fs.mkdir(marker);
+        break;
+      case ".git symlink": {
+        const outside = path.join(root, "pointer");
+        await fs.writeFile(outside, pointer);
+        await fs.symlink(outside, marker);
+        break;
+      }
+      default:
+        await fs.writeFile(marker, pointer);
+    }
+    const run = worktreeGit.listGitWorktrees;
+    using inventory = vi
+      .spyOn(worktreeGit, "listGitWorktrees")
+      .mockImplementation((cwd, options) => {
+        if (guard === "failed Git inventory" && options?.lowerPriority) {
+          return Promise.reject(new Error("fixture: Git inventory unavailable"));
+        }
+        return run(cwd, options);
+      });
+    expect((await service.gc()).orphansDeleted).toBe(0);
+    await expect(fs.lstat(marker)).resolves.toBeDefined();
+    if (guard === "failed Git inventory") {
+      expect(inventory).toHaveBeenCalledWith(
+        repo,
+        expect.objectContaining({ lowerPriority: true }),
+      );
+    }
   });
 
   it("reports a failed orphan once, cleans its siblings, and retries only on request", async () => {

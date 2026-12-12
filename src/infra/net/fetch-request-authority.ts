@@ -1,5 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { AsyncContext } from "../../shared/async-context.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 
 type RequestAuthority = { assertCurrent: () => void; beforeRequest?: () => void };
 
@@ -22,6 +23,13 @@ export function captureGuardedFetchRequestAuthority(): (() => void) | undefined 
         authority.beforeRequest?.();
       }
     : undefined;
+}
+
+export function runInDetachedGuardedFetchContext<T>(run: () => T): T {
+  const authority = requestAuthority.getStore();
+  return runInDetachedAsyncContext(() =>
+    authority ? requestAuthority.run(authority, run) : run(),
+  );
 }
 
 function invokeSynchronousGuard(guard: (() => void) | undefined): void {

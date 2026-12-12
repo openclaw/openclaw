@@ -14,7 +14,7 @@ export function AgentsPageMenu(props: {
   defaultLabel: string;
   defaultDisabled: boolean;
   pinLabel: string;
-  deleteDisabled: boolean;
+  deletingAgent: boolean;
   onDelete: (agentId: string) => void;
   showPhoneActions: boolean;
   createLabel: string;
@@ -60,10 +60,15 @@ export function AgentsPageMenu(props: {
                 {
                   id: "delete",
                   label: t("common.delete"),
-                  icon: <Icon name="trash" />,
-                  variant: "danger" as const,
-                  disabled: props.deleteDisabled,
-                },
+                  icon: props.deletingAgent ? (
+                    <span class="btn__spinner" aria-hidden="true" />
+                  ) : (
+                    <Icon name="trash" />
+                  ),
+                  variant: "danger",
+                  disabled: props.deletingAgent,
+                  attributes: { "aria-busy": props.deletingAgent ? "true" : undefined },
+                } satisfies MenuEntry,
               ]
             : []),
         ]
@@ -81,7 +86,14 @@ export function AgentsPageMenu(props: {
       placement="bottom-end"
       pointerFocus="trigger"
       triggerClass="btn btn--sm agents-page-menu__trigger"
-      trigger={<Icon name="moreHorizontal" />}
+      triggerAttributes={{ "aria-busy": props.deletingAgent ? "true" : undefined }}
+      trigger={
+        props.deletingAgent ? (
+          <span class="btn__spinner" aria-hidden="true" />
+        ) : (
+          <Icon name="moreHorizontal" />
+        )
+      }
       items={items()}
       onBeforeShow={() => {
         copyAttempt += 1;

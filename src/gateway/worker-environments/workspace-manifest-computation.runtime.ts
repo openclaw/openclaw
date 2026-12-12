@@ -210,27 +210,6 @@ export async function executeWorkspaceManifestComputation(
         };
       });
     }
-    case "workspace.manifest.equal": {
-      const input = command.input;
-      const left = manifestNodes(
-        parseWorkerWorkspaceManifest(
-          decodeUtf8(input.baseRaw),
-          input.baseRef,
-          input.buildCacheInputs,
-        ),
-      );
-      const right = manifestNodes(
-        parseWorkerWorkspaceManifest(
-          decodeUtf8(input.currentRaw),
-          input.currentRef,
-          input.buildCacheInputs,
-        ),
-      );
-      return (
-        left.size === right.size &&
-        [...left].every(([file, entry]) => sameEntry(entry, right.get(file)))
-      );
-    }
     case "workspace.manifest.remote-capture": {
       const { captureNodeWorkspaceManifestImpl } =
         await import("./workspace-manifest-script.runtime.js");

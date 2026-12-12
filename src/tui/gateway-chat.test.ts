@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   type HelloOk,
   validateSessionsDescribeParams,
@@ -251,6 +252,7 @@ describe("GatewayChatClient", () => {
         expect(options).toMatchObject({
           clientName: "openclaw-tui",
           mode: "ui",
+          caps: expect.arrayContaining([GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT]),
           scopes: ["operator.admin", "operator.read", "operator.write", "operator.approvals"],
           ...remote,
           notifyOnStartupRetry: true,

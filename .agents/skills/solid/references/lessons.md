@@ -4,14 +4,14 @@ Use these failure modes when changing Solid components, test configuration, or r
 
 ## Solid 2 semantics
 
-- **Writes are deferred.** A setter's value is visible only after the microtask flush. That's why owners stay plain TypeScript and components derive instead of write-then-read.
-- **Effect cleanup also runs for equal computed values.** A bridge props refresh can rerun `createEffect` even when its selected status is unchanged, canceling a timer without restarting it. Feed lifecycle effects through a `createMemo` when cleanup must follow value transitions so a refresh does not leave Apply hidden.
-- **Native `value` bindings rewrite on every rerun.** The compiled binding assigns `input.value` whenever its effect reruns, even with an equal value. Read through a spread props object, it reruns on every unrelated refresh and wipes uncommitted text. A `createMemo` of the owner value isolates its updates only when the binding effect has no other reactive attributes. The compiler can group `value` with validation attributes, so use the existing `liveValue` ref from `lib/reactive/live-value.ts` for commit-on-change drafts; its separate effect preserves typed text when validation changes. Key a DOM-owned input's lifetime to its logical step identity so consecutive steps with equal defaults still reset the draft.
+- **Deferred writes:** setters publish at microtask flush. Keep synchronous owners plain and derive rather than write-then-read.
+- **Equal effect results still trigger cleanup.** A bridge refresh can cancel a timer without restarting it, hiding Apply. Feed the effect through a `createMemo` to follow value changes.
+- **Equal `value` assignments erase drafts.** Spread refreshes and compiler-grouped validation attributes can rerun the binding even with a memo. Follow the [commit-on-change recipe](idioms.md#props-and-events-stay-live). Key DOM-owned inputs by logical step so equal defaults still reset between steps.
 - **Publish related lifecycle facts together.** Reactivating a retained Board app with stale inactive visibility can tear down its iframe and lose drafts. Recheck visibility before publishing activity and consume both from the same lifecycle projection.
 - **Event names are case-sensitive.** Dashed custom events need the exact dash in their JSX handler name, or a `listen(...)` subscription.
 - **Async memos aren't cancellable.** They drop superseded results but get no `AbortSignal`. Transport cancellation needs an owned async-iterable adapter.
 - **Ref callbacks are unowned.** `onCleanup` inside one never runs. Set up behavior in the component body or an owned ref factory.
-- **Capture native ref keys in the factory, not its callback.** rc.16 resolves `ref={[rowRef(item().id)]}` under `untrack` with the owner intact, then invokes the returned callback unowned. That callback still inherits strict-read diagnostics, so reading `item()` there warns. Let `rowRef(id)` register cleanup and return a callback over the plain key; registration remains synchronous. A replaceable child branch can attach its successor before disposing the old ref: delete a keyed registration only if it still belongs to that element. Component ref props are ordinary props and do not have this native-element resolver contract.
+- **Capture native ref keys in the factory.** rc.16 resolves `ref={[rowRef(item().id)]}` under `untrack` with an owner. Register cleanup synchronously in `rowRef(id)`. Its unowned callback should use the captured key: reading `item()` there warns. A replacement can attach before disposal, so delete only registrations still owned by that element. Component ref props lack this native resolver.
 - **Equality doesn't skip computing.** A memo's `equals` runs after computing. When expensive rendering must be skipped entirely, compare an explicit dependency vector in a memo and read it from an untracked render computation.
 - **Strict JSX types catch real bugs.** `aria-pressed` accepts `"true" | "false" | "mixed"`, not a boolean; a generic `onChange: (value: T) => …` doesn't narrow to `string` across the bridge. Fix the types, don't cast.
 - **Optional contexts need a real default.** Solid 2 treats `undefined` as unset even when passed to `createContext`; use `null` for an optional owner and keep standalone component tests in the proof.
@@ -80,14 +80,9 @@ The [rc.17 and rc.18 changelogs](https://github.com/solidjs/solid/tree/225014bf8
 - **Wait for lazy hooks.** Reading `window.openclawControlUi` starts its load. Wait for the hook to become ready rather than throwing on an empty first read.
 - **Chunk fixtures target emitted implementations.** A `.ts` re-export facade may disappear from source maps after a TSX port. Lazy-load fault injection must resolve the emitted implementation.
 - **Mock every exercised RPC with its real result shape.** An empty `{}` is not a valid Meetings summary and can send the retained view into its error state. Hold generation until the scenario supplies its typed result; don't add production guards for invalid test responses.
-- **WebKit surfaces late dependency optimization.** Vite can re-optimize `@solidjs/signals` mid-run and reload the page, producing apparent import failures. Pre-include Solid runtime packages in the browser test config.
-- **Scope the Solid plugin, always.** Pass explicit include globs to `ui/config/control-ui-solid.ts` and pin `environment: "node"` for Node projects. Browser transforms must not change the environment for Gateway database workers.
-- **Node tests import UI code too.** Non-UI tests can reach `.tsx` through imports from `ui/src/**`. Node projects compile `ui/**/*.tsx` and `extensions/*/browser/**/*.tsx` with the same scoped transform, and nothing else.
-- **Don't re-evaluate Solid between test files.** Module resets that re-evaluate `solid-js` split the scheduler and context graph across files.
-- **`.test.tsx` must be discovered.** Confirm new test files appear in the run.
-- **Module augmentation needs a module.** A `.d.ts` that augments `@solidjs/web` must import something; the repo's lint forbids `export {}`, so use a side-effect `import "@solidjs/web";`.
-- **New type assertions need `// SAFETY:`** comments, or the assertion-safety ratchet fails.
-- **Parity needs determinism first.** Pin rendering for same-SHA comparisons and list any remaining nondeterministic shots explicitly rather than tolerating them globally.
+- **Runner failures:** follow [discovery and runners](testing.md#discovery-and-runners) for WebKit mid-run dependency reloads (including apparent `@solidjs/signals` import failures), scoped TSX transforms protecting Gateway database workers, one Solid graph per worker, and `.test.tsx` discovery.
+- **Type checks:** follow [bindings and types](components.md#bindings-and-types) for `@solidjs/web` augmentation and the assertion-safety ratchet.
+- **Parity:** pin rendering for same-SHA comparisons and name nondeterministic shots rather than tolerating them globally.
 
 ## Process
 

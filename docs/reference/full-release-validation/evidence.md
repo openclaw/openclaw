@@ -44,6 +44,14 @@ unchanged registry state; final writers retain trust, approval, content, and rea
 checks. Pre-fanout budgeting cannot prevent later job/attempt growth exceeding final
 artifact limits: fail sealing, never truncate evidence.
 
+## Changelog-only reuse
+
+`split-changelog-release-v1` requires a successful direct-root Code parent:
+`.evidenceReuse == null`, `.directRoot == true`, and every child’s
+`sourceParentRunId` must equal the Code parent run ID. A waiver reseal or a parent
+that reused evidence cannot seed this policy. Per-child reuse is exact-target
+only; it does not carry children across Code and Release SHAs.
+
 ## Stable-qualified beta to final
 
 A regular prerelease such as `2026.11.24-beta.2` can supply product evidence for
@@ -151,6 +159,10 @@ workflow changes still use the normal tooling-change process. Keep authorization
 and detailed diagnostics in the release handoff, not the ledger or public docs;
 Q branches in a public repository are public, not private storage. Main contains
 an empty ledger; actual grants belong only on the selected release Q branch.
+For nonpublishing extended-stable plugin npm preflight, a pinned `release-ci/*`
+ref may run at a Q descended from the exact canonical candidate when the only
+tree change from C is a modification to the waiver ledger. This exception does
+not apply to trusted-publisher preflight or npm publication.
 Missing or malformed Q ledgers, failed authentication, and transport errors remain
 blocking. There is no fallback to historical grants from main or another revision.
 

@@ -5,6 +5,7 @@ import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-ru
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/runtime-group-policy";
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
+import { resolveComparableIdentity } from "../identity.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
@@ -135,7 +136,9 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       log: (message) => logWhatsAppVerbose(options.verbose, message),
     });
     const conversationId = group ? remoteJid : from;
-    const accessSenderId = group ? senderE164 : from;
+    const accessSenderId = group
+      ? (senderE164 ?? resolveComparableIdentity({ jid: participantJid }, undefined, false).lid)
+      : from;
     const admissionSenderId = group ? (senderE164 ?? participantJid ?? from) : from;
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,

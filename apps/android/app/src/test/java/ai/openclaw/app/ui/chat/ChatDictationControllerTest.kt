@@ -242,6 +242,7 @@ class ChatDictationControllerTest {
       val replacementAttempt = async { controller.start() }
       runCurrent()
 
+      assertTrue(cancelledAttempt.isCompleted)
       firstPermission.complete(true)
       runCurrent()
       assertNull(cancelledAttempt.await())

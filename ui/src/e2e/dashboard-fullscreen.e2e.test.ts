@@ -236,6 +236,59 @@ suite.define(() => {
     });
   });
 
+  it("fits dashboard tabs to the available space and keeps the selected tab visible", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", viewport: { width: 1200, height: 720 } },
+      async ({ page }) => {
+        const names = [
+          "Overview",
+          "Deployments",
+          "Latency",
+          "Traffic",
+          "Errors",
+          "Capacity",
+          "Dependencies",
+          "Incidents",
+          "Runbooks",
+        ];
+        await installBoard(page, {
+          methodResponses: {
+            "board.get": {
+              ...boardSnapshot,
+              tabs: names.map((title, position) => ({
+                tabId: position === 0 ? "main" : title.toLowerCase(),
+                title,
+                position,
+                chatDock: "right",
+              })),
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}${initialFocusPath}`);
+        const board = page.locator("openclaw-board-document");
+        const tabs = board.getByRole("tab");
+        const more = board.getByRole("button", { name: "More dashboard tabs" });
+        await board.getByRole("tab", { name: "Overview" }).waitFor();
+        await expect.poll(() => tabs.allTextContents()).toEqual(names);
+        expect(await more.count()).toBe(0);
+
+        await page.setViewportSize({ width: 390, height: 720 });
+        await more.click();
+        await board.getByRole("menuitem", { name: "Runbooks" }).click();
+        const selected = board.getByRole("tab", { name: "Runbooks", selected: true });
+        await selected.waitFor();
+        expect(await more.evaluate((button) => button === document.activeElement)).toBe(true);
+        await expect.poll(() => tabs.count()).toBeLessThan(names.length);
+
+        await page.setViewportSize({ width: 1200, height: 720 });
+        await expect.poll(() => tabs.allTextContents()).toEqual(names);
+        expect(await more.count()).toBe(0);
+        expect(await selected.count()).toBe(1);
+        expect(await selected.evaluate((tab) => tab === document.activeElement)).toBe(true);
+      },
+    );
+  });
+
   it("keeps widget and tab menus separate from document dismissal on touch screens", async () => {
     await suite.withPage(
       { hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } },

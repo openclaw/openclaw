@@ -13,33 +13,16 @@ Read [ui/AGENTS.md](../../../ui/AGENTS.md) first; its state-ownership rules appl
 
 **Before your first edit**, read the installed `ui/node_modules/solid-js/CHEATSHEET.md`, especially its "What changed from 1.x" list. Use the installed Solid 2 API contract rather than assuming React or Solid 1 semantics. For new code or a Solid audit, then read [idioms](references/idioms.md) and [lessons](references/lessons.md); to refactor or review existing code, also use the [refactor checklist](references/refactor-checklist.md). Check `solid-js/types/client/flow.d.ts` and the installed `@solidjs/signals` / `@solidjs/web` types when choosing an API. Solid 2 has no `createAsync`: asynchronous values are ordinary computations returning promises or async iterables. `createDeferred` explicitly permits stale answers during refetch; use it only when that lag is the intended presentation contract.
 
-For async reads, mutations, keyed projections, lazy components, or coordinated loading, read the [async and action recipes](references/async-and-actions.md). Cron is the worked reference: plain owners admit requests and writes; Solid presents their readiness and optimistic transitions.
-
-For lists, derivations, copies, or anything on a hot path, read [performance](references/performance.md).
-
-1. **Domain owners stay plain TypeScript.** The Gateway store, capabilities, `lib/sessions/*`, caches, persistence, and mutation authority keep synchronous mutate-then-read semantics. Solid 2 writes become visible only after a microtask flush, so authoritative state never lives in a signal. → [state and ownership](references/state-and-ownership.md)
-2. **Components consume projections** from `ui/src/lib/reactive/` (one per owner and scope, never a second store) and `useApplication()` for the application context. Add a thin adapter only with its first production caller; subscribe to ordered events directly.
-3. **Host tags and classes survive.** A component renders its existing `openclaw-*` tag as a plain host element in light DOM; CSS and E2E select it. Never rename a tag or a class. → [components](references/components.md)
-4. **One implementation per registered tag.** Solid-rendered native hosts share their renderer through `defineSolidBridge` in `ui/src/lib/solid-bridge.ts`; use its returned component in JSX. Specialized native hosts such as Tooltip keep their existing wrapper and lifecycle owner. → [components](references/components.md)
-5. **One renderer per DOM region**, and one lifecycle owner per overlay surface. → [overlays](references/overlays.md)
-6. **Derive, don't synchronize.** `createMemo` before `createSignal`; no copies of owner state; no defensive guards for states the owner already excludes. Prefer smaller code with fewer owners.
-7. **Keep rendering controller lifecycles out.** Production Control UI rendering controllers and host-update contracts have been removed and are guarded. The [controller-to-Solid recipe](references/idioms.md#replace-rendering-controllers) explains the boundary for new integrations: plain domain owners retain authority; Solid owns presentation and lifecycle.
-
-For a component example and JSX setup, read [components](references/components.md#component-skeleton).
+1. Keep synchronous domain owners in plain TypeScript. Consume one projection per owner/scope and `useApplication()` for context. Derive rather than copy. Skip guards for states the owner excludes. Subscribe to ordered events directly.
+2. Preserve light-DOM `openclaw-*` tags, classes, and one renderer per region. Use the component returned by `defineSolidBridge` in `ui/src/lib/solid-bridge.ts`; specialized native hosts such as Tooltip retain their wrappers. Give each overlay one lifecycle owner.
+3. Production rendering controllers and host updates are gone. Follow the [controller-to-Solid recipe](references/idioms.md#replace-rendering-controllers) and [component skeleton](references/components.md#component-skeleton).
 
 ## Traps that compile but break
 
-- `on:x`, `oncapture:`, `attr:x`, `bool:x`, `classList`, and `use:` are compile errors on native elements in Solid 2. Spreads can still hide them from the compiler; keep the lint guard. `prop:` and XML namespaces remain supported.
-- Events are **camelCase** (`onClick`). Dashed custom events need the exact dash, such as `onSession-change`, or a `listen(...)` ref factory.
-- Native event bindings bind once: dispatch through a stable callback that reads the current handler prop. Runtime spreads, including dynamic elements, can update handlers.
-- A read right after a write sees the **old** value until `flush()`. Don't write-then-read in handlers; derive.
-- Reactive reads after the first `await` in an async memo are untracked, and async memos get no `AbortSignal`.
-- Ref callbacks run **unowned**: `onCleanup` inside them does nothing.
-- ARIA enumerations are typed strings: `aria-pressed={pressed() ? "true" : "false"}`, never a boolean.
-- Solid 1 APIs (`createResource`, `onMount`, `mergeProps`, `Context.Provider`) don't carry over: use async computations, `onSettled`, `merge`, and the context component itself.
-- Writing a signal or store from a memo, an effect compute phase, or a component body throws in dev. `untrack` doesn't exempt it (the guard checks the owner); derive instead, or write from a handler, `onSettled`, or effect apply.
-- Class strings built with template literals or `.filter(Boolean).join(" ")` lose composable reactivity: use `class={["base", { active: active() }]}`.
-- `createRenderEffect` is for render-phase runtime bindings, and `flush()` in production code usually hides a write-then-read: feature code uses `createEffect` and derivations.
+- Native event bindings bind once; dispatch replaceable handlers through stable callbacks. Runtime spreads can update handlers but hide invalid JSX. Check [bindings and types](references/components.md#bindings-and-types).
+- Writes publish at microtask flush. Derive instead of forcing `flush()`. `untrack` cannot bypass owned-write guards. Treat [dev diagnostics](references/idioms.md#dev-diagnostics-are-bug-reports) as defects.
+- Ref callbacks run unowned. Async memos receive no `AbortSignal`; reads after the first `await` are untracked.
+- Use [Solid 2 replacements](references/refactor-checklist.md#smells-and-replacements), not Solid 1 APIs, class strings, or feature-level `createRenderEffect`.
 
 ## Enforced wave-zero guard
 
@@ -53,13 +36,13 @@ Never raise a baseline to admit debt; prune deleted calls with
 verified Git renames. For scanned roots, AST coverage, permitted survivors,
 and mutation-state review, read the [refactor checklist](references/refactor-checklist.md).
 
-More, each with its root cause: [lessons learned](references/lessons.md).
-
 ## Testing
 
 `mountSolid`, `waitForSolid`/`flush`, `renderSolidRef`, and the Solid application-context provider live in `ui/src/test-helpers/`. `.test.tsx` files are discovered. Keep assertions when you replace a harness. Visual changes need inspected, sanitized before/after screenshots. Follow the assigned campaign's compute budget. → [testing](references/testing.md)
 
 ## References
+
+Read every applicable reference. Use the cron recipes for async work and performance guidance for lists, derivations, copies, and hot paths.
 
 | Topic                                                    | Read when                                                                                      |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |

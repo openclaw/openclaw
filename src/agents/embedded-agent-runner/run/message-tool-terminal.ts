@@ -111,6 +111,7 @@ export function installMessageToolTerminalHook(
     agent: Agent;
     onDeliveredSourceReply?: () => void;
     progressCardRefreshOperation?: ReplyOperation;
+    isOptionalSettleWake?: () => boolean;
   },
 ): void {
   const finalReplyInputs = new Set<object>();
@@ -212,9 +213,9 @@ export function installMessageToolTerminalHook(
     // The visible reply already went out and an earlier turn's wake resumes this session.
     const endsAfterPendingYield =
       inputScope !== undefined &&
-      deliveredReplyInputs.has(inputScope) &&
       !context.isError &&
-      isResumingAlreadyPendingSessionsYieldResult(toolName, context.result);
+      isResumingAlreadyPendingSessionsYieldResult(toolName, context.result) &&
+      (deliveredReplyInputs.has(inputScope) || params.isOptionalSettleWake?.() === true);
     if (endsAfterPendingYield) {
       finalReplyInputs.add(inputScope);
     }

@@ -325,7 +325,7 @@ describe("createOpenClawTools browser plugin integration", () => {
     expect(resolveTools({ ...deliveryOptions, config: {} }).context.delivery).toBeUndefined();
   });
 
-  it("does not expose CLI message-only authority to plugin delivery", async () => {
+  it("forwards loopback turn delivery and nativeChannelId only on loopback", async () => {
     const caller = { ...identity, runId: "cli-message-only", sessionId: "session-cli" };
     const token = mintTurn({
       ...caller,
@@ -334,18 +334,45 @@ describe("createOpenClawTools browser plugin integration", () => {
     });
     const cfg: OpenClawConfig = { tools: { allow: ["message"] } };
     setRuntimeConfigSnapshot(cfg);
-    setActivePluginRegistry(createEmptyPluginRegistry());
-    await resolveGatewayScopedTools({
+    installChannel(telegramPlugin(), ["work"]);
+    const base = {
       ...caller,
       cfg,
-      surface: "loopback",
       messageProvider: "telegram",
       accountId: "work",
       currentChannelId: "123",
+      nativeChannelId: "native-123",
       senderIsOwner: false,
       messageActionTurnCapability: token,
+    } as const;
+    await resolveGatewayScopedTools({
+      ...base,
+      surface: "loopback",
+      currentThreadTs: "77",
+      messageActionTurnCapability: undefined,
     });
-    expect(firstResolvePluginToolsParams().context.delivery).toBeUndefined();
+    const projected = firstResolvePluginToolsParams().context;
+    expect(projected.deliveryContext?.threadId).toBe("77");
+    expect(projected.delivery).toBeUndefined();
+
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
+    expect(firstResolvePluginToolsParams().context).toMatchObject({
+      nativeChannelId: "native-123",
+      delivery: { send: expect.any(Function) },
+    });
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "http" });
+    const httpCtx = firstResolvePluginToolsParams().context;
+    expect(httpCtx.nativeChannelId).toBeUndefined();
+    expect(httpCtx.delivery).toBeUndefined();
+
+    revokeMessageActionTurnCapability(token);
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
+    const revoked = firstResolvePluginToolsParams().context;
+    expect(revoked.nativeChannelId).toBe("native-123");
+    expect(revoked.delivery).toBeUndefined();
   });
 
   it.each(["scheduled", "delivery-only"] as const)(

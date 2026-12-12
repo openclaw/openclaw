@@ -9,6 +9,7 @@ import {
   type SessionEntry,
 } from "../../config/sessions.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import { COMPACTION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { projectSessionUsageSnapshot } from "../../config/sessions/session-entry-usage.js";
 import { projectSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
@@ -23,6 +24,7 @@ import { resolveContextTokensForModel } from "../context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import type { CompactionAccountingFact } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
+import { prepareSessionAccessProgramRepair } from "../session-access-program.js";
 import { deriveSessionTotalTokens, hasNonzeroUsage } from "../usage.js";
 
 type RunResult = Awaited<ReturnType<(typeof import("../embedded-agent.js"))["runEmbeddedAgent"]>>;
@@ -177,6 +179,14 @@ export async function updateSessionStoreAfterAgentRun(params: {
       next.totalTokensVersion = undefined;
     }
   }
+  const accessProgramRepair = !preserveRuntimeModel
+    ? prepareSessionAccessProgramRepair({
+        config: cfg,
+        agentId: params.agentId,
+        entry,
+        meta: result.meta.agentMeta,
+      })
+    : undefined;
   const metadataPatch = preserveUserFacingRunState
     ? {
         // Preserved-state runs must not alter perceived session state, so the
@@ -206,6 +216,9 @@ export async function updateSessionStoreAfterAgentRun(params: {
       const patch: Partial<SessionEntry> = preserveUserFacingRunState
         ? metadataPatch
         : projectSessionSnapshotChanges({ initial: entry, next, current: currentEntry });
+      if (accessProgramRepair) {
+        Object.assign(patch, reduceSessionBookkeeping(currentEntry, accessProgramRepair));
+      }
       if (updatesContext) {
         // This writer's context supersedes its request estimate independently of chat activity.
         patch.totalTokens = next.totalTokens;

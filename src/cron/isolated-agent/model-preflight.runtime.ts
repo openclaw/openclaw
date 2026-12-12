@@ -14,12 +14,17 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { isManagedProxyActive } from "../../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../../infra/net/proxy-env.js";
 import { resolvePinnedHostnameWithPolicy } from "../../infra/net/ssrf.js";
+import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 
 const PREFLIGHT_CACHE_TTL_MS = 5 * 60_000;
 const PREFLIGHT_TIMEOUT_MS = 2_500;
 const MAX_PREFLIGHT_ERROR_CAUSE_DEPTH = 8;
 const MAX_PREFLIGHT_ERROR_CHARS = 1_000;
+
+const providerRuntimeLoader = createLazyImportLoader(
+  () => import("../../plugins/provider-runtime.js"),
+);
 
 type PreflightApi = "ollama" | "openai-completions";
 
@@ -194,6 +199,15 @@ export async function preflightCronModelProvider(params: {
   ) {
     // Inference owns on-demand service startup and remote/proxy connectivity.
     // A stopped localService is idle, not unavailable; bypass cached failures too.
+    return { status: "available" };
+  }
+  const providerRuntime = await providerRuntimeLoader.load();
+  if (
+    providerRuntime.providerOwnsCustomTransport({
+      provider: params.provider,
+      config: params.cfg,
+    })
+  ) {
     return { status: "available" };
   }
 

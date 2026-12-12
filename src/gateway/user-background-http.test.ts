@@ -1,17 +1,21 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
+import { requestDevicePairing } from "../infra/device-pairing.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { removeUserBackground, uploadUserBackground } from "../state/user-background.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { createTestGatewayHttpServer } from "./http-server.test-support.js";
 import { handleUserBackgroundHttpRequest } from "./user-background-http.js";
 
-// Configuration and image computation are fixtures; HTTP identity, scope and origin checks are real.
-vi.mock("../config/io.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/io.js")>()),
-  getRuntimeConfig: vi.fn(() => ({})),
-}));
 vi.mock("../state/user-background-image.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-background-image.js")>()),
   normalizeUserBackgroundImage: vi.fn(async () => ({
@@ -22,6 +26,7 @@ vi.mock("../state/user-background-image.js", async (importOriginal) => ({
 }));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
+  clearRuntimeConfigSnapshot();
   closeOpenClawStateDatabaseForTest();
   vi.unstubAllEnvs();
 });
@@ -49,9 +54,41 @@ function headers(
   };
 }
 
+async function personalBrowserHeaders(user: string, profileId: string, scope: string) {
+  const deviceId = `browser-${profileId}`;
+  const scopes = [scope];
+  const { request } = await requestDevicePairing({
+    deviceId,
+    publicKey: deviceId,
+    role: "operator",
+    scopes,
+    clientId: "openclaw-control-ui",
+    clientMode: "webchat",
+  });
+  await approveDevicePairing(request.requestId, { callerScopes: ["operator.admin"] });
+  const grant = await ensureDeviceToken({
+    deviceId,
+    role: "operator",
+    scopes,
+    person: {
+      profileId,
+      deviceScopes: scopes,
+      authPolicy: captureGatewayAuthPolicy(getRuntimeConfig(), {
+        role: "operator",
+        authMethod: "trusted-proxy",
+        verifiedIdentity: user,
+      }),
+    },
+  });
+  if (!grant?.person) {
+    throw new Error("The test browser needs a personal read grant");
+  }
+  return { ...headers(user, scope), authorization: `Bearer ${deviceAuthTokenForWire(grant)}` };
+}
+
 it("authorizes ordinary profile readers, denies foreign/admin access, and supports configured remote UI origins", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("background-http-"));
-  vi.mocked(getRuntimeConfig).mockReturnValue({
+  setRuntimeConfigSnapshot({
     gateway: {
       auth,
       trustedProxies: ["127.0.0.1"],
@@ -59,7 +96,9 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
     },
   });
   const first = ensureProfileForEmail("one@example.test").id;
-  ensureProfileForEmail("two@example.test");
+  const second = ensureProfileForEmail("two@example.test").id;
+  const ownBrowser = await personalBrowserHeaders("one@example.test", first, "operator.read");
+  const foreignAdmin = await personalBrowserHeaders("two@example.test", second, "operator.admin");
   const uploaded = await uploadUserBackground(first, {
     expectedAssetId: null,
     expectedPreference: null,
@@ -85,7 +124,7 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
     expect((await fetch(url + suffix, init)).status).toBe(status);
   };
   try {
-    const result = await fetch(url, { headers: headers() });
+    const result = await fetch(url, { headers: ownBrowser });
     expect(result.status).toBe(200);
     expect(Object.fromEntries(result.headers)).toMatchObject({
       "content-type": "image/jpeg",
@@ -96,7 +135,7 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
     expect(new Uint8Array(await result.arrayBuffer())).toEqual(
       new Uint8Array([255, 216, 255, 217]),
     );
-    const head = await fetch(url, { method: "HEAD", headers: headers() });
+    const head = await fetch(url, { method: "HEAD", headers: ownBrowser });
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
     const preflight = await fetch(url, {
@@ -110,7 +149,8 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
     expect(preflight.headers.get("access-control-allow-headers")).toBe(
       "Authorization, X-OpenClaw-Gateway-Authorization",
     );
-    await expectStatus(404, { headers: headers("two@example.test", "operator.admin") });
+    await expectStatus(404, { headers: foreignAdmin });
+    await expectStatus(403, { headers: headers() });
     await expectStatus(403, { headers: headers("one@example.test", "") });
     await expectStatus(401, {
       headers: headers("one@example.test", "operator.read", "https://untrusted.example.test"),
@@ -118,7 +158,7 @@ it("authorizes ordinary profile readers, denies foreign/admin access, and suppor
     await expectStatus(401);
     await expectStatus(401, undefined, "?token=not-authority");
     await removeUserBackground(first, expected);
-    await expectStatus(404, { headers: headers() });
+    await expectStatus(404, { headers: ownBrowser });
   } finally {
     await server.close();
   }

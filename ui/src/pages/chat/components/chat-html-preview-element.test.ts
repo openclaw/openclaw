@@ -302,6 +302,35 @@ describe("ordinary HTML preview transport", () => {
     expect(view.html).toBe(html);
   });
 
+  it("previews a Gateway document's raw HTML, then inlines its resources for the sandbox", async () => {
+    const html = '<img src="chart.svg">';
+    const canvas = Promise.resolve({ ...metadata, html });
+    const request = vi.fn(() => canvas);
+    const fetchAsset = vi.fn(
+      async (_url: URL) => new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } }),
+    );
+    vi.stubGlobal("fetch", fetchAsset);
+    const { view } = mount(request, html);
+    view.assetBaseUrl = "/__openclaw__/canvas/documents/cv/index.html";
+    await view.updateComplete;
+    await canvas;
+    await view.updateComplete;
+    const frame = view.querySelector("iframe")!;
+    const transfer = Promise.withResolvers<unknown>();
+    vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation((value: unknown) =>
+      transfer.resolve(value),
+    );
+    message(frame, ready(frame));
+    expect(await transfer.promise).toMatchObject({
+      params: { html: `<img src="data:image/svg+xml;base64,${btoa("<svg/>")}">` },
+    });
+    expect(request).toHaveBeenCalledWith("canvas.document.preview", { html }, expect.anything());
+    expect(fetchAsset.mock.calls[0]?.[0]).toMatchObject({
+      pathname: "/__openclaw__/canvas/documents/cv/chart.svg",
+    });
+    vi.unstubAllGlobals();
+  });
+
   it("retires an asset response when the same document moves to another owner", async () => {
     const html = '<img src="a.png">';
     const oldAssets = Promise.withResolvers<SessionsFilesAssetsResult>();

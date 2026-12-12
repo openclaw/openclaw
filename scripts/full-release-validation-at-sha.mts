@@ -6,10 +6,18 @@ import {
   type ExecFileSyncOptionsWithStringEncoding,
 } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
@@ -29,6 +37,7 @@ import {
   formatReleaseStateOutcome,
   isReleaseGhArtifactMissingError,
   MAX_RELEASE_ARTIFACT_BYTES,
+  resolveReleaseQualificationScope,
   validateReleaseStateArtifact,
 } from "./full-release-validation-policy.mjs";
 import { inspectActionsArtifactZipWithPolicy } from "./lib/actions-artifact-archive.mjs";
@@ -50,7 +59,8 @@ import {
   type DispatchRecord,
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
-import { execPlainGh } from "./lib/plain-gh.mjs";
+import { manifestContextFromEnvironment } from "./lib/full-release-manifest.mjs";
+import { execPlainGh, plainGhAuthenticatedEnv } from "./lib/plain-gh.mjs";
 import {
   validateCandidateChangelog,
   validateCandidateChangelogSource,
@@ -72,6 +82,7 @@ import {
   revalidateQualificationAdmissionAuthority,
   type QualificationAdmission,
 } from "./release-qualification-admission.mjs";
+import { MACOS_INFO_PLIST } from "./release-version.ts";
 
 export { dispatchInputsDigest } from "./lib/full-release-dispatch-request.mts";
 
@@ -252,7 +263,9 @@ watches the parent run, independently verifies admitted frozen coverage and exac
 child/artifact identities using P, then deletes the temporary
 workflow ref by default. --keep-branch retains that ref. Exact-target and changelog-only Release SHA
 evidence reuse stay enabled; pass -f reuse_evidence=false to force a fresh
-run. Child workflows collect independent failures by default; pass
+run. --dry-run looks up prior parent evidence without dispatching; any match
+is provisional until P authenticates the new admission. Child workflows collect
+independent failures by default; pass
 -f fail_fast=true to cancel only an exact still-active child after Release
 Decision identifies a blocking failure for that child. The release
 branch accepts its final package version or a matching beta prerelease.
@@ -885,16 +898,30 @@ function validatePublishCandidateChangelog(
   targetSha: string,
   targetContextRef: string,
   targetVersion: string,
+  selection: PublicationSelection | null,
 ) {
   const releaseTag =
     resolveReleaseContextIdentity(targetContextRef, targetVersion)?.releaseTag ??
     `v${targetVersion}`;
   try {
+    let currentLatest: string | undefined;
+    if (selection?.publishOpenclawNpm && selection.npmDistTag === "latest") {
+      const latest: unknown = JSON.parse(
+        run("npm", ["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"]),
+      );
+      const parsed = typeof latest === "string" ? parseReleaseVersion(latest) : null;
+      requireDispatch(
+        parsed && classifyReleaseTrain(parsed) === "stable",
+        "npm latest is not a regular stable release",
+      );
+      currentLatest = `v${parsed.version}`;
+    }
     const input = {
       rootDir: process.cwd(),
       repository: REPOSITORY,
       tag: releaseTag,
       targetSha,
+      currentLatest,
     };
     const packaged = parseReleaseVersion(targetVersion);
     const checked =
@@ -2165,6 +2192,106 @@ export function releaseEvidenceVerifierPath(worktreeRoot: string) {
   return verifier;
 }
 
+function previewEvidenceReuse({
+  targetSha,
+  targetVersion,
+  targetContextRef,
+  workflowSha,
+  branch,
+  selection,
+  verifierSha,
+  verifierRef,
+}: {
+  targetSha: string;
+  targetVersion: string;
+  targetContextRef: string;
+  workflowSha: string;
+  branch: string;
+  selection: ReturnType<typeof resolveDispatchSelection>;
+  verifierSha: string;
+  verifierRef: string;
+}) {
+  const root = mkdtempSync(join(tmpdir(), "openclaw-release-reuse-preview-"));
+  try {
+    const { laneInputs, ...intent } = dispatchEnvelopeFromInputs(selection.inputs);
+    const inputs: Record<string, string> = {
+      ...selection.wireInputs,
+      extension_test_exclude_patterns_json: "[]",
+      ...laneInputs,
+    };
+    const scope = resolveReleaseQualificationScope({
+      targetVersion,
+      targetContextRef,
+      releaseProfile: inputs.release_profile,
+      runReleaseSoak: selection.effectiveSoak,
+      rerunGroup: inputs.rerun_group,
+      crossOsSuiteFilter: inputs.cross_os_suite_filter,
+      skipPackageTelegramE2e: inputs.skip_package_telegram_e2e,
+    });
+    const { validationInputs } = manifestContextFromEnvironment(
+      {
+        coverage: { ...inputs, skip_package_telegram_e2e: String(scope.skipPackageTelegramE2e) },
+        projection: { version: targetVersion },
+        targetContextRef,
+      },
+      {},
+    );
+    for (const path of ["package.json", MACOS_INFO_PLIST]) {
+      const output = join(root, path);
+      mkdirSync(dirname(output), { recursive: true });
+      writeFileSync(output, run("git", ["show", `${targetSha}:${path}`]));
+    }
+    const env = plainGhAuthenticatedEnv({ ...process.env, GH_HOST: "github.com" });
+    delete env.GITHUB_OUTPUT;
+    delete env.OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR;
+    const lookup = spawnSync(
+      "bash",
+      [
+        fileURLToPath(new URL("./github/find-reusable-release-validation.sh", import.meta.url)),
+        "--preview",
+        "--target-sha",
+        targetSha,
+        "--workflow-sha",
+        workflowSha,
+        "--workflow-ref",
+        branch,
+        "--verifier-source-sha",
+        verifierSha,
+        "--trusted-workflow-ref",
+        verifierRef,
+        "--trusted-workflow-full-ref",
+        verifierRef === "main" ? "refs/heads/main" : `refs/tags/${verifierRef}`,
+        "--release-profile",
+        String(selection.inputs.release_profile),
+        "--run-release-soak",
+        String(selection.effectiveSoak),
+        "--inputs-json",
+        JSON.stringify({
+          ...validationInputs,
+          ...publicationIntentInputs(intent),
+          ...(scope.coveragePolicy ? { coveragePolicy: scope.coveragePolicy } : {}),
+        }),
+        "--repo",
+        REPOSITORY,
+        "--repo-dir",
+        root,
+      ],
+      { env, stdio: ["ignore", "inherit", "inherit"], timeout: 120_000 },
+    );
+    if (lookup.status !== 0) {
+      console.warn(
+        `Evidence reuse preview unavailable: ${lookup.error?.message ?? `lookup exited ${lookup.status ?? lookup.signal}`}`,
+      );
+    }
+  } catch (error) {
+    console.warn(
+      `Evidence reuse preview unavailable: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function verifyReleaseEvidence(
   parentRunId: string,
   workflowSha: string,
@@ -2410,7 +2537,12 @@ async function main() {
     allowUnreleasedChangelog: args.inputs.allow_unreleased_changelog === "true",
   });
   if (args.inputs.validation_purpose === "publish") {
-    validatePublishCandidateChangelog(targetSha, targetContextRef, targetVersion);
+    validatePublishCandidateChangelog(
+      targetSha,
+      targetContextRef,
+      targetVersion,
+      publicationIntent.publicationSelection,
+    );
   }
   if (trustedWorkflowHarness.contract === "1") {
     args.inputs.reuse_evidence = "false";
@@ -2540,6 +2672,33 @@ async function main() {
     console.warn(
       "Pinned recovery unavailable: no publication_artifact_source_json selected. Ordinary reuse_evidence alone does not retain publication bytes for --prepare-recovery.",
     );
+  }
+
+  if (args.dryRun) {
+    if (
+      !admissionWorkflowSha ||
+      !selection.inputs.reuse_evidence ||
+      selection.inputs.rerun_group !== "all"
+    ) {
+      console.log(
+        "Evidence reuse preview: start fresh — parent reuse is not enabled for this request",
+      );
+    } else if (args.inputs.publication_artifact_source_json) {
+      console.log(
+        "Evidence reuse preview: start fresh for product validation — publication artifacts were explicitly selected",
+      );
+    } else {
+      previewEvidenceReuse({
+        targetSha,
+        targetVersion,
+        targetContextRef,
+        workflowSha,
+        branch,
+        selection,
+        verifierSha: admissionWorkflowSha,
+        verifierRef: args.admissionWorkflowRef,
+      });
+    }
   }
 
   await executeFrozenDispatch({

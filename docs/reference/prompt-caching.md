@@ -687,15 +687,15 @@ DeepSeek cache construction on OpenRouter is best-effort and can take a few seco
 
 ### Google Gemini (direct API)
 
-- Direct Gemini transport (`api: "google-generative-ai"`) reports cache hits through upstream `cachedContentTokenCount`, mapped to `cacheRead`.
-- Eligible model families: `gemini-2.5*` and `gemini-3*` (excludes Live/preview variants outside that prefix match, for example `gemini-live-2.5-flash-preview`).
-- When `cacheRetention` is set on an eligible model, OpenClaw automatically creates, reuses, and refreshes a `cachedContents` resource containing the stable system prefix above the cache boundary plus tools and tool configuration - no manual cached-content handle needed. TTL is `300s` for `cacheRetention: "short"` and `3600s` for `"long"`.
-- The volatile system suffix travels first inside the current turn's hidden runtime-context carrier, before other runtime facts. This carrier is transient, so suffix changes reuse the same resource without accumulating history. Stable-prefix or tool changes create a new resource. If creation fails or the prompt has no cache boundary, the complete system prompt stays inline.
+- Both `google-interactions` and `google-generative-ai` move the producer-marked `Runtime:` facts out of the inline system instruction into a dedicated first user item. New sessions with otherwise identical system instructions and tools can therefore reuse that prefix through Google's implicit caching. Actual cache hits still depend on Google's cache availability and minimum token thresholds.
+- The Runtime item is separate from conversation history: tool loops and follow-up turns append after it, and pruning or reloading history does not attach those facts to a different retained user message. Compaction still replaces history under the existing prompt-series rules.
+- Gemini 4 uses implicit caching only; OpenClaw does not create explicit `cachedContents` resources for it. Direct Gemini transport reports upstream `cachedContentTokenCount` as `cacheRead`.
+- Explicit cache management is available for `gemini-2.5*` and `gemini-3*` on `google-generative-ai` (not other model prefixes such as `gemini-live-2.5-flash-preview`). With `cacheRetention` set, OpenClaw creates, reuses, and refreshes a `cachedContents` resource containing the full pinned system prompt, including Runtime facts, plus tools and tool configuration. TTL is `300s` for `"short"` and `3600s` for `"long"`.
+- Explicit cached inference leaves Runtime in that resource instead of adding a second copy to history. Prompt or tool changes create a new resource. If creation fails, the request uses the inline system instruction and Runtime relocation described above.
 - Automatic resources also belong to the effective request credentials and headers. Changing credentials, project headers, or other request-header overrides creates a new resource. Cached inference uses the same credentials as resource creation; OAuth token refreshes conservatively rebuild the resource. Reissued secret placeholders for the same credential preserve its identity.
-- You can still pass a pre-existing Gemini cached-content handle through as `params.cachedContent` (or legacy `params.cached_content`); an explicit handle skips the automatic cache-management path entirely.
-- This is separate from Anthropic/OpenAI prompt-prefix caching: OpenClaw manages a provider-native `cachedContents` resource for Gemini instead of injecting inline cache markers.
+- A pre-existing handle in `params.cachedContent` (or legacy `params.cached_content`) skips automatic cache management. The referenced resource continues to own the system instruction and tools; OpenClaw does not rewrite it.
 
-Source: `src/agents/embedded-agent-runner/google-prompt-cache.ts`.
+Source: `packages/ai/src/providers/google-interactions-request.ts`, `extensions/google/transport-stream.ts`, and `src/agents/embedded-agent-runner/google-prompt-cache.ts`.
 
 ### CLI-harness providers (Claude Code, Gemini CLI)
 

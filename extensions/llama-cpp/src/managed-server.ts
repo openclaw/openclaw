@@ -16,6 +16,7 @@ import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssr
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
+  DEFAULT_LLAMA_CPP_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
@@ -44,12 +45,15 @@ import {
 } from "./llama-server-install.js";
 import {
   buildLlamaServerPreset,
+  hasManagedLlamaCppDraft,
+  removeManagedLlamaCppDraft,
   type LlamaServerPresetOptions,
   type ManagedLlamaChatModel,
   type ManagedLlamaModel,
 } from "./llama-server-preset.js";
+import { hasLlamaServerModelLoadFailed } from "./managed-server-inspection.js";
 import { resolveLlamaCppMediaArtifact } from "./media-catalog.js";
-import { resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
+import { findLlamaCppModelRecipe, resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
 
 export { resolveLlamaCppPresetPath } from "./defaults.js";
 
@@ -65,6 +69,7 @@ export type ManagedLlamaServer = {
   baseUrl: string;
   healthUrl: string;
   args: string[];
+  disableDraft?: () => Promise<boolean>;
   embeddingWeightsChanged?: AbortSignal;
 };
 
@@ -434,9 +439,10 @@ async function updatePreset(
   params: LlamaServerPresetOptions & {
     reconcileOrigin?: string;
     initialContents?: string;
+    signal?: AbortSignal;
     embeddingSha256?: string;
   },
-): Promise<AbortSignal | undefined> {
+): Promise<Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged">> {
   return runPresetTransition(async () => {
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
       if (asOptionalRecord(error)?.code === "ENOENT") {
@@ -448,10 +454,11 @@ async function updatePreset(
     if (next !== existing) {
       await writePreset(presetPath, next);
     }
-    if (!params.reconcileOrigin) {
-      return undefined;
+    const { reconcileOrigin, chatModel } = params;
+    if (!reconcileOrigin) {
+      return {};
     }
-    const revision: PresetRevision = presetRevisions.get(params.reconcileOrigin) ?? { preset: "" };
+    const revision: PresetRevision = presetRevisions.get(reconcileOrigin) ?? { preset: "" };
     revision.preset = `${presetPath}\0${next}`;
     const file = params.embeddingModelPath;
     const digest = params.embeddingSha256;
@@ -471,8 +478,35 @@ async function updatePreset(
           }
         : undefined;
     }
-    presetRevisions.set(params.reconcileOrigin, revision);
-    return digest ? revision.weights?.changed.signal : undefined;
+    presetRevisions.set(reconcileOrigin, revision);
+    const updated: Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged"> = {
+      embeddingWeightsChanged: digest ? revision.weights?.changed.signal : undefined,
+    };
+    if (chatModel.mode !== "configure" || !hasManagedLlamaCppDraft(next, chatModel.id)) {
+      return updated;
+    }
+    updated.disableDraft = () =>
+      runPresetTransition(async () => {
+        const changed = removeManagedLlamaCppDraft(
+          await fsp.readFile(presetPath, "utf8"),
+          chatModel.id,
+        );
+        if (changed === undefined) {
+          return true;
+        }
+        if (!(await hasLlamaServerModelLoadFailed(reconcileOrigin, chatModel.id, params.signal))) {
+          return false;
+        }
+        await writePreset(presetPath, changed);
+        const currentRevision = presetRevisions.get(reconcileOrigin) ?? { preset: "" };
+        currentRevision.preset = `${presetPath}\0${changed}`;
+        presetRevisions.set(reconcileOrigin, currentRevision);
+        log.warn(
+          `The speed-up model could not start. ${chatModel.id} now runs alone; run llama.cpp setup to turn the speed-up back on.`,
+        );
+        return true;
+      });
+    return updated;
   });
 }
 
@@ -753,19 +787,23 @@ export async function prepareManagedLlamaServer(params: {
     ? path.join(path.dirname(defaultPreset), `models-${randomUUID()}.ini`)
     : defaultPreset;
   const initialContents =
-    params.isolated && params.mediaModels
+    params.isolated && (params.mediaModels || configuredPreset)
       ? await fsp.readFile(defaultPreset, "utf8").catch((error: unknown) => {
-          if (!configuredPreset && asOptionalRecord(error)?.code === "ENOENT") {
+          if (
+            (!configuredPreset || !params.mediaModels) &&
+            asOptionalRecord(error)?.code === "ENOENT"
+          ) {
             return undefined;
           }
           throw error;
         })
       : undefined;
 
+  let presetUpdate: Awaited<ReturnType<typeof updatePreset>>;
   params.signal?.throwIfAborted();
-  let embeddingWeightsChanged: AbortSignal | undefined;
   try {
-    embeddingWeightsChanged = await updatePreset(presetPath, {
+    presetUpdate = await updatePreset(presetPath, {
+      signal: params.signal,
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,
@@ -791,7 +829,7 @@ export async function prepareManagedLlamaServer(params: {
   }
   return {
     ...endpoint,
-    embeddingWeightsChanged,
+    ...presetUpdate,
     args:
       params.localService && !params.isolated
         ? (params.localService.args ?? [])
@@ -843,9 +881,9 @@ export async function ensureManagedLlamaServerForChat(params: {
     maxTokens?: number;
   };
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<ManagedLlamaServer["disableDraft"]> {
   if (!params.provider.localService || !params.provider.baseUrl) {
-    return;
+    return undefined;
   }
   const cacheDir = resolveLlamaCppModelCacheDir(params.provider);
   let chatModelPath = resolveCachedLlamaCppModelPath({
@@ -869,17 +907,37 @@ export async function ensureManagedLlamaServerForChat(params: {
         })
       : undefined;
   const configuredContext = params.model.params?.contextSize;
+  const contextSize =
+    typeof configuredContext === "number" && configuredContext > 0
+      ? Math.floor(configuredContext)
+      : (params.model.contextTokens ?? DEFAULT_LLAMA_CPP_CONTEXT_SIZE);
+  const draft = findLlamaCppModelRecipe(resolveLlamaCppModelSource(params.model))?.draft;
+  const asset = findManagedLlamaServerAsset(params.provider.localService.command);
+  const keepDraft =
+    draft &&
+    asset &&
+    asset.platform === draft.platform &&
+    asset.arch === draft.arch &&
+    asset.backend === draft.backend &&
+    contextSize <= draft.contextSize &&
+    (await fsp.stat(path.join(cacheDir, draft.artifact.fileName)).then(
+      (stat) => stat.isFile(),
+      (error: unknown) => {
+        if (asOptionalRecord(error)?.code === "ENOENT") {
+          return false;
+        }
+        throw error;
+      },
+    ));
   const port = Number(new URL(params.provider.baseUrl).port);
-  await prepareManagedLlamaServer({
+  const managed = await prepareManagedLlamaServer({
     chatModel: {
       mode: "configure",
       id: params.model.id,
       path: chatModelPath,
-      contextSize:
-        typeof configuredContext === "number" && configuredContext > 0
-          ? Math.floor(configuredContext)
-          : params.model.contextTokens,
+      contextSize,
       maxTokens: params.model.maxTokens,
+      ...(keepDraft && draft ? { draft: { recipe: draft } } : {}),
       ...(projectorPath ? { projectorPath } : {}),
       ...(typeof params.model.params?.imageMaxTokens === "number"
         ? { imageMaxTokens: params.model.params.imageMaxTokens }
@@ -899,4 +957,5 @@ export async function ensureManagedLlamaServerForChat(params: {
     localService: params.provider.localService,
     signal: params.signal,
   });
+  return managed.disableDraft;
 }

@@ -33,6 +33,7 @@ const {
   listThinkingLevelOptions,
   listThinkingLevels,
   normalizeReasoningLevel,
+  normalizeThinkLevel,
   resolveProviderThinkingLevel,
   resolveSupportedThinkingLevel,
   resolveThinkingDefaultForModel,
@@ -587,6 +588,75 @@ describe("provider profiles", () => {
       { id: "max", label: "maximum" },
     ]);
     expect(resolveThinkingDefaultForModel(thinkingModel())).toBe("adaptive");
+  });
+});
+
+describe("Persistent turn selection", () => {
+  const model = "gpt-6.3-astra";
+  const provider = "openai";
+  const row = {
+    id: model,
+    provider,
+    api: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    reasoning: true,
+  };
+  const compat = {
+    defaultThinkingLevel: "medium",
+    thinkingLevels: ["low", "medium", "high", "xhigh", "max", "persistent"],
+  };
+
+  it.each(["openclaw", "codex"])(
+    "keeps Persistent distinct from fixed effort on %s",
+    (agentRuntime) => {
+      const capabilities =
+        agentRuntime === "codex"
+          ? { ...compat, supportedReasoningEfforts: [...compat.thinkingLevels] }
+          : compat;
+      const params = { provider, model, agentRuntime, catalog: [{ ...row, compat: capabilities }] };
+      expect(normalizeThinkLevel("PERSISTENT")).toBe("persistent");
+      expect(resolveThinkingSelectionForModel({ ...params, level: "persistent" })).toMatchObject({
+        level: "persistent",
+        supported: true,
+      });
+      expect(resolveThinkingSelectionForModel(params).level).toBe("medium");
+      expect(resolveProviderThinkingLevel({ ...params, level: "persistent" })).toBeUndefined();
+      expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("max");
+    },
+  );
+
+  it("uses Codex account capabilities without making ChatGPT a Platform endpoint", () => {
+    const catalog = [
+      {
+        ...row,
+        api: "openai-chatgpt-responses",
+        compat: { supportedReasoningEfforts: ["low", "high", "persistent"] },
+      },
+    ];
+    expect(listThinkingLevels(provider, model, catalog, "codex")).toContain("persistent");
+    expect(listThinkingLevels(provider, model, catalog, "openclaw")).not.toContain("persistent");
+    expect(
+      listThinkingLevels(
+        provider,
+        model,
+        [{ ...row, compat: { supportedReasoningEfforts: ["medium", "high"] } }],
+        "codex",
+      ),
+    ).not.toContain("persistent");
+    expect(
+      listThinkingLevels(
+        provider,
+        model,
+        [{ ...row, compat, baseUrl: "https://example.org/v1" }],
+        "openclaw",
+      ),
+    ).not.toContain("persistent");
+    expect(listThinkingLevels(provider, model, [{ ...row, compat }], "codex")).not.toContain(
+      "persistent",
+    );
+    expect(
+      listThinkingLevels(provider, "gpt-6.2-astra", [{ ...row, id: "gpt-6.2-astra" }], "openclaw"),
+    ).not.toContain("persistent");
   });
 });
 

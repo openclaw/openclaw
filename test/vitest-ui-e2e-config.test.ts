@@ -38,6 +38,7 @@ const serialGatewayFiles =
     .split(/\s+/u)
     .concat(
       "chat-attachment-reconnect",
+      "control-ui-plugin-cookie",
       "required-human-action",
       "model-provider-remove-offline",
       "model-setup-agent",

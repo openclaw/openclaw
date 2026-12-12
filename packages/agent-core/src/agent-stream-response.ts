@@ -20,6 +20,7 @@ import {
   copyInternalToolResultState,
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
+import { trailingWhitespaceRun } from "./repetition-guard.js";
 import {
   type AgentCoreStreamRuntimeDeps,
   resolveAgentCoreStreamFn,
@@ -66,19 +67,6 @@ export type ExecutedToolCallBatch = {
 const DEGENERATE_WHITESPACE_RUN_CHARS = 1024;
 const DEGENERATE_OUTPUT_ERROR_MESSAGE =
   "Tool-call argument stream exceeded the consecutive whitespace limit";
-
-/** Trailing whitespace run after `delta`; an all-whitespace delta extends `previous`. */
-function trailingWhitespaceRun(delta: string, previous = 0): number {
-  let tail = 0;
-  while (
-    tail < delta.length &&
-    tail < DEGENERATE_WHITESPACE_RUN_CHARS &&
-    /\s/u.test(delta.charAt(delta.length - 1 - tail))
-  ) {
-    tail += 1;
-  }
-  return tail === delta.length ? previous + tail : tail;
-}
 
 function removeNonExecutableToolCalls(message: AssistantMessage): AssistantMessage {
   if (message.stopReason === "toolUse") {
@@ -443,7 +431,8 @@ export async function streamAgentResponse(
                 if (event.type === "toolcall_delta") {
                   const run = trailingWhitespaceRun(
                     event.delta,
-                    whitespaceRuns.get(event.contentIndex),
+                    whitespaceRuns.get(event.contentIndex) ?? 0,
+                    DEGENERATE_WHITESPACE_RUN_CHARS,
                   );
                   if (run >= DEGENERATE_WHITESPACE_RUN_CHARS) {
                     modelAbort.abort(

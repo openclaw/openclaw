@@ -36,6 +36,10 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import {
+  abortEmbeddedAgentRun,
+  isEmbeddedAgentRunHandleActive,
+} from "../embedded-agent-runner/runs.js";
+import {
   attemptFor,
   registerNative,
   useNativeProcessFixture,
@@ -356,6 +360,70 @@ it.for(["complete", "revoke"] as const)(
           unsubscribeTranscript();
           await gateway.handler.dispose();
           gateway.chatRunState.clear();
+        }
+      },
+      {},
+      { holdPromptReply: true, receiptEndpoint: receipts.endpoint },
+    );
+  },
+);
+
+it.for(["stop", "timeout"] as const)(
+  "releases a stopped native prompt that never answers after streaming: %s",
+  { timeout: 60000 },
+  async (cause, { signal }) => {
+    await withNativeAttempt(
+      async ({ state, config, native, attempt }) => {
+        const release = path.join(native.peerDirectory, "prompt-reply-release");
+        const output = createDeferred();
+        attempt.input.onPartialReply = async ({ text }) => {
+          if (text === "First chunk") {
+            output.resolve();
+          }
+        };
+        attempt.input.timeoutMs = 123_456;
+        const timers = vi.spyOn(globalThis, "setTimeout");
+        const run = runAgentHarnessAttempt(attempt.input);
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(output.promise, run, "missing child output"),
+            signal,
+          );
+          expect(isEmbeddedAgentRunHandleActive(attempt.input.sessionId)).toBe(true);
+          const cancelReceipt = path.join(native.peerDirectory, "cancelled");
+          const beforeAbort = timers.mock.calls.length;
+          if (cause === "stop") {
+            expect(abortEmbeddedAgentRun(attempt.input.sessionId)).toBe(true);
+          } else {
+            const expire = timers.mock.calls.find(([, ms]) => ms === attempt.input.timeoutMs)?.[0];
+            assert(typeof expire === "function", "Attempt deadline was not armed");
+            expire();
+          }
+          await withinTest(receipts.waitFor(cancelReceipt, "received"), signal);
+          const deadline = timers.mock.calls
+            .slice(beforeAbort)
+            .find(([, ms]) => ms === 10_000)?.[0];
+          assert(typeof deadline === "function", "Native cancellation deadline was not armed");
+          deadline();
+          const result = await withinTest(run, signal);
+          expect(result.terminal.kind).toBe(cause === "stop" ? "aborted" : "timeout");
+          expect(isEmbeddedAgentRunHandleActive(attempt.input.sessionId)).toBe(false);
+          await withinTest(receipts.waitForExit(cancelReceipt), signal);
+        } finally {
+          timers.mockRestore();
+          await fs.writeFile(release, "release");
+          await Promise.allSettled([run]);
+        }
+        const next = await attemptFor(state, config, "opencode", "full");
+        try {
+          const result = await runAgentHarnessAttempt(next.input);
+          expect(result.terminal.kind).toBe("ok");
+          expect(result.assistantTexts).toEqual(["First chunk second chunk"]);
+          expect(await peerStates(native.peerDirectory)).toMatchObject([
+            { history: [expect.any(String), expect.any(String)] },
+          ]);
+        } finally {
+          next.close();
         }
       },
       {},

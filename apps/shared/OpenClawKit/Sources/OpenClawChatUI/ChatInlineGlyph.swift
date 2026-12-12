@@ -15,7 +15,7 @@ enum ChatInlineGlyph {
         return cache
     }()
 
-    static func text(for name: String, font: Font, environment: EnvironmentValues) -> Text {
+    static func text(for name: String, font: Font, environment: EnvironmentValues, favicon: CGImage? = nil) -> Text {
         // An image exactly one cap tall, with its bottom at the baseline, fits inside the line.
         let side: CGFloat = if #available(iOS 26, *) {
             CTFontGetCapHeight(font.resolve(in: environment.fontResolutionContext).ctFont)
@@ -23,6 +23,11 @@ enum ChatInlineGlyph {
             OpenClawChatTypography.bodyUIFont.capHeight
         }
         let format = UIGraphicsImageRendererFormat.preferred()
+        if let favicon {
+            let width = ceil(side * format.scale) / format.scale
+            let scale = CGFloat(max(favicon.width, favicon.height)) / width
+            return Text(Image(decorative: favicon, scale: scale).renderingMode(.original))
+        }
         let key = "\(name)/\(side)/\(format.scale)" as NSString
         let image: UIImage
         if let cached = self.cache.object(forKey: key) {

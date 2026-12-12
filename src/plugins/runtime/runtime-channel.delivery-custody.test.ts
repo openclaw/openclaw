@@ -238,6 +238,7 @@ async function fixture(
     },
     getRuntimeBackend: () => backend,
     requireRuntimeBackend: () => backend,
+    resolveRuntimeBackendOwner: () => undefined,
   });
   acpManagerRuntimeMocks.getAcpSessionManager.mockReturnValue(manager);
   channelOwner.run(() => {

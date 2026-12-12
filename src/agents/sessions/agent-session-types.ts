@@ -96,6 +96,7 @@ export interface AgentSessionConfig {
   extensionRunnerRef?: { current?: ExtensionRunner };
   /** Settlement boundary for session writes and write-capable hooks. */
   withSessionWriteSettlement?: AgentSessionWriteSettlementRunner;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   /** Resolve the compaction thinking level from the active model, including provider defaults. */
   resolveCompactionThinkingLevel?: (
     model: Model & { compactionThinkingDefault?: ThinkLevel },

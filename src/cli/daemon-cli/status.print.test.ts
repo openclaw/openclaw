@@ -676,7 +676,7 @@ describe("printDaemonStatus", () => {
     expect(output()).not.toContain("expected 2026.9.4");
     expectMockLineContains(
       runtime.log,
-      `Fix: ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway restart")}.`,
+      `Fix: ${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand("openclaw plugins update whatsapp")} && ${formatCliCommand("openclaw gateway start")}.`,
     );
   });
 
@@ -713,7 +713,7 @@ describe("printDaemonStatus", () => {
     expectMockLineContains(runtime.error, "HTTP 404");
     const combinedOutput = [output(), output(runtime.error)].join("\n");
     expect(combinedOutput).not.toContain("openclaw plugins update");
-    expect(combinedOutput).not.toContain("openclaw gateway restart");
+    expect(combinedOutput).not.toContain("openclaw gateway stop");
   });
   it("reports an admitted probe timeout as event-loop saturation instead of failed connectivity", () => {
     printDaemonStatus(

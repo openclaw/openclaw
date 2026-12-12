@@ -14,6 +14,7 @@ import {
   formatAcpRuntimeErrorText,
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
+import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -30,7 +31,6 @@ import {
   QuestionAnswerUnconfirmedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
-import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -74,7 +74,7 @@ import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
-import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
+import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
 const loadDispatchAcpManagerRuntime = createLazyPromise(
@@ -453,13 +453,14 @@ export async function tryDispatchAcpReplyCore(
       auditTerminalOutcome = "blocked";
       throw dispatchPolicyError;
     }
-    const { ctx, cfg: config } = params;
     if (
       (params.toolsAllow !== undefined &&
         !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*")) ||
-      toolPolicyRestrictsTools(
-        resolveInboundConversationToolPolicy({ ctx, config, sessionKey: params.sessionKey }),
-      )
+      inboundRequesterRestrictsTools({
+        ctx: params.ctx,
+        config: params.cfg,
+        sessionKey: params.sessionKey,
+      })
     ) {
       auditTerminalOutcome = "blocked";
       throw new AcpRuntimeError(
@@ -580,6 +581,10 @@ export async function tryDispatchAcpReplyCore(
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
+    const isTurnActive = () =>
+      params.abortSignal?.aborted !== true &&
+      admittedRunContext === turnAdmission &&
+      getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined;
     const onElicitation = createLazyAcpElicitationHandler({
       sourceSessionKey: sessionKey,
       targetSessionKey: canonicalSessionKey,
@@ -592,10 +597,19 @@ export async function tryDispatchAcpReplyCore(
           await delivery.deliver("block", payload);
         },
       },
-      isActive: () =>
-        params.abortSignal?.aborted !== true &&
-        admittedRunContext === turnAdmission &&
-        getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined,
+      isActive: isTurnActive,
+    });
+    const approvals = createAcpTurnApprovals({
+      admittedRunContext: turnAdmission,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      turnSource: {
+        channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
+        to: params.ctx.OriginatingTo ?? params.ctx.To,
+        accountId: effectiveDispatchAccountId,
+        threadId: params.ctx.MessageThreadId,
+      },
+      isActive: isTurnActive,
     });
     // ACP can act before its terminal transcript arrives. Consume accepted input
     // before submission while leaving final assistant/outcome persistence below.
@@ -636,6 +650,7 @@ export async function tryDispatchAcpReplyCore(
         });
       },
       onElicitation,
+      approvals,
       onLifecycle: recordUnsupportedNativeActionEvidence,
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({

@@ -64,11 +64,18 @@ import {
 } from "./lazy-shell-action.ts";
 import { observeNavigationLayout, isMobileNavLayout } from "./mobile-nav-layout.ts";
 import {
+  isNativeEmbedHost,
   NATIVE_HISTORY_STATE_EVENT,
   readNativeHistoryState,
   type NativeHistoryState,
 } from "./native-web-chrome.ts";
 import { NavDrawerSwipeLoader } from "./nav-drawer-swipe-loader.ts";
+import {
+  NAVIGATION_AUTO_COLLAPSE_IDLE,
+  NAVIGATION_OPENED_BY_USER,
+  nextNavigationAutoCollapse,
+  type NavigationAutoCollapse,
+} from "./navigation-auto-collapse.ts";
 import {
   NAVIGATION_RAIL_WIDTH,
   dismissNavigationTransientSurfaces,
@@ -100,6 +107,7 @@ export interface ShellChromeHost
   navDrawerOpen: boolean;
   readonly initialConnectionPending?: boolean;
   desktopNavigationExpanded: boolean;
+  navigationAutoCollapse: NavigationAutoCollapse;
   navDrawerTrigger: HTMLElement | null;
   setNativeHistoryState(state: NativeHistoryState): void;
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
@@ -115,6 +123,7 @@ export class ShellChromeOwner {
   private readonly requestedComponents = new Set<ShellComponent>();
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
+  private contentWidth: number | undefined;
   constructor(private readonly host: ShellChromeHost) {
     this.palette = new ShellCommandPaletteOwner(host, {
       request: (event) => this.requestShellComponent("palette", event),
@@ -234,14 +243,16 @@ export class ShellChromeOwner {
     // A responsive handoff expands this shell without overwriting the desktop preference.
     const nextNavCollapsed =
       host.navDrawerOpen ||
-      !(context.navigation.snapshot.navCollapsed && !host.desktopNavigationExpanded);
-    host.desktopNavigationExpanded = false;
+      !(
+        (context.navigation.snapshot.navCollapsed || host.navigationAutoCollapse.collapsed) &&
+        !host.desktopNavigationExpanded
+      );
     if (nextNavCollapsed) {
       this.dismissSidebarTransientMenus();
     }
     const activeRailView = host.navigationSidebar.activeNavigationViewElement?.();
     host.closeNavDrawer();
-    context.navigation.update({ navCollapsed: nextNavCollapsed });
+    this.showNavigation(!nextNavCollapsed);
     if (nextNavCollapsed) {
       void host.updateComplete.then(() => this.restoreFocusTo(activeRailView));
     }
@@ -290,6 +301,53 @@ export class ShellChromeOwner {
       requestAnimationFrame(() => this.restoreFocusTo(trigger));
     }
   };
+
+  readonly showNavigation = (visible: boolean): void => {
+    const host = this.host;
+    host.desktopNavigationExpanded = false;
+    host.navigationAutoCollapse = visible
+      ? nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, this.centerColumnWidth(), false)
+      : NAVIGATION_AUTO_COLLAPSE_IDLE;
+    host.context?.navigation.update({ navCollapsed: !visible });
+  };
+
+  readonly fitNavigationToContent = (contentWidth: number): void => {
+    if (contentWidth === 0) {
+      return;
+    }
+    const host = this.host;
+    const firstFit = this.contentWidth === undefined;
+    this.contentWidth = contentWidth;
+    const previous = host.navigationAutoCollapse;
+    host.navigationAutoCollapse = nextNavigationAutoCollapse(
+      previous,
+      this.centerColumnWidth(),
+      host.context?.navigation.snapshot.navCollapsed ?? false,
+    );
+    if (firstFit && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
+      this.finishNavigationMotion();
+    }
+  };
+
+  private centerColumnWidth(): number | null {
+    const host = this.host;
+    const context = host.context;
+    const rightDockWidth = (host.shellElement?.clientWidth ?? 0) - (this.contentWidth ?? 0);
+    if (
+      this.contentWidth === undefined ||
+      rightDockWidth < 1 ||
+      !context ||
+      host.onboardingMode ||
+      isNativeEmbedHost() ||
+      isMobileNavLayout()
+    ) {
+      return null;
+    }
+    const railWidth = host.shellElement?.classList.contains("shell--navigation-rail")
+      ? NAVIGATION_RAIL_WIDTH
+      : 0;
+    return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
+  }
 
   readonly resizeNavigation = (splitRatio: number): void => {
     const host = this.host;
@@ -787,5 +845,6 @@ export class ShellChromeOwner {
     isMobileNavLayout() ||
     (!this.host.navDrawerOpen &&
       !this.host.desktopNavigationExpanded &&
-      (this.host.context?.navigation.snapshot.navCollapsed ?? false));
+      ((this.host.context?.navigation.snapshot.navCollapsed ?? false) ||
+        this.host.navigationAutoCollapse.collapsed));
 }

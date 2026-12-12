@@ -159,7 +159,7 @@ const SessionsHistoryOutputSchema = Type.Union([
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,
-                ["steerNow"],
+                ["steerNow", "steerOutcome"],
                 ObjectOptions(ChatPendingInputsPageSchema.properties.items.items),
               ),
               ArrayOptions(ChatPendingInputsPageSchema.properties.items),

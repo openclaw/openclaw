@@ -57,6 +57,24 @@ describe("RepetitionWatch", () => {
     expect(firstStop(unique + " Done, I will output it.".repeat(170))).toBeUndefined();
   });
 
+  it.each([
+    ["newlines", "\n", 1],
+    ["spaces", " ", 7],
+    ["indented blank lines", "\n    ", 32],
+  ])("stops a block that only grows %s at 4,096 whitespace characters", (_name, unit, width) => {
+    const prefix = "Checking the status.";
+    const text = prefix + unit.repeat(20_000);
+    const stop = Math.ceil((prefix.length + 4096) / width) * width;
+    expect(firstStop(text, width)).toBe(stop);
+    expect(firstStop(text, width, "aggressive")).toBe(stop);
+    expect(firstStop(text, text.length)).toBe(text.length);
+  });
+
+  it("keeps padded table rows and a whitespace run just below the limit", () => {
+    const row = `| ${"a".repeat(20)}${" ".repeat(1317)} | b |\n`;
+    expect(firstStop(row.repeat(5) + "end" + " ".repeat(4095) + "done", 1)).toBeUndefined();
+  });
+
   it.each([16, 64, 1024])(
     "stops opted-in irregular mixtures across %i-character chunks",
     (width) => {

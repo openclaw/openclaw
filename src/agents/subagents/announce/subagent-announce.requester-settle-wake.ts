@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { withGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -471,6 +471,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       descendantsUnsettled: !pauseNotice && currentDescendants.unsettled,
       children: completionRows,
       pendingMembers,
+      requesterIsSubagent: requesterDepth >= 1,
       completionChannel: directOrigin?.channel,
       requesterOrigin: directOrigin,
     });
@@ -630,39 +631,36 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
               dispatchPrepared = true;
             },
           });
-        return withGoalContinuationSettlement(
+        if (!isSourceSessionEffectsAllowed()) {
+          // The lifecycle owner yields on this type instead of settling the batch undelivered.
+          throw new SubagentCompletionSourceChangedError(
+            "Requester completion source changed before continuation admission.",
+          );
+        }
+        return subagentRuns.runWithCompletionBatchAuthority(
           settledBatch,
-          directIdempotencyKey,
-          () => !pauseNotice && isSourceSessionEffectsAllowed(),
-          () => {
-            if (!isSourceSessionEffectsAllowed()) {
-              // The lifecycle owner yields on this type instead of settling the batch undelivered.
-              throw new SubagentCompletionSourceChangedError(
-                "Requester completion source changed before continuation admission.",
-              );
-            }
-            return subagentRuns.runWithCompletionBatchAuthority(
-              settledBatch,
-              (authority, requesterCwd) =>
-                authority?.requesterOrigin || authority?.runtimePolicySessionKey
-                  ? authority.runWithRequester(() => deliver(requesterCwd))
-                  : deliver(requesterCwd),
-            );
-          },
+          (authority, requesterCwd) =>
+            authority?.requesterOrigin || authority?.runtimePolicySessionKey
+              ? authority.runWithRequester(() => deliver(requesterCwd))
+              : deliver(requesterCwd),
         );
       };
       try {
-        delivery = await withSubagentProgressDraft(settledBatch, directIdempotencyKey, () =>
-          followup
-            ? withFollowupSuccessor(
-                followup.successor(settledBatch, directIdempotencyKey, () => {
-                  if (!isSourceSessionEffectsAllowed()) {
-                    throw new Error("Followup completion cohort changed.");
-                  }
-                }),
-                dispatch,
-              )
-            : dispatch(),
+        delivery = await deliverGoalCommandResult(
+          { sessionKey: requesterSessionKey, runId: directIdempotencyKey },
+          () =>
+            withSubagentProgressDraft(settledBatch, directIdempotencyKey, () =>
+              followup
+                ? withFollowupSuccessor(
+                    followup.successor(settledBatch, directIdempotencyKey, () => {
+                      if (!isSourceSessionEffectsAllowed()) {
+                        throw new Error("Followup completion cohort changed.");
+                      }
+                    }),
+                    dispatch,
+                  )
+                : dispatch(),
+            ),
         );
       } finally {
         await waitForRequesterDelivery?.();
@@ -693,7 +691,13 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       return false;
     }
     // Delivered and missed turns share the same durable settlement; neither replays delivery.
-    await completeBatch(settledBatch, state, delivery, requesterEntry.sessionId);
+    await completeBatch(
+      settledBatch,
+      state,
+      delivery,
+      requesterEntry.sessionId,
+      directIdempotencyKey,
+    );
     return settledDelivery.delivered;
   } finally {
     if (controllerInput) {

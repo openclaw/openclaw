@@ -46,10 +46,6 @@ export async function inspectNativeModelCatalog(
     const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
       ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
     );
-    // Antigravity reports effort per selected model.
-    if (agent !== "antigravity") {
-      return entries;
-    }
     const initial = status.details?.configOptions;
     const model = readAcpSelectOption(initial, "model");
     if (model && model.currentValue !== status.models?.currentModelId) {
@@ -78,15 +74,17 @@ export async function inspectNativeModelCatalog(
         }
       }
       const effort = readAcpSelectOption(configOptions, "thought_level");
-      if (effort) {
-        // Only advertise IDs the chat can send back verbatim, never a normalized alias.
-        const thinkingLevels = [
-          ...new Set(effort.values.filter((value) => normalizeLevel(value) === value)),
-        ];
-        if (thinkingLevels.includes(effort.currentValue)) {
-          entry.reasoning = thinkingLevels.some((level) => level !== "off");
-          entry.compat = { thinkingLevels, defaultThinkingLevel: effort.currentValue };
-        }
+      if (!effort) {
+        entry.reasoning = false;
+        continue;
+      }
+      // Only advertise IDs the chat can send back verbatim, never a normalized alias.
+      const thinkingLevels = [
+        ...new Set(effort.values.filter((value) => normalizeLevel(value) === value)),
+      ];
+      if (thinkingLevels.includes(effort.currentValue)) {
+        entry.reasoning = thinkingLevels.some((level) => level !== "off");
+        entry.compat = { thinkingLevels, defaultThinkingLevel: effort.currentValue };
       }
     }
     return entries;
