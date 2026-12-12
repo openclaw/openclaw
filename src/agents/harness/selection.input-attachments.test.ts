@@ -136,20 +136,33 @@ it("dispatches a prepared unrestricted turn after default consent is upgraded to
   expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
 });
 
-it("refuses remembered consent revoked after admission before native dispatch", async () => {
-  const { revoked, attempt, nativeStart } = await prepareRememberedOwnerConsent();
-  const original = harnessLifecycle.runAgentHarnessLifecycleAttempt;
-  using dispatch = vi
-    .spyOn(harnessLifecycle, "runAgentHarnessLifecycleAttempt")
-    .mockImplementation(async (harness, prepared, execute) => {
-      setRuntimeConfigSnapshot(revoked);
-      return original(harness, prepared, execute);
-    });
+it.each([
+  { inherited: false, missing: false },
+  { inherited: true, missing: false },
+  { inherited: true, missing: true },
+])(
+  "refuses pre-dispatch consent loss (inherited=$inherited, missing=$missing)",
+  async ({ inherited, missing }) => {
+    const { revoked, attempt, nativeStart } = await prepareRememberedOwnerConsent(inherited);
+    const original = harnessLifecycle.runAgentHarnessLifecycleAttempt;
+    using dispatch = vi
+      .spyOn(harnessLifecycle, "runAgentHarnessLifecycleAttempt")
+      .mockImplementation(async (harness, prepared, execute) => {
+        if (missing) {
+          clearRuntimeConfigSnapshot();
+        } else {
+          setRuntimeConfigSnapshot(revoked);
+        }
+        return original(harness, prepared, execute);
+      });
 
-  await expect(runAgentHarnessAttempt(attempt)).rejects.toThrow(/workspace-only|revoked/);
-  expect(dispatch).toHaveBeenCalledOnce();
-  expect(nativeStart).not.toHaveBeenCalled();
-});
+    await expect(runAgentHarnessAttempt(attempt)).rejects.toThrow(
+      missing ? /Runtime config is not prepared/ : /workspace-only|revoked/,
+    );
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(nativeStart).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["consent", "binding"])("keeps public guidance after native %s changes", async (kind) => {
   const { revoked, attempt, nativeStart, staleHarness } = await prepareRememberedOwnerConsent();

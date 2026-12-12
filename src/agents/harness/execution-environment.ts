@@ -172,9 +172,7 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
   const remembered = resolveRememberedNativeRuntimeConsent(cfg, agentId, harness.id);
   const fullAccess = modes.permissionMode === "full" && modes.sandboxMode === "off";
   const explicit =
-    fullAccess &&
-    (entry.nativeRuntimeConsent ?? (remembered === "agent" ? harness.id : undefined)) ===
-      harness.id;
+    fullAccess && (remembered === "agent" || entry.nativeRuntimeConsent === harness.id);
   const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId });
   const eligibleDefault =
     !explicit &&
@@ -216,25 +214,11 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
   });
 }
 
-type ExecutionEnvironmentParams = Pick<
-  EmbeddedRunAttemptParams,
-  | "config"
-  | "agentId"
-  | "sessionKey"
-  | "sessionId"
-  | "sandboxSessionKey"
-  | "sandboxAgentId"
-  | "sandbox"
-  | "permissionMode"
-  | "requireWorkspaceOnly"
-  | "execOverrides"
-  | "toolsAllow"
-  | "disableTools"
-  | "swarmCollector"
-  | "senderIsOwner"
-  | "scheduledToolPolicy"
-> &
-  Partial<Pick<EmbeddedRunAttemptParams, "provider" | "modelId">>;
+type ExecutionEnvironmentParams = PluginHarnessToolPolicyContext &
+  Pick<
+    EmbeddedRunAttemptParams,
+    "sessionId" | "permissionMode" | "requireWorkspaceOnly" | "execOverrides"
+  >;
 
 /** Revalidates execution policy and returns whether this run has native permission consent. */
 export async function assertAgentHarnessExecutionEnvironment(

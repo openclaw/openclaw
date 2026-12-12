@@ -199,6 +199,25 @@ it.each([
   });
 });
 
+it("honors agent consent when the session remembers another harness", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const sessionKey = "agent:main:main";
+    const entry = { sessionId: "chat", updatedAt: 1, nativeRuntimeConsent: "other" };
+    const classify = (ids: string[]) =>
+      resolveAgentHarnessSessionExecutionRestriction({
+        cfg: { ...denyExec, agents: { entries: { main: { nativeRuntimeConsent: ids } } } },
+        agentId: "main",
+        sessionKey,
+        entry,
+        preparedSessionCapabilityEntry: { sessionKey, entry },
+        callerCanConsent: true,
+        harness: { id: "fixture", label: "Fixture", executionEnvironment: "host-only" },
+      });
+    expect(classify([])?.reason).toBe("tool-policy");
+    expect(classify(["fixture"])).toBeUndefined();
+  });
+});
+
 it("classifies an inherited owner preference without waiving session policy", async () => {
   const sessionKey = "agent:main:main";
   const entry = { sessionId: input.sessionId, updatedAt: 1 };

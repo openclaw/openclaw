@@ -295,14 +295,14 @@ export async function runAgentHarnessAttempt(
   assertHarnessModelPolicySupport(harness, params);
   let nativePermissionsConsented = false;
   let allowDefaultConsent = true;
-  const readConsent = (config?: typeof params.config) =>
+  const readConsent = (live = false) =>
     assertAgentHarnessExecutionEnvironment(
       harness,
       params,
       allowDefaultConsent,
-      config === undefined
-        ? undefined
-        : { config, provider: params.provider, modelId: params.modelId },
+      live
+        ? { config: readRuntimeConfig(), provider: params.provider, modelId: params.modelId }
+        : undefined,
     );
   const prepareConsent = async (policies?: ResolvedPluginHarnessToolPolicies) => {
     allowDefaultConsent = !policies || isUnrestrictedNativeToolPolicy(policies);
@@ -348,7 +348,7 @@ export async function runAgentHarnessAttempt(
           if (harness.executionEnvironment === "host-only") {
             // Prepared turns can outlive agent consent; the live config owner
             // must still authorize native work after all asynchronous setup.
-            const currentConsent = await readConsent(readRuntimeConfig());
+            const currentConsent = await readConsent(true);
             if (nativePermissionsConsented && !currentConsent) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
