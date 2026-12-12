@@ -348,14 +348,17 @@ export function startOpenClawStateReadOperation(
       }
     }
     if (!snapshot && !independentWarmSource) {
-      // The live Gateway reads its own plugin ledger through the shared-state worker.
+      // The live Gateway reads config health and its plugin ledger through the shared-state worker.
       // External and sealed readers still need the isolated startup inspection.
-      const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
+      const ownedMetadataRead =
+        context.liveStateReads &&
+        stateAccess?.role === "gateway" &&
+        (command.type === "plugins.metadata.read" || command.type === "config.health.read");
       const currentMetadata =
         !isStatePostgres() &&
         metadataRead &&
         !privateMetadata &&
-        !(command.type === "plugins.metadata.read" && ownedPluginRead) &&
+        !ownedMetadataRead &&
         !context.existingSchemaPath &&
         !context.maintenanceScope &&
         !getStateDatabaseSchemaLease(pathname) &&
