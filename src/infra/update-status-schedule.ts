@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import { isGatewayExternallySupervised } from "./gateway-supervision.js";
+import type { InstallOwner } from "./install-owner.js";
 import {
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
@@ -22,6 +23,18 @@ import {
   retireUpdateTarget,
   withoutUpdateCampaign,
 } from "./update-status-state.js";
+
+export function seedHostUpdateSchedule(cfg: OpenClawConfig, owner: InstallOwner): void {
+  const c = normalizeUpdateChannel(cfg.update?.channel);
+  const o = { configChannel: c, currentVersion: VERSION, installKind: "host" as const };
+  const next = { channel: resolveEffectiveUpdateChannel(o).channel, autoEnabled: false };
+  setUpdateScheduleCache({ next: { ...next, install: { kind: "host", owner } } });
+}
+export async function ensureGatewayUpdateInstallStatus(): Promise<void> {
+  if (!currentUpdateCheckLifecycle().installStatus) {
+    await currentUpdateCheckLifecycle().initialize();
+  }
+}
 
 /** Projects scheduler facts independently of optional checkout discovery. */
 export function getGatewayUpdateSchedule(

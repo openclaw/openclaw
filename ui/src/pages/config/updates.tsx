@@ -230,11 +230,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       ? (update?.commits ?? [])
       : [];
   };
-  const canGatewayUpdate = () => props.canUpdate && schedule()?.install?.kind !== "host";
+  const host = () => (schedule()?.install?.kind === "host" ? schedule()?.install : undefined);
   const retryBlocked = () =>
     !props.connected ||
     !props.canAdmin ||
-    !canGatewayUpdate() ||
+    !props.canUpdate ||
     confirming() ||
     props.updateBusy ||
     checking();
@@ -371,19 +371,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     if (git?.status === "current" || schedule()?.install?.kind === "package") {
       return { tone: "ok", available: false, title: t("updates.history.now.upToDate") } as const;
     }
-    if (schedule()?.install?.kind === "host") {
-      const owner = schedule()?.install?.owner;
-      return {
-        tone: "muted",
-        available: false,
-        hostManaged: true,
-        title: owner
-          ? t("updates.history.now.managedBy", { owner: owner.displayName })
-          : t("updates.page.hostManaged"),
-        detail: owner?.updateHint,
-      } as const;
-    }
-    return { tone: "muted", available: false, title: t("updates.page.statusUnavailable") } as const;
+    const owner = host()?.owner?.displayName;
+    const title = owner
+      ? t("updates.history.now.managedBy", { owner })
+      : t(host() ? "updates.page.hostManaged" : "updates.page.statusUnavailable");
+    return { tone: "muted", available: false, title } as const;
   });
   const statusTitle = () => {
     const check = props.update.updateStatusCheckBanner;
@@ -416,7 +408,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         checking() ||
         !props.connected ||
         !props.canAdmin ||
-        !canGatewayUpdate() ||
+        !props.canUpdate ||
         checkRequired()
       }
       onClick={() => void startUpdate()}
@@ -611,7 +603,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           return Boolean(
             current &&
             current.state !== "applying" &&
-            canGatewayUpdate() &&
+            props.canUpdate &&
             props.canHoldUpdate &&
             !(
               current.holdUntilMs !== undefined && current.holdUntilMs > (props.nowMs ?? Date.now())
@@ -623,10 +615,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         const more = () => {
           const behind = comparison()?.commitsBehind;
           return typeof behind === "number" ? behind - commits().length : 0;
-        };
-        const hostStatus = () => {
-          const status = statusTitle();
-          return "hostManaged" in status ? status : null;
         };
         return (
           <UpdateEvent
@@ -648,7 +636,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   ? "check"
                   : statusTitle().tone === "warn"
                     ? "alertTriangle"
-                    : hostStatus()
+                    : host()
                       ? undefined
                       : "download"
             }
@@ -696,10 +684,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           })}
                     </p>
                   </Show>
-                  <Show when={hostStatus()?.detail}>
-                    {(detail) => <p class="updates-event__body">{detail()}</p>}
+                  <Show when={host()?.owner?.updateHint}>
+                    {(hint) => <p class="updates-event__body">{hint()}</p>}
                   </Show>
-                  <Show when={canGatewayUpdate()}>
+                  <Show when={props.canUpdate}>
                     <div class="updates-actions">
                       <UpdateButton label={t("updates.history.now.updateAnyway")} />
                     </div>
@@ -736,7 +724,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   </p>
                 </Show>
                 <div class="updates-actions">
-                  <Show when={canGatewayUpdate()}>
+                  <Show when={props.canUpdate}>
                     <UpdateButton
                       primary={statusTitle().available}
                       label={
@@ -866,7 +854,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               >
                 <Loading
                   fallback={
-                    <li class="updates-more muted" data-loading>
+                    <li class="updates-more muted" data-loading hidden={!props.full}>
                       {t("updates.page.checking")}
                     </li>
                   }
@@ -925,9 +913,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           kind: t("updates.installKind.git"),
                           branch: branch(),
                         })
-                      : kind() === "host"
-                        ? (schedule()?.install?.owner?.displayName ?? t("updates.installKind.host"))
-                        : t(`updates.installKind.${kind()}`)
+                      : (host()?.owner?.displayName ?? t(`updates.installKind.${kind()}`))
                   }
                 />
               )}
@@ -956,7 +942,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               onChange={props.onUpdateChecksChange}
             />
             <Show
-              when={canGatewayUpdate()}
+              when={props.canUpdate}
               fallback={
                 <SettingsRow
                   info
@@ -1060,6 +1046,7 @@ export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?
           {(_scope) => (
             <GatewayUpdates
               {...props}
+              canUpdate={props.canUpdate && props.update.updateSchedule?.install?.kind !== "host"}
               full={props.full ?? false}
               historyHref={props.historyHref ?? "?tab=history"}
             />

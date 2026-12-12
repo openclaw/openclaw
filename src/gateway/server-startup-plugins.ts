@@ -237,7 +237,12 @@ export async function prepareGatewayPluginBootstrap(params: {
 
   const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   // Advertisement uses only packaging markers and layout shape, never adoption records.
-  let externallyManaged = Boolean(await readInstallOwner(installRoot));
+  const installOwner = await readInstallOwner(installRoot);
+  if (installOwner) {
+    const { seedHostUpdateSchedule } = await import("../infra/update-status-schedule.js");
+    seedHostUpdateSchedule(params.cfgAtStart, installOwner);
+  }
+  let externallyManaged = Boolean(installOwner);
   if (!externallyManaged && installRoot) {
     try {
       externallyManaged = Boolean(await installationRoot(installRoot));

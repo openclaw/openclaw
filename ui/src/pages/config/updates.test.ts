@@ -595,33 +595,15 @@ describe("renderUpdates", () => {
     [false, true, "Managed by OpenClaw.app", "OpenClaw.app"],
     [true, true, "Managed by OpenClaw.app", "OpenClaw.app"],
     [true, false, "Updates are managed by the app or host that runs this Gateway.", "Host-managed"],
-  ] as const)("renders host-managed status (%s, %s)", (canUpdate, hasOwner, title, installedAs) => {
-    const owner = hasOwner
-      ? {
-          schemaVersion: 1 as const,
-          owner: "macos-app" as const,
-          displayName: "OpenClaw.app",
-          updateHint: "Update OpenClaw.app to update this Gateway.",
-        }
-      : undefined;
-    renderUpdates({
-      canUpdate,
-      update: {
-        updateSchedule: {
-          channel: "stable",
-          autoEnabled: false,
-          install: { kind: "host", owner },
-        },
-        updateAvailable: null,
-      },
-    });
-    expect(now().dataset.tone).toBe("quiet");
-    expect(now().querySelector(".updates-event__mark svg")).toBeNull();
-    expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
-    expect(now().querySelector(".updates-event__body")?.textContent ?? null).toBe(
-      owner?.updateHint ?? null,
-    );
-    expect(text("Installed as")).toContain(installedAs);
+  ] as const)("renders host-managed status (%s, %s)", (canUpdate, hasOwner, title, label) => {
+    const app = { schemaVersion: 1, owner: "macos-app", displayName: "OpenClaw.app" } as const;
+    const owner = hasOwner ? { ...app, updateHint: "Update OpenClaw.app." } : undefined;
+    const s = { channel: "stable", autoEnabled: false, install: { kind: "host" as const, owner } };
+    renderUpdates({ canUpdate, update: { updateSchedule: s, updateAvailable: null } });
+    const q = (k: string) => now().querySelector(`.updates-event__${k}`);
+    expect([now().dataset.tone, q("mark svg")]).toEqual(["quiet", null]);
+    expect([q("title")?.textContent, q("body")?.textContent]).toEqual([title, owner?.updateHint]);
+    expect(text("Installed as")).toContain(label);
     expect(text("Automatic updates")).toContain("managed by the app or host");
     expect(button("Update anyway") ?? button("Update and restart")).toBeUndefined();
   });

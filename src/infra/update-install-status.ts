@@ -196,11 +196,8 @@ export function withUpdateInstallStatus(
 ): UpdateScheduleState {
   if (update.installKind === "host") {
     const { target: _target, campaign: _campaign, ...rest } = schedule;
-    return {
-      ...rest,
-      autoEnabled: false,
-      install: { kind: "host", ...(update.installOwner ? { owner: update.installOwner } : {}) },
-    };
+    const owner = update.installOwner;
+    return { ...rest, autoEnabled: false, install: { kind: "host", ...(owner ? { owner } : {}) } };
   }
   if (update.installKind === "immutable") {
     const { target: _target, campaign: _campaign, ...rest } = schedule;

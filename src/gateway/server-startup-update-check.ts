@@ -12,6 +12,7 @@ import {
   canReadDetailedUpdateMetadata,
   GATEWAY_EVENT_UPDATE_AVAILABLE,
   projectUpdateAvailable,
+  projectUpdateSchedule,
   type GatewayUpdateAvailableEventPayload,
 } from "./events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
@@ -56,9 +57,19 @@ export function createDeferredGatewayUpdateCheck(params: {
     for (const connId of detailedConnIds) {
       legacyConnIds.delete(connId);
     }
-    params.broadcastToConnIds(GATEWAY_EVENT_UPDATE_AVAILABLE, payload, detailedConnIds, {
+    const legacy = projectUpdateSchedule(payload.schedule);
+    const isHost = (c: GatewayClient) =>
+      Boolean(c.connId && detailedConnIds.has(c.connId)) &&
+      projectUpdateSchedule(payload.schedule, c.connect.caps) === payload.schedule;
+    const hostIds = legacy === payload.schedule ? detailedConnIds : params.getClientConnIds(isHost);
+    params.broadcastToConnIds(GATEWAY_EVENT_UPDATE_AVAILABLE, payload, hostIds, {
       dropIfSlow: true,
     });
+    if (legacy !== payload.schedule) {
+      const plain = new Set([...detailedConnIds].filter((id) => !hostIds.has(id)));
+      const next = { ...payload, schedule: legacy };
+      params.broadcastToConnIds(GATEWAY_EVENT_UPDATE_AVAILABLE, next, plain, { dropIfSlow: true });
+    }
     params.broadcastToConnIds(
       GATEWAY_EVENT_UPDATE_AVAILABLE,
       { updateAvailable: projectUpdateAvailable(payload.updateAvailable, false) ?? null },

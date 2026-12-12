@@ -139,11 +139,13 @@ async function requestStatus(
   getRuntimeConfig: () => OpenClawConfig,
   params: { refreshCheckout?: boolean } = {},
   logGateway?: { warn: ReturnType<typeof vi.fn> },
+  caps: string[] = ["update-host-install"],
 ) {
   const respond = vi.fn();
   await updateStatusHandlers["update.status"]!({
     params,
     respond,
+    client: { connect: { caps } },
     context: { getRuntimeConfig, logGateway },
   } as never);
   return respond;
@@ -216,7 +218,7 @@ it.each([
       expect(currentConfig.update?.auto?.enabled).toBe(enabled);
       expect(getUpdateSchedule()).toBeNull();
     }
-    expect(install).not.toHaveBeenCalled();
+    expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
   },
 );
 
@@ -340,6 +342,8 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
 });
 
+const host = () => ({ kind: "host", owner: createMacosAppInstallOwner() });
+const stableHost = { channel: "stable", autoEnabled: false };
 it("preserves host-managed policy when authored automatic updates are enabled", async () => {
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", { installOwner: createMacosAppInstallOwner() }),
@@ -348,12 +352,16 @@ it("preserves host-managed policy when authored automatic updates are enabled", 
   stalePackageSchedule("stable");
   const config = makeConfig("stable", true);
 
-  expect((await status(config)).schedule).toEqual({
-    channel: "stable",
-    autoEnabled: false,
-    install: { kind: "host", owner: createMacosAppInstallOwner() },
-  });
+  expect((await status(config)).schedule).toEqual({ ...stableHost, install: host() });
   expect(config.update?.auto?.enabled).toBe(true);
+});
+
+it("resolves host owner on cold checkOnStart=false and gates legacy clients", async () => {
+  install.mockResolvedValueOnce(installAt("host", "/app", { installOwner: host().owner }));
+  const cfg = makeConfig("stable", false, false);
+  expect((await status(cfg)).schedule).toEqual({ ...stableHost, install: host() });
+  expectPartialReply(await requestStatus(() => cfg, {}, undefined, []), { schedule: stableHost });
+  expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
 });
 
 it("reports host install ownership while stripping stale package targets from the protocol schedule", async () => {
@@ -366,11 +374,7 @@ it("reports host install ownership while stripping stale package targets from th
 
   const result = await status(makeConfig(), { refreshCheckout: true });
 
-  expect(result.schedule).toEqual({
-    channel: "dev",
-    autoEnabled: false,
-    install: { kind: "host", owner: createMacosAppInstallOwner() },
-  });
+  expect(result.schedule).toEqual({ channel: "dev", autoEnabled: false, install: host() });
   expect(result.updateAvailable).toBeNull();
 });
 

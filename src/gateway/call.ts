@@ -712,6 +712,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       caps: [
         GATEWAY_CLIENT_CAPS.ULTRAFAST,
         GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+        GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL,
         ...(opts.caps ?? []),
       ],
       ...wait.client,

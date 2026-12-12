@@ -47,6 +47,9 @@ suite.define(() => {
         const config = {
           update: { channel: "stable", auto: { enabled: true, schedule: "0 3 * * *" } },
         };
+        const app = { schemaVersion: 1, owner: "macos-app", displayName: "OpenClaw.app" };
+        const hint = "Update OpenClaw.app to update this Gateway.";
+        const owner = { ...app, updateHint: hint };
         const gateway = await installMockGateway(page, {
           featureMethods: ["config.get", "config.set", "update.status"],
           operatorScopes: ["operator.read", "operator.admin"],
@@ -55,19 +58,7 @@ suite.define(() => {
             "update.status": {
               sentinel: null,
               updateAvailable: null,
-              schedule: {
-                channel: "stable",
-                autoEnabled: false,
-                install: {
-                  kind: "host",
-                  owner: {
-                    schemaVersion: 1,
-                    owner: "macos-app",
-                    displayName: "OpenClaw.app",
-                    updateHint: "Update OpenClaw.app to update this Gateway.",
-                  },
-                },
-              },
+              schedule: { channel: "stable", autoEnabled: false, install: { kind: "host", owner } },
             },
           },
         });
@@ -110,12 +101,10 @@ suite.define(() => {
             ),
         ).toBe(true);
         expect(
-          await page.getByRole("button", { name: /^Update (and restart|anyway)$/u }).count(),
+          await page.getByRole("button", { name: "Update and restart", exact: true }).count(),
         ).toBe(0);
         expect(await section.locator(".updates-event__mark svg").count()).toBe(0);
-        expect(await section.textContent()).toContain(
-          "Managed by OpenClaw.appUpdate OpenClaw.app to update this Gateway.",
-        );
+        expect(await section.textContent()).toContain(`Managed by OpenClaw.app${hint}`);
         expect(await policy.textContent()).toContain("Installed asOpenClaw.app");
         expect(await policy.textContent()).toContain(
           "Updates are managed by the app or host that runs this Gateway.",
