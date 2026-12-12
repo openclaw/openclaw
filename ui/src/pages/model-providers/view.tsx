@@ -184,6 +184,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   // A new user's first action is the catalog; unset defaults wait below it. Saved defaults and
   // returning users keep them on top, where data arriving later never pushes them down.
   const defaultsBelow = () => first() === true && !savedDefaults();
+  const defaultsOnTop = () => first() === false || savedDefaults();
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -257,7 +258,13 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (first() === false || savedDefaults())}>{defaults()}</Show>
+        <Show when={hasDefaults() && defaultsOnTop()}>{defaults()}</Show>
+        {/* Local models sit under the defaults on top, so the provider list and installed agents
+            loading below never move them. On a first visit they still move down when the
+            Effort control above them wraps to a second line as its options load (28 px, 34 px
+            at 400 px). Later visits and direct loads don't move them. Before a provider is set
+            up, the catalog comes first and they wait. */}
+        <Show when={defaultsOnTop()}>{props.localModels}</Show>
         <Show
           when={first() !== undefined}
           fallback={

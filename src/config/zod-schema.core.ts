@@ -320,6 +320,19 @@ const ModelProviderLocalServiceSchema = z
   })
   .optional();
 
+/** Loading and unloading of every local model OpenClaw manages, per power source. */
+const LocalModelsConfigSchema = z
+  .strictObject({
+    /** Milliseconds after the last reply before the model unloads; 0 never unloads. Default: 0. */
+    unloadAfterMs: z
+      .strictObject({
+        pluggedIn: z.number().int().nonnegative().optional(),
+        onBattery: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+  })
+  .optional();
+
 const ModelProviderIconSchema = z.discriminatedUnion("source", [
   z.strictObject({ source: z.literal("file"), path: z.string().trim().min(1).max(4096) }),
   z.strictObject({
@@ -441,6 +454,7 @@ const ModelsConfigObjectSchema = z.strictObject({
   /** Merge provider config with bundled catalogs or replace bundled catalogs entirely. */
   mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
   providers: ModelProvidersSchema.optional(),
+  localModels: LocalModelsConfigSchema,
   catalogRefresh: ModelCatalogRefreshConfigSchema,
   usage: z.strictObject({ cacheTtlMs: z.number().int().nonnegative().optional() }).optional(),
 });
