@@ -121,6 +121,8 @@ In chat:
     Custom `messages.usageTemplate` layouts can include token/cache fields.
 - `/usage cost` -> local cost summary from OpenClaw session logs.
 
+`/status`, `/usage cost` and bare `/context` replies and the text output of `openclaw gateway usage-cost` show extra decimal places when rounding would hide a nonzero cost. The built-in `/usage full` reply footer template (`fixed:4`), the Control UI's own `/usage cost`, message cost and context panel, and the macOS menu bar still round such costs to zero.
+
 Other surfaces:
 
 - **Control UI:** the working indicator and completed-run recap show cumulative

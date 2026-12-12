@@ -14,10 +14,11 @@ export function formatUsd(value?: number): string | undefined {
   if (value === undefined || !Number.isFinite(value)) {
     return undefined;
   }
-  if (value >= 0.01) {
-    return `$${value.toFixed(2)}`;
+  const rounded = value.toFixed(value >= 0.01 ? 2 : 4);
+  if (value !== 0 && Number(rounded) === 0) {
+    return `$${value.toLocaleString("en-US", { maximumSignificantDigits: 3, useGrouping: false })}`;
   }
-  return `$${value.toFixed(4)}`;
+  return `$${rounded}`;
 }
 
 /** Prefix aggregate totals with their recorded cache-readiness notice. */
