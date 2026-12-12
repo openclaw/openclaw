@@ -1476,6 +1476,7 @@
                       "install/azure",
                       "install/digitalocean",
                       "install/gcp",
+                      "install/hanoo",
                       "install/hetzner",
                       "install/hostinger",
                       "install/oracle"

@@ -22,6 +22,7 @@ tuning that applies everywhere.
   <Card title="exe.dev" href="/install/exe-dev">VM with HTTPS proxy</Card>
   <Card title="Fly.io" href="/install/fly">Fly Machines</Card>
   <Card title="GCP" href="/install/gcp">Compute Engine</Card>
+  <Card title="Hanoo" href="/install/hanoo">Control panel for your own Ubuntu server</Card>
   <Card title="Hetzner" href="/install/hetzner">Docker on Hetzner VPS</Card>
   <Card title="Hostinger" href="/install/hostinger">VPS with one-click setup</Card>
   <Card title="Northflank" href="/install/northflank">One-click, browser setup</Card>
