@@ -61,9 +61,12 @@ it("samples the actual resident inventory and releases diagnostics with each pro
       using first = await createTestProjection({ cfg, modelCatalog: [] });
       using second = await createTestProjection({ cfg, modelCatalog: [] });
       const presentation = prepareSessionRowPublication(first, Date.now())().getPresentation();
-      const row = presentation.snapshot({ agentId: "main", key }, { rowMode: "compact" }).row!;
-      presentation.list([row], { rowMode: "compact" });
-      const encodingBytes = sessionRowEncodingBytes(row);
+      const compactRow = presentation.snapshot(
+        { agentId: "main", key },
+        { rowMode: "compact" },
+      ).row!;
+      presentation.list([compactRow], { rowMode: "compact" });
+      const encodingBytes = sessionRowEncodingBytes(compactRow);
       expect(encodingBytes).toBeGreaterThan(0);
       expect(await sample()).toMatchObject({ projections: 2, entries: 2 });
       expect(observed!.estimatedBytes).toBeGreaterThan(0);
