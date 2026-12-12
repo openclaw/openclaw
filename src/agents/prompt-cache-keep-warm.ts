@@ -666,7 +666,7 @@ async function processCandidate(
   if (now < dueAt) {
     return dueAt;
   }
-  if (now > dueAt + leadMs / 2) {
+  if (now > expiresAt - EGRESS_MARGIN_MS) {
     log.debug(`Keep-warm lapsed for ${candidate.sessionKey}: the cache may already be cold`);
     return undefined;
   }
