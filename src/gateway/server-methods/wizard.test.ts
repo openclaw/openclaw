@@ -588,13 +588,14 @@ describe("channel setup operator profile", () => {
             ["operator.admin"],
             profile ? { authenticatedUserProfile: gatewayProfile(profile.id, "Ada") } : {},
           );
+          const params = { flow: "channels" };
           try {
             await expectDefined(
               wizardHandlers["wizard.start"],
               "wizard.start",
             )({
-              req: { type: "req", id: "test", method: "wizard.start" },
-              params: { flow: "channels" },
+              req: { type: "req", id: "wizard-operator-profile", method: "wizard.start", params },
+              params,
               respond: vi.fn(),
               context,
               client,

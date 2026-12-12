@@ -19,6 +19,7 @@ import { SystemAgentInferenceUnavailableError } from "../../system-agent/inferen
 import { detectSetupInference } from "../../system-agent/setup-inference-detect.js";
 import type { ActivateSetupInferenceParams } from "../../system-agent/setup-inference.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import * as setupAdmission from "./setup-admission.js";
 import { activateGatewaySetupInference } from "./system-agent-execution.js";
 import { makeContext as makeWizardContext } from "./system-agent-setup.test-support.js";
@@ -844,7 +845,7 @@ describe("openclaw.chat", () => {
     const invoke = async (params: Record<string, unknown>) => {
       const { calls, respond } = makeRespond();
       await systemAgentHandler("openclaw.chat.history")({
-        req: { type: "req", id: "test", method: "openclaw.chat.history" },
+        req: gatewayRequest("system-agent-history", "openclaw.chat.history", params),
         params,
         respond,
       } as never);
@@ -866,9 +867,10 @@ describe("openclaw.chat", () => {
       createDeferred<Awaited<ReturnType<typeof transcriptStoreMocks.readTranscriptTailAsync>>>();
     transcriptStoreMocks.readTranscriptTailAsync.mockReturnValueOnce(read.promise);
     const { calls, respond } = makeRespond();
+    const params = {};
     const pending = systemAgentHandler("openclaw.chat.history")({
-      req: { type: "req", id: "test", method: "openclaw.chat.history" },
-      params: {},
+      req: gatewayRequest("system-agent-history-read", "openclaw.chat.history", params),
+      params,
       respond,
     } as never);
     expect(calls).toEqual([]);

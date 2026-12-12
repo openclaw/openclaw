@@ -181,7 +181,7 @@ export async function callChat(
 ): Promise<RespondCall> {
   const { calls, respond } = makeRespond();
   await systemAgentHandler("openclaw.chat")({
-    req: { type: "req", id: "test", method: "openclaw.chat" },
+    req: { type: "req", id: "system-agent-chat", method: "openclaw.chat", params },
     params,
     respond,
     context,
