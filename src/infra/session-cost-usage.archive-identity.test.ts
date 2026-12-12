@@ -125,6 +125,12 @@ const serialize = (manager: SessionManager) =>
   [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") +
   "\n";
 
+it.each(["EACCES", "EIO"])("propagates %s when selecting an archive", async (code) => {
+  const error = Object.assign(new Error("archive stat failed"), { code });
+  using _ = vi.spyOn(fsSync.promises, "stat").mockRejectedValueOnce(error);
+  await expect(resolveTranscript("selected.jsonl")).rejects.toBe(error);
+});
+
 describe("usage archive identity", () => {
   let state: OpenClawTestState;
   const main = { agentId: "main", config };
