@@ -16,8 +16,8 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   hasContentBeforeProgress?: boolean;
   /** Prepared beside the working indicator, before first text changes row membership. */
   streamOnset?: Extract<ChatItem, { kind: "stream" }>;
-  /** Display history after heartbeat/commentary filtering and composition. */
-  history?: readonly unknown[];
+  /** Heartbeat filtering and placement depend only on the published messages array. */
+  history?: unknown[];
   completionIds?: ReadonlySet<string>;
   /** First source owning a persisted canvas, inline view, or automation plan/result key. */
   firsts: Map<string, unknown>;

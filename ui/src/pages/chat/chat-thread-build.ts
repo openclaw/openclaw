@@ -145,7 +145,7 @@ export function buildChatItems(
     mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
       ? normalizeOptionalString(resolveProgress().runId)
       : undefined;
-  const history = displayChatHistory(props);
+  const history = facts?.history ?? displayChatHistory(props);
   if (facts) {
     facts.history = history;
   }

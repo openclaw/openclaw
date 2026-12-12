@@ -458,7 +458,11 @@ export function buildCachedChatItems(
           sameChatItem,
         )
       : null;
-  const facts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [] };
+  const facts: ChatItemsFacts = {
+    firsts: new Map(),
+    indexedDividers: [],
+    history: previous?.messages === input.messages ? cached.facts?.history : undefined,
+  };
   const items = prepended
     ? [
         ...stabilizeChatItems(cached.items.slice(0, prepended.retainedFrom), prepended.head),
