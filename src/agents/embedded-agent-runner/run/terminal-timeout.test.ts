@@ -114,7 +114,7 @@ beforeEach(() => vi.clearAllMocks());
 it.each(["compaction", "tool_execution"] as const)(
   "keeps an unfinished %s timeout out of successful command settlement",
   async (phase) => {
-    const explanation = phase === "compaction" ? "compaction" : "unknown outcome";
+    const explanation = phase === "compaction" ? "Check what already happened" : "unknown outcome";
     const { result } = await resolveTerminal({
       terminal: { kind: "timeout", phase, source: "runtime", aborted: true },
     });
@@ -203,6 +203,27 @@ it("reports a final compaction timeout even when a child owes a completion", asy
   );
   expect(result.meta.timeoutPhase).toBeUndefined();
 });
+
+it.each([true, false])(
+  "keeps compaction retry guidance consistent with replayInvalid=%s",
+  async (replayInvalid) => {
+    const { result } = await resolveTerminal({
+      terminal: { ...timeoutTerminal, phase: "compaction", source: "run_budget" },
+      promptTimeoutOutcome: { replayInvalid },
+    });
+    const text = result.payloads?.find((payload) => payload.isError)?.text;
+    expect(text).toBe(
+      replayInvalid
+        ? "This request timed out. Check what already happened before trying again."
+        : "Context compaction timed out before a response was generated. Please try again.",
+    );
+    expect(result.meta).toMatchObject({
+      replayInvalid,
+      error: { message: text, fallbackSafe: false },
+    });
+    expect(result.meta.timeoutPhase).toBeUndefined();
+  },
+);
 
 it("reports the run tool summary in timeout metadata", async () => {
   const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
