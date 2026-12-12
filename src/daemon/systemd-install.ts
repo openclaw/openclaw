@@ -245,9 +245,6 @@ async function writeSystemdUnit(
   if (installed && legacyNames.some((name) => installed.unitName === `${name}.service`)) {
     if (env.OPENCLAW_SERVICE_KIND !== "node") {
       const command = await readSystemdGatewayCommand(env, installed);
-      if (command) {
-        await inspectSystemdGatewayCommandLayout(command);
-      }
       const entrypoint = command
         ? resolveServiceEntrypointIndex(command.programArguments)
         : undefined;
@@ -259,6 +256,7 @@ async function writeSystemdUnit(
             )[0]
           : undefined;
       if (
+        !command ||
         primary !== "gateway" ||
         normalizeProfileName(command?.environment.OPENCLAW_PROFILE) !==
           normalizeProfileName(env.OPENCLAW_PROFILE)
@@ -267,6 +265,7 @@ async function writeSystemdUnit(
           `Cannot replace ${installed.unitName}: its Gateway service identity could not be verified.`,
         );
       }
+      await inspectSystemdGatewayCommandLayout(command);
     }
     env = { ...env, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
     environment = { ...environment, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
