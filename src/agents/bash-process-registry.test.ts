@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { runRetentionNodeScript } from "../../test/helpers/run-node-script.js";
 import {
   captureExecRequestOwners,
@@ -589,6 +589,48 @@ it("idle session Stop retries a cancelled retained owner without selecting healt
   healthy.extinction.resolve();
   cancelled.extinction.resolve();
 });
+
+it.each(["uncertain", "rejected", "released"] as const)(
+  "does not turn a stopped attempt into confirmed cleanup before extinction is %s",
+  async (terminal) => {
+    const identity = { runId: `terminal-${terminal}`, sessionId: "terminal-stop" };
+    await withExecRequestTurn({ identity }, async () => {
+      const owners = captureExecRequestOwners(identity)!;
+      const extinction = createDeferred<ProcessExtinctionResult>();
+      const session = makeSession({ id: identity.runId });
+      Object.assign(session, withExecRequestOwners({}, owners));
+      adoptExecSurvivors(session, [], {
+        runId: session.id,
+        startedAtMs: Date.now(),
+        activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+        wait: vi.fn<ManagedRun["wait"]>(),
+        cancel: () => {},
+        waitForStop: async () => ({ status: "stopped" }),
+        waitForExtinction: () => extinction.promise,
+      });
+      markExited(session, 0, null, "completed");
+      const attempt = session.requestCleanup!.stop();
+      const settled = vi.fn();
+      void attempt.then(settled);
+      try {
+        await nextEventLoopTurn();
+        expect(settled).not.toHaveBeenCalled();
+        if (terminal === "rejected") {
+          extinction.reject(new Error("terminal cleanup failed"));
+        } else if (terminal === "released") {
+          extinction.resolve({ status: "released", survivors: [] });
+        } else {
+          extinction.resolve({ status: "uncertain", reason: "terminal cleanup failed" });
+        }
+        await expect(attempt).resolves.toMatchObject({ status: "uncertain" });
+        expect(owners.some((owner) => owner.cleanupUncertain)).toBe(true);
+      } finally {
+        extinction.resolve();
+        await attempt;
+      }
+    });
+  },
+);
 
 it("a recovered cleanup does not clear another retained owner's failure", async () => {
   const identity = { runId: "two-cleanups", sessionId: "two-cleanups" };
