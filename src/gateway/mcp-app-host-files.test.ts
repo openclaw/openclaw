@@ -16,6 +16,7 @@ import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
 } from "./device-revocation.js";
+import { gatewayRequest } from "./request-frame.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 const state = vi.hoisted(() => ({
@@ -112,8 +113,9 @@ let allowed: boolean;
 let connection: AbortController;
 const publish = vi.fn();
 let runtime: SessionMcpRuntime;
-function options(params: Record<string, unknown>, profileId = "alice") {
+function options(method: string, params: Record<string, unknown>, profileId = "alice") {
   return {
+    req: gatewayRequest("test", method, params),
     params,
     client: {
       connId: profileId,
@@ -130,7 +132,7 @@ function options(params: Record<string, unknown>, profileId = "alice") {
 async function invoke(method: string, params: Record<string, unknown>, profileId = "alice") {
   const respond = vi.fn();
   await mcpAppHandlers[method]!({
-    ...options({ sessionKey, viewId, ...params }, profileId),
+    ...options(method, { sessionKey, viewId, ...params }, profileId),
     respond,
   });
   return respond.mock.calls[0]!;
@@ -180,7 +182,7 @@ beforeEach(async () => {
       ],
     }),
   } as unknown as SessionMcpRuntime;
-  const hostFile = await prepareMcpAppHostFile(options({}), fileTarget);
+  const hostFile = await prepareMcpAppHostFile(options("mcp.app.view", {}), fileTarget);
   uri = hostFile.resourceUri;
   const descriptor = await fetchMcpAppView({
     runtime,
@@ -233,7 +235,7 @@ describe("registered MCP App host-file routes", () => {
         },
         () =>
           prepareMcpAppHostFile(
-            { ...options({}), signal: opening.signal },
+            { ...options("mcp.app.view", {}), signal: opening.signal },
             { ...fileTarget, sessionKey: memoryKey },
           ),
       );
@@ -447,7 +449,7 @@ describe("registered MCP App host-file routes", () => {
   it("keeps file notifications alive after the accepted subscription request finishes", async ({
     signal,
   }) => {
-    const request = options({ sessionKey, viewId, uri });
+    const request = options("mcp.app.subscribeResource", { sessionKey, viewId, uri });
     const device = captureGatewayDeviceRevocation(
       request.context,
       { deviceId: "viewer", role: "operator" },
