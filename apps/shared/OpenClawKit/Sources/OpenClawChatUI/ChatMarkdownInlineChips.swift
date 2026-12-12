@@ -468,7 +468,8 @@ enum ChatMarkdownInlineChips {
     /// Cheap pre-check before parsing nested Markdown just to collect its file references:
     /// every file form needs a separator, a line suffix, a code span or a link destination.
     static func mayContainFileReference(_ markdown: String) -> Bool {
-        markdown.contains { $0 == "/" || $0 == "\\" || $0 == ":" || $0 == "`" || $0 == "(" }
+        markdown.unicodeScalars.contains { $0 == "." || $0 == "/" || $0 == "\\" || $0 == "%" || $0 == "&" } &&
+            markdown.contains { $0 == "/" || $0 == "\\" || $0 == ":" || $0 == "`" || $0 == "(" }
     }
 
     /// Inline-only Markdown (table cells) parsed and decorated like prose.
