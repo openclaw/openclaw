@@ -109,9 +109,14 @@ suite.define(() => {
           .getByText("Subscriptions with headroom: 1 · Unknown: 1", { exact: true })
           .waitFor();
         await page.setViewportSize({ width: 1440, height: 900 });
+        await page.locator(".shell:not(.shell--mobile-nav)").waitFor();
         const inbound = poolPage.getByRole("article", { name: prefix + " — Inbound" });
         const outbound = poolPage.getByRole("article", { name: prefix + " — Outbound" });
-        expect((await inbound.boundingBox())?.y).toBe((await outbound.boundingBox())?.y);
+        const tops = await poolPage
+          .getByRole("article")
+          .evaluateAll((cards) => cards.map((card) => card.getBoundingClientRect().y));
+        expect(tops).toHaveLength(2);
+        expect(tops[0]).toBe(tops[1]);
         for (const grant of [inbound, outbound]) {
           expect(
             await grant.getByText("Enabled", { exact: true }).evaluate((el) => {
