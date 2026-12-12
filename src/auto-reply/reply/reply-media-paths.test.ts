@@ -35,6 +35,7 @@ vi.mock("../../media/read-capability.js", () => ({
   resolveAgentScopedHostOutboundMediaAccess,
 }));
 
+import { normalizeReplyPayloadDirectives } from "./reply-delivery.js";
 import { parseReplyDirectives } from "./reply-directives.js";
 import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
 
@@ -353,9 +354,12 @@ it("threads requester context into shared outbound media access", async () => {
     workspaceDir: "/tmp/agent-workspace",
     messageProvider: "whatsapp",
     accountId: "source-account",
-    groupId: "ops",
-    groupChannel: "whatsapp",
-    groupSpace: "team",
+    requesterOrigin: {
+      sessionKey: "agent:main:main",
+      messageProvider: "whatsapp",
+      chatType: "group" as const,
+      groupId: "ops",
+    },
     requesterSenderId: "sender-1",
     requesterSenderName: "Sender Name",
     requesterSenderUsername: "sender-user",
@@ -389,4 +393,15 @@ it("does not promote a Markdown file link outside the sandbox into a host read",
   );
   expectNoMedia(result);
   expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
+});
+
+it("delivers a sandbox: path link from an auto-parsed reply through the sandbox reader", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: "[orders.csv](sandbox:/workspace/output/orders.csv)" },
+    parseMode: "auto",
+  });
+  const result = await createTestReplyMediaNormalizer()(payload);
+  expectOutboundAttachmentCall(0, path.join(sandboxWorkspace.workspaceDir, "output/orders.csv"));
+  expect(result.text ?? "").not.toContain("sandbox:");
 });

@@ -74,6 +74,11 @@ scaffold’s native browser UI is available by default once the plugin is enable
 there is no Labs opt-in. Existing advanced opt-outs remain honored. See
 [Enable custom plugin UI](/plugins/feature-plugins#enable-custom-plugin-ui).
 
+`plugins validate` and `plugins pack` accept tool and feature entries, and native
+entries whose `openclaw.plugin.json` is authored by hand (`definePluginEntry`,
+`defineChannelPluginEntry`, or a `register(api)` function). Native entries are
+checked without running `register`.
+
 `plugins pack` validates a built project, bundles its backend dependencies, and
 writes an archive containing compiled code and UI with no install scripts or
 runtime package dependencies. `--json` returns its absolute path, SHA-256 digest,

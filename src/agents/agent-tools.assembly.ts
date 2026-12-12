@@ -678,14 +678,19 @@ export function* assembleOpenClawCodingTools(
   authorizedTools.forEach(bindAssembledAgentToolActionDescriptor);
 
   // Any turn can create children, including a turn that is itself a child.
-  captureChildToolAllowlist({
+  const refreshChildTools = captureChildToolAllowlist({
     options,
     capabilityProfile,
     tools: exportedTools,
     inheritedToolAllowlist,
+    delegatedToolDenyFloor,
+    inheritedToolDenylist,
     includeOpenClawTools,
     isMemoryFlushRun,
   });
+  if (options?.childToolPolicyCapture) {
+    options.childToolPolicyCapture.refresh = refreshChildTools;
+  }
 
   // Scheduled runs separately retain the creator's callable tools and plugin metadata.
   replaceWithEffectiveCronCreatorToolAllowlist(cronCreatorToolAllowlist, callableTools, (tool) =>

@@ -1,6 +1,6 @@
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
 import { expect, it, vi } from "vitest";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { GatewaySessionRow } from "../gateway/session-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
@@ -50,10 +50,55 @@ function pagedFixture(rows: GatewaySessionRow[]) {
   });
 }
 
+it("keeps a loaded session's original route when a replacement observer is refused", async () => {
+  const { agent, sessionStore, request } = fixture();
+  const opened = await agent.newSession({
+    ...createNewSessionRequest(cwd),
+    _meta: { sessionKey },
+  });
+  const original = request.getMockImplementation();
+  request.mockImplementation(async (method, params) => {
+    if (method === "sessions.messages.subscribe" && params?.key === parentSessionKey) {
+      throw new Error("subscription refused");
+    }
+    return original?.(method, params);
+  });
+  await expect(
+    agent.loadSession({
+      ...createLoadSessionRequest(opened.sessionId, cwd),
+      _meta: { sessionKey: parentSessionKey },
+    }),
+  ).rejects.toThrow("subscription refused");
+  expect(sessionStore.getSession(opened.sessionId)?.sessionKey).toBe(sessionKey);
+  expect(request.mock.calls.some(([method]) => method === "sessions.messages.unsubscribe")).toBe(
+    false,
+  );
+});
+
 const defaultKey = { defaultSessionKey: "default" };
 const defaultLabel = { defaultSessionLabel: "label" };
 const explicitKey = { sessionKey: "explicit" };
 const existing = { ...defaultKey, requireExistingSession: true };
+
+it("opens a fresh explicit route when its observer requires a materialized session", async () => {
+  let materialized = false;
+  const { agent, sessionStore, request } = fixture([], async (method) => {
+    if (method === "sessions.create") {
+      materialized = true;
+    }
+    if (method === "sessions.messages.subscribe" && !materialized) {
+      throw new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: `Session "${sessionKey}" was not found.`,
+      });
+    }
+    return method === "sessions.list" ? sessions([]) : { ok: true };
+  });
+  const opened = await agent.newSession({ ...createNewSessionRequest(cwd), _meta: { sessionKey } });
+  expect(sessionStore.getSession(opened.sessionId)?.sessionKey).toBe(sessionKey);
+  expect(request.mock.calls).toContainEqual(["sessions.create", { key: sessionKey }]);
+});
+
 type Route = [
   metadata: Record<string, unknown>,
   opts: AcpServerOptions,
@@ -93,6 +138,7 @@ it.each<Route>([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
+      ["sessions.messages.subscribe", { key: selectedKey, subscriptionId: expect.any(String) }],
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },

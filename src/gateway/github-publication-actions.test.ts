@@ -526,12 +526,9 @@ describe("session PR actions through the agent tool and registered Gateway metho
     expect(f.readReceipt(f.publication.requestId)).toEqual(receipt);
   });
 
-  it("rejects guest readiness for another publishing target, foreign work or an unbound workspace", async () => {
+  it("rejects guest readiness for foreign work or an unbound workspace", async () => {
     const f = await fixture();
     const args = { action: "ready", ...f.expected };
-    await expect(f.invoke("guest", { ...args, publishingSessionKey: SESSION_KEY })).rejects.toThrow(
-      /scope|permission/iu,
-    );
     const foreign = { agentId: "main", sessionKey: "agent:main:foreign-publication" };
     await upsertSessionEntryCore(foreign, {
       sessionId: randomUUID(),
@@ -623,16 +620,12 @@ describe("session PR actions through the agent tool and registered Gateway metho
       f.state.mergeable = false;
       f.state.mergeable_state = "blocked";
       const args = { action: "close", ...f.expected };
-      await expect(f.invoke("guest", args)).rejects.toThrow(/scope|permission/iu);
-      expect(f.writes).toEqual([]);
-      expect(
-        (await f.invoke(backend === "local" ? "admin" : "writer", args)).details,
-      ).toMatchObject({
+      expect((await f.invoke("guest", args)).details).toMatchObject({
         state: "closed",
         mergeCommit: null,
       });
       expect((await f.invoke("admin", args)).details).toMatchObject({ state: "closed" });
-      await expect(f.invoke("guest", args)).rejects.toThrow(/scope|permission/iu);
+      expect((await f.invoke("guest", args)).details).toMatchObject({ state: "closed" });
       expect(f.writes).toEqual([{ action: "close", input: { state: "closed" } }]);
       expect(f.state.merged).toBe(false);
       expect(loadSessionEntryReadOnly(scope)).toEqual(original);

@@ -140,6 +140,7 @@ export async function main(argv = process.argv.slice(2)) {
   const candidateRoot = path.resolve(values["candidate-root"] ?? repo);
   const harnessSha = values["harness-sha"] ?? values["target-sha"]!;
   const releaseTag = values["client-release-tag"];
+  const overlayPhoneReviewFixture = compatibility && releaseTag === "v2026.12.9";
   const release = releaseTag?.startsWith("v") ? parseReleaseVersion(releaseTag.slice(1)) : null;
   if (
     compatibility &&
@@ -200,7 +201,7 @@ export async function main(argv = process.argv.slice(2)) {
     source: { clean: false },
     phases: [],
     coverage: compatibility
-      ? "Stable-release-source-rebuild phone and Wear application behavior through a controlled Google Data Layer boundary, real protocol, phone bridge/controller, candidate Gateway and local provider, with the qualification harness's instrumentation UI helper."
+      ? `Stable-release-source-rebuild phone and Wear application behavior through a controlled Google Data Layer boundary, real protocol, phone bridge/controller, candidate Gateway and local provider, with the qualification harness's instrumentation UI helper${overlayPhoneReviewFixture ? " and phone test" : ""}.`
       : "Native phone and Wear application behavior through a controlled Google Data Layer boundary, real protocol, phone bridge/controller, published Gateway and local provider.",
     exclusions: [
       "Google capability discovery",
@@ -418,18 +419,27 @@ export async function main(argv = process.argv.slice(2)) {
       }
     }
     phase("build");
-    const androidTestUiHelper =
-      "apps/android/release-validation/src/main/java/ai/openclaw/releasevalidation/ReleaseValidationUi.kt";
-    const clientUiHelper = path.join(clientRoot, androidTestUiHelper);
-    const overlay = compatibility
-      ? {
-          frozen: await readFile(clientUiHelper),
-          harness: await readFile(path.join(repo, androidTestUiHelper)),
-        }
-      : undefined;
+    const fixturePaths = compatibility
+      ? [
+          "apps/android/release-validation/src/main/java/ai/openclaw/releasevalidation/ReleaseValidationUi.kt",
+          ...(overlayPhoneReviewFixture
+            ? ["apps/android/app/src/androidTest/java/ai/openclaw/app/AndroidReleasePhoneTest.kt"]
+            : []),
+        ]
+      : [];
+    const overlays = await Promise.all(
+      fixturePaths.map(async (fixturePath) => {
+        const target = path.join(clientRoot, fixturePath);
+        return {
+          target,
+          frozen: await readFile(target),
+          harness: await readFile(path.join(repo, fixturePath)),
+        };
+      }),
+    );
     try {
-      if (overlay) {
-        await writeFile(clientUiHelper, overlay.harness);
+      for (const { target, harness } of overlays) {
+        await writeFile(target, harness);
       }
       await command(
         process.execPath,
@@ -448,9 +458,7 @@ export async function main(argv = process.argv.slice(2)) {
         { cwd: clientRoot },
       );
     } finally {
-      if (overlay) {
-        await writeFile(clientUiHelper, overlay.frozen);
-      }
+      await Promise.all(overlays.map(({ target, frozen }) => writeFile(target, frozen)));
     }
     async function apk(relative: string) {
       const directory = path.join(clientRoot, "apps/android", relative);

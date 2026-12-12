@@ -85,6 +85,7 @@ export function createModelSpeedPolicyResolver(params: {
       baseUrl: route.baseUrl,
       authMode: evaluation.selectedAuthMode,
       runtimeId: runtimeId ?? entry.nativeRuntime,
+      supportedServiceTiers: entry.compat?.supportedServiceTiers,
       modelParams: entry.params,
       params: Object.assign({}, defaultParams, modelParams, agentModelParams, agentParams),
       requestCapabilities: resolveProviderFastModeRequestCapabilities({
