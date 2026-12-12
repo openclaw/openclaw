@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const { fakeSessionOwner, fakeSessionGenerationModule, fakeSessionEntryReadModule } =
   await vi.hoisted(() => import("../../../plugins/memory-audience.test-support.js"));
 
-const mocks = vi.hoisted(() => ({ native: false, warn: vi.fn(), info: vi.fn() }));
+const mocks = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
 
 // mock-isolation: the fake session owner replaces SQLite generation facts.
 vi.mock(
@@ -13,10 +13,6 @@ vi.mock(
 );
 // mock-isolation: the fake session owner replaces worker-thread session reads.
 vi.mock("../../../config/sessions/session-entry-read-runtime.js", () => fakeSessionEntryReadModule);
-// mock-isolation: Select the memory provider kind without activating a real plugin.
-vi.mock("../../../plugins/memory-state.js", () => ({
-  resolveLoadedMemoryProviderKind: () => (mocks.native ? "native" : undefined),
-}));
 // mock-isolation: captures the attempt's log levels without emitting them.
 vi.mock("../logger.js", () => ({ log: { warn: mocks.warn, info: mocks.info, debug: vi.fn() } }));
 
@@ -36,8 +32,7 @@ const attempt = {
 };
 
 // A spawned child whose receipt names its parent's incarnation at spawn time.
-function spawnedChildAttempt(kind: "stale" | "unverified") {
-  mocks.native = true;
+function spawnedChildAttempt(kind: "current" | "stale" | "unverified") {
   const parent = { ...entry(), chatType: "direct" as const };
   const child = {
     ...entry(),
@@ -51,7 +46,7 @@ function spawnedChildAttempt(kind: "stale" | "unverified") {
   fakeSessionOwner.rows.set(CHILD_KEY, child);
   if (kind === "stale") {
     fakeSessionOwner.rows.delete(ROOT_KEY);
-  } else {
+  } else if (kind === "unverified") {
     fakeSessionOwner.pendingKeys.add(ROOT_KEY);
   }
   return {
@@ -62,16 +57,24 @@ function spawnedChildAttempt(kind: "stale" | "unverified") {
 }
 
 beforeEach(() => {
-  mocks.native = false;
   mocks.warn.mockReset();
   mocks.info.mockReset();
   fakeSessionOwner.reset();
 });
 
-it.each(["legacy", "stale", "unverified"] as const)(
+// No memory provider is loaded here: plugin tools receive the audience whichever
+// provider owns the slot.
+it("gives a spawned child its root audience", async () => {
+  const resolved = await resolveEmbeddedAttemptMemoryAudience(spawnedChildAttempt("current"));
+  expect(resolved.memoryAudience).toMatchObject({ kind: "owner-private", agentId: "main" });
+  resolved.release();
+  expect(fakeSessionOwner.activeLeases).toBe(0);
+});
+
+it.each(["unstamped", "stale", "unverified"] as const)(
   "denies %s lineage with the appropriate repair log",
   async (kind) => {
-    const params = kind === "legacy" ? attempt : spawnedChildAttempt(kind);
+    const params = kind === "unstamped" ? attempt : spawnedChildAttempt(kind);
     const resolved = await resolveEmbeddedAttemptMemoryAudience(params);
     expect(resolved.memoryAudience).toBeUndefined();
     expect(mocks.warn).toHaveBeenCalledTimes(kind === "stale" ? 1 : 0);
@@ -80,7 +83,7 @@ it.each(["legacy", "stale", "unverified"] as const)(
       expect(message).toContain(`session ${CHILD_KEY} has stale lineage`);
       expect(message).toContain("Respawn it from a current session");
     }
-    if (kind === "legacy") {
+    if (kind === "unstamped") {
       expect(fakeSessionOwner.workerReads).toEqual([]);
     }
     if (kind !== "stale") {
