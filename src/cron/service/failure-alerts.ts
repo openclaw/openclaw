@@ -101,20 +101,6 @@ function clampNonNegativeInt(value: unknown, fallback: number): number {
   return floored >= 0 ? floored : fallback;
 }
 
-export function hasDirectFailureAlert(job: CronStoredJob): boolean {
-  // Destination selectors express alert-only intent; policy or mode-only overrides
-  // still go to the owner conversation. Do not infer intent from resolved routes.
-  const hasJobFailureDestination = [job.failureAlert, job.delivery?.failureDestination].some(
-    (route) =>
-      route &&
-      (route.channel !== undefined ||
-        route.to !== undefined ||
-        route.threadId !== undefined ||
-        route.accountId !== undefined),
-  );
-  return job.directFailureAlert === true || hasJobFailureDestination;
-}
-
 function hasFailureRepairOwner(
   job: Partial<Pick<CronJob, "owner" | "payload" | "schedule">>,
 ): boolean {
@@ -510,7 +496,7 @@ function failureIncident(params: {
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
-    job: CronJob;
+    job: CronStoredJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;
@@ -584,13 +570,27 @@ function maybeEmitFailureAlert(
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
+  // Destination selectors express alert-only intent; policy or mode-only overrides
+  // still go to the owner conversation. Do not infer intent from resolved routes.
+  const hasJobFailureDestination = [
+    params.job.failureAlert,
+    params.job.delivery?.failureDestination,
+  ].some(
+    (route) =>
+      route &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        route.accountId !== undefined),
+  );
   let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
+    !params.job.directFailureAlert &&
+    !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !plainOnly &&
     // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
-    !hasDirectFailureAlert(params.job) &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
   // One repair request per failure streak: it goes out only while no notice was sent since the

@@ -30,7 +30,7 @@ import {
   mergeCronDelivery,
   mergeCronFailureAlert,
 } from "./delivery-merge.js";
-import { hasDirectFailureAlert, resolveFailureAlert } from "./failure-alerts.js";
+import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -334,7 +334,7 @@ function retargetFailureThreads(
   patch: CronJobPatch,
   deps: { cronConfig?: CronConfig; defaultAgentId?: string },
 ) {
-  const route = (source: CronStoredJob, nested = false) =>
+  const route = (source: CronStoredJob, nested: boolean) =>
     resolveFailureAlert(
       { deps },
       {
@@ -385,8 +385,10 @@ function retargetFailureThreads(
   }
   if (
     job.failureAlert !== false &&
-    (!hasDirectFailureAlert(job) ||
-      route(job)?.threadId !== route({ ...job, directFailureAlert: true })?.threadId)
+    !job.failureAlert?.to &&
+    job.failureAlert?.threadId == null &&
+    !job.delivery?.failureDestination?.to &&
+    job.delivery?.failureDestination?.threadId == null
   ) {
     job.directFailureAlert = true;
   }

@@ -136,13 +136,15 @@ describe("failure destination threads", () => {
     expect(alert(cronConfig, projectCronJobThroughStorageCodec(job))).toMatchObject(delivery);
   });
 
-  it("follows encoded and then explicit topics without inheriting a default failure topic", () => {
+  it.each([
+    ["telegram:-1002222222222:topic:77", undefined, {}],
+    ["telegram:-1002222222222", 99, { channel: "telegram" }],
+  ] as const)("follows the next topic after moving to %s", (to, threadId, fields) => {
     const cronConfig = { failureAlert: { channel: "telegram", threadId: 99 } };
-    const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
-    const to = "telegram:-1002222222222:topic:77";
-    applyJobPatch(job, { delivery: { to } }, { cronConfig });
+    const job = makeCronJob({ delivery: primary, failureAlert: { ...fields, threadId: 41 } });
+    applyJobPatch(job, { delivery: threadId == null ? { to } : { to, threadId } }, { cronConfig });
     const stored = projectCronJobThroughStorageCodec(job);
-    expect(alert(cronConfig, stored)).toMatchObject({ to, threadId: undefined });
+    expect(alert(cronConfig, stored)).toMatchObject({ to, threadId });
     const delivery = { to: "telegram:-1003333333333", threadId: 88 };
     applyJobPatch(stored, { delivery }, { cronConfig });
     expect(alert(cronConfig, projectCronJobThroughStorageCodec(stored))).toMatchObject(delivery);
