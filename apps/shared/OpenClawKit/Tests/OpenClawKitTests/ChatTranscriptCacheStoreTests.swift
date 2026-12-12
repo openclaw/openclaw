@@ -654,6 +654,21 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(stored.filter { $0.idempotencyKey == key }.count == 1)
     }
 
+    @Test(arguments: [true, false])
+    func `rolling transcript only writes the correction and the new tail`(atStart: Bool) async throws {
+        let limit = OpenClawChatSQLiteTranscriptCache.maxCachedMessagesPerSession
+        let rows = (0...limit).map { cacheMessage(role: "assistant", text: "m\($0)", timestamp: Double($0)) }
+        await store.storeTestTranscript(sessionKey: "main", messages: Array(rows.dropLast()))
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        var next = Array(rows.dropFirst())
+        next[atStart ? 0 : limit - 2].content = [.init(type: "text", text: "corrected")]
+
+        await store.storeTestTranscript(sessionKey: "main", messages: next)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 2)
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == messageTexts(next))
+    }
+
     @Test func `empty transcript deletes its partition`() async throws {
         await store.storeTestTranscript(
             sessionKey: "main",
