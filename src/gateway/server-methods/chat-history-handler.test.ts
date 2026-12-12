@@ -16,7 +16,6 @@ import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
-import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import * as coldStorageRead from "../../config/sessions/session-cold-storage-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureActivePluginRegistrySnapshot } from "../../plugins/runtime.js";
@@ -484,72 +483,6 @@ it.each(["chat.history", "chat.startup"] as const)(
     expect(fresh).toMatchObject({ thinkingLevel: "low", toolOverrides });
     expect(asOptionalRecord(fresh.sessionInfo)?.childSessions).toBeUndefined();
     expect(first.thinkingLevel).toBe("high");
-  }),
-);
-
-it.each([
-  "restarted Gateway",
-  "ahead of the frontier",
-  "compacted session",
-  "replaced transcript",
-  "branch change after 200 appends",
-])("requires an authoritative replacement after %s", (scenario) =>
-  withHistoryState(async () => {
-    const scope = await seedSession("invalid-resume");
-    await appendText(scope, "Cached row", 1, "user", "cached");
-    const context = await createHistoryReadContext();
-    const capable = identifiedClient("replacement-reader");
-    capable.connect.caps = ["chat-history-replace-window"];
-    const request = async (cursor?: string, client = capable) =>
-      expectSuccess(
-        await requestHistory(
-          "chat.startup",
-          { sessionKey: scope.sessionKey, cursor },
-          context,
-          client,
-        ),
-      );
-    const { deltaCursor } = await request();
-    assert(typeof deltaCursor === "string");
-    expect(await request(deltaCursor)).toMatchObject({ kind: "delta", messages: [] });
-    const separator = deltaCursor.lastIndexOf(":");
-    const raw = JSON.parse(Buffer.from(deltaCursor.slice(separator + 1), "base64url").toString());
-    let cursor = deltaCursor;
-    if (scenario === "restarted Gateway") {
-      cursor =
-        "chat-delta:00000000-0000-4000-8000-000000000000:" + deltaCursor.slice(separator + 1);
-    } else if (scenario === "ahead of the frontier") {
-      cursor =
-        deltaCursor.slice(0, separator + 1) +
-        Buffer.from(JSON.stringify({ ...raw, lastSeq: raw.lastSeq + 100 })).toString("base64url");
-    } else if (scenario === "compacted session") {
-      await sessions.appendTranscriptEvent(scope, {
-        type: "compaction",
-        id: "compact",
-        parentId: "cached",
-        summary: "Summary",
-        firstKeptEntryId: "cached",
-        tokensBefore: 100,
-      });
-    } else if (scenario === "branch change after 200 appends") {
-      for (let i = 0; i < 200; i++) {
-        await appendText(scope, "Missed row", i + 2, "assistant", `missed-${i}`);
-      }
-      await sessions.appendTranscriptEvent(scope, {
-        type: "leaf",
-        id: "branch-change",
-        parentId: "missed-199",
-        targetId: "cached",
-      });
-    } else {
-      await replaceTranscriptEvents(scope, []);
-    }
-    if (scenario === "restarted Gateway" || scenario === "compacted session") {
-      expect(await request(cursor, identifiedClient("replacement-reader"))).toEqual({
-        kind: "reset",
-      });
-    }
-    expect(await request(cursor)).toEqual({ kind: "reset", replaceWindow: true });
   }),
 );
 
