@@ -113,6 +113,24 @@ final class ChatHistoryPageCacheTests: ClientDatabaseTestSuite, @unchecked Senda
         }
     }
 
+    @Test func `two pages of links fit the session budget and round trip offline`() async throws {
+        let text = String(repeating: "https://example.org/apps/chat/old/page/01/part/2 ", count: 24)
+        for depth in 0...1 {
+            let messages = (0..<200).map {
+                cacheMessage(role: "assistant", text: text, timestamp: Double($0 - depth * 200))
+            }
+            await store.storeHistoryPage(
+                messages, sessionKey: "chat", agentID: nil, cursor: "page-\(depth)", depth: depth)
+        }
+        for depth in 0...1 {
+            let cached = await store.loadHistoryPage(sessionKey: "chat", agentID: nil, cursor: "page-\(depth)")
+            let messages = try #require(cached)
+            #expect(messages.count == 200)
+            #expect(messages.first?.timestamp == Double(-depth * 200))
+            #expect(messages.allSatisfy { $0.content.first?.text == text })
+        }
+    }
+
     @Test func `older pages persist attachment references without inline media`() async throws {
         let inline = "data:image/png;base64,b2xkZXItaGlzdG9yeS1pbWFnZQ=="
         let reference = "https://example.invalid/media-reference"
