@@ -5,11 +5,14 @@ import { expect, it, vi } from "vitest";
 import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import * as configFlow from "../commands/doctor-config-flow.js";
 import { loadGatewayStartupConfigSnapshot } from "../gateway/server-startup-config-helpers.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { runFinalConfigValidationHealth } from "./doctor-config-validation-findings.js";
 import {
   runInitialConfigWriteHealth,
   runWriteConfigHealth,
 } from "./doctor-health-contribution-runners.config.js";
+import { createDoctorHealthContribution } from "./doctor-health-contribution.js";
 import { useDoctorHealthFixture } from "./doctor-health.fixture.test-support.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 
@@ -21,9 +24,11 @@ const actualConfigFlow = await vi.importActual<typeof configFlow>(
 
 useDoctorHealthFixture();
 
-it.each([false, true])(
-  "repairs state while leaving config edits external (invalid=%s)",
-  async (invalid) => {
+it.each(["valid", "invalid", "interrupted"] as const)(
+  "repairs state while leaving config edits external (%s)",
+  async (mode) => {
+    const invalid = mode !== "valid";
+    const interrupted = mode === "interrupted";
     await withOpenClawTestState(
       {
         scenario: "minimal",
@@ -50,13 +55,26 @@ it.each([false, true])(
         const configSpy = vi
           .spyOn(configFlow, "loadAndMaybeMigrateDoctorConfig")
           .mockImplementation(actualConfigFlow.loadAndMaybeMigrateDoctorConfig);
+        const abort = new AbortController();
         mocks.runContributions.mockImplementation(async (ctx) => {
           await runInitialConfigWriteHealth(ctx);
           await runWriteConfigHealth(ctx);
+          if (interrupted) {
+            await runFinalConfigValidationHealth(ctx);
+            ctx.afterRestartContributions = [
+              createDoctorHealthContribution("doctor:late", "Late", async () =>
+                abort.signal.throwIfAborted(),
+              ),
+            ];
+            abort.abort(new DOMException("CLI stopping (SIGTERM)", "AbortError"));
+          }
         });
         const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
         try {
-          await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
+          await withCommandProcessScope(
+            () => runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true }),
+            interrupted ? abort.signal : undefined,
+          );
           expect(fs.readFileSync(state.configPath)).toEqual(original);
           expect(fs.existsSync(`${state.configPath}.bak`)).toBe(false);
           expect(runtime.log.mock.calls.flat().join("\n")).toMatch(

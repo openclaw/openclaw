@@ -63,6 +63,7 @@ export async function runDoctorHealthFlow(
     writeAuthority?.assertCurrent,
     writeAuthority?.commandAuthority,
   );
+  let requestedExitCode: number | undefined;
   let requestedExit: (() => void) | undefined;
   const run = () =>
     withDeferredDebugProxyCapture(async (resumeCapture) => {
@@ -110,6 +111,7 @@ export async function runDoctorHealthFlow(
         const runDoctor = (capture = getUpdateDoctorConfigCapture()) =>
           runDoctorHealthFlowWithResult(
             (selectedRuntime, code) => {
+              requestedExitCode = code;
               requestedExit = () => startup.exitDoctorHealthFlow(selectedRuntime, code);
             },
             runtime,
@@ -136,7 +138,9 @@ export async function runDoctorHealthFlow(
     await reportDoctorReadOnlyFilesystemError(error, runtime);
     throw error;
   });
-  signal?.throwIfAborted();
+  if (!requestedExitCode) {
+    signal?.throwIfAborted();
+  }
   requestedExit?.();
 }
 
@@ -482,10 +486,16 @@ async function runDoctorHealthFlowWithResult(
       const { runDoctorHealthContributions } = await import("./doctor-health-contributions.js");
       await measure("doctor.contributions", () => runDoctorHealthContributions(ctx));
       if (startup.isDoctorRepairRefused(ctx)) {
-        // The refusal summary below closes Doctor's report; complete it first.
-        await (
-          await import("./doctor-health-contributions.js")
-        ).runDoctorAfterRestartContributions(ctx);
+        try {
+          // The refusal summary below closes Doctor's report; complete it first.
+          await (
+            await import("./doctor-health-contributions.js")
+          ).runDoctorAfterRestartContributions(ctx);
+        } catch (error) {
+          if (!(signal?.aborted || maintenance?.signal.aborted)) {
+            throw error;
+          }
+        }
       }
       if (recordRepairRefusal(ctx)) {
         return undefined;
