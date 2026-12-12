@@ -47,10 +47,16 @@ function payload(prefix: string, blocks: number) {
   );
 }
 
-it("rejects incomplete target inspection output even when Git exits zero", async () => {
+it.each([
+  { killed: true, termination: "signal" as const },
+  { stdoutTruncatedBytes: 1 },
+  { stderrTruncatedBytes: 1 },
+  { outputLimitExceeded: true },
+])("rejects incomplete target inspection before consumption (%j)", async (incomplete) => {
+  let consumed = false;
   const runCommand: CommandRunner = async (argv) => ({
     ...commandResult(0, "a".repeat(40)),
-    ...(argv.includes("for-each-ref") ? { killed: true, termination: "signal" as const } : {}),
+    ...(argv.includes("for-each-ref") ? incomplete : {}),
   });
   await expect(
     withGitTargetInspectionRoot(
@@ -60,9 +66,12 @@ it("rejects incomplete target inspection output even when Git exits zero", async
         timeoutMs: 1_000,
         onWarning: () => {},
       },
-      async () => {},
+      async () => {
+        consumed = true;
+      },
     ),
-  ).rejects.toThrow("Git target inspection for-each-ref failed");
+  ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+  expect(consumed).toBe(false);
 });
 
 it.each([

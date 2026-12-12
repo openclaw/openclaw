@@ -54,7 +54,11 @@ beforeEach(async () => {
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
-const install = vi.hoisted(() => ({ kind: "git", upstream: "origin/main" as string | undefined }));
+const install = vi.hoisted(() => ({
+  kind: "git",
+  upstream: "origin/main" as string | undefined,
+  error: undefined as string | undefined,
+}));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -97,7 +101,7 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
       root: "/tmp/openclaw-checkout",
       installKind: install.kind,
       packageManager: "pnpm",
-      git: { upstream: install.upstream, tag: "v2026.11.6", branch: null },
+      git: { upstream: install.upstream, tag: "v2026.11.6", branch: null, error: install.error },
     },
     installReceipt: null,
   }),
@@ -202,6 +206,7 @@ afterEach(async () => {
   capabilities.length = 0;
   install.kind = "git";
   install.upstream = "origin/main";
+  install.error = undefined;
   missingCredentials.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
@@ -1648,3 +1653,27 @@ it("waits for activation of an old pending trial instead of expiring its prepara
   expect(await waitForReleaseUpdateFailure()).toBeUndefined();
   expect(readTrial).toHaveBeenCalledTimes(2);
 });
+
+it("refuses failed local channel inference before recording or preparing an update", async () => {
+  install.error = "incomplete Git response";
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: false, runningRoot: root }),
+  ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+  expect(createRun).not.toHaveBeenCalled();
+  expect(prepared).toEqual([]);
+  expect(mutateConfig).not.toHaveBeenCalled();
+});
+
+it.each([
+  { sha: "a".repeat(40), expected: "dev" },
+  { gitTag: "v2026.12.1", expected: "stable" },
+  { sha: "a".repeat(40), storedChannel: "stable" as const, expected: "stable" },
+])(
+  "uses admitted local pin policy when Git inference fails (%j)",
+  async ({ expected, ...opts }) => {
+    install.error = "incomplete Git response";
+    await runReleaseUpdateCli({ ...opts, json: true, restart: false, runningRoot: root });
+    expect(prepared).toEqual([expect.objectContaining({ channel: expected })]);
+    expect(createRun).toHaveBeenCalledOnce();
+  },
+);

@@ -55,6 +55,7 @@ import {
   captureServingRelease,
 } from "../../update/serving-release.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
+import { resolveGitReleaseTag } from "../../update/target.js";
 import { VERSION } from "../../version.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
@@ -285,6 +286,9 @@ export async function resolveUpdateCommandTarget(
         storedChannel ??
         resolveEffectiveUpdateChannel({
           currentVersion: gitUpdateInstallation ? gitUpdateInstallation.version : VERSION,
+          ...(installKind === "git"
+            ? { gitTarget: { sha: opts.sha, tag: resolveGitReleaseTag(opts) } }
+            : {}),
           installKind,
           git:
             installKind === "git"

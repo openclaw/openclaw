@@ -61,7 +61,12 @@ import {
   type UpdateChannelExpectation,
 } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { assertGitUpdateOptions, resolveTarget, resolveTargetKind } from "./target.js";
+import {
+  assertGitUpdateOptions,
+  resolveGitReleaseTag,
+  resolveTarget,
+  resolveTargetKind,
+} from "./target.js";
 
 const POLL_MS = 2_000;
 /** Prepare, plus a trial that includes the boot migration. */
@@ -792,10 +797,9 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
   }
   const restartConnection = await beforePreparation();
+  const install = !opts.firstDevSwitch ? await detectUpdateInstall(opts.runningRoot) : undefined;
   const installation =
-    !opts.firstDevSwitch && (await detectUpdateInstall(opts.runningRoot)).kind === "git"
-      ? await readGitUpdateInstallation(opts.runningRoot)
-      : undefined;
+    install?.kind === "git" ? await readGitUpdateInstallation(opts.runningRoot) : undefined;
   const runningRoot = installation?.root ?? opts.runningRoot;
   const currentVersion = installation ? installation.version : VERSION;
   const channel =
@@ -809,6 +813,9 @@ async function updateWithoutGateway(
           })
         : (await resolveStartupInstallStatus(false, new AbortController().signal)).status),
       currentVersion,
+      ...(install?.kind === "git"
+        ? { gitTarget: { sha: opts.sha, tag: opts.gitTag ?? resolveGitReleaseTag(opts) } }
+        : {}),
     }).channel;
   requireUpdateBudget(deadline);
   const { runId } = await createUpdateRunAsync({

@@ -6,7 +6,9 @@ import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js
 import * as processExec from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { createCommandResult } from "../test-utils/process-result.js";
 import { resolveVersionFromModuleUrl } from "../version.js";
+import { resolveEffectiveUpdateChannel } from "./update-channels.js";
 import { checkUpdateStatus, resolveUpdateInstallKind } from "./update-check.js";
 import { verifyGitUpdateRecovery } from "./update-git-runtime.js";
 
@@ -439,4 +441,86 @@ it("reports a missing dependency marker and accepts an older valid marker", asyn
 
   const installed = await inspectStatus(root, { fetchGit: false, timeoutMs: 1000 });
   expect(installed.deps).toMatchObject({ manager: "pnpm", status: "ok" });
+});
+
+it("settles started Git reads before rejecting failed registry channel inference", async ({
+  repo,
+}) => {
+  const started = createDeferred();
+  const release = createDeferred();
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+    if (argv.includes("show") && argv.includes("--format=%ct")) {
+      started.resolve();
+      await release.promise;
+    }
+    if (argv.includes("--abbrev-ref")) {
+      return createCommandResult({ code: 0, stdout: "main\n", stdoutTruncatedBytes: 1 });
+    }
+    return actual(argv, options);
+  });
+  let settled = false;
+  const pending = checkUpdateStatus({
+    root: repo,
+    includeRegistry: true,
+    resolveRegistryChannel: (status) => resolveEffectiveUpdateChannel(status).channel,
+  });
+  const rejected = expect(pending).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+  void pending.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  try {
+    await started.promise;
+    await nextEventLoopTurn();
+    expect(settled).toBe(false);
+  } finally {
+    release.resolve();
+  }
+  await rejected;
+  expect(settled).toBe(true);
+});
+
+it.for([null, "git"] as const)(
+  "skips a deliberately unknown registry channel for %s roots",
+  async (kind, { repo }) => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("registry must remain unused"));
+    const result = await checkUpdateStatus({
+      root: kind === null ? null : repo,
+      includeRegistry: true,
+      resolveRegistryChannel: () => null,
+    });
+    expect(result.registry).toBeUndefined();
+    expect(result.installKind).toBe(kind === null ? "unknown" : "git");
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("retains Git inspection failure when registry selection is unknown", async ({ repo }) => {
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+    argv.includes("--abbrev-ref")
+      ? Promise.resolve(createCommandResult({ stdout: "main\n", stdoutTruncatedBytes: 1 }))
+      : actual(argv, options),
+  );
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValue(new Error("registry must remain unused"));
+  const status = await checkUpdateStatus({
+    root: repo,
+    includeRegistry: true,
+    resolveRegistryChannel: ({ git }) => (git?.error ? null : "stable"),
+  });
+  expect(status).toMatchObject({
+    installKind: "git",
+    git: { error: expect.stringContaining("incomplete metadata") },
+  });
+  expect(status.registry).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
 });

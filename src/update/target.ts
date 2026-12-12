@@ -12,7 +12,7 @@ import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-sou
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
-import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
+import { DEV_BRANCH, getGitTargetChannel, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
@@ -323,7 +323,7 @@ export async function resolveTarget(params: {
   });
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
-    channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
+    channel: getGitTargetChannel(params) ?? params.channel,
     releaseTag: params.tag,
     ...(params.sha ? { devTarget: { mode: "detached" as const, ref: params.sha } } : {}),
     name: "fetch",

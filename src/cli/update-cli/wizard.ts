@@ -64,16 +64,26 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
     installKind: updateStatus.installKind,
     gitTag: updateStatus.git?.tag ?? null,
     gitBranch: updateStatus.git?.branch ?? null,
+    gitError: updateStatus.git?.error,
   });
+  if (!channelInfo.channel) {
+    defaultRuntime.log(
+      `Current update channel is ${channelInfo.label}. Choose a channel explicitly.`,
+    );
+  }
 
   const pickedChannel = await selectStyled({
     message: "Update channel",
     options: [
-      {
-        value: "keep",
-        label: `Keep current (${channelInfo.channel})`,
-        hint: channelInfo.label,
-      },
+      ...(channelInfo.channel
+        ? [
+            {
+              value: "keep",
+              label: `Keep current (${channelInfo.channel})`,
+              hint: channelInfo.label,
+            },
+          ]
+        : []),
       ...(
         [
           ["stable", "Stable", "Tagged releases (npm latest)"],
@@ -83,7 +93,7 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
         ] as const
       ).map(([value, label, hint]) => ({ value, label, hint })),
     ],
-    initialValue: "keep",
+    initialValue: channelInfo.channel ? "keep" : "stable",
   });
 
   if (typeof pickedChannel === "symbol") {

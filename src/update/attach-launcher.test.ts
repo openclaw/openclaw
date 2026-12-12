@@ -4,8 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import * as serviceConversion from "./convert-service.js";
+import * as forwardingMarker from "./forwarding-marker.js";
 
 let root: string;
 let frontend: string;
@@ -80,39 +82,44 @@ it.each(
       (deletion) => ({ kind, deletion }),
     ),
   ),
-)("preserves a $deletion deleted tracked marker in a $kind checkout", async ({ kind, deletion }) => {
-  await gitFrontend(kind, deletion !== "intent-to-add");
-  if (deletion === "staged") {
-    git(frontend, "rm", ".openclaw-launcher");
-  } else if (deletion === "renamed") {
-    git(frontend, "mv", ".openclaw-launcher", "saved-launcher");
-  } else {
-    if (deletion === "skip-worktree") {
-      git(frontend, "update-index", "--skip-worktree", ".openclaw-launcher");
-    } else if (deletion === "intent-to-add") {
-      await fs.writeFile(path.join(frontend, ".openclaw-launcher"), `${launcher}\n`);
-      git(frontend, "add", "--intent-to-add", ".openclaw-launcher");
+)(
+  "preserves a $deletion deleted tracked marker in a $kind checkout",
+  async ({ kind, deletion }) => {
+    await gitFrontend(kind, deletion !== "intent-to-add");
+    if (deletion === "staged") {
+      git(frontend, "rm", ".openclaw-launcher");
+    } else if (deletion === "renamed") {
+      git(frontend, "mv", ".openclaw-launcher", "saved-launcher");
+    } else {
+      if (deletion === "skip-worktree") {
+        git(frontend, "update-index", "--skip-worktree", ".openclaw-launcher");
+      } else if (deletion === "intent-to-add") {
+        await fs.writeFile(path.join(frontend, ".openclaw-launcher"), `${launcher}\n`);
+        git(frontend, "add", "--intent-to-add", ".openclaw-launcher");
+      }
+      await fs.rm(path.join(frontend, ".openclaw-launcher"));
     }
-    await fs.rm(path.join(frontend, ".openclaw-launcher"));
-  }
-  const index = git(frontend, "rev-parse", "--path-format=absolute", "--git-path", "index");
-  const before = await fs.readFile(index);
-  const stageService = vi.spyOn(serviceConversion, "stageReleaseService");
-  await expect(
-    attachLauncher({ prefix, runningRoot: frontend, env: process.env }),
-  ).rejects.toThrow("tracked forwarding marker");
-  expect(await fs.readFile(index)).toEqual(before);
-  expect(stageService).not.toHaveBeenCalled();
-  await expect(fs.lstat(path.join(prefix, "openclaw"))).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(fs.lstat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-  if (kind === "main") {
-    await expect(fs.lstat(path.join(frontend, ".git", "openclaw-launcher"))).rejects.toMatchObject({
+    const index = git(frontend, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const before = await fs.readFile(index);
+    const stageService = vi.spyOn(serviceConversion, "stageReleaseService");
+    await expect(
+      attachLauncher({ prefix, runningRoot: frontend, env: process.env }),
+    ).rejects.toThrow("tracked forwarding marker");
+    expect(await fs.readFile(index)).toEqual(before);
+    expect(stageService).not.toHaveBeenCalled();
+    await expect(fs.lstat(path.join(prefix, "openclaw"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.lstat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
       code: "ENOENT",
     });
-  }
-});
+    if (kind === "main") {
+      await expect(
+        fs.lstat(path.join(frontend, ".git", "openclaw-launcher")),
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+  },
+);
 
 it("does not interpret failed Git ownership inspection as an untracked marker", async () => {
   await fs.mkdir(path.join(frontend, ".git"));
@@ -270,4 +277,48 @@ it("preserves a complete marker when publication acknowledgment is lost", async 
   linkSpy.mockRestore();
   await markForwarding(frontend, launcher, prefix);
   expect(await fs.readFile(marker, "utf8")).toBe(`${launcher}\n`);
+});
+
+it("settles sibling marker preflights before releasing a failed attachment", async () => {
+  const other = path.join(root, "other-frontend");
+  await fs.mkdir(other);
+  const started = createDeferred();
+  const release = createDeferred();
+  const failure = new Error("foreign marker");
+  vi.spyOn(forwardingMarker, "matchesForwardingMarker").mockImplementation(async (marker) => {
+    if (marker === path.join(other, ".openclaw-launcher")) {
+      started.resolve();
+      await release.promise;
+      return false;
+    }
+    throw failure;
+  });
+  const stageService = vi.spyOn(serviceConversion, "stageReleaseService");
+  let settled = false;
+  const pending = attachLauncher({
+    prefix,
+    runningRoot: frontend,
+    forwardingRoots: [other],
+    env: process.env,
+  });
+  const rejected = expect(pending).rejects.toBe(failure);
+  void pending.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  try {
+    await started.promise;
+    await nextEventLoopTurn();
+    expect(settled).toBe(false);
+    expect(stageService).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+  }
+  await rejected;
+  expect(stageService).not.toHaveBeenCalled();
+  await expect(fs.lstat(path.join(prefix, "openclaw"))).rejects.toMatchObject({ code: "ENOENT" });
 });

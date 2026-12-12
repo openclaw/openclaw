@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   channelToNpmTag,
+  getGitTargetChannel,
   isStableTag,
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
@@ -75,3 +76,69 @@ it.each([
     expect(resolveRegistryUpdateChannel(params)).toBe(expected);
   },
 );
+
+it("refuses failed Git inference without discarding stronger channel facts", () => {
+  const git = { tag: null, branch: null, error: "incomplete Git response" };
+  expect(() => resolveEffectiveUpdateChannel({ installKind: "git", git })).toThrow(
+    "incomplete Git response",
+  );
+  for (const configChannel of ["stable", "dev"] as const) {
+    expect(resolveEffectiveUpdateChannel({ installKind: "git", git, configChannel })).toEqual({
+      channel: configChannel,
+      source: "config",
+    });
+  }
+  expect(
+    resolveEffectiveUpdateChannel({ installKind: "git", git, currentVersion: "2026.12.1-beta.1" }),
+  ).toEqual({ channel: "beta", source: "installed-version" });
+  expect(resolveEffectiveUpdateChannel({ installKind: "immutable", git })).toEqual({
+    channel: "dev",
+    source: "default",
+  });
+  for (const branch of [null, "HEAD", "main"]) {
+    expect(
+      resolveEffectiveUpdateChannel({ installKind: "git", git: { tag: null, branch } }).channel,
+    ).toBe("dev");
+  }
+});
+
+it("shows failed Git inference as unknown without breaking informational status", () => {
+  expect(
+    resolveUpdateChannelDisplay({ installKind: "git", gitError: "Git inspection failed" }),
+  ).toEqual({
+    channel: null,
+    source: "unknown",
+    label: expect.stringContaining("Git inspection failed"),
+  });
+  expect(
+    resolveUpdateChannelDisplay({
+      installKind: "git",
+      gitError: "Git inspection failed",
+      configChannel: "stable",
+    }).channel,
+  ).toBe("stable");
+});
+
+it.each([
+  [{}, undefined],
+  [{ sha: "a".repeat(40) }, "dev"],
+  [{ tag: "v2026.12.1" }, "stable"],
+] as const)("uses the acquisition mode of an admitted Git target %j", (target, expected) => {
+  expect(getGitTargetChannel(target)).toBe(expected);
+});
+
+it.each([
+  [{ sha: "a".repeat(40) }, "dev"],
+  [{ tag: "v2026.12.1" }, "stable"],
+] as const)("retains beta policy before admitted pin acquisition %j", (gitTarget, channel) => {
+  const params = { installKind: "git" as const, git: { error: "unavailable" }, gitTarget };
+  expect(resolveEffectiveUpdateChannel(params)).toEqual({ channel, source: "target" });
+  expect(resolveEffectiveUpdateChannel({ ...params, currentVersion: "2026.12.1-beta.1" })).toEqual({
+    channel: "beta",
+    source: "installed-version",
+  });
+  expect(resolveEffectiveUpdateChannel({ ...params, configChannel: "stable" })).toEqual({
+    channel: "stable",
+    source: "config",
+  });
+});

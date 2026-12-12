@@ -264,6 +264,7 @@ async function inspectUpdateStatus(
     installKind: update.installKind,
     gitTag: update.git?.tag ?? null,
     gitBranch: update.git?.branch ?? null,
+    gitError: update.git?.error,
   });
   const channelLabel = channelInfo.label;
 
@@ -428,9 +429,10 @@ async function inspectUpdateStatus(
   const packageRoot = update.root ?? root;
   const packageNotWritable =
     packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
-  const automaticUpdateHint = packageNotWritable
-    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
-    : null;
+  const automaticUpdateHint =
+    packageNotWritable && channelInfo.channel
+      ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+      : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =

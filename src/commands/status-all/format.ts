@@ -73,6 +73,7 @@ export function resolveStatusUpdateChannelInfo(params: {
     git?: {
       tag?: string | null;
       branch?: string | null;
+      error?: string | null;
     } | null;
   };
 }) {
@@ -82,6 +83,7 @@ export function resolveStatusUpdateChannelInfo(params: {
     installKind: params.update.installKind ?? "unknown",
     gitTag: params.update.git?.tag ?? null,
     gitBranch: params.update.git?.branch ?? null,
+    gitError: params.update.git?.error,
   });
 }
 

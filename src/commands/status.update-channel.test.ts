@@ -28,3 +28,13 @@ describe("resolveStatusRegistryUpdateChannel", () => {
     ).toBe("dev");
   });
 });
+
+it("omits registry selection for unknown Git identity while preserving explicit policy", () => {
+  versionMock.value = "2026.12.1";
+  const params = {
+    installKind: "git" as const,
+    git: { error: "Git unavailable", tag: null, branch: null },
+  };
+  expect(resolveStatusRegistryUpdateChannel(params)).toBeNull();
+  expect(resolveStatusRegistryUpdateChannel({ ...params, configChannel: "stable" })).toBe("stable");
+});

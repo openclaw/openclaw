@@ -15,6 +15,7 @@ import {
   type UpdateCheckResult,
   type UpdateInstallIdentity,
 } from "../infra/update-check.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { VERSION } from "../version.js";
 
 /** Chooses a registry tag only after the status check has identified the install. */
@@ -22,13 +23,20 @@ export function resolveStatusRegistryUpdateChannel(
   params: UpdateInstallIdentity & {
     configChannel?: UpdateChannel | null;
   },
-): UpdateChannel {
-  return resolveEffectiveUpdateChannel({
-    configChannel: params.configChannel,
-    currentVersion: VERSION,
-    installKind: params.installKind,
-    git: params.git,
-  }).channel;
+): UpdateChannel | null {
+  try {
+    return resolveEffectiveUpdateChannel({
+      configChannel: params.configChannel,
+      currentVersion: VERSION,
+      installKind: params.installKind,
+      git: params.git,
+    }).channel;
+  } catch (error) {
+    if (error instanceof UpdatePreMutationError) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export async function getUpdateCheckResult(params: {

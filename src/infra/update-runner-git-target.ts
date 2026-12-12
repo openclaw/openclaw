@@ -18,6 +18,7 @@ import { normalizeLegacyDotBetaVersion } from "./semver.js";
 import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update-channels.js";
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
+  assertCompleteGitMetadata,
   readGitRefFetchTarget,
   readGitRemoteFetchRefs,
   readGitUpdateFetchTarget,
@@ -155,12 +156,8 @@ export async function withGitTargetInspectionRoot<T>(
       terminateOnOutputLimit: true,
       ...options,
     });
-    if (
-      result.killed ||
-      result.signal ||
-      (result.termination && result.termination !== "exit") ||
-      (result.code !== 0 && !(allowMissing && result.code === 1))
-    ) {
+    assertCompleteGitMetadata(result);
+    if (result.code !== 0 && !(allowMissing && result.code === 1)) {
       // Configuration can contain credentials; never include its output in errors.
       throw new Error(`Git target inspection ${args[0]} failed (exit ${result.code})`);
     }
@@ -503,32 +500,30 @@ export async function fetchGitUpdateTarget(params: {
         "cat-file",
         "--batch-check=%(objectname) %(objecttype)",
       );
-      return runClassifiedGitStep({ ...options, input: `${devTarget.ref}^{}\n` }, (cached) => {
-        const interrupted =
-          cached.termination === "signal" || cached.exitCode === 130 || cached.exitCode === 143;
-        const [object, type] = (cached.stdoutTail?.trim() ?? "").split(" ");
-        const knownObject = object !== undefined && isFullGitObjectId(object);
-        const available =
-          !isFailedUpdateStep(cached) &&
-          !cached.signal &&
-          !interrupted &&
-          knownObject &&
-          type === "commit";
-        if (!interrupted && knownObject && type !== "commit") {
-          throw new UpdatePreMutationError("git-target-lookup-failed", NON_COMMIT_TARGET);
-        }
-        if (!interrupted && isFailedUpdateStep(cached)) {
-          cached.advisory = {
-            kind: "recoverable-maintenance",
-            message: `Could not inspect the cached target; continuing remote discovery. ${cached.stderrTail ?? ""}`,
-          };
-        }
-        return { interrupted, available };
-      });
+      return runGitMetadataStep(
+        { ...options, input: `${devTarget.ref}^{}\n` },
+        (cached, stdout) => {
+          const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)$/u.exec(
+            stdout.trim(),
+          );
+          if (!isFailedUpdateStep(cached) && object?.[2] === "commit") {
+            return { interrupted: false, available: true };
+          }
+          if (!isFailedUpdateStep(cached) && stdout.trim() === `${devTarget.ref}^{} missing`) {
+            return { interrupted: false, available: false };
+          }
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            !isFailedUpdateStep(cached) && object
+              ? NON_COMMIT_TARGET
+              : "Git could not inspect the cached commit. Check repository access and retry the update.",
+          );
+        },
+      );
     };
     const cachedTarget = await inspectTarget();
-    if (cachedTarget.interrupted || cachedTarget.available) {
-      return result(cachedTarget.available);
+    if (cachedTarget.available) {
+      return result(true);
     }
     const source = await readGitReleaseSource({ root, channel: "stable", step });
     const remotes = source
@@ -716,11 +711,11 @@ export async function fetchGitUpdateTarget(params: {
   if (channel === "dev") {
     // FETCH_HEAD proves freshness; an excluded source can otherwise look current.
     if (devSource && devSource.remote !== ".") {
-      const fetched = await runStep(
+      const revision = await runGitMetadataStep(
         step("git-resolve-target", "rev-parse", "--verify", "FETCH_HEAD^{commit}"),
+        (result, stdout) => (isFailedUpdateStep(result) ? null : stdout.trim()),
       );
-      const revision = fetched.stdoutTail?.trim();
-      if (isFailedUpdateStep(fetched) || !revision) {
+      if (!revision) {
         return result(false);
       }
       // An explicit source fetch need not have a configured remote-tracking mapping.
@@ -815,18 +810,11 @@ export async function readGitTargetCommit(params: {
       { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true, input: `${params.sha}^{}\n` },
     )
     .catch(ignoreNonCleanupCommandError);
+  if (result) assertCompleteGitMetadata(result);
   const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)\r?\n?$/u.exec(
     result?.stdout ?? "",
   );
-  if (
-    !result ||
-    result.code !== 0 ||
-    result.killed ||
-    result.signal ||
-    result.outputLimitExceeded ||
-    (result.termination && result.termination !== "exit") ||
-    !object
-  ) {
+  if (!result || result.code !== 0 || !object) {
     throw new UpdatePreMutationError(
       "target-git-cache-stale",
       "The selected Git target could not be read from the checkout. Check Git remote access and retry openclaw update; a dry-run does not fetch missing objects.",
@@ -852,15 +840,8 @@ export async function readGitRemoteChannelTarget(params: {
       { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true },
     )
     .catch(ignoreNonCleanupCommandError);
-  const revisions =
-    result &&
-    result.code === 0 &&
-    !result.killed &&
-    !result.signal &&
-    !result.outputLimitExceeded &&
-    (!result.termination || result.termination === "exit")
-      ? readRemoteTagRevisions(result.stdout)
-      : null;
+  if (result) assertCompleteGitMetadata(result);
+  const revisions = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
   if (!revisions) {
     throw new UpdatePreMutationError(
       "git-target-lookup-failed",
@@ -892,14 +873,7 @@ export async function readPreferredGitChannelTarget(params: {
       killProcessTree: true,
       terminateOnOutputLimit: true,
     });
-    if (
-      result.killed ||
-      result.signal ||
-      result.outputLimitExceeded ||
-      (result.termination && result.termination !== "exit")
-    ) {
-      throw new Error("Git target observation did not complete");
-    }
+    assertCompleteGitMetadata(result);
     return result;
   };
   const source = await readGitReleaseSource({

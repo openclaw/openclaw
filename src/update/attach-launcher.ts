@@ -6,6 +6,7 @@ import { isReleaseLauncherPathEligible } from "../../release-launcher-forward.mj
 import { ignoreMissingPath } from "../infra/errno.js";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { requireGitCommand } from "../infra/git-exec.js";
+import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { stageReleaseService } from "./convert-service.js";
 import { matchesForwardingMarker } from "./forwarding-marker.js";
 import { writeLauncher } from "./launcher.js";
@@ -33,14 +34,16 @@ export async function attachLauncher(params: {
   const launcher = await writeLauncher(prefix);
   const forwardingRoots = [
     ...new Set(
-      await Promise.all(
+      await settleCurrentReadPreparations(
         [runningRoot, ...(params.forwardingRoots ?? [])].map((root) => fs.realpath(root)),
       ),
     ),
   ];
   // Refuse another marker owner before changing the selected slot or service. Publication
   // repeats the same qualification because an external writer can race this preflight.
-  await Promise.all(forwardingRoots.map((root) => resolveForwardingMarker(root, launcher, prefix)));
+  await settleCurrentReadPreparations(
+    forwardingRoots.map((root) => resolveForwardingMarker(root, launcher, prefix)),
+  );
   const slot = path.join(prefix, "openclaw");
   if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
     await switchLink(path.relative(prefix, runningRoot), prefix);

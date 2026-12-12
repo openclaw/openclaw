@@ -229,6 +229,9 @@ export async function previewUpdateCommand(params: {
     }
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
+    if (!prepared.requestedChannel && !target.storedChannel && (opts.sha || preflight.releaseTag)) {
+      notes.push("This run uses an explicit Git target; saved channel policy is unchanged.");
+    }
     if (opts.tag && target.updateInstallKind === "git" && !preflight.releaseTag) {
       notes.push("Git updates use --tag only with an exact release version.");
     }

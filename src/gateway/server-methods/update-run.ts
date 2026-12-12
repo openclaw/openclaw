@@ -1,6 +1,7 @@
 // `update.run`: admit the request, record the run, answer with its ID, then prepare the
 // release in the background. A pending trial ends with a cooperative restart; the launcher
 // switches and the Gateway that starts next finishes the run (src/update/gateway-trial.ts).
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
@@ -9,11 +10,13 @@ import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../in
 import {
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
+  type UpdateChannel,
 } from "../../infra/update-channels.js";
 import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
 import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
+import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
 import {
   createUpdateRunAsync,
@@ -94,10 +97,40 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
-  // A scheduled campaign pins its commit; a manual request applies that commit, as package installs do.
-  const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
-    params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
-  );
+  // A scheduled campaign pins its commit; validate before its owner enters applying.
+  const campaignOwner = currentUpdateCheckLifecycle().campaign;
+  const resolveChannel = (sha?: string) =>
+    resolveEffectiveUpdateChannel({
+      configChannel: normalizeUpdateChannel(config.update?.channel),
+      currentVersion: VERSION,
+      installKind: installed.status.installKind,
+      git: installed.status.git,
+      gitTarget: { sha },
+    }).channel;
+  let channel!: UpdateChannel;
+  let adoption: ReturnType<NonNullable<typeof campaignOwner>["adopt"]> | undefined;
+  try {
+    adoption = campaignOwner?.adopt(
+      params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
+      (target) => {
+        channel = resolveChannel(target.kind === "git" ? target.upstreamSha : undefined);
+      },
+    );
+    if (!adoption || adoption.status === "absent") {
+      channel = resolveChannel(params.target?.upstreamSha);
+    }
+  } catch (error) {
+    if (!(error instanceof UpdatePreMutationError)) throw error;
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.UNAVAILABLE, error.message, {
+        details: { reason: error.reason },
+        retryable: true,
+      }),
+    );
+    return;
+  }
   if (adoption?.status === "mismatch" || adoption?.status === "applying") {
     const reason =
       adoption.status === "mismatch"
@@ -174,9 +207,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   wakeUpdateRunWatcher(run.runId);
   void runUpdateInBackground(run.runId, {
     root,
-    installKind: installed.status.installKind,
-    channel: normalizeUpdateChannel(config.update?.channel),
-    git: installed.status.git,
+    channel,
     sha,
     tag,
     timeoutMs: params.timeoutMs,
@@ -192,10 +223,7 @@ async function runUpdateInBackground(
   runId: string,
   options: {
     root: string;
-    installKind: StartupInstallStatus["status"]["installKind"];
-    channel: ReturnType<typeof normalizeUpdateChannel>;
-    /** The checkout's tag and branch facts; a stable tag keeps a configless checkout on stable. */
-    git?: { tag?: string | null; branch?: string | null };
+    channel: UpdateChannel;
     sha?: string;
     tag?: string;
     /** The requester's overall budget (`timeoutMs`). */
@@ -206,17 +234,11 @@ async function runUpdateInBackground(
     sessionKey?: string;
   },
 ) {
-  const channel = resolveEffectiveUpdateChannel({
-    configChannel: options.channel,
-    currentVersion: VERSION,
-    installKind: options.installKind,
-    git: options.git,
-  }).channel;
   const outcome = await prepareUpdate({
     runId,
     runningRoot: options.root,
     runningVersion: VERSION,
-    channel,
+    channel: options.channel,
     sha: options.sha,
     tag: options.tag,
     timeoutMs: options.timeoutMs,

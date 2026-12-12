@@ -652,7 +652,7 @@ export async function checkUpdateStatus(params: {
   useDetachedDevUpstream?: boolean;
   gitSourceHint?: GitUpdateSourceHint | null;
   includeRegistry?: boolean;
-  resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel;
+  resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel | null;
 }): Promise<UpdateCheckResult> {
   params.signal?.throwIfAborted();
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
@@ -672,7 +672,10 @@ export async function checkUpdateStatus(params: {
   const root = params.root ? path.resolve(params.root) : null;
   if (!root) {
     const registryChannel = params.resolveRegistryChannel?.({ installKind: "unknown" });
-    const registry = params.includeRegistry ? await fetchRegistry(registryChannel) : undefined;
+    const registry =
+      params.includeRegistry && registryChannel !== null
+        ? await fetchRegistry(registryChannel)
+        : undefined;
     params.signal?.throwIfAborted();
     return {
       root: null,
@@ -743,7 +746,7 @@ export async function checkUpdateStatus(params: {
       return undefined;
     }
     const registryChannel = params.resolveRegistryChannel?.({ installKind, git });
-    return params.includeRegistry
+    return params.includeRegistry && registryChannel !== null
       ? registryChannel === "extended-stable" && isGit
         ? {
             latestVersion: null,
@@ -754,7 +757,7 @@ export async function checkUpdateStatus(params: {
         : fetchRegistry(registryChannel)
       : undefined;
   });
-  const [git, deps, registry] = await Promise.all([
+  const [git, deps, registry] = await settleCurrentReadPreparations([
     identity
       ? checkGitUpdateStatus({
           root,

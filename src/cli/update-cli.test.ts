@@ -11,6 +11,12 @@ import { createUpdateCliFixture } from "./update-cli-fixture.test-support.js";
 import * as mocks from "./update-cli-mocks.test-support.js";
 import * as cli from "./update-cli-modules.test-support.js";
 
+// Keep channel-inference cases independent of the version of the build running this suite.
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.12.1",
+}));
+
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
 
 const {
@@ -212,6 +218,23 @@ describe("update-cli", () => {
       check.expectNoSideEffects(gitUpdate, mocks.sourceRuntimeCompletion);
     },
   );
+
+  it("shows an unknown channel and requires an explicit wizard choice after Git inference fails", async () => {
+    setTty(true);
+    vi.mocked(cli.resolveUpdateInstallIdentity).mockResolvedValue({
+      installKind: "git",
+      git: { tag: null, branch: null, error: "Git inspection failed" },
+    });
+    mocks.select.mockResolvedValue(CANCEL_SYMBOL);
+    await cli.updateWizardCommand();
+    expect(mocks.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialValue: "stable",
+        options: expect.not.arrayContaining([expect.objectContaining({ value: "keep" })]),
+      }),
+    );
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Git inspection failed"));
+  });
 
   it("update wizard forwards explicit consent before the subcommand", async () => {
     await mockPackageInstallAtCaseDir();

@@ -4,7 +4,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { selectChannelTag } from "../infra/update-runner-git-target.js";
+import {
+  readGitTargetCommit,
+  readGitRemoteChannelTarget,
+  selectChannelTag,
+} from "../infra/update-runner-git-target.js";
 import * as processExec from "../process/exec.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import { resolveTarget } from "./target.js";
@@ -378,4 +382,58 @@ it("guides a missing development target toward tracking or an explicit commit", 
   await expect(resolveTarget({ kind: "git", checkout: root, channel: "dev" })).rejects.toThrow(
     "Configure a tracking branch",
   );
+});
+
+it.each(["stdoutTruncatedBytes", "stderrTruncatedBytes"] as const)(
+  "refuses complete-looking target metadata with %s",
+  async (field) => {
+    const sha = "a".repeat(40);
+    const runCommand = vi.fn(async () =>
+      createCommandResult({ code: 0, stdout: `${sha} commit\n`, [field]: 1 }),
+    );
+    await expect(
+      readGitTargetCommit({ root: "/checkout", sha, runCommand, timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+    runCommand.mockResolvedValue(
+      createCommandResult({ code: 0, stdout: `${sha}\trefs/tags/v2026.9.1\n`, [field]: 1 }),
+    );
+    await expect(
+      readGitRemoteChannelTarget({
+        root: "/checkout",
+        remote: "origin",
+        channel: "stable",
+        runCommand,
+        timeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+    expect(runCommand).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each([
+  { code: 0, stdout: "" },
+  { code: 128, stderr: "object database unavailable" },
+  { code: 0, stdout: `${"a".repeat(40)} commit\n`, stdoutTruncatedBytes: 1 },
+  { code: 0, stdout: `${"a".repeat(40)}^{} missing\n`, termination: "timeout" as const },
+])("does not fetch after an invalid cached-pin inspection (%j)", async (result) => {
+  const root = tempDirs.make("openclaw-cached-pin-");
+  await exec("git", ["init", "--quiet", "--initial-branch=main", root]);
+  const actual = processExec.runCommandWithTimeout;
+  const commands: string[][] = [];
+  const spy = vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+    commands.push(argv);
+    return argv.includes("cat-file")
+      ? Promise.resolve(createCommandResult(result))
+      : actual(argv, options);
+  });
+  try {
+    await expect(
+      resolveTarget({ kind: "git", checkout: root, channel: "dev", sha: "a".repeat(40) }),
+    ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+    expect(commands.some((argv) => argv.includes("fetch") || argv.includes("ls-remote"))).toBe(
+      false,
+    );
+  } finally {
+    spy.mockRestore();
+  }
 });
