@@ -506,6 +506,22 @@ const unrelatedArgs = [
     expect(withoutConsumers).not.toContain("recordTrajectoryFlush");
   });
 
+  it("does not create runtime edges for inline type-only imports", () => {
+    const httpConsumerPath = path.resolve("extensions/team-reports/src/sources/http.ts");
+    const mixedHttpConsumer = replaceFixture(
+      fs.readFileSync(httpConsumerPath, "utf8"),
+      'import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";',
+      'import { fetchWithSsrFGuard as runtimeAlias, type TypeOnly as ErasedAlias } from "openclaw/plugin-sdk/ssrf-runtime";',
+    );
+    const withMixedImports = createDynamicConsumerCompiler()(
+      new Map([[httpConsumerPath, mixedHttpConsumer]]),
+    );
+    expect(withMixedImports).toContain(
+      'import { fetchWithSsrFGuard as __dynamic2_0 } from "../extensions/team-reports/src/report-run.benchmark-fixtures.test-support.ts";',
+    );
+    expect(withMixedImports).not.toContain("TypeOnly");
+  });
+
   it("models Codex lazy runtime members only from their live loaders and consumers", () => {
     const consumerPaths = {
       plugin: path.resolve("extensions/codex/src/native-plugin-tool.ts"),
