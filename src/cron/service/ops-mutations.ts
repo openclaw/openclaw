@@ -14,7 +14,7 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../config-revision.js";
-import { resolveCronDeliveryPlan } from "../delivery-plan.js";
+import { resolveCronDeliveryAccountRoute } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
@@ -300,6 +300,7 @@ async function updateLoadedJob(params: {
       streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,
       operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
+      sourceConversation: opts?.sourceConversation,
       inferenceBinding: opts?.inferenceBinding,
       scheduledToolPolicy: opts?.scheduledToolPolicy,
       toolsAllowProvenance: opts?.toolsAllowProvenance,
@@ -330,8 +331,8 @@ async function updateLoadedJob(params: {
         clearRetargetedCronDeliveryAccount(
           nextJob.delivery,
           patch.delivery,
-          resolveCronDeliveryPlan(previousJob),
-          resolveCronDeliveryPlan(nextJob),
+          resolveCronDeliveryAccountRoute(previousJob),
+          resolveCronDeliveryAccountRoute(nextJob),
         )
       ) {
         mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };

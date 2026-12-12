@@ -51,6 +51,34 @@ it("unwraps provider output in the compact trail without reformatting captured J
   );
 });
 
+it("names the timed-out review and its reviewer in tool details", () => {
+  const view = mountSolid(() => (
+    <ChatToolCard
+      card={{
+        id: "recorded-review",
+        name: "exec",
+        completed: true,
+        details: {
+          approvalReviews: [
+            {
+              id: "review",
+              label: "Guardian",
+              status: "timed_out",
+              rationale: "The automatic review did not finish before its deadline.",
+            },
+          ],
+        },
+      }}
+      options={{ messageKey: "recorded-review", expanded: true, onToggleExpanded: vi.fn() }}
+    />
+  ));
+  onTestFinished(view.unmount);
+  expect(view.getByText("Review by Guardian timed out", { exact: true })).toBeTruthy();
+  expect(
+    view.getByText("The automatic review did not finish before its deadline.", { exact: true }),
+  ).toBeTruthy();
+});
+
 it.each(["command", "generic"] as const)(
   "advances expanded %s output without enumerating static input again",
   async (kind) => {

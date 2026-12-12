@@ -695,6 +695,35 @@ it("requires a canonical refresh after reconnect before mutations resume", async
   expect(page.workboard.state.mutationReadiness).toBe("ready");
 });
 
+it("keeps refreshed cards visible when only diagnostics fails", async () => {
+  const page = mountPage({ connected: true });
+  await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Initial card"));
+  page.cards([createWorkboardCard({ title: "Updated card" })]);
+  const request = expectDefined(page.request.getMockImplementation(), "request implementation");
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.cards.diagnostics.refresh") {
+      throw new Error("Diagnostics unavailable");
+    }
+    return request(method, params);
+  });
+  page.request.mockClear();
+  requireButton(page.container, "Refresh").click();
+  await afterWorkboardUpdate(() => {
+    expect(page.container.querySelector(".workboard-card h3")?.textContent).toBe("Updated card");
+    expect(page.activeNotices().find(({ severity }) => severity === "error")?.message).toContain(
+      "Diagnostics unavailable",
+    );
+    const refresh = requireButton(page.container, "Refresh");
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.parentElement?.title).toBe("Workboard didn’t refresh fully");
+  });
+  expect(
+    page.request.mock.calls
+      .map(([method]) => method)
+      .filter((method) => method.startsWith("workboard.")),
+  ).toEqual(["workboard.cards.diagnostics.refresh", "workboard.cards.list"]);
+});
+
 it.each(["current first", "retired first"])(
   "keeps the reopened board's refresh status when list requests settle %s",
   async (order) => {
@@ -753,7 +782,7 @@ it.each(["current first", "retired first"])(
     refresh().click();
     await afterWorkboardUpdate(() => {
       expect(alert()).toContain("Manual refresh failed");
-      expect(refresh().parentElement?.title).toBe("Refresh failed");
+      expect(refresh().parentElement?.title).toBe("Workboard didn’t refresh fully");
       expect(refresh().classList.contains("workboard-refresh--error")).toBe(true);
     });
     refresh().click();

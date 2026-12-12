@@ -17,6 +17,7 @@ import ai.openclaw.app.gateway.GatewayRequestDefinitiveFailure
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.GatewayRequestTooLarge
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewaySessionRouting
 import ai.openclaw.app.gateway.QuestionAnswers
@@ -3990,13 +3991,19 @@ class ChatController internal constructor(
 
   /** Stops the captured selection's active runs, even if navigation happens during a request. */
   fun abort() {
+    val queuedWorkerRunId: String?
     val (snapshot, runIds) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
-        val knownRunIds = synchronized(pendingRuns) { pendingRuns.toSet() } + advertisedRunIds()
+        val session = currentSelectedSession()
+        val advertised = advertisedRunIds(session)
+        queuedWorkerRunId =
+          if (session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued") advertised.singleOrNull() else null
+        val localChatRunIds = synchronized(pendingRuns) { pendingRuns.filterNot { it == queuedWorkerRunId } }
+        val knownRunIds = (localChatRunIds + advertised).distinct()
         snapshot to
           when {
-            knownRunIds.isNotEmpty() -> knownRunIds.toList()
+            knownRunIds.isNotEmpty() -> knownRunIds
             selectedActiveRunPresentationState.value.count > 0 -> listOf(null)
             else -> return
           }
@@ -4004,11 +4011,15 @@ class ChatController internal constructor(
     scope.launch {
       for (runId in runIds) {
         runCatchingCancellable {
+          val stopQueuedWorker = runId != null && runId == queuedWorkerRunId
           val params =
-            sessionRequestParams(snapshot.sessionKey, snapshot.ownerAgentId) {
+            buildJsonObject {
+              put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+              put("agentId", JsonPrimitive(snapshot.ownerAgentId))
               if (runId != null) put("runId", JsonPrimitive(runId))
             }
-          requestGatewayBound(snapshot.gatewayScope?.gatewayId, "chat.abort", params.toString())
+          val method = if (stopQueuedWorker) "sessions.abort" else "chat.abort"
+          requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
         }.onFailure { err ->
           synchronized(gatewayScopeApplyLock) {
             if (isCurrentSessionAction(snapshot)) {
@@ -5981,7 +5992,7 @@ class ChatController internal constructor(
   /** Re-queues a failed outbox item and flushes immediately when the gateway is healthy. */
   fun retryOutboxCommand(id: String) {
     val outboxScope = currentCacheScope() ?: return
-    val row = _outboxItems.value.firstOrNull { it.id == id } ?: return
+    val row = _outboxItems.value.firstOrNull { it.id == id && it.canRetry } ?: return
     val renameRetry = if (queuedRenameTitle(row.text) != null) QueuedRename(outboxScope.gatewayId, expected = null, explicitlyRetried = true) else null
     scope.launch {
       val retryOwnerAgentId =
@@ -6766,7 +6777,12 @@ class ChatController internal constructor(
           val stopped =
             err is GatewayRequestRejected && err.gatewayError.code == "INVALID_REQUEST" &&
               err.gatewayError.details?.reason == "chat-input-cancelled" && err.gatewayError.details.endCause == "user-stop"
-          val persisted = if (stopped) persist(ChatOutboxStatus.Stopped, null) else persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+          val persisted =
+            when {
+              stopped -> persist(ChatOutboxStatus.Stopped, null)
+              err is GatewayRequestTooLarge -> persist(ChatOutboxStatus.Failed, OUTBOX_TOO_LARGE_ERROR)
+              else -> persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+            }
           if (direct != null) {
             settleOutboxRun(item.id, direct.projection.owner)
             if (!stopped && ownsDirectUi()) updateErrorText(err.message)

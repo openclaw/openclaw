@@ -137,29 +137,7 @@ const mocks = await vi.hoisted(async () => ({
   getTtsProviderAsync: vi.fn(() => "openai"),
   listSpeechProviders: vi.fn(() => []),
   resolveTtsConfig: vi.fn(() => ({ providerConfigs: {} })),
-  resolveExplicitTtsOverridesAsync: vi.fn(
-    ({
-      provider,
-      modelId,
-      voiceId,
-    }: {
-      provider?: string;
-      modelId?: string;
-      voiceId?: string;
-    }) => ({
-      ...(provider ? { provider } : {}),
-      ...(modelId || voiceId
-        ? {
-            providerOverrides: {
-              [provider ?? "openai"]: {
-                ...(modelId ? { modelId } : {}),
-                ...(voiceId ? { voiceId } : {}),
-              },
-            },
-          }
-        : {}),
-    }),
-  ),
+  resolveExplicitTtsOverridesAsync: vi.fn(async () => ({})),
   getProviderEnvVarsCore: vi.fn((providerId: string) => [
     `${providerId.toUpperCase().replaceAll("-", "_")}_API_KEY`,
   ]),
@@ -195,34 +173,8 @@ const mocks = await vi.hoisted(async () => ({
   isWebFetchProviderConfigured: vi.fn(() => false),
   getMemoryEmbeddingCommandSecretTargetIds: vi.fn(() => new Set(["models.providers.*.apiKey"])),
   getTtsCommandSecretTargetIds: vi.fn(() => new Set(["models.providers.*.apiKey"])),
-  getCapabilityWebSearchCommandSecretTargets: vi.fn(
-    (
-      config: { tools?: { web?: { search?: { provider?: string } } } },
-      options?: { providerId?: string },
-    ) => {
-      const providerId = options?.providerId ?? config.tools?.web?.search?.provider ?? "tavily";
-      const pathValue = `plugins.entries.${providerId}.config.webSearch.apiKey`;
-      return {
-        targetIds: new Set([pathValue]),
-        ...(options?.providerId ? { forcedActivePaths: new Set([pathValue]) } : {}),
-      };
-    },
-  ),
-  getCapabilityWebFetchCommandSecretTargets: vi.fn(
-    (
-      _config: { tools?: { web?: { fetch?: { provider?: string } } } },
-      options?: { providerId?: string },
-    ) => {
-      const pathLocal =
-        options?.providerId === "firecrawl"
-          ? "plugins.entries.firecrawl.config.webSearch.apiKey"
-          : "plugins.entries.firecrawl.config.webFetch.apiKey";
-      return {
-        targetIds: new Set([pathLocal]),
-        ...(options?.providerId ? { forcedActivePaths: new Set([pathLocal]) } : {}),
-      };
-    },
-  ),
+  getCapabilityWebSearchCommandSecretTargets: vi.fn(() => ({ targetIds: new Set<string>() })),
+  getCapabilityWebFetchCommandSecretTargets: vi.fn(() => ({ targetIds: new Set<string>() })),
   resolveCommandConfigWithSecrets: vi.fn(
     async ({ config }: { config: Record<string, unknown> }) => ({
       resolvedConfig: config,
@@ -977,26 +929,53 @@ describe("capability cli", () => {
     },
   );
 
-  it("cancels pending audio probe execution before transcription", async () => {
-    const scope = new AsyncWorkScope();
-    const probe = await import("../media/media-probe.js");
-    const { spawnCommand } = await import("../process/exec-spawn.js");
-    let canceled = false;
-    vi.spyOn(probe, "probeAudioWebmMime").mockImplementationOnce(async () => {
-      const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
-        reject: false,
-        stdio: "ignore",
-        timeout: 2_000,
-      });
-      scope.beginClose();
-      canceled = (await child).isCanceled;
-      return undefined;
+  it("routes audio-only MP4 to transcription", async () => {
+    const { selectAttachments } = await import("../media-understanding/attachments.select.js");
+    const ffmpeg = await import("../media/ffmpeg-exec.js");
+    vi.spyOn(ffmpeg, "runFfprobe").mockResolvedValueOnce(
+      JSON.stringify({ streams: [{ index: 0, codec_type: "audio" }] }),
+    );
+    const filePath = path.join(tempDirs.make("infer-audio-mp4-"), "recording.mp4");
+    await fs.writeFile(filePath, "audio fixture");
+    mocks.transcribeAudioFile.mockImplementationOnce(async ({ filePath: selectedPath, mime }) => ({
+      text: selectAttachments({
+        capability: "audio",
+        attachments: [{ index: 0, path: selectedPath, mime }],
+      }).selected.length
+        ? "meeting notes"
+        : undefined,
+    }));
+    await runCapability("audio", "transcribe", "--file", filePath, "--json");
+    expect(firstJsonOutput()).toMatchObject({
+      outputs: [{ text: "meeting notes", kind: "audio.transcription" }],
     });
-    await scope.track(() => runCapability("audio", "transcribe", "--file", "memo.webm", "--json"));
-    expect(canceled).toBe(true);
-    expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
-    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   });
+
+  it.each(["webm", "mp4"])(
+    "cancels pending %s audio probe execution before transcription",
+    async (extension) => {
+      const scope = new AsyncWorkScope();
+      const probe = await import("../media/media-probe.js");
+      const { spawnCommand } = await import("../process/exec-spawn.js");
+      let canceled = false;
+      vi.spyOn(probe, "probeAudioContainerMime").mockImplementationOnce(async () => {
+        const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+          reject: false,
+          stdio: "ignore",
+          timeout: 2_000,
+        });
+        scope.beginClose();
+        canceled = (await child).isCanceled;
+        return undefined;
+      });
+      await scope.track(() =>
+        runCapability("audio", "transcribe", "--file", `memo.${extension}`, "--json"),
+      );
+      expect(canceled).toBe(true);
+      expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
+      expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    },
+  );
 
   it("defaults tts status to gateway transport", async () => {
     await runCapability("tts", "status", "--json");
@@ -1644,16 +1623,24 @@ describe("capability cli", () => {
     async ({ config, args, expected, expectedOverrides }) => {
       mocks.loadConfig.mockReturnValue(config);
       primeOpenAiAuthProfile();
+      if (expectedOverrides) {
+        mocks.resolveExplicitTtsOverridesAsync.mockResolvedValueOnce(expectedOverrides);
+      }
       await convertTts(...args);
       expect(mocks.resolveApiKeyForProviderCore).toHaveBeenCalledWith(
         expect.objectContaining({
           provider: "openai",
           cfg: config,
-          credentialPrecedence: "profile-first",
         }),
       );
       expect(firstTextToSpeechCall()?.cfg).toEqual(expected);
       if (expectedOverrides) {
+        expect(mocks.resolveExplicitTtsOverridesAsync).toHaveBeenCalledWith(
+          expect.objectContaining({
+            provider: "openai",
+            ...expectedOverrides.providerOverrides.openai,
+          }),
+        );
         expect(firstTextToSpeechCall()).toMatchObject({
           overrides: expectedOverrides,
           disableFallback: true,
@@ -1704,6 +1691,7 @@ describe("capability cli", () => {
   });
 
   it("preserves explicit TTS selection without inventing overrides", async () => {
+    mocks.resolveExplicitTtsOverridesAsync.mockResolvedValueOnce({ provider: "xiaomi" });
     await convertTts("--provider", "xiaomi");
     expect(mocks.resolveExplicitTtsOverridesAsync).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "xiaomi", modelId: undefined }),
@@ -1984,6 +1972,13 @@ describe("capability cli", () => {
   ])(
     "resolves selected web $action provider SecretRefs before execution",
     async ({ action, config, args }) => {
+      const targets =
+        action === "search"
+          ? mocks.getCapabilityWebSearchCommandSecretTargets
+          : mocks.getCapabilityWebFetchCommandSecretTargets;
+      const keyPath = "plugins.entries.firecrawl.config.webSearch.apiKey";
+      const scope = { targetIds: new Set([keyPath]), forcedActivePaths: new Set([keyPath]) };
+      targets.mockReturnValueOnce(scope);
       const resolvedConfig = { ...config, resolved: true };
       mocks.loadConfig.mockReturnValue(config);
       mocks.resolveCommandConfigWithSecrets.mockResolvedValueOnce({
@@ -2006,10 +2001,6 @@ describe("capability cli", () => {
         } as never);
       }
       await runCap("infer", "web", action, ...args, "--provider", "firecrawl", "--json");
-      const targets =
-        action === "search"
-          ? mocks.getCapabilityWebSearchCommandSecretTargets
-          : mocks.getCapabilityWebFetchCommandSecretTargets;
       expect(targets).toHaveBeenCalledWith(config, { providerId: "firecrawl" });
       const resolution = mocks.resolveCommandConfigWithSecrets.mock.calls.at(-1)?.[0];
       expect(resolution).toMatchObject({

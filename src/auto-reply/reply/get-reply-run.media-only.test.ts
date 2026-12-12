@@ -56,6 +56,7 @@ import { prepareSessionParticipantInput } from "../../sessions/session-participa
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { hasControlCommand } from "../command-detection.js";
 import { runReplyAgent } from "./agent-runner-run.js";
+import { resolveAgentTurnAttachments } from "./agent-turn-attachments.js";
 import {
   loadAgentRunnerRuntime,
   loadEmbeddedAgentRuntime,
@@ -95,6 +96,7 @@ import {
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
+import { resolveFollowupAuthorizationKey } from "./queue/delivery-context.js";
 import { getExistingFollowupQueue, clearFollowupQueue } from "./queue/state.js";
 import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
 import { bindReplySourceInput } from "./reply-source-binding.js";
@@ -294,10 +296,18 @@ vi.mock("../command-detection.js", () => ({
   hasControlCommand: vi.fn().mockReturnValue(false),
 }));
 
-const resolveCurrentTurnImagesMock = vi.hoisted(() => vi.fn().mockResolvedValue({}));
-vi.mock("./current-turn-images.js", () => ({
-  resolveCurrentTurnImages: resolveCurrentTurnImagesMock,
+vi.mock("./agent-turn-attachments.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent-turn-attachments.js")>()),
+  resolveAgentTurnAttachments: vi.fn(async () => ({ attachments: [], recentHistoryImages: [] })),
 }));
+
+function resolveSecondAttachment() {
+  vi.mocked(resolveAgentTurnAttachments).mockResolvedValueOnce({
+    attachments: [{ data: "c3ludGhldGlj", mediaType: "image/png" }],
+    attachmentIndexes: [1],
+    recentHistoryImages: [],
+  });
+}
 
 vi.mock("./get-reply-fast-path.js", () => ({
   shouldUseReplyFastTestRuntime: vi.fn().mockReturnValue(false),
@@ -798,7 +808,6 @@ describe("runPreparedReply media-only handling", () => {
     vi.mocked(buildInboundUserContext).mockReset().mockReturnValue({ text: "", hasHistory: false });
     vi.mocked(resolveInboundUserContextPromptJoiner).mockReturnValue(undefined);
     vi.mocked(hasControlCommand).mockReturnValue(false);
-    resolveCurrentTurnImagesMock.mockReset().mockResolvedValue({});
     controllerTesting.resetSessionControllerForTest();
   });
 
@@ -1054,6 +1063,52 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it.each([
+    ["reused session", false, false, "unseen reply", "unseen reply"],
+    ["answered window", false, false, "", ""],
+    ["idle rollover", true, false, "", "prior reply and unseen reply"],
+    ["explicit reset with prompt", true, true, "", "prior reply and unseen reply"],
+  ] as const)(
+    "selects thread context for %s at prompt admission",
+    async (_turn, isNewSession, resetTriggered, reduced, expected) => {
+      const params = baseParams({
+        isNewSession,
+        resetTriggered,
+        ...turn("continue", {
+          OriginatingChannel: "slack",
+          OriginatingTo: "D123",
+          ChatType: "direct",
+        }),
+      });
+      for (const context of [params.ctx, params.sessionCtx]) {
+        context.ThreadHistoryBody = "prior reply and unseen reply";
+        context.ThreadStarterBody = "out-of-window root";
+        context.ThreadHistoryBodyForReusedSession = {
+          sessionKey: expectDefined(params.sessionKey, "thread history session key"),
+          body: reduced,
+        };
+        context.ChannelContext = {
+          chat: { commandInvocationText: "continue" },
+        };
+      }
+      await expect(runPreparedReply(params)).resolves.toEqual({ text: "ok" });
+      const { followupRun } = requireRunReplyAgentCall();
+      const threadFragments = followupRun.currentInboundContext?.fragments
+        ?.filter((fragment) => fragment.text.startsWith("[Thread"))
+        .map((fragment) => fragment.text);
+      expect(threadFragments ?? []).toEqual(
+        expected ? [`[Thread history - for context]\n${expected}`] : [],
+      );
+      expect(followupRun.currentInboundContext?.text ?? "").not.toContain("out-of-window root");
+      expect(followupRun.transcriptPrompt).not.toContain("prior reply");
+      expect(followupRun.run.channelContext).toEqual(params.ctx.ChannelContext);
+      const authorizationKey = resolveFollowupAuthorizationKey(followupRun);
+      expect(authorizationKey).toContain("continue");
+      expect(authorizationKey).not.toContain("unseen reply");
+      expect(authorizationKey).not.toContain("prior reply");
+    },
+  );
+
+  it.each([
     ["disabled text command", "discord", "text-slash", false, true],
     ["suppressed Gateway command", "webchat", "normal", true, true],
     ["unauthorized text command", "discord", "text-slash", true, false],
@@ -1141,30 +1196,27 @@ describe("runPreparedReply media-only handling", () => {
     expect(vi.mocked(runReplyAgent)).not.toHaveBeenCalled();
   });
 
+  const webchatRoute = {
+    OriginatingChannel: "webchat",
+    OriginatingTo: "webchat:local",
+    ChatType: "direct",
+  };
+
   it("allows webchat pure-image turns when image content is carried outside MediaPath", async () => {
     mockInboundUserContext(
       jsonContext("Conversation info:", { provider: "webchat", chat_id: "webchat:local" }),
     );
 
+    const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
     const result = await runPrepared({
-      ...turn(
-        "",
-        {},
-        {
-          Provider: "webchat",
-          OriginatingChannel: "webchat",
-          OriginatingTo: "webchat:local",
-          ChatType: "direct",
-        },
-      ),
-      opts: {
-        images: [{ type: "input_image", image_url: "data:image/png;base64,AAAA" }] as never,
-      },
+      ...turn("", {}, { ...webchatRoute, Provider: "webchat" }),
+      opts: { images: [image] },
     });
 
     expect(result).toEqual({ text: "ok" });
     expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
     const call = requireRunReplyAgentCall();
+    expect(call.followupRun.images).toEqual([image]);
     expect(call?.followupRun.currentInboundContext?.text).toContain("webchat:local");
     expect(call?.followupRun.prompt).toContain("[User sent media without caption]");
   });
@@ -1192,21 +1244,12 @@ describe("runPreparedReply media-only handling", () => {
       { path: "/tmp/described-image.png", contentType: "image/png", workspaceDir: "/tmp" },
       { path: "/tmp/undescribed-image.png", contentType: "image/png", workspaceDir: "/tmp" },
     ];
-    const image = {
-      type: "image" as const,
-      data: Buffer.from("second image bytes").toString("base64"),
-      mimeType: "image/png",
-    };
-    resolveCurrentTurnImagesMock.mockResolvedValueOnce({
-      images: [image],
-      imageOrder: ["inline"],
-      imageSourceIndexes: [1],
-    });
+    resolveSecondAttachment();
 
-    const result = await runPrepared({
-      ...turn(
+    const result = await runPrepared(
+      turn(
         "describe this\n\n[Image]\nDescription:\na tiny dot image",
-        { OriginatingChannel: "webchat", OriginatingTo: "webchat:local", ChatType: "direct" },
+        webchatRoute,
         { Provider: "webchat", media: media() },
         {
           media: media(),
@@ -1221,12 +1264,14 @@ describe("runPreparedReply media-only handling", () => {
           ],
         },
       ),
-    });
+    );
 
     expect(result).toEqual({ text: "ok" });
     expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
     const { followupRun } = requireRunReplyAgentCall();
-    expect(followupRun.images).toEqual([image]);
+    expect(followupRun.images).toEqual([
+      { type: "image", data: "c3ludGhldGlj", mimeType: "image/png" },
+    ]);
     expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
       __openclaw: {
         mediaImageLayout: {
@@ -1252,12 +1297,7 @@ describe("runPreparedReply media-only handling", () => {
         ? createOperation(sessionId, { target: preparedTarget(sessionId) })
         : undefined;
       previousRun?.setPhase("running");
-      resolveCurrentTurnImagesMock.mockResolvedValueOnce({
-        images: [{ type: "image", data: "c3ludGhldGlj", mimeType: "image/png" }],
-        imageOrder: ["inline"],
-        imageSourceIndexes: [1],
-        unresolvedSourceIndexes: [2],
-      });
+      resolveSecondAttachment();
       const running = runPrepared({
         isNewSession: false,
         sessionId,

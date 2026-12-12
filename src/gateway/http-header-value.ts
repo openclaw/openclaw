@@ -13,7 +13,7 @@ export function getHeader(req: IncomingMessage, name: string): string | undefine
   return firstHeaderValue(req.headers[normalizeLowercaseStringOrEmpty(name)]);
 }
 
-export function getBearerToken(req: IncomingMessage): string | undefined {
+function getBearerToken(req: IncomingMessage): string | undefined {
   // Callers pass the extracted token into the shared auth verifier for constant-time comparison.
   const raw = normalizeOptionalString(getHeader(req, "authorization")) ?? "";
   if (!normalizeLowercaseStringOrEmpty(raw).startsWith("bearer ")) {

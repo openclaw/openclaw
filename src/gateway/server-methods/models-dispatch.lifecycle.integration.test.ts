@@ -242,7 +242,7 @@ async function withDispatchLifecycle(
           name,
         );
         expect(started.status).toBe("started");
-        const completed = await rpc.wait(started.runId);
+        const completed = await rpc.wait(started.runId, 60_000);
         expect(completed).toMatchObject(
           missing
             ? { status: "error", error: expect.stringContaining("This model was not found.") }

@@ -20,7 +20,9 @@ vi.mock("node:child_process", async (importOriginal) => ({
   fork: forkMock,
 }));
 vi.mock("../process/exec.js", () => ({ runExec: runExecMock }));
+// mock-isolation: the fixture owner never starts, so its entry and environment stay synthetic.
 vi.mock("./runtime-worker-url.js", () => ({
+  resolveRuntimeWorkerEnv: () => ({ SELECTED_RUNTIME: "image" }),
   resolveRuntimeWorkerUrl: () => new URL("file:///fixture/tailscale-route-owner.mjs"),
 }));
 
@@ -396,6 +398,7 @@ describe("private Tailscale Serve claims", () => {
       ]);
       expect(forkMock.mock.calls[0]?.[2]).toMatchObject({
         detached: process.platform !== "win32",
+        env: { SELECTED_RUNTIME: "image" },
         stdio: ["ignore", "ignore", "pipe", "ipc"],
       });
       expect(runExecMock.mock.calls.map((call) => call[1])).toEqual([

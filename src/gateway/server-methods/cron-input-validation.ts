@@ -20,7 +20,10 @@ import {
   assertValidCronFailureAlert,
 } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
-import { resolveCronDeliveryPlan } from "../../cron/delivery-plan.js";
+import {
+  resolveCronDeliveryAccountRoute,
+  resolveCronDeliveryPlan,
+} from "../../cron/delivery-plan.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
   requiresExternalCronDelivery,
@@ -178,8 +181,8 @@ export async function assertValidCronUpdatePatch(params: {
     clearRetargetedCronDeliveryAccount(
       nextJob.delivery,
       params.patch.delivery,
-      resolveCronDeliveryPlan(params.currentJob),
-      resolveCronDeliveryPlan(nextJob),
+      resolveCronDeliveryAccountRoute(params.currentJob),
+      resolveCronDeliveryAccountRoute(nextJob),
     );
     const failureDestination = nextJob.delivery?.failureDestination;
     if (
@@ -391,21 +394,18 @@ export async function captureCronCreatorSession(
         callerScope.agentId,
       )
     : legacyActor;
-  const directOperator =
-    (caller.client?.internal?.authenticatedOperator === true ||
-      caller.client?.internal?.authenticatedControlUi === true) &&
-    !caller.client.internal.syntheticClient &&
-    !caller.client.internal.agentRuntimeIdentity &&
-    !caller.client.internal.agentToolCaller &&
-    Boolean(caller.client.connId) &&
+  const directGatewayRequester =
+    !caller.client?.internal?.syntheticClient &&
+    !caller.client?.internal?.agentRuntimeIdentity &&
+    !caller.client?.internal?.agentToolCaller &&
+    Boolean(caller.client?.connId) &&
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const directControlUi =
-    directOperator && caller.client?.internal?.authenticatedControlUi === true;
+    directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
   const independent =
     !caller.retainExecutionSource &&
     Boolean(
-      directControlUi ||
-      (directOperator && (job.payload.kind === "script" || job.trigger !== undefined)) ||
+      directGatewayRequester ||
       caller.captureIndependentOperatorSource ||
       inheritedAuthority?.openclawIdPrincipal ||
       caller.client?.internal?.openclawIdPrincipal ||

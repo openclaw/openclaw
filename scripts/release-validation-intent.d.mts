@@ -3,14 +3,13 @@ export type ReleaseValidationIntent =
   | "release-stable"
   | "main-daily"
   | "main-weekly"
-  | "diagnostic-full";
+  | "postpublish-full";
 
 export type ReleaseValidationProfile = "beta" | "stable" | "full";
 
 export type ReleaseValidationPurpose =
   | "beta-publish"
   | "stable-publish"
-  | "diagnostic"
   | "postpublish-confidence"
   | "main-qualification";
 
