@@ -14,7 +14,7 @@ export type NodeApnsRegistrationAuthority = {
 };
 
 export async function registerNodeApnsEvent(
-  ctx: Pick<NodeEventContext, "logGateway">,
+  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
@@ -41,7 +41,7 @@ export async function registerNodeApnsEvent(
       }
     }
     authority?.assertApnsRegistrationCurrent?.();
-    await registerApnsRegistration({
+    const registration = await registerApnsRegistration({
       nodeId,
       ...(transport === "relay"
         ? {
@@ -61,6 +61,11 @@ export async function registerNodeApnsEvent(
         ? { assertCurrent: authority.assertApnsRegistrationCurrent }
         : {}),
     });
+    if (obj.agentFinished === true) {
+      ctx.agentFinishedPushVersions?.set(nodeId, registration.updatedAtMs);
+    } else {
+      ctx.agentFinishedPushVersions?.delete(nodeId);
+    }
   } catch (err) {
     if (err instanceof ApnsRegistrationPairingChangedError) {
       ctx.logGateway.warn(

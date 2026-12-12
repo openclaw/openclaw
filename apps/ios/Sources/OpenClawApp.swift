@@ -99,6 +99,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     private var shareAuthUpdateLink: UIUpdateLink?
     private var didScheduleShareAuthCleanup = false
     private var pendingAPNsDeviceToken: Data?
+    private var pendingCompletion: AgentFinishedNotification?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalRequestedPushes: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalResolvedPushes: [ApprovalNotificationPrompt] = []
@@ -106,6 +107,10 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     weak var appModel: NodeAppModel? {
         didSet {
             guard let model = resolvedAppModel() else { return }
+            if let completion = self.pendingCompletion {
+                self.pendingCompletion = nil
+                model.handleAgentFinishedTap(completion)
+            }
             if let token = pendingAPNsDeviceToken {
                 self.pendingAPNsDeviceToken = nil
                 Task { @MainActor in
@@ -416,6 +421,12 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void)
     {
         let userInfo = notification.request.content.userInfo
+        if let completion = AgentFinishedNotification(userInfo: userInfo) {
+            let visible = self.resolvedAppModel()?.chatPresentation.viewModel?.sessionId
+            completionHandler(AgentFinishedNotification.enabled && visible != completion.sessionID
+                ? [.banner, .list, .sound] : [])
+            return
+        }
         if Self.isWatchPromptNotification(userInfo)
             || ApprovalNotificationBridge.parseRequestedPush(userInfo: userInfo) != nil
         {
@@ -430,6 +441,17 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void)
     {
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let completion = AgentFinishedNotification(userInfo: response.notification.request.content.userInfo)
+        {
+            if let model = self.resolvedAppModel() {
+                model.handleAgentFinishedTap(completion)
+            } else {
+                self.pendingCompletion = completion
+            }
+            completionHandler()
+            return
+        }
         if let action = Self.parseWatchPromptAction(
             actionIdentifier: response.actionIdentifier,
             userInfo: response.notification.request.content.userInfo)
