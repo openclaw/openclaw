@@ -195,6 +195,7 @@ function defineManagedSessionHandler<T extends { sessionKey: string; agentId?: s
       sessionKey: options.params.sessionKey,
       agentId: options.params.agentId,
       operation,
+      evidenceRead: operation === "read" && method === "session.members.listEvidence",
     });
     if (access) {
       await handler(options, access);
