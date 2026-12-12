@@ -14,7 +14,7 @@ async function buildWebchatAudioBlocks(
 }
 
 type Reply = Parameters<typeof buildWebchatAssistantMessageFromReplyPayloads>[0][number];
-const buildImage = (mediaUrl: string, reply: Omit<Reply, "mediaUrl"> = {}) =>
+const buildImage = (mediaUrl: string, reply: Omit<Reply, "mediaUrl">) =>
   buildWebchatAssistantMessageFromReplyPayloads([{ ...reply, mediaUrl }]);
 const imageUrl = "data:image/png;base64,cG5n";
 const imageContent = (text: string) => [
