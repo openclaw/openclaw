@@ -22,6 +22,7 @@ import type { createResponsesPromptEgressObserver } from "./openai-responses-pro
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
   isResponsesServiceTierRejection,
+  lowerResponsesServiceTier,
   nextResponsesServiceTier,
 } from "./openai-responses-service-tier.js";
 import { log } from "./openai-transport-shared.js";
@@ -190,6 +191,7 @@ export async function resolveNextResponsesEncryptedContentAttempt<
 
 export async function createResponsesStreamWithRecovery(params: {
   client: ResponsesClientLike;
+  preserveReasoningChain?: boolean;
   request: OpenAIResponsesRequestParams;
   requestOptions: { signal?: AbortSignal; headers?: Record<string, string> } | undefined;
   model: Model;
@@ -357,15 +359,23 @@ export async function createResponsesStreamWithRecovery(params: {
   const recoverServiceTier = (
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>,
     error: unknown,
+    phase: "request" | "stream",
   ): typeof attempt | undefined => {
-    if (
-      params.requestOptions?.signal?.aborted ||
-      !supportsNativeOpenAIResponsesEndpoint(params.model)
-    ) {
+    if (params.requestOptions?.signal?.aborted) {
       return undefined;
     }
     const tier = attempt.request.service_tier;
-    const next = nextResponsesServiceTier(tier, error);
+    const next = supportsNativeOpenAIResponsesEndpoint(params.model)
+      ? nextResponsesServiceTier(tier, error, params.model)
+      : phase === "request" &&
+          params.model.compat &&
+          "retryOnServiceTierNotAllowed" in params.model.compat &&
+          params.model.compat.retryOnServiceTierNotAllowed &&
+          error instanceof APIError &&
+          error.status === 400 &&
+          error.code === "service_tier_not_allowed"
+        ? lowerResponsesServiceTier(tier, params.model)
+        : undefined;
     if (!next || (tier !== "ultrafast" && tier !== "priority")) {
       return undefined;
     }
@@ -408,11 +418,15 @@ export async function createResponsesStreamWithRecovery(params: {
             : data;
         return { stream, response, attempt };
       } catch (error) {
-        let nextAttempt =
-          (!responseAccepted ? recoverServiceTier(attempt, error) : undefined) ??
-          (await resolveNextResponsesEncryptedContentAttempt(attempt, error, {
-            buildItemConflictRequest: params.buildItemConflictRequest,
-          }));
+        let nextAttempt = responseAccepted
+          ? undefined
+          : recoverServiceTier(attempt, error, "request");
+        if (!nextAttempt && params.preserveReasoningChain) {
+          throw error;
+        }
+        nextAttempt ??= await resolveNextResponsesEncryptedContentAttempt(attempt, error, {
+          buildItemConflictRequest: params.buildItemConflictRequest,
+        });
         if (
           !nextAttempt &&
           attempt.request.previous_response_id &&
@@ -512,7 +526,7 @@ export async function createResponsesStreamWithRecovery(params: {
             const nextAttempt =
               params.canRetryStream?.() === true && !params.requestOptions?.signal?.aborted
                 ? ((!outputObserved && (rejectedEvent !== undefined || sourceError === error)
-                    ? recoverServiceTier(current.attempt, error)
+                    ? recoverServiceTier(current.attempt, error, "stream")
                     : undefined) ??
                   (await resolveNextResponsesEncryptedContentAttempt(current.attempt, error, {
                     buildItemConflictRequest:

@@ -27,6 +27,11 @@ extension ChatTranscriptRow {
         }
     }
 
+    private var startsWorkTurn: Bool {
+        if case let .historyDivider(divider) = self, case .projectMove = divider.kind { return true }
+        return self.startsTurn
+    }
+
     static func collapseCompletedWork(
         _ rows: [Self],
         runWorking: Bool,
@@ -41,7 +46,7 @@ extension ChatTranscriptRow {
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
         var turns: [[Self]] = []
         for row in rows {
-            if turns.isEmpty || row.startsTurn {
+            if turns.isEmpty || row.startsWorkTurn {
                 turns.append([])
             }
             turns[turns.count - 1].append(row)

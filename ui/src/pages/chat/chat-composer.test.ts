@@ -703,6 +703,32 @@ it("dismisses only the current dictation failure without changing the draft", as
 
   await failDictation();
   expect(openMicrophoneMock).toHaveBeenCalledTimes(2);
+  const status = alert();
+  const pending = t("chat.queue.connectionPending");
+  renderComposerInto(container, {
+    ...currentProps,
+    disabledReason: pending,
+    disabledReasonExpandable: true,
+  });
+  expect(alert()).toBe(status);
+  expect(status?.textContent).toBe(pending);
+  expect(status?.classList.contains("agent-chat__composer-status-band--wrap")).toBe(false);
+  expect(status?.querySelector("button")).toBeNull();
+
+  renderComposerInto(container, { ...currentProps, disabledReason: "Preparing workspace…" });
+  expect(alert()).toBe(status);
+  expect(status?.textContent).toBe("Preparing workspace…");
+  expect(status?.classList.contains("agent-chat__composer-status-band--wrap")).toBe(false);
+
+  renderComposerInto(container, currentProps);
+  expect(alert()).toBe(status);
+  expect(status?.textContent).toContain(t("chat.composer.dictationStartRecovery"));
+  const restoredDismiss = button(status!, t("chat.composer.dismissVoiceInputError"));
+  restoredDismiss.focus();
+  expect(document.activeElement).toBe(restoredDismiss);
+  restoredDismiss.click();
+  await vi.waitFor(() => expect(alert()).toBeNull());
+  expect(textarea.value).toBe(draft);
 });
 
 it("keeps every concurrent gateway question reachable", async () => {

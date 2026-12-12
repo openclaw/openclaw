@@ -51,7 +51,7 @@ import {
 } from "./native-tool-deny-policy.js";
 import type { AgentHarness } from "./types.js";
 
-type AgentHarnessExecutionMetadata = Pick<
+export type AgentHarnessExecutionMetadata = Pick<
   AgentHarness,
   | "id"
   | "label"
@@ -59,7 +59,10 @@ type AgentHarnessExecutionMetadata = Pick<
   | "conversationToolPolicySupport"
   | "conversationToolPolicySafeDenyTools"
   | "conversationToolPolicyNativeTools"
->;
+> & {
+  remoteExecutionSupported?: boolean;
+  toolExecutionMediated?: boolean;
+};
 
 type ExecutionEnvironmentFacts = {
   sandboxed: boolean;
@@ -79,7 +82,7 @@ type ExecutionRestriction = {
 
 /** Selection and invocation share this decision; a native working directory is not containment. */
 function resolveAgentHarnessExecutionRestriction(
-  harness: Pick<AgentHarness, "id" | "label" | "executionEnvironment">,
+  harness: AgentHarnessExecutionMetadata,
   facts: ExecutionEnvironmentFacts,
 ): ExecutionRestriction | undefined {
   if (harness.executionEnvironment !== "host-only") {
@@ -96,7 +99,7 @@ function resolveAgentHarnessExecutionRestriction(
       " runs on the Gateway host, but this chat requires a sandbox. Choose another runtime; this requirement cannot be removed.",
     ],
     [
-      facts.remoteExecution,
+      facts.remoteExecution && !harness.remoteExecutionSupported,
       "remote-execution",
       " runs on the Gateway host and cannot use this chat's remote execution environment. Choose another runtime or a local chat.",
     ],
@@ -106,17 +109,19 @@ function resolveAgentHarnessExecutionRestriction(
       " cannot enforce this run's required workspace boundary. Choose another runtime.",
     ],
     [
-      !consented && facts.workspaceOnly,
+      !consented && facts.workspaceOnly && !harness.toolExecutionMediated,
       "workspace-only",
       " cannot enforce this chat's workspace-only file access. Choose another runtime or ask an administrator to review the file-access policy.",
     ],
     [
-      !consented && facts.sandboxed,
+      !consented && facts.sandboxed && !harness.toolExecutionMediated,
       "sandbox",
       " runs on the Gateway host, outside the sandbox. Use its own permissions for this chat, or choose another runtime.",
     ],
     [
-      !consented && Boolean(facts.permissionMode && facts.permissionMode !== "full"),
+      !consented &&
+        Boolean(facts.permissionMode && facts.permissionMode !== "full") &&
+        !harness.toolExecutionMediated,
       "permission-mode",
       " uses its own permissions and requires Full access. Change this chat's permissions explicitly, or choose another runtime.",
     ],

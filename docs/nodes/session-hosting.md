@@ -145,6 +145,11 @@ execution and other approved node commands retain their existing requirements.
 Updating a node first remains compatible with an older Gateway; the node
 advertises this support only when the Gateway understands it.
 
+Repository checkpoint and transfer checks require the node's negotiated Git
+inspection capability. If the Gateway requests an inspection from an older node,
+the operation asks you to update and reconnect that node. Updating a node first
+remains compatible with an older Gateway.
+
 When updating a node before a `2026.9.8` Gateway, the node preserves that
 Gateway's Skill Workshop launch binding for its supplied worker bundle.
 Ordinary attributed chat turns continue to work without updating both sides together.
