@@ -191,8 +191,8 @@ it.each([
       timeoutMs: 5_000,
       input:
         Array.from(
-          { length: 200 },
-          (_, index) => `update refs/tags/archive-${index} ${original}`,
+          { length: 250 },
+          (_, index) => `update refs/heads/advertised-long-branch-${index} ${original}`,
         ).join("\n") + "\n",
     });
     expect(seeded.code).toBe(0);
@@ -202,8 +202,13 @@ it.each([
       .spyOn(processExec, "runCommandWithTimeout")
       .mockImplementation((argv, options) => {
         if (argv.includes("fetch")) {
-          attemptedSources.push(...argv);
-          if (argv.at(-1) === historical) {
+          const input = typeof options === "object" ? options.input : undefined;
+          const requested = input ? String(input).trim().split("\n") : argv;
+          attemptedSources.push(...requested);
+          expect(argv).toContain("--stdin");
+          expect(argv).toHaveLength(13);
+          expect(input).toMatch(/\n$/u);
+          if (requested.includes(historical)) {
             return Promise.resolve(
               createCommandResult({
                 code: 1,
@@ -249,7 +254,8 @@ it.each([
           );
         }
         if (argv.includes("fetch")) {
-          cappedSources.push(...argv);
+          const input = typeof options === "object" ? options.input : undefined;
+          cappedSources.push(...(input ? String(input).trim().split("\n") : argv));
         }
         return actualRun(argv, options);
       });

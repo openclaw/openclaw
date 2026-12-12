@@ -118,6 +118,7 @@ export async function previewUpdateCommand(params: {
             channel: target.channel,
             explicit: Boolean(opts.sha || preflight.releaseTag),
             currentVersion,
+            selectedVersion: target.selectedGitVersion,
             target: { version: gitTarget.version, sha: gitTarget.sha },
           })
         : undefined;

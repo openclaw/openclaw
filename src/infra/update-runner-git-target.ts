@@ -534,13 +534,17 @@ export async function fetchGitUpdateTarget(params: {
     for (const remote of remotes) {
       const fetchRefs = async (refs: string[]) => {
         const transferred = await runClassifiedGitStep(
-          createGitStepFactory(source!.root, workStep)(
-            name,
-            ...RELEASE_FETCH_ARGS,
-            ...EXPLICIT_FETCH_ARGS,
-            remote,
-            ...refs,
-          ),
+          {
+            ...createGitStepFactory(source!.root, workStep)(
+              name,
+              ...RELEASE_FETCH_ARGS,
+              "--stdin",
+              ...EXPLICIT_FETCH_ARGS,
+              remote,
+            ),
+            // Configured advertisements can exceed argv limits; Git accepts exact refs per line.
+            input: `${refs.join("\n")}\n`,
+          },
           (fetch) => {
             const interrupted =
               fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
@@ -772,18 +776,21 @@ export function getImplicitGitDowngrade(params: {
   channel: UpdateChannel;
   explicit: boolean;
   currentVersion?: string | null;
+  selectedVersion?: string;
   target: { version: string; sha: string };
 }): UpdatePreMutationError | undefined {
+  // An unreadable live version does not authorize replacing a verified newer selected release.
+  const version = params.currentVersion ?? params.selectedVersion;
   if (
     params.explicit ||
     (params.channel !== "stable" && params.channel !== "beta") ||
-    (compareSemverStrings(params.currentVersion ?? null, params.target.version) ?? 0) <= 0
+    (compareSemverStrings(version ?? null, params.target.version) ?? 0) <= 0
   ) {
     return undefined;
   }
   return new UpdatePreMutationError(
     "downgrade-confirmation-required",
-    `The advertised Git release ${params.target.version} is older than the running ${params.currentVersion}. Nothing was prepared. To select it explicitly, run: openclaw update --sha ${params.target.sha}`,
+    `The advertised Git release ${params.target.version} is older than the ${params.currentVersion == null ? "selected release" : "running"} ${version}. Nothing was prepared. To select it explicitly, run: openclaw update --sha ${params.target.sha}`,
   );
 }
 

@@ -430,7 +430,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   if (!request && channelChange) {
     // Only a definite RPC fallback reaches here. Uncertain dispatched requests throw
     // above and retain their channel; local preparation captures its own value under lock.
-    await restoreUpdateChannel(channelChange);
+    const restored = await restoreUpdateChannel(channelChange);
+    if (!restored.result) {
+      const message =
+        "The update channel changed while contacting the Gateway. No local update was started. Retry openclaw update with the intended channel.";
+      throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+    }
     channelChange = undefined;
   }
   let record: UpdateRunRecord | undefined;

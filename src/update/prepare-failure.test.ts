@@ -41,6 +41,7 @@ import { prepareUpdate } from "./run.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
 import * as targets from "./target.js";
+import { failTrialPublication } from "./trial-publication.test-support.js";
 
 const exec = promisify(execFile);
 
@@ -129,11 +130,7 @@ it("removes a published package when staging its service fails", async () => {
 it("keeps a published release when the pending trial write reports a post-publication error", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { checkout } = await repository(false, ">=1", true);
-  const createPending = updateStore.createTrialPending;
-  vi.spyOn(updateStore, "createTrialPending").mockImplementation(async (...args) => {
-    await createPending(...args);
-    throw Object.assign(new Error("fixture trial directory sync failed"), { code: "EIO" });
-  });
+  failTrialPublication(resolvePrefix(), "directory-sync");
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
@@ -145,7 +142,7 @@ it("keeps a published release when the pending trial write reports a post-public
         channel: "dev",
         node,
       }),
-    ).toMatchObject({ status: "failed", reason: "update-failed" });
+    ).toMatchObject({ status: "pending" });
     const trial = await readTrial();
     expect(trial).toMatchObject({ runId: run.runId, phase: "pending" });
     const release = await fs.realpath(path.resolve(resolvePrefix(), trial!.target));

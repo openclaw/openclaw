@@ -14,6 +14,7 @@ import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
 import * as gitCommit from "../infra/git-commit.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -36,6 +37,7 @@ import { node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
+import { failTrialPublication } from "./trial-publication.test-support.js";
 
 const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
@@ -186,30 +188,33 @@ it.each(["current", "failed", "failed-after-edit"] as const)(
   },
 );
 
-it.each([false, true])(
-  "recognizes only its own Git publication after a sync error (foreign=%s)",
-  async (foreign) => {
+it.each(["rename", "directory-sync"] as const)(
+  "keeps publication ownership at the Git trial writer when %s fails",
+  async (phase) => {
     const fixture = await selectedRelease();
-    const publish = updateStore.createTrialPending;
-    vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
-      const trial = await publish(...args);
-      if (foreign) {
-        await writeTrial({ ...trial, runId: "another-update" });
-      }
-      throw new Error("directory sync failed after publication");
-    });
+    const earlier = await createUpdateRunAsync({ trigger: "cli" });
+    if (phase === "rename") {
+      await writeTrial({
+        v: 2,
+        runId: earlier.runId,
+        phase: "pending",
+        target: path.relative(fixture.prefix, fixture.serving),
+        previous: path.relative(fixture.prefix, fixture.serving),
+        version: servingVersion,
+        createdAt: 0,
+        attempts: 0,
+      });
+    }
+    const prior = await readTrial();
+    const fault = failTrialPublication(fixture.prefix, phase);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
     const read = updateStore.readTrial;
-    let confirmed = false;
     const readTrialSpy = vi.spyOn(updateStore, "readTrial").mockImplementation(async (...args) => {
-      if (confirmed) {
+      if (fault.published()) {
         throw new Error("published trial was read again during cleanup");
       }
-      const trial = await read(...args);
-      if (trial?.runId === runId) {
-        confirmed = true;
-      }
-      return trial;
+      return read(...args);
     });
     const outcome = await prepareUpdate({
       runId,
@@ -220,11 +225,23 @@ it.each([false, true])(
       node,
     });
     readTrialSpy.mockRestore();
-    expect(outcome.status).toBe(foreign ? "failed" : "pending");
+    expect(outcome.status).toBe(phase === "rename" ? "failed" : "pending");
     const trial = await readTrial();
-    expect(trial).toMatchObject({ runId: foreign ? "another-update" : runId, phase: "pending" });
+    if (phase === "rename") {
+      expect(trial).toEqual(prior);
+      expect((await getUpdateRunAsync(earlier.runId))?.status).toBe("running");
+      expect(fault.published()).toBe(false);
+    } else {
+      expect(trial).toMatchObject({ runId, phase: "pending" });
+      expect(fault.published()).toBe(true);
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining("directory sync could not be confirmed"),
+      );
+    }
     await expect(fs.stat(path.resolve(fixture.prefix, trial!.target))).resolves.toBeDefined();
-    expect((await getUpdateRunAsync(runId))?.status).toBe(foreign ? "failed" : "running");
+    expect((await getUpdateRunAsync(runId))?.status).toBe(
+      phase === "rename" ? "failed" : "running",
+    );
   },
 );
 
@@ -316,58 +333,88 @@ it("prepares a stable correction newer than the serving legacy beta", async () =
   expect(build).toHaveBeenCalledOnce();
 });
 
-it("keeps the serving Git release when its published tag is withdrawn", async () => {
-  const fixture = await selectedRelease();
-  await fixture.git("tag", `v${servingVersion}`, fixture.servingSha);
-  await fixture.git("tag", `v${targetVersion}`, fixture.targetSha);
-  await fixture.git("push", "origin", "--tags");
-  await fixture.git("push", "origin", `:refs/tags/v${targetVersion}`);
-  await switchLink(path.relative(fixture.prefix, fixture.updater));
-  const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
-    ok: false,
-    reason: "fixture-build-stopped",
-    stderrTail: "Explicit target reached preparation",
-  });
-  for (const channel of ["stable", "beta"] as const) {
-    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-    const outcome = await prepareUpdate({
-      runId,
-      runningRoot: fixture.updater,
-      runningVersion: targetVersion,
-      channel,
-      node,
+it.each([false, true])(
+  "keeps the selected Git release when its tag is withdrawn (unknown live=%s)",
+  async (unknownLive) => {
+    const fixture = await selectedRelease();
+    await fixture.git("tag", `v${servingVersion}`, fixture.servingSha);
+    await fixture.git("tag", `v${targetVersion}`, fixture.targetSha);
+    await fixture.git("push", "origin", "--tags");
+    await fixture.git("push", "origin", `:refs/tags/v${targetVersion}`);
+    const selected = path.join(fixture.prefix, "releases", "newer", "openclaw");
+    await fs.mkdir(path.dirname(selected), { recursive: true });
+    await fixture.git("worktree", "add", "--detach", selected, fixture.targetSha);
+    await fs.mkdir(path.join(selected, "dist"));
+    await fs.copyFile(
+      path.join(fixture.updater, "dist", "build-info.json"),
+      path.join(selected, "dist", "build-info.json"),
+    );
+    await switchLink(path.relative(fixture.prefix, selected));
+    expect(readPackageReleaseSlotSync(path.join(fixture.prefix, "openclaw"))).toMatchObject({
+      releaseRoot: selected,
     });
-    expect(outcome).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
-    expect(await getUpdateRunAsync(runId)).toMatchObject({
-      origin: {
-        nextAction: expect.stringContaining(`openclaw update --sha ${fixture.servingSha}`),
-      },
+    if (unknownLive) {
+      vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+        root: selected,
+        version: null,
+      });
+    }
+    const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
+      ok: false,
+      reason: "fixture-build-stopped",
+      stderrTail: "Explicit target reached preparation",
     });
-    expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.updater);
-    expect(await readTrial(fixture.prefix)).toBeNull();
-    expect(build).not.toHaveBeenCalled();
-  }
-  for (const explicit of [
-    { gitPin: { tag: `v${servingVersion}`, yes: true, json: true } },
-    { sha: fixture.servingSha },
-  ]) {
-    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-    expect(
-      await prepareUpdate({
+    for (const channel of ["stable", "beta"] as const) {
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
         runId,
         runningRoot: fixture.updater,
         runningVersion: targetVersion,
-        channel: "stable",
+        channel,
         node,
-        ...explicit,
-      }),
-    ).toMatchObject({ status: "failed", reason: "fixture-build-stopped" });
-  }
-  expect(build).toHaveBeenCalledTimes(2);
-  expect((await fixture.git("rev-parse", `v${targetVersion}^{commit}`)).stdout.trim()).toBe(
-    fixture.targetSha,
-  );
-});
+      });
+      expect(outcome).toMatchObject({
+        status: "failed",
+        reason: "downgrade-confirmation-required",
+      });
+      expect(await getUpdateRunAsync(runId)).toMatchObject({
+        before: { version: unknownLive ? null : targetVersion },
+        origin: {
+          nextAction: expect.stringContaining(`openclaw update --sha ${fixture.servingSha}`),
+        },
+      });
+      if (unknownLive) {
+        expect(outcome).toHaveProperty(
+          "message",
+          expect.stringContaining(`selected release ${targetVersion}`),
+        );
+      }
+      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(selected);
+      expect(await readTrial(fixture.prefix)).toBeNull();
+      expect(build).not.toHaveBeenCalled();
+    }
+    for (const explicit of [
+      { gitPin: { tag: `v${servingVersion}`, yes: true, json: true } },
+      { sha: fixture.servingSha },
+    ]) {
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      expect(
+        await prepareUpdate({
+          runId,
+          runningRoot: fixture.updater,
+          runningVersion: targetVersion,
+          channel: "stable",
+          node,
+          ...explicit,
+        }),
+      ).toMatchObject({ status: "failed", reason: "fixture-build-stopped" });
+    }
+    expect(build).toHaveBeenCalledTimes(2);
+    expect((await fixture.git("rev-parse", `v${targetVersion}^{commit}`)).stdout.trim()).toBe(
+      fixture.targetSha,
+    );
+  },
+);
 
 it.each([
   "admitted",
@@ -380,14 +427,10 @@ it.each([
   "retains only an admitted first dev worktree under the original run (%s)",
   async (publication) => {
     const admit = publication !== "refused";
-    if (publication === "published-before-error") {
-      const publish = updateStore.createTrialPending;
-      vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
-        await publish(...args);
-        throw Object.assign(new Error("fixture directory sync failed"), { code: "EIO" });
-      });
-    }
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    if (publication === "published-before-error") {
+      failTrialPublication(resolvePrefix(), "directory-sync");
+    }
     // This fixture runs the CLI without a registered service, regardless of the test host.
     const uninstalled = createMockGatewayService({ hasInstalledDefinition: async () => false });
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(uninstalled);

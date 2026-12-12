@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as gitExec from "../../infra/git-exec.js";
 import { createCommandResult } from "../../test-utils/process-result.js";
 import * as installationIdentity from "../../update/installation-identity.js";
+import { resolvePrefix, switchLink } from "../../update/store.js";
 import * as shared from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
@@ -81,10 +82,13 @@ it.each([
   { channel: "stable", ownerVersion: "2026.9.1" },
   { channel: "beta", ownerVersion: "2026.9.2-beta.1" },
   { channel: "stable", ownerVersion: null },
+  { channel: "stable", ownerVersion: null, selected: true },
   { channel: "dev", ownerVersion: "2026.9.1" },
 ] as const)(
   "infers configless $channel from the serving Git installation (version=$ownerVersion)",
-  async ({ channel, ownerVersion }) => {
+  async (scenario) => {
+    const { channel, ownerVersion } = scenario;
+    const selected = "selected" in scenario;
     const home = dirs.make("git-channel-target-");
     const root = path.join(home, "source");
     const runGit = (...args: string[]) => execFileSync("git", ["-C", root, ...args]);
@@ -101,7 +105,10 @@ it.each([
       runGit("checkout", "--detach");
     }
     if (ownerVersion !== undefined) {
-      servingRoot = path.join(home, "serving");
+      servingRoot = selected
+        ? path.join(home, "state", "git-install", "releases", "selected", "openclaw")
+        : path.join(home, "serving");
+      fs.mkdirSync(path.dirname(servingRoot), { recursive: true });
       runGit("worktree", "add", "--detach", servingRoot);
       if (channel === "dev") {
         runGit("branch", "serving-dev");
@@ -130,6 +137,9 @@ it.each([
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
     vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
     vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+    if (selected) {
+      await switchLink(path.relative(resolvePrefix(), servingRoot));
+    }
     const opts = { dryRun: true };
     const prepared = await prepareUpdateCommand(opts);
     const indexPath = path.join(root, ".git", "index");
@@ -160,6 +170,7 @@ it.each([
         version: ownerVersion,
       });
     }
+    expect(target?.selectedGitVersion).toBe(selected ? "2026.9.1" : undefined);
     if (ownerVersion !== undefined && channel === "dev") {
       await expect(
         inspectGitDryRunTargetSchemaVersions({ root: target!.root, channel, timeoutMs: 5000 }),
@@ -171,7 +182,7 @@ it.each([
       });
     }
     expect(fs.readFileSync(indexPath)).toEqual(index);
-    expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+    expect(fs.existsSync(path.join(home, "state"))).toBe(selected);
   },
 );
 

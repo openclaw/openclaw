@@ -585,6 +585,67 @@ it.each(["rpc-fallback", "refused", "failed", "rolled-back"] as const)(
   },
 );
 
+it.each([
+  { changed: false, json: true },
+  { changed: true, json: true },
+  { changed: true, json: false },
+])(
+  "continues a definite RPC fallback only while it owns the saved channel (changed=$changed, json=$json)",
+  async ({ changed, json }) => {
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig
+      .mockImplementation(actual.mutateConfigFileWithRetry)
+      .mockImplementationOnce(async (params) => {
+        const result = await actual.mutateConfigFileWithRetry(params);
+        if (changed) {
+          await actual.mutateConfigFileWithRetry({
+            base: "source",
+            afterWrite: { mode: "auto" },
+            mutate: (next) => {
+              next.update = { ...next.update, channel: "beta" };
+            },
+          });
+        }
+        return result;
+      });
+    missingCredentials.enabled = true;
+    prepareReply.mockResolvedValueOnce({
+      status: "current",
+      version: VERSION,
+      pluginsChanged: false,
+      restartRequired: false,
+    });
+    const update = runReleaseUpdateCli({
+      json,
+      restart: true,
+      runningRoot: root,
+      channel: "dev",
+      storedChannel: "stable",
+    });
+    if (changed) {
+      const error = await update.catch((failure: unknown) => failure);
+      const message =
+        "The update channel changed while contacting the Gateway. No local update was started. Retry openclaw update with the intended channel.";
+      expect(error).toMatchObject({ message, humanOutput: message, machineOutput: message });
+      expect(formatCliJsonFailure(error)).toMatchObject({
+        ok: false,
+        error: { type: "cli_error", message },
+      });
+      expect(createRun).not.toHaveBeenCalled();
+      expect(prepared).toHaveLength(0);
+    } else {
+      await update;
+      expect(prepared).toHaveLength(1);
+    }
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe(
+      changed ? "beta" : "stable",
+    );
+  },
+);
+
 it.each(["unavailable", "unconfirmed"] as const)(
   "reports a %s plugin-only restart without resettling the run",
   async (state) => {

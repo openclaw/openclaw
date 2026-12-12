@@ -57,9 +57,9 @@ import {
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
-import * as updateStore from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
+import { failTrialPublication } from "./trial-publication.test-support.js";
 
 const exec = promisify(execFile);
 
@@ -740,14 +740,10 @@ describe("package release conversion", () => {
       gitChannel,
       publicationError,
     }) => {
-      if (publicationError) {
-        const publish = updateStore.createTrialPending;
-        vi.spyOn(updateStore, "createTrialPending").mockImplementationOnce(async (...args) => {
-          await publish(...args);
-          throw new Error("directory sync failed after publication");
-        });
-      }
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      if (publicationError) {
+        failTrialPublication(resolvePrefix(), "directory-sync");
+      }
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
       const activate = Boolean(gitChannel && build === "installed");
       const runningRoot = adopt

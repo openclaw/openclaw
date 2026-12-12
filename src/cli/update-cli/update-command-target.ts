@@ -264,6 +264,7 @@ export async function resolveUpdateCommandTarget(
       const switchToPackage =
         requestedChannel !== null && requestedChannel !== "dev" && installKind === "git";
       let gitUpdateInstallation: Awaited<ReturnType<typeof readGitUpdateInstallation>>;
+      let selectedGitVersion: string | undefined;
       if (opts.dryRun && installKind === "git" && !switchToPackage && !opts.sourceUpdate) {
         const prefix = resolvePrefix();
         const trial = await readTrial(prefix);
@@ -277,6 +278,7 @@ export async function resolveUpdateCommandTarget(
         });
         const observed = await readGitUpdateInstallation(root, opts.run?.env);
         gitUpdateInstallation = observed ?? { root: serving.root, version: serving.version };
+        selectedGitVersion = serving.selection ? serving.version : undefined;
       }
       const channel =
         (opts.sourceUpdate ? DEFAULT_GIT_CHANNEL : requestedChannel) ??
@@ -756,6 +758,7 @@ export async function resolveUpdateCommandTarget(
         packageUpdateNodeRunner,
         devTarget,
         ...(gitUpdateInstallation ? { gitUpdateInstallation } : {}),
+        ...(selectedGitVersion ? { selectedGitVersion } : {}),
       };
     });
   } catch (error) {

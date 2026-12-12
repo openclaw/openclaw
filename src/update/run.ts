@@ -80,6 +80,7 @@ import {
   publishStaging,
   readTrial,
   resolvePrefix,
+  TrialPublicationError,
 } from "./store.js";
 import {
   gitTargetIsCurrent,
@@ -113,9 +114,11 @@ export function restoreUpdateChannel(change: UpdateChannelChange) {
     base: "source",
     afterWrite: { mode: "auto" },
     mutate: (next) => {
-      if (next.update?.channel === change.written) {
-        next.update = { ...next.update, channel: change.previous };
+      if (next.update?.channel !== change.written) {
+        return false;
       }
+      next.update = { ...next.update, channel: change.previous };
+      return true;
     },
   });
 }
@@ -495,6 +498,7 @@ export async function prepareUpdate(params: {
               channel: params.channel,
               explicit: Boolean(params.gitPin || params.tag || params.sha),
               currentVersion: servingVersion,
+              selectedVersion: serving.selection ? serving.version : undefined,
               target,
             })
           : undefined;
@@ -738,6 +742,7 @@ export async function prepareUpdate(params: {
       });
       await verifyServingRelease(serving);
       const trialTarget = path.relative(prefix, releaseRoot);
+      let publicationWarning: TrialPublicationError | undefined;
       try {
         await createTrialPending(
           {
@@ -753,16 +758,20 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        // A rename can publish before directory sync fails. Match both ownership
-        // facts before treating the candidate as handed to its successor.
-        const published = await readTrial(prefix);
-        if (published?.runId !== params.runId || published.target !== trialTarget) {
+        if (!(error instanceof TrialPublicationError)) {
           throw error;
         }
+        publicationWarning = error;
       }
+      // Only the trial writer can report publication; never infer it from a later file read.
       trialPublished = true;
       const channelChange = undoChannel;
       undoChannel = undefined;
+      if (publicationWarning) {
+        console.warn(
+          `${publicationWarning.message} ${formatErrorMessage(publicationWarning.cause)}`,
+        );
+      }
       // An app-published trial has no ledger run to retire.
       if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
         await finishUpdateRunAsync(

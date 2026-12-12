@@ -276,6 +276,14 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 it.each([
   { channel: "stable", target: "implicit", tracked: true, selected: true },
   { channel: "beta", target: "implicit", tracked: true, selected: true },
+  {
+    channel: "stable",
+    target: "implicit",
+    tracked: true,
+    selected: true,
+    unknownCurrent: true,
+    risk: null,
+  },
   { channel: "beta", target: "implicit", tracked: true, selected: true, legacy: true },
   { channel: "stable", target: "release-tag", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: true, selected: true },
@@ -429,6 +437,7 @@ it.each([
       packageUpdateNodeRunner: undefined,
       devTarget: undefined,
       gitUpdateInstallation: { root: checkout, version: observedCurrentVersion },
+      ...(selected ? { selectedGitVersion: currentVersion } : {}),
     };
     const preflight = await preflightUpdateCommandSchemas({
       ...target,
