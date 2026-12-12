@@ -360,6 +360,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             entries,
             historyBoundaryCount: sessionManager.getBoundaryCount(),
             requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+            retainProjectContext: systemPrompt.workspaceContextWithheld === true,
           });
           // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
