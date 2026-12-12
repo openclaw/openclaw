@@ -31,13 +31,16 @@ export async function prepareAuthenticatedProfileMutation(
   const scopes = [...(client?.connect.scopes ?? [])];
   const assertConnection = () => {
     lifetime.assertLifetimeCurrent();
+    // A closed connection ends the request; it is not a change of requester.
+    if (client?.connectionSignal?.aborted) {
+      throw new Error("Gateway requester disconnected");
+    }
     lifetime.expectedProfileBinding?.assertCurrent();
     if (
       options.client !== client ||
       client?.connId !== connectionId ||
       client?.connect.role !== role ||
       scopes.some((scope) => !client?.connect.scopes?.includes(scope)) ||
-      client?.connectionSignal?.aborted ||
       client?.authenticatedUserProfile?.profileId !== profileReference ||
       client?.authenticatedUserId !== email ||
       client?.authenticatedGitHubIdentitySync !== sync ||
