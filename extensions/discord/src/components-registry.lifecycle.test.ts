@@ -1,6 +1,9 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  openOpenClawStateDatabase,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createPluginRecord,
   createPluginRegistry,
@@ -132,6 +135,7 @@ async function fixture() {
     };
   }
   return {
+    state,
     instance,
     errors,
     entered: entered.promise,
@@ -197,4 +201,34 @@ it("keeps a late retired-owner failure from disabling its replacement", async ()
     { id: "after-late" },
   ]);
   expect(await b.run(() => readBoth("late"))).toEqual([null, null]);
+});
+
+it("delivers a persisted modal only once across a failed delete and replacement", async () => {
+  const f = await fixture();
+  const a = f.instance();
+  await a.run(() =>
+    registerDiscordComponentEntries({ entries: [], modals: [modal("once"), modal("other")] }),
+  );
+  const { db } = openOpenClawStateDatabase({ env: f.state.env });
+  db.exec(`CREATE TRIGGER reject_discord_modal_delete
+    BEFORE DELETE ON plugin_state_entries
+    WHEN OLD.plugin_id = 'discord' AND OLD.namespace = 'discord.modals'
+    BEGIN SELECT RAISE(ABORT, 'modal delete unavailable'); END`);
+  let first: DiscordModalEntry | null;
+  let other: DiscordModalEntry | null;
+  try {
+    first = await a.run(() => resolveModal({ id: "once" }));
+    other = await a.run(() => resolveModal({ id: "other" }));
+  } finally {
+    db.exec("DROP TRIGGER reject_discord_modal_delete");
+  }
+  await a.dispose();
+  const b = f.instance();
+  const second = await b.run(() => resolveModal({ id: "once" }));
+  expect([first, second].filter(Boolean)).toHaveLength(1);
+  expect(first).toBeNull();
+  expect(other).toBeNull();
+  expect(second).toMatchObject({ id: "once" });
+  expect(await b.run(() => resolveModal({ id: "once" }))).toBeNull();
+  expect(await b.run(() => resolveModal({ id: "other" }))).toMatchObject({ id: "other" });
 });

@@ -218,16 +218,18 @@ async function registerPersistentRegistryEntries<T extends { id: string }>(param
 async function deletePersistentEntry<T extends { id: string }>(params: {
   id: string;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
-}): Promise<void> {
+}): Promise<boolean> {
   const state = getDiscordComponentRegistryPersistenceState();
   const store = params.openStore(state);
   if (!store) {
-    return;
+    return !state.persistentRegistryDisabled;
   }
   try {
     await store.delete(params.id);
+    return true;
   } catch (error) {
     disablePersistentComponentRegistry(state, error);
+    return false;
   }
 }
 
@@ -344,8 +346,11 @@ export async function resolveDiscordModalEntryWithPersistence(params: {
   return discordComponentRegistryState.withRegistryLock(async () => {
     const inMemory = resolveEntry(discordComponentRegistryState.modalEntries, params);
     if (inMemory) {
-      if (params.consume !== false) {
-        await deletePersistentEntry({ ...params, openStore: getPersistentModalStore });
+      if (
+        params.consume !== false &&
+        !(await deletePersistentEntry({ ...params, openStore: getPersistentModalStore }))
+      ) {
+        return null;
       }
       return inMemory;
     }

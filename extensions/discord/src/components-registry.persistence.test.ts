@@ -143,7 +143,7 @@ it.each([false, true])(
   },
 );
 
-it("awaits modal deletion and keeps in-memory fallback when persistence rejects", async () => {
+it("awaits modal deletion and withholds delivery when persistence rejects", async () => {
   const modals = store<DiscordModalEntry>();
   persistence().persistentModalStore = modals;
   await register([], [modal("modal")]);
@@ -155,7 +155,7 @@ it("awaits modal deletion and keeps in-memory fallback when persistence rejects"
     await setImmediate();
     expect(consumed.settled).toBe(false);
     deletion.reject(new Error("synthetic persistence failure"));
-    expect((await consumed.promise)?.id).toBe("modal");
+    expect(await consumed.promise).toBeNull();
     expect(persistence().persistentRegistryDisabled).toBe(true);
     expect(await resolveModal({ id: "modal" })).toBeNull();
   } finally {
