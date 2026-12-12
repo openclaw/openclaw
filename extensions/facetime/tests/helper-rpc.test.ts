@@ -128,6 +128,22 @@ it("sends set-muted actions over newline-framed JSON and resolves acknowledgemen
   });
 });
 
+it("waits for a start-transmission that takes longer than other actions may", async () => {
+  const client = await connectHelper();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const started = rpc.startTransmission("call-1");
+    const payload = await client.read();
+    expect(payload).toMatchObject({ action: "start-transmission", data: { callUUID: "call-1" } });
+    // A call daemon that has just started answers after five seconds.
+    await vi.advanceTimersByTimeAsync(5_100);
+    client.send({ transactionId: payload.transactionId, handled: true });
+    await expect(started).resolves.toMatchObject({ handled: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each([
   ["answerCall", "answer-call"],
   ["leaveCall", "leave-call"],
