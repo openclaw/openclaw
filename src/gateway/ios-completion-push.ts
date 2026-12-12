@@ -89,9 +89,6 @@ export function createIosCompletionDestination(
         profile?.release();
       }
     };
-    if (!(await isCurrent())) {
-      return;
-    }
     const result = await sendApnsAgentFinished({
       ...transport.transport,
       nodeId,
@@ -110,18 +107,19 @@ export function createIosCompletionDestination(
   return {
     deliver(intent) {
       const { iosCompletion, sessionKeys } = intent;
+      const sessionKey = sessionKeys.length === 1 ? sessionKeys[0] : undefined;
       if (
         intent.category !== "agent-finished" ||
         !iosCompletion ||
-        sessionKeys.length !== 1 ||
+        !sessionKey ||
         !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(iosCompletion.sessionId) ||
         !iosCompletion.claim() ||
         !iosCompletion.currentVersion() ||
-        isViewed(iosCompletion.deviceId, sessionKeys[0])
+        isViewed(iosCompletion.deviceId, sessionKey)
       ) {
         return;
       }
-      void send(intent, iosCompletion, sessionKeys[0]).catch(() =>
+      void send(intent, iosCompletion, sessionKey).catch(() =>
         log.warn("Agent finished: push not sent"),
       );
     },

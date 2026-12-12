@@ -74,7 +74,7 @@ function setup() {
   const delivery = createNotificationDelivery([createIosCompletionDestination(() => ({}), viewed)]);
   const iosCompletion = captureIosCompletion(client, versions);
   registerAgentRunContext("run", { sessionId: state.sessionId, sessionKey: key, iosCompletion });
-  const finish = () =>
+  const finish = (sessionKeys: string[] = [key]) =>
     delivery.handleEvent(
       "chat",
       {
@@ -83,7 +83,7 @@ function setup() {
         runId: "run",
         message: { role: "assistant", content: "private reply" },
       },
-      { sessionKeys: [key], notificationRun: captureNotificationRunFacts("run") },
+      { sessionKeys, notificationRun: captureNotificationRunFacts("run") },
     );
   return { send, finish, versions, viewed };
 }
@@ -141,5 +141,21 @@ it("rechecks session access after relay preparation", async () => {
   state.allowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
   finish();
   await vi.waitFor(() => expect(state.allowed).toHaveBeenCalledTimes(2));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("does not route an ambiguous or unscoped completion", () => {
+  const { finish } = setup();
+  finish([]);
+  finish([key, "agent:main:elsewhere"]);
+  expect(state.registration).not.toHaveBeenCalled();
+});
+
+it("does not reuse consent after a registration replacement", async () => {
+  const { finish, send } = setup();
+  state.registration.mockResolvedValueOnce({ nodeId: deviceId, updatedAtMs: 8 });
+  finish();
+  await vi.waitFor(() => expect(state.registration).toHaveBeenCalledOnce());
+  expect(state.paired).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
