@@ -10,7 +10,6 @@ import { createLazyWorkboardPage } from "./pages/workboard/lazy-page.ts";
 import { workboardPageTarget } from "./pages/workboard/page-target.ts";
 import { createWorkboardSessionAccessory } from "./session-accessory.tsx";
 import { createWorkboardWidget } from "./widgets.tsx";
-import "./components/toast.css";
 import "./styles/workboard.css";
 import "./styles/widgets.css";
 import "./styles/session-chip.css";
@@ -44,7 +43,10 @@ export default defineControlUiPlugin({
       }
       for (const [index, board] of boards.entries()) {
         const name = workboardBoardName(board);
-        const label = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${board.kind ?? "cards"})` : name;
+        const kind = t(
+          board.kind === "sessions" ? "workboard.sessionsBoard.kind" : "workboard.cardsBoard",
+        );
+        const label = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${kind})` : name;
         const order = 20 + index;
         const signature = JSON.stringify([label, board.icon, board.color, order]);
         const entry = navigation.get(board.id);
@@ -81,7 +83,8 @@ export default defineControlUiPlugin({
                     }
                   },
                 },
-                ...(host.connection.canWrite
+                ...(host.connection.canWrite &&
+                workboard.state.boards.find((item) => item.id === board.id)?.total === 0
                   ? [
                       {
                         id: "delete",
@@ -126,7 +129,7 @@ export default defineControlUiPlugin({
         id: "workboard",
         label: "Workboard",
         page: workboardPageTarget(),
-        icon: "kanban",
+        icon: "workboard",
         order: 10,
       }),
       host.ui.registerAccessory({
@@ -137,12 +140,13 @@ export default defineControlUiPlugin({
       ...(["mini", "card", "board"] as const).map((id) =>
         host.ui.registerWidget({
           id,
-          label:
+          label: t(
             id === "mini"
-              ? "Workboard summary"
+              ? "workboard.widget.summaryLabel"
               : id === "card"
-                ? "Workboard card"
-                : "Workboard board",
+                ? "workboard.widget.cardLabel"
+                : "workboard.widget.boardLabel",
+          ),
           mount: createWorkboardWidget(host, id),
         }),
       ),

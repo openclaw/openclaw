@@ -7,6 +7,8 @@ import type {
 import type { captureSqliteWorkerEnvironmentData } from "./bun-sqlite-library.js";
 import type { NativeWorkerFailure } from "./worker-native-error.js";
 
+export const NATIVE_WORKER_LIFETIMES_KEY = Symbol.for("openclaw.nativeWorkerLifetimes");
+
 export type { NativeWorkerEvents, RetainedNativeWorker } from "@openclaw/worker-runtime/lifecycle";
 
 /** The host endpoint never crosses the supervisor transport. */
@@ -86,7 +88,6 @@ export type NativeWorkerRequest =
   | { type: "post"; id: number; value: unknown; transferList: Transferable[] }
   | { type: "resource-owner"; id: number; sequence: number; value: unknown }
   | { type: "stop" | "release"; id: number }
-  | { type: "ref"; id: number; referenced: boolean }
   | { type: "cpu"; id: number; requestId: number; previous?: NodeJS.CpuUsage }
   | { type: "heap"; id: number; requestId: number };
 

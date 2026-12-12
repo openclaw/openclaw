@@ -1,13 +1,6 @@
-import { deepStrictEqual } from "node:assert/strict";
 import { describe, expect, it } from "vitest";
-import { projectOpenAITools } from "./openai-tool-projection.js";
 import { normalizeOpenAIStrictCompatSchema } from "./openai-tool-schema-compat.js";
-import {
-  findOpenAIStrictSchemaViolations,
-  isStrictOpenAIJsonSchemaCompatible,
-  normalizeStrictOpenAIJsonSchema,
-  resolveOpenAIProjectedToolsStrictToolFlag,
-} from "./openai-tool-schema.js";
+import { findOpenAIStrictSchemaViolations } from "./openai-tool-schema.js";
 
 function objectSchema(properties: Record<string, unknown> = {}) {
   return {
@@ -22,67 +15,23 @@ const literalArray = () => ({ ["__proto__"]: { type: "array" } });
 const violations = (schema: unknown) =>
   findOpenAIStrictSchemaViolations(schema, "parameters", { requireObjectRoot: true });
 
-describe("OpenAI strict tool schema normalization", () => {
-  it("preserves literal names when repairing dependencies", () => {
-    const schema = {
-      type: "object",
-      dependencies: { ["__proto__"]: { type: "string", description: null } },
-    };
-
-    const normalized = normalizeOpenAIStrictCompatSchema(schema);
-    expect(Object.getOwnPropertyDescriptor(normalized, "dependencies")?.value).toStrictEqual({
-      ["__proto__"]: { type: "string" },
-    });
-    expect(schema.dependencies).toStrictEqual({
-      ["__proto__"]: { type: "string", description: null },
-    });
-  });
-
-  it("infers the root type from schema fields instead of a literal prototype key", () => {
-    const properties = { path: { type: "string" } };
-    const schema = { ...literalArray(), properties, description: null };
-    expect(normalizeOpenAIStrictCompatSchema(schema)).toStrictEqual({
-      ...literalArray(),
-      properties: { path: { type: "string" } },
-      type: "object",
-    });
-  });
-
-  it.each(["anyOf", "oneOf"])("preserves literal properties when flattening %s", (unionKey) => {
-    const properties = {
-      ["__proto__"]: { type: "string", minLength: 1 },
-      constructor: { type: "integer" },
-      toString: { type: "boolean" },
-    };
-    const required = ["__proto__", "constructor", "toString"];
-    const schema = {
-      [unionKey]: [
-        { type: "object", properties, required },
-        { type: "object", properties: { ["__proto__"]: { type: "string" } }, required },
-      ],
-      additionalProperties: false,
-    };
-
-    deepStrictEqual(normalizeStrictOpenAIJsonSchema(schema), objectSchema(properties));
-    expect(isStrictOpenAIJsonSchemaCompatible(schema)).toBe(true);
-  });
-
-  it("preserves literal metadata when removing OpenAPI annotations", () => {
-    const schema = { ...objectSchema(valueObject().properties), ...literalArray() };
-
-    expect(normalizeStrictOpenAIJsonSchema({ ...schema, nullable: false })).toStrictEqual(schema);
-  });
-
-  it("repairs top-level object schemas with missing or invalid properties", () => {
-    const schemas = [
-      { type: "object" },
-      ...[undefined, null, [], "invalid"].map((properties) => ({ type: "object", properties })),
-    ];
-
-    for (const schema of schemas) {
-      expect(normalizeStrictOpenAIJsonSchema(schema)).toEqual(objectSchema());
-      expect(isStrictOpenAIJsonSchemaCompatible(schema)).toBe(true);
-    }
+describe("OpenAI strict tool schema detection", () => {
+  const pathProperties = { path: { type: "string" } };
+  it.each([
+    [
+      normalizeOpenAIStrictCompatSchema,
+      { type: "object", dependencies: { ["__proto__"]: { type: "string", description: null } } },
+      { ...objectSchema(), dependencies: { ["__proto__"]: { type: "string" } } },
+    ],
+    [
+      normalizeOpenAIStrictCompatSchema,
+      { ...literalArray(), properties: pathProperties, description: null },
+      { ...literalArray(), properties: pathProperties, type: "object" },
+    ],
+  ] as const)("preserves literal keys during normalization %#", (normalize, schema, expected) => {
+    const before = structuredClone(schema);
+    expect(normalize(schema)).toStrictEqual(expected);
+    expect(schema).toStrictEqual(before);
   });
 
   it("walks named schema maps without treating definition names as keywords", () => {
@@ -93,8 +42,6 @@ describe("OpenAI strict tool schema normalization", () => {
     };
 
     expect(violations(schema)).toEqual([]);
-    const projection = projectOpenAITools([{ name: "lookup", parameters: schema }]);
-    expect(resolveOpenAIProjectedToolsStrictToolFlag(projection, true)).toBe(true);
   });
 
   it("walks legacy and content schema applicators", () => {
@@ -105,18 +52,44 @@ describe("OpenAI strict tool schema normalization", () => {
       contentSchema: valueObject(),
     };
 
-    expect(violations(schema)).toEqual([
-      "parameters.dependencies.payload.additionalProperties",
-      "parameters.dependencies.payload.required",
-      "parameters.additionalItems.additionalProperties",
-      "parameters.additionalItems.required",
-      "parameters.contentSchema.additionalProperties",
-      "parameters.contentSchema.required",
-    ]);
-    expect(isStrictOpenAIJsonSchemaCompatible(schema)).toBe(false);
+    expect(violations(schema)).toEqual(
+      ["dependencies.payload", "additionalItems", "contentSchema"].flatMap((path) =>
+        ["additionalProperties", "required"].map((key) => `parameters.${path}.${key}`),
+      ),
+    );
   });
 
   it.each(["^[a-z]+$", "\\(?=a"])("accepts non-lookaround pattern %s", (pattern) => {
     expect(findOpenAIStrictSchemaViolations({ type: "string", pattern }, "value")).toEqual([]);
+  });
+
+  // OpenAI rejected dispatch_action with "additionalProperties must be false" at args/type/0.
+  it("holds a nullable object key to the object rules", () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["args"],
+      properties: { args: { type: ["object", "null"], patternProperties: { "^.*$": {} } } },
+    };
+    expect(findOpenAIStrictSchemaViolations(schema, "parameters")).toContain(
+      "parameters.properties.args.additionalProperties",
+    );
+  });
+
+  it("rejects optional keys, an open root, union keys and untyped values", () => {
+    const optional = {
+      type: "object",
+      properties: { path: { type: "string" }, limit: { type: "number" } },
+      required: ["path"],
+      additionalProperties: false,
+    };
+    expect(violations(optional)).not.toEqual([]);
+    expect(violations(objectSchema({ path: { type: "string" } }))).toEqual([]);
+    const open = { type: "object", properties: { q: { type: "string" } }, required: ["q"] };
+    expect(violations(open)).not.toEqual([]);
+    const union = objectSchema({ mode: { anyOf: [{ enum: ["auto"] }, { type: "integer" }] } });
+    expect(violations(union)).not.toEqual([]);
+    expect(violations(objectSchema({ value: {} }))).not.toEqual([]);
+    expect(violations(objectSchema({ limit: { type: ["integer", "null"] } }))).toEqual([]);
   });
 });

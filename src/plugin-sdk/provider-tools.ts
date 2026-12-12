@@ -5,15 +5,21 @@ import {
   findLlamacppGbnfSchemaViolations,
   findOpenAIStrictSchemaViolations,
   GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS,
+  extractToolSchemaModelCompat,
+  resolveGeminiUnsupportedSchemaKeywords,
+  getPublishedRuntimeToolInputSchema,
   normalizeOpenAIStrictCompatSchema,
   inheritToolSchemaTruncation,
   SCHEMA_MAP_KEYS,
   SCHEMA_NESTED_KEYS,
   stripUnsupportedSchemaKeywords,
   truncateToolSchemaDepth,
+  reportToolSchemaTruncation,
+  wasToolSchemaTruncated,
 } from "@openclaw/ai/internal/tool-schema";
 import { isRecord as isSchemaRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
+import { memoizeFrozenPlainDataProjection } from "../shared/immutable-data.js";
 import {
   mergeLiteralSchemas,
   readLiteralSchemaValues,
@@ -133,7 +139,10 @@ export function normalizeGeminiToolSchemas(
   /** Provider tool-schema normalization context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
-  return normalizeToolSchemasIfChanged(ctx, cleanSchemaForGemini);
+  const policy = extractToolSchemaModelCompat(ctx.model)?.geminiToolSchema;
+  return normalizeToolSchemasIfChanged(ctx, (schema, name) =>
+    cleanSchemaForGemini(schema, name, policy),
+  );
 }
 
 /**
@@ -143,8 +152,11 @@ export function inspectGeminiToolSchemas(
   /** Provider tool-schema inspection context containing the active tool list. */
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaDiagnostic[] {
+  const unsupported = resolveGeminiUnsupportedSchemaKeywords(
+    extractToolSchemaModelCompat(ctx.model)?.geminiToolSchema,
+  );
   return inspectToolSchemas(ctx, (schema, path) =>
-    inspectSchemaKeywords(schema, path, GEMINI_UNSUPPORTED_SCHEMA_KEYWORDS),
+    inspectSchemaKeywords(schema, path, unsupported),
   );
 }
 
@@ -162,6 +174,10 @@ export function inspectLlamacppGbnfToolSchemas(
   return inspectToolSchemas(ctx, findLlamacppGbnfSchemaViolations);
 }
 
+const normalizeOpenAIParameters = memoizeFrozenPlainDataProjection((schema: object) =>
+  normalizeOpenAIStrictCompatSchema(schema),
+);
+
 /**
  * Rewrites OpenAI-native tool schemas to satisfy strict object-schema requirements.
  */
@@ -176,7 +192,14 @@ export function normalizeOpenAIToolSchemas(
     if (tool.parameters != null && typeof tool.parameters !== "object") {
       return tool;
     }
-    const parameters = normalizeOpenAIStrictCompatSchema(tool.parameters ?? {}, tool.name);
+    const source = tool.parameters ?? {};
+    const parameters = getPublishedRuntimeToolInputSchema(source)
+      ? normalizeOpenAIStrictCompatSchema(source, tool.name)
+      : normalizeOpenAIParameters(source);
+    // Warnings belong to the current tool name, even when its frozen schema is shared.
+    if (wasToolSchemaTruncated(parameters)) {
+      reportToolSchemaTruncation(parameters, tool.name);
+    }
     return parameters === tool.parameters ? tool : { ...tool, parameters };
   });
 }

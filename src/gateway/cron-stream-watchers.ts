@@ -3,6 +3,7 @@ import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { describeCronHostExecutionRestriction } from "../cron/service/state.js";
 import { assertCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
 import type { CronStoredJob } from "../cron/types.js";
+import { getSpawnBroker } from "../process/spawn-broker/context.js";
 import {
   CronStreamJobOwner,
   isCronStreamJob,
@@ -25,22 +26,24 @@ type CronStreamWatchers = {
 };
 
 /** Keep direct mutations and reconcile decisions on the same stop-reason contract. */
-export function resolveStreamStopReason(input: {
-  triggersEnabled: boolean;
-  cronEnabled: boolean;
-  restartExhausted: boolean;
-  isStream: boolean;
-}): CronStreamStopReason {
-  if (!input.triggersEnabled) {
+export function resolveStreamStopReason(
+  job: CronStoredJob,
+  cronEnabled = true,
+  triggersEnabled = true,
+): CronStreamStopReason | undefined {
+  if (!triggersEnabled) {
     return "trust-disabled";
   }
-  if (!input.cronEnabled) {
+  if (!cronEnabled) {
     return "cron-disabled";
   }
-  if (input.restartExhausted) {
-    return "restart-exhausted";
+  if (!isCronStreamJob(job)) {
+    return "schedule-update";
   }
-  return input.isStream ? "disabled" : "schedule-update";
+  if (!job.enabled) {
+    return "disabled";
+  }
+  return job.state.streamRestartExhausted ? "restart-exhausted" : undefined;
 }
 
 /** Supervise line-producing cron sources through one serialized owner per job. */
@@ -52,6 +55,7 @@ export function createCronStreamWatchers({
   /** Test seams; production uses the built-in cadence and retry schedules. */
   minIntervalMs?: number;
 }): CronStreamWatchers {
+  const spawnBroker = getSpawnBroker();
   const owners = new Map<string, CronStreamJobOwner>();
   let stopped = false;
 
@@ -61,7 +65,7 @@ export function createCronStreamWatchers({
   };
 
   const createOwner = (job: CronStreamJob): CronStreamJobOwner => {
-    const owner = new CronStreamJobOwner(job, ownerParams);
+    const owner = new CronStreamJobOwner(job, ownerParams, spawnBroker);
     owners.set(job.id, owner);
     return owner;
   };
@@ -215,15 +219,7 @@ export function createCronStreamWatchers({
       if (stopped) {
         return;
       }
-      const stopReason = !enabled
-        ? triggersEnabled
-          ? "cron-disabled"
-          : "trust-disabled"
-        : !job.enabled
-          ? "disabled"
-          : job.state.streamRestartExhausted
-            ? "restart-exhausted"
-            : undefined;
+      const stopReason = resolveStreamStopReason(job, enabled, triggersEnabled);
       if (stopReason) {
         await stopOwnerLogged(owner, stopReason, job);
         continue;

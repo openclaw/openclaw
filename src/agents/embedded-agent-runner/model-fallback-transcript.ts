@@ -1,114 +1,45 @@
 import { createHash } from "node:crypto";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import type { InternalSessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
-import { FAILOVER_REASONS } from "../failover/signal.js";
-import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
+import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
+import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
+import {
+  MODEL_FALLBACK_NOTICE_KIND,
+  type ModelFallbackNotice,
+} from "../../shared/model-fallback-notice.js";
+import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
+import type { FailoverReason } from "../failover/signal.js";
 import type { EmbeddedAgentRunEntryParams } from "./run-entry.types.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 const log = createSubsystemLogger("model-fallback");
 
-/** Completion, rather than retry admission, owns evidence that the primary recovered. */
-export async function persistModelFallbackRestoredTranscriptNotice(params: {
-  agentId?: string;
-  sessionKey: string;
-  storePath: string;
-  entry: InternalSessionEntry;
-  config: OpenClawConfig;
-  runId: string;
-  fromModel: string;
-  toModel: string;
-  assertCurrent: () => void;
-}): Promise<boolean> {
-  const { runId, fromModel, toModel, entry } = params;
-  if (
-    !runId ||
-    runId.length > 4096 ||
-    !fromModel ||
-    fromModel.length > 512 ||
-    !toModel ||
-    toModel.length > 512 ||
-    fromModel === toModel
-  ) {
-    return false;
-  }
-  try {
-    params.assertCurrent();
-    const { appendAssistantMessageToSessionTranscript } =
-      await import("../../config/sessions/transcript.js");
-    params.assertCurrent();
-    const transition = createHash("sha256").update(runId).digest("hex");
-    const result = await appendAssistantMessageToSessionTranscript({
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      storePath: params.storePath,
-      expectedSessionId: entry.sessionId,
-      expectedLifecycleRevision: entry.lifecycleRevision ?? null,
-      expectedWriterRunId: entry.activeWriterRunId,
-      runId,
-      config: params.config,
-      assertCurrent: params.assertCurrent,
-      idempotencyKey: `model-fallback-restored:${transition}`,
-      text: `Selected model ${toModel} restored (was ${fromModel}).`,
-      deliveryMirror: {
-        kind: MODEL_FALLBACK_NOTICE_KIND,
-        phase: "restored",
-        runId,
-        fromModel,
-        toModel,
-      },
-    });
-    if (result.ok) {
-      return true;
-    }
-    if (result.code !== "session-rebound") {
-      log.warn("Model restoration transcript notice was not persisted.");
-    }
-  } catch {
-    // Keep the successful reply usable; retain fallback state so a later success can record it.
-    log.warn("Model restoration transcript notice was not persisted.");
-  }
-  return false;
-}
-
-/** Record an operational fact through the existing run owner, never a provider input. */
-export async function persistModelFallbackTranscriptNotice(
+function captureFallbackNoticeWrite(
   params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
-  step: ModelFallbackStepFields,
   assertRunCurrent: () => void,
-): Promise<void> {
+) {
   const { identity, preparedRunAdmission } = params;
   const sessionKey = identity.sessionKey?.trim();
   const sessionLifecycleRevision = identity.sessionLifecycleRevision;
-  const fromModel = step.fallbackStepFromModel;
-  const toModel = step.fallbackStepToModel;
   if (
     params.behavior.kind === "maintenance" ||
-    step.fallbackStepFinalOutcome !== "next_fallback" ||
     !sessionKey ||
     !identity.sessionId ||
     sessionLifecycleRevision === undefined ||
     !identity.runId ||
     identity.runId.length > 4096 ||
-    !fromModel ||
-    fromModel.length > 512 ||
-    !toModel ||
-    toModel.length > 512 ||
-    fromModel === toModel ||
     !preparedRunAdmission ||
     preparedRunAdmission.operationalRunInstance.runId !== identity.runId ||
     !getActiveAgentRunDelegatedAuthority(preparedRunAdmission.operationalRunInstance)
   ) {
-    return;
+    return undefined;
   }
   const { writeContext } = captureAgentRunTerminalPersistence(identity.runId);
   if (!writeContext) {
-    return;
+    return undefined;
   }
   const assertCurrent = composeSessionSourceAssertion(
     [preparedRunAdmission.assertSourceCurrent, writeContext.assertCurrent],
@@ -117,14 +48,77 @@ export async function persistModelFallbackTranscriptNotice(
       assertSource();
     },
   );
+  return { identity, sessionKey, sessionLifecycleRevision, writeContext, assertCurrent };
+}
+
+export async function persistAccessProgramTranscriptNotice(
+  params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
+  notice: AccessProgramFallback & { provider: string; model: string },
+  assertRunCurrent: () => void,
+): Promise<boolean> {
+  const owner = captureFallbackNoticeWrite(params, assertRunCurrent);
+  if (!owner) {
+    return false;
+  }
+  const { identity, sessionKey, sessionLifecycleRevision, writeContext, assertCurrent } = owner;
+  assertCurrent();
+  return writeContext.run(() =>
+    persistAccessProgramFallbackNotice({
+      scope: {
+        agentId: identity.agentId,
+        sessionId: identity.sessionId,
+        sessionKey,
+        storePath: resolveSessionStorePathCore(params.selection.cfg.session?.store, {
+          agentId: identity.agentId,
+        }),
+        expectedWriterRunId: identity.runId,
+        expectedOwner: {
+          lifecycleRevision: sessionLifecycleRevision ?? undefined,
+          activeWriterRunId: identity.runId,
+        },
+      },
+      fallback: { previous: notice.previous, program: notice.program },
+      noticeKey: `runtime:${notice.provider}/${notice.model}`,
+      assertCurrent,
+    }),
+  );
+}
+
+/** Record an operational fact through the existing run owner, never a provider input. */
+export async function persistModelFallbackTranscriptNotice(
+  params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
+  notice: {
+    from: string;
+    to: string;
+    backup?: string;
+    reason?: FailoverReason;
+    position: number;
+    requestedFastMode?: ModelFallbackNotice["requestedFastMode"];
+  },
+  assertRunCurrent: () => void,
+): Promise<boolean> {
+  const { from: fromModel, to: toModel, backup, reason } = notice;
+  if (
+    !fromModel ||
+    fromModel.length > 512 ||
+    !toModel ||
+    toModel.length > 512 ||
+    (backup !== undefined && backup.length > 512)
+  ) {
+    return false;
+  }
+  const owner = captureFallbackNoticeWrite(params, assertRunCurrent);
+  if (!owner) {
+    return false;
+  }
+  const { identity, sessionKey, sessionLifecycleRevision, writeContext, assertCurrent } = owner;
   try {
     assertCurrent();
     const { appendAssistantMessageToSessionTranscript } =
       await import("../../config/sessions/transcript.js");
     assertCurrent();
-    const reason = FAILOVER_REASONS.find((value) => value === step.fallbackStepFromFailureReason);
     const transition = createHash("sha256")
-      .update(JSON.stringify([identity.runId, step.fallbackStepChainPosition, fromModel, toModel]))
+      .update(JSON.stringify([identity.runId, notice.position, fromModel, toModel, backup]))
       .digest("hex");
     const result = await writeContext.run(() =>
       appendAssistantMessageToSessionTranscript({
@@ -137,17 +131,27 @@ export async function persistModelFallbackTranscriptNotice(
         config: params.selection.cfg,
         assertCurrent,
         idempotencyKey: `model-fallback:${transition}`,
-        text: `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
-        deliveryMirror: {
-          kind: MODEL_FALLBACK_NOTICE_KIND,
-          runId: identity.runId,
-          fromModel,
-          toModel,
-          ...(reason ? { reason } : {}),
-        },
+        text: backup
+          ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
+          : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,
+        deliveryMirror: backup
+          ? { kind: MODEL_FALLBACK_NOTICE_KIND, runId: identity.runId, phase: "retry" }
+          : {
+              kind: MODEL_FALLBACK_NOTICE_KIND,
+              runId: identity.runId,
+              fromModel,
+              toModel,
+              ...(notice.requestedFastMode !== undefined
+                ? { requestedFastMode: notice.requestedFastMode }
+                : {}),
+              ...(reason ? { reason } : {}),
+            },
       }),
     );
-    if (!result.ok && result.code !== "session-rebound") {
+    if (result.ok) {
+      return true;
+    }
+    if (result.code !== "session-rebound") {
       log.warn("Model fallback transcript notice was not persisted.");
     }
   } catch {
@@ -155,4 +159,5 @@ export async function persistModelFallbackTranscriptNotice(
     // Do not include raw provider diagnostics in this operational notice or warning.
     log.warn("Model fallback transcript notice was not persisted.");
   }
+  return false;
 }

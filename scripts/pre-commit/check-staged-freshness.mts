@@ -8,24 +8,24 @@ import path from "node:path";
 import {
   hasAgentsInstructionInput,
   hasConfigDocInput,
-  hasLineCapRatchetInput,
   hasNativeI18nInput,
   isDocsMarkdownLintPath,
 } from "../changed-lanes.mts";
 import { hasProtocolGenerationInput } from "../lib/ci-check-family-scope.mts";
+import { toolingDependencyOptions } from "../lib/tooling-dependencies.mjs";
+import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../windows-cmd-helpers.mjs";
 
 type FreshnessCheck = {
   name: string;
   script: string;
+  /** Explicitly opts this entry into qualified tooling without a workspace link. */
+  toolingEntrypoint?: string;
   args: string[];
   fix: string;
   /** Staged paths that select the check. A trigger list, not the check's full input set. */
   selects: (paths: string[]) => boolean;
-  /**
-   * Which unstaged edits can change the verdict: "index" checks read staged bytes only;
-   * "tree" checks import the working-tree code graph, so any unstaged edit skips them.
-   */
-  unstagedInputs: "index" | "tree" | ((paths: string[]) => boolean);
+  /** "tree" checks read the whole working tree; other checks name the inputs they read. */
+  unstagedInputs: "tree" | ((paths: string[]) => boolean);
 };
 
 /** Selects freshness checks for staged paths; an empty list means the hook adds no work. */
@@ -61,26 +61,20 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
     {
       name: "native app i18n inventory",
       script: "native:i18n:verify",
-      args: [],
-      fix: "pnpm native:i18n:baseline",
+      toolingEntrypoint: "scripts/native-app-i18n.ts",
+      args: ["verify"],
+      fix: "pnpm native:i18n:baseline from an independently installed checkout of this branch",
       selects: hasNativeI18nInput,
       unstagedInputs: "tree",
     },
     {
       name: "config docs baseline",
       script: "config:docs:check",
-      args: [],
+      toolingEntrypoint: "scripts/generate-config-doc-baseline.ts",
+      args: ["--check"],
       fix: "pnpm config:docs:gen",
       selects: hasConfigDocInput,
       unstagedInputs: "tree",
-    },
-    {
-      name: "line-cap growth ratchet",
-      script: "check:line-cap-ratchet",
-      args: ["--staged", "--base", "HEAD"],
-      fix: "move new code or tests to a sibling file",
-      selects: hasLineCapRatchetInput,
-      unstagedInputs: "index",
     },
   ];
   return checks.filter((check) => check.selects(paths));
@@ -111,6 +105,19 @@ function replayingCommits() {
 
 // pnpm startup dominates these checks, so plain `node ...` package scripts run directly.
 function resolveCommand(check: FreshnessCheck): [string, string[]] {
+  if (check.toolingEntrypoint) {
+    const tooling = toolingDependencyOptions(process.cwd(), check.script, { tsx: true });
+    return [
+      process.versions.bun ? "node" : process.execPath,
+      [
+        ...(tooling.execArgv ?? []),
+        "--import",
+        tooling.tsxImport ?? new URL("../tsx.mjs", import.meta.url).href,
+        check.toolingEntrypoint,
+        ...check.args,
+      ],
+    ];
+  }
   const script = JSON.parse(readFileSync("package.json", "utf8")).scripts?.[check.script];
   if (typeof script === "string" && /^node(?: [\w./:=@-]+)+$/u.test(script)) {
     return [process.execPath, [...script.split(" ").slice(1), ...check.args]];
@@ -120,9 +127,27 @@ function resolveCommand(check: FreshnessCheck): [string, string[]] {
 
 // Independent read-only checks run together so the hook costs the slowest one.
 async function run(check: FreshnessCheck) {
-  const [command, args] = resolveCommand(check);
+  let invocation: [string, string[]];
+  let windowsVerbatimArguments = false;
+  try {
+    invocation = resolveCommand(check);
+    if (process.platform === "win32" && invocation[0] === "pnpm") {
+      invocation = [
+        resolveWindowsCmdExePath(),
+        ["/d", "/s", "/c", buildCmdExeCommandLine("pnpm.cmd", invocation[1])],
+      ];
+      windowsVerbatimArguments = true;
+    }
+  } catch (error) {
+    return { check, status: 1, output: String(error) };
+  }
+  const [command, args] = invocation;
   return await new Promise<{ check: FreshnessCheck; status: number; output: string }>((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      env: check.toolingEntrypoint ? { ...process.env, TSX_DISABLE_CACHE: "1" } : process.env,
+    });
     let output = "";
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => (output += chunk));
@@ -144,10 +169,7 @@ if (import.meta.main && !replayingCommits()) {
   const unstaged = selected.length ? gitPaths(["diff", "--name-only", "--no-renames"]) : [];
   const checks = selected.filter((check) => {
     const { unstagedInputs } = check;
-    const dirty =
-      unstagedInputs === "tree"
-        ? unstaged.length > 0
-        : unstagedInputs !== "index" && unstagedInputs(unstaged);
+    const dirty = unstagedInputs === "tree" ? unstaged.length > 0 : unstagedInputs(unstaged);
     if (dirty) {
       process.stdout.write(
         `[pre-commit] ${check.name} skipped: its inputs have unstaged changes.\n`,

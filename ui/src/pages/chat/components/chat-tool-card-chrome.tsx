@@ -4,6 +4,14 @@ import { iconData } from "../../../components/icon-data.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
 
+const TOOL_ICON_CLASSES: Partial<Record<IconName, string>> = {
+  pencil: "chat-tool-icon--diagonal",
+  penLine: "chat-tool-icon--diagonal",
+  key: "chat-tool-icon--diagonal",
+  wrench: "chat-tool-icon--diagonal",
+  paperclip: "chat-tool-icon--diagonal",
+};
+
 export function syncToolDisclosureOverflow(event: Event, content: HTMLElement | undefined): void {
   const disclosure = event.currentTarget;
   if (!(disclosure instanceof HTMLElement)) {
@@ -25,15 +33,31 @@ export function ToolIcon(props: {
     return (Object.hasOwn(iconData, props.name) ? props.name : "puzzle") as IconName;
   };
   return (
-    <Show when={activityIcon()} fallback={<Icon name={fallbackIcon()} />}>
+    <Show
+      when={activityIcon()}
+      fallback={<Icon name={fallbackIcon()} class={TOOL_ICON_CLASSES[fallbackIcon()]} />}
+    >
       {(icon) => (
-        <span
-          class="chat-tool-activity-icon"
-          aria-hidden="true"
-          style={{ "mask-image": `url("${icon().url}")` }}
+        <Show
+          when={icon().branding}
+          fallback={
+            <span
+              class="chat-tool-activity-icon"
+              aria-hidden="true"
+              style={{ "mask-image": `url("${icon().url}")` }}
+            >
+              <img hidden src={icon().url} alt="" onError={() => icon().onError()} />
+            </span>
+          }
         >
-          <img hidden src={icon().url} alt="" onError={() => icon().onError()} />
-        </span>
+          <img
+            class="chat-tool-brand-icon"
+            src={icon().url}
+            alt=""
+            aria-hidden="true"
+            onError={() => icon().onError()}
+          />
+        </Show>
       )}
     </Show>
   );
@@ -50,5 +74,39 @@ export function ChatToolIcon(
     <openclaw-chat-tool-icon {...attributes}>
       <ToolIcon name={props.name} tool={props.tool} />
     </openclaw-chat-tool-icon>
+  );
+}
+
+export function LoadingToolRow(props: {
+  icon: JSX.Element;
+  iconLabel?: string;
+  running?: boolean;
+  outcome?: JSX.Element;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      class={[
+        "chat-inline-disclosure chat-tool-msg-summary",
+        { "chat-tool-row": props.running !== undefined, "chat-tool-row--running": props.running },
+      ]}
+      type="button"
+      disabled
+      aria-busy="true"
+    >
+      <span
+        class="chat-tool-msg-summary__icon"
+        role={props.iconLabel ? "img" : undefined}
+        aria-label={props.iconLabel}
+        title={props.iconLabel}
+      >
+        {props.icon}
+      </span>
+      <span class="chat-tool-disclosure__content">{props.children}</span>
+      {props.outcome}
+      <span class="chat-tool-row__chevron" aria-hidden="true">
+        <Icon name="chevronRight" />
+      </span>
+    </button>
   );
 }

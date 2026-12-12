@@ -1,16 +1,23 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_IDS,
+  isNativeAppUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { DEFAULT_ECHO_TRANSCRIPT_FORMAT } from "../../media-understanding/echo-transcript.js";
+import {
+  DEFAULT_ECHO_TRANSCRIPT_FORMAT,
+  formatAudioTranscriptForAgent,
+} from "../../media-understanding/echo-transcript.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
-import { formatAudioTranscriptForAgent } from "../../plugin-sdk/media-understanding-runtime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
-import type { UserTurnInput } from "../../sessions/user-turn-transcript.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type {
+  UserTurnInput,
+  PersistedUserTurnMessage,
+} from "../../sessions/user-turn-input.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { PreparedSkillLibrarySession } from "../../skills/library/selection.js";
 import {
@@ -23,26 +30,20 @@ import {
   discardPreparedInboundMedia,
   persistInboundImagesForTranscript,
 } from "../chat-attachments.js";
-import { readChatInputRecoveryAdmission } from "../chat-input-recovery-source.js";
 import { transferGatewayLocalUserIngress } from "../local-user-ingress.js";
 import { resolveCreatorSandbox } from "../operator-role-policy.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
-import { isAcpBridgeClient } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { PreparedChatSendAttachments } from "./chat-send-attachments.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { resolveChatSendCallerContext } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
-
-type ChatSendUserTurnInputController = {
-  baseInput: UserTurnInput;
-  setInputPromise: (input: Promise<UserTurnInput>) => void;
-};
 
 const audioPreflightLoader = createLazyImportLoader(
   () => import("../../media-understanding/audio-preflight.js"),
@@ -158,6 +159,7 @@ export function prepareChatSendUserTurn(params: {
   request: Pick<
     NormalizedChatSendRequest,
     | "clientInfo"
+    | "participating"
     | "inboundMessage"
     | "suppressCommandInterpretation"
     | "systemInputProvenance"
@@ -166,23 +168,22 @@ export function prepareChatSendUserTurn(params: {
   >;
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey"> &
     Partial<Pick<PreparedChatSendSession, "cfg">>;
-  admission: Pick<AdmittedChatSend, "originatingRoute"> &
-    Partial<Pick<AdmittedChatSend, "assertWorkAdmissionCurrent" | "assertClientUploadAllowed">>;
+  admission: Pick<AdmittedChatSend, "originatingRoute"> & Partial<AdmittedChatSend>;
   attachments: PreparedChatSendAttachments;
   client: GatewayRequestHandlerOptions["client"];
   logGateway: GatewayRequestContext["logGateway"];
   getConfig?: () => OpenClawConfig;
   assertInputCurrent?: () => void;
-  userTurn: ChatSendUserTurnInputController;
+  userTurn: {
+    baseInput: UserTurnInput;
+    setInputPromise: (input: Promise<UserTurnInput>) => void;
+  };
 }) {
   const { request, session, admission, attachments, client, logGateway, userTurn } = params;
   const persistedMediaForTranscriptPromise = (async (): ReturnType<
     typeof persistInboundImagesForTranscript
   > => {
-    if (
-      (attachments.parsedImages.length === 0 && attachments.offloadedRefs.length === 0) ||
-      isAcpBridgeClient(client)
-    ) {
+    if (attachments.parsedImages.length === 0 && attachments.offloadedRefs.length === 0) {
       return { entries: [], omission: "none" };
     }
     return await persistInboundImagesForTranscript({
@@ -221,10 +222,8 @@ export function prepareChatSendUserTurn(params: {
   void pluginBoundMediaPromise.catch(() => undefined);
   // Generated media hints belong to the prompt and reset payload, not command arguments.
   const commandBody = request.inboundMessage;
-  const commandSource =
-    !request.suppressCommandInterpretation && commandBody.trim().startsWith("/")
-      ? "text"
-      : undefined;
+  const suppressCommands = request.suppressCommandInterpretation || Boolean(request.participating);
+  const commandSource = isChatSendTextCommand(request) ? "text" : undefined;
   const buildTextContext = (text: string) => {
     // The attachment parser appends managed-media hints after the original input.
     const parsedMessage =
@@ -259,6 +258,10 @@ export function prepareChatSendUserTurn(params: {
   // with identical bare text. Stamping this live turn would bust the prompt cache.
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
+    SenderTimeZone: userTurn.baseInput.transport?.senderTimeZone,
+    ...(userTurn.baseInput.transport?.senderTimeZone
+      ? { Timestamp: userTurn.baseInput.timestamp }
+      : {}),
     InputProvenance: request.systemInputProvenance,
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
@@ -270,7 +273,7 @@ export function prepareChatSendUserTurn(params: {
     AccountId: accountId,
     MessageThreadId: messageThreadId,
     ...(commandSource ? { CommandSource: commandSource } : {}),
-    CommandAuthorized: !request.suppressCommandInterpretation,
+    CommandAuthorized: !suppressCommands,
     CommandTurn: commandSource
       ? {
           kind: "text-slash",
@@ -284,23 +287,39 @@ export function prepareChatSendUserTurn(params: {
           authorized: false,
           body: commandBody,
         },
-    ...(request.suppressCommandInterpretation ? { CommandInterpretationSuppressed: true } : {}),
+    ...(suppressCommands ? { CommandInterpretationSuppressed: true } : {}),
     MessageSid: session.clientRunId,
     SessionCreation: { ...creation, ...(sandbox ? { sandbox } : {}) },
     ...resolveChatSendCallerContext(client, request.clientInfo, originatingChannel),
     GatewayRunToolBindings: request.toolBindings,
+    TurnGrant: admission.operatorAuthority?.grant,
     GatewayUiCommandTarget: gatewayUiCommandTarget,
   };
-  const recoveredRequester = readChatInputRecoveryAdmission(session.clientRunId)?.requesterProfile;
+  if (request.participating) {
+    delete ctx.ApprovalReviewerDeviceId;
+  }
+  const recoveredRequester = readQueuedChatInputAdmission(session.clientRunId)?.requesterProfile;
   const requester = client?.authenticatedUserProfile;
   const externalInput =
     !request.systemInputProvenance || request.systemInputProvenance.kind === "external_user";
-  if (
+  if (recoveredRequester && externalInput) {
+    bindRequesterProfile(ctx, {
+      ...recoveredRequester,
+      isCurrent: () => {
+        try {
+          admission.assertWorkAdmissionCurrent?.();
+          return recoveredRequester.isCurrent();
+        } catch {
+          return false;
+        }
+      },
+    });
+  } else if (
     client &&
     requester &&
-    (recoveredRequester || client.authenticatedUserId || client.internal?.authenticatedOperator) &&
-    isBrowserOperatorUiClient(request.clientInfo) &&
-    (recoveredRequester || !isSyntheticGatewayCaller(client)) &&
+    (client.authenticatedUserId || client.internal?.authenticatedOperator) &&
+    (isBrowserOperatorUiClient(request.clientInfo) || isNativeAppUiClient(request.clientInfo)) &&
+    !isSyntheticGatewayCaller(client) &&
     externalInput
   ) {
     const authenticatedUserId = client.authenticatedUserId;
@@ -313,9 +332,6 @@ export function prepareChatSendUserTurn(params: {
           admission.assertWorkAdmissionCurrent?.();
         } catch {
           return false;
-        }
-        if (recoveredRequester) {
-          return recoveredRequester.id === profileId && recoveredRequester.isCurrent();
         }
         return (
           !client.invalidated &&
@@ -332,8 +348,7 @@ export function prepareChatSendUserTurn(params: {
     transferGatewayLocalUserIngress(client, ctx);
   }
   if (attachments.mediaPathOffloads.length > 0) {
-    // Pre-staged offloads must use structured facts and marker text so the
-    // dispatch path renders their prompt note without staging them a second time.
+    // Carry durable originals into turn preparation, which owns workspace staging.
     ctx.media = attachments.mediaPathOffloads;
   }
   const mediaPathOffloadsIncludeImages = attachments.mediaPathOffloads.some((fact) =>

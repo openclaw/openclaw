@@ -2,7 +2,7 @@ import { installChannelDmPolicyContractSuite } from "openclaw/plugin-sdk/channel
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createPluginSetupWizardConfigure,
-  createTestWizardPrompter,
+  createQueuedWizardPrompter,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
@@ -15,25 +15,27 @@ import {
   resolveZaloGroupsByEntriesMock,
   startZaloQrLoginMock,
 } from "./zalo-js.test-mocks.js";
+import { zalouserSetupPlugin } from "../setup-plugin-api.js";
 import { zalouserSetupWizard } from "./setup-surface.js";
-import { zalouserSetupPlugin } from "./setup-test-helpers.js";
 
-type Prompter = ReturnType<typeof createTestWizardPrompter>;
+type Prompter = ReturnType<typeof createQueuedWizardPrompter>["prompter"];
 const zalouserConfigure = createPluginSetupWizardConfigure(zalouserSetupPlugin);
 
 function runSetup({
   prompts,
+  prompter = createPrompter(prompts),
   ...params
 }: {
   cfg?: OpenClawConfig;
   prompts?: Parameters<typeof createPrompter>[0];
+  prompter?: Prompter;
   accountOverrides?: Record<string, string>;
   options?: Record<string, unknown>;
   forceAllowFrom?: boolean;
 } = {}) {
   return runSetupWizardConfigure({
     configure: zalouserConfigure,
-    prompter: createPrompter(prompts),
+    prompter,
     ...params,
   });
 }
@@ -41,36 +43,19 @@ function runSetup({
 function createPrompter(params?: {
   login?: boolean;
   note?: Prompter["note"];
-  seen?: string[];
   dmPolicy?: "pairing" | "allowlist" | "open";
   groupAccess?: boolean;
   groupPolicy?: "allowlist";
-  textByMessage?: Record<string, string>;
+  text?: string;
 }) {
-  const fallback = createTestWizardPrompter();
-  const choices: Record<string, string | undefined> = {
-    "Zalo Personal DM policy": params?.dmPolicy,
-    "Zalo groups access": params?.groupPolicy,
-  };
-  const select = vi.fn(async (input: Parameters<Prompter["select"]>[0]) => {
-    params?.seen?.push(input.message);
-    return choices[input.message] ?? fallback.select(input);
-  }) as Prompter["select"];
-  const text = vi.fn(
-    async ({ message }: { message: string }) => params?.textByMessage?.[message] ?? "",
-  ) as Prompter["text"];
-  return createTestWizardPrompter({
-    ...(params?.note ? { note: params.note } : {}),
-    confirm: vi.fn(async ({ message }: { message: string }) => {
-      params?.seen?.push(message);
-      return (
-        (message === "Configure Zalo groups access?" && (params?.groupAccess ?? false)) ||
-        (message === "Login via QR code now?" && (params?.login ?? false))
-      );
-    }),
-    select,
-    text,
+  const { prompter } = createQueuedWizardPrompter({
+    selectValues: [params?.dmPolicy, params?.groupPolicy].filter(
+      (value): value is NonNullable<typeof value> => value !== undefined,
+    ),
+    confirmValues: [params?.login ?? false, params?.groupAccess ?? false],
+    textValues: [params?.text ?? ""],
   });
+  return params?.note ? { ...prompter, note: params.note } : prompter;
 }
 
 function expectEnabledDefaultSetup(
@@ -153,15 +138,13 @@ it("revalidates between logging out and starting replacement QR login", async ()
 });
 
 it("prompts DM policy before group access in quickstart", async () => {
-  const seen: string[] = [];
-  const result = await runQuickstart({ seen, dmPolicy: "pairing" });
+  const { prompter, select, confirm } = createQueuedWizardPrompter({ selectValues: ["pairing"] });
+  const result = await runSetup({ prompter, options: { quickstartDefaults: true } });
 
   expectEnabledDefaultSetup(result, "pairing");
-  expect(seen.indexOf("Zalo Personal DM policy")).toBeGreaterThanOrEqual(0);
-  expect(seen.indexOf("Configure Zalo groups access?")).toBeGreaterThanOrEqual(0);
-  expect(seen.indexOf("Zalo Personal DM policy")).toBeLessThan(
-    seen.indexOf("Configure Zalo groups access?"),
-  );
+  expect(select).toHaveBeenCalledOnce();
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(select.mock.invocationCallOrder[0]).toBeLessThan(confirm.mock.invocationCallOrder[1]!);
 });
 
 it.each(["DM", "group"] as const)("warns for an empty %s allowlist", async (scope) => {
@@ -190,7 +173,7 @@ it("writes canonical enabled entries for configured groups", async () => {
     prompts: {
       groupAccess: true,
       groupPolicy: "allowlist",
-      textByMessage: { "Zalo groups allowlist (comma-separated)": "Family, Work" },
+      text: "Family, Work",
     },
   });
 
@@ -207,7 +190,7 @@ it("writes canonical enabled entries for configured groups", async () => {
 it("resolves setup DM allowlists without persisting refreshed credentials", async () => {
   resolveZaloAllowFromEntriesMock.mockClear();
   await runSetup({
-    prompts: { textByMessage: { "Zalouser allowFrom (name or user id)": "Alice" } },
+    prompts: { text: "Alice" },
     forceAllowFrom: true,
   });
 

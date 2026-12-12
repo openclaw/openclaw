@@ -290,10 +290,13 @@ export async function requirePersonalGitHubPublicationConfirmationAsync(
   assertCurrent?: () => void,
 ) {
   const scope = mutationScope();
-  await personalMutation(
-    scope,
-    { operation: "restart", instanceId },
+  await scope.mutate(
+    {
+      type: "githubPublications.personalRestart",
+      input: { operation: "restart", instanceId, operationId: randomUUID() },
+    },
     assertCurrent ?? scope.assertCurrent,
+    publish,
   );
 }
 
@@ -324,6 +327,41 @@ export async function listRepositoryGitHubPublicationsAsync(
   return result?.type === "githubPublications.repositoryList" ? result.rows : [];
 }
 
+export async function readRepositoryGitHubPublicationInputAsync(
+  row: RepositoryGitHubPublicationRow,
+  headCommit?: string,
+): Promise<RepositoryGitHubPublicationRow | undefined> {
+  const result = await read({
+    type: "githubPublications.repositoryInput",
+    input: { row, headCommit },
+  });
+  return result?.type === "githubPublications.repositoryInput" ? result.row : undefined;
+}
+
+export async function reopenRepositoryGitHubPublicationAsync(
+  row: RepositoryGitHubPublicationRow,
+  source: GitHubPublicationSourceCapability,
+): Promise<RepositoryGitHubPublicationRow> {
+  const scope = mutationScope();
+  try {
+    const receipt = await scope.mutate(
+      {
+        type: "githubPublications.repository",
+        input: { operation: "reopen", row, operationId: randomUUID() },
+      },
+      scope.assertCurrent,
+      publish,
+      source,
+    );
+    if (receipt.kind !== "repository") {
+      throw new Error("Invalid repository publication retry receipt.");
+    }
+    return requireRow(receipt.rows);
+  } finally {
+    await scope.close();
+  }
+}
+
 export async function readRepositoryGitHubPublicationAsync(requestId: string) {
   const result = await read({ type: "githubPublications.repositoryRead", input: { requestId } });
   return result?.type === "githubPublications.repositoryRead" ? result.row : undefined;
@@ -343,35 +381,11 @@ export async function listUnreportedPersonalGitHubPublicationsAsync() {
   return result?.type === "githubPublications.unreported" ? result.rows : [];
 }
 
-export async function listGitHubPublicationsForClaimAsync(
-  claim: PublicationReadOperations["githubPublications.claimRequests"]["input"]["claim"],
-  options: { pendingOnly?: boolean } = {},
-) {
-  const result = await read({
-    type: "githubPublications.claimRequests",
-    input: { claim, ...options },
-  });
-  return result?.type === "githubPublications.claimRequests" ? result.rows : [];
-}
-
 export async function listSharedGitHubPublicationsAsync(
   input: PublicationReadOperations["githubPublications.sharedList"]["input"] = {},
 ) {
   const result = await read({ type: "githubPublications.sharedList", input });
   return result?.type === "githubPublications.sharedList" ? result.rows : [];
-}
-
-export async function bindAcceptedGitHubPublicationClaimSnapshotAsync(
-  input: Extract<SharedPublicationMutation, { operation: "bindAcceptedSnapshot" }>["input"],
-  assertCustody: () => void,
-) {
-  return requireRow(
-    await sharedMutation(
-      mutationScope(),
-      { operation: "bindAcceptedSnapshot", input },
-      assertCustody,
-    ),
-  );
 }
 
 export async function readGitHubPublicationRequestAsync(

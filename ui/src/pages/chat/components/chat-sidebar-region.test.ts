@@ -3,18 +3,20 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { createOverlay } from "../../../components/overlay-lifecycle.ts";
+import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
 import { createControlUiPluginHost } from "../../../plugins/control-ui-host.ts";
+import "../../../components/resizable-divider.ts";
 import {
   ControlUiPluginRuntime,
   type ControlUiPluginOwner,
 } from "../../../plugins/control-ui-runtime.ts";
-import "../../../components/resizable-divider.ts";
 import { sidebarPanelFixtureParams } from "../../../test-helpers/chat-pane-embedded-panels.ts";
 import { createSidebarRegionCallbackMocks } from "../../../test-helpers/sidebar-region-callbacks.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
 import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
-import { createInitializationContext, getPaneTestRuntime } from "../chat-pane.test-support.ts";
+import { getPaneTestRuntime } from "../chat-pane.test-support.ts";
 import { createPageState } from "../chat-state-page.ts";
 import {
   activatePanel,
@@ -142,7 +144,7 @@ function fakeAnimationFrames() {
 
 function mobilePanelHost(region: Region) {
   const { pane } = createMountedPanes([]);
-  getPaneTestRuntime(pane).mergedChrome = true;
+  getPaneTestRuntime(pane).viewport = { mergedChrome: true };
   const host = () => pane.render().layout!.region.mobileHost!;
   host().navigate({ area: "panels" });
   Object.assign(region, { mobileHost: host(), presentation: "mobile" });
@@ -204,6 +206,7 @@ describe("chat sidebar region", () => {
       update(region, { conversationTab: { label: name, avatar: { id, textAvatar } } });
     await rename("Research assistant", "research-assistant", "🦉");
     expect(label()).toBe("Research assistant");
+    expect(query(region, tab)?.title).toBe("Research assistant");
     const avatar = () =>
       query(region, `${tab} .identity-avatar__text`)?.getAttribute("data-avatar");
     expect(avatar()).toBe("🦉");
@@ -214,7 +217,7 @@ describe("chat sidebar region", () => {
 
     await rename("", "research-assistant", "🦉");
     expect(label()).toBe("Chat");
-    expect(query(region, tab)?.querySelector("openclaw-tooltip")?.content).toBe("Chat");
+    expect(query(region, tab)?.title).toBe("Chat");
 
     await rename("Planning assistant", "planning-assistant", "🦊");
     expect(label()).toBe("Planning assistant");
@@ -247,6 +250,43 @@ describe("chat sidebar region", () => {
     shell.remove();
     vi.advanceTimersToNextFrame();
     expect(commits).toEqual([false]);
+  });
+
+  it("keeps the last visible geometry while parked and measures once on reveal", async () => {
+    fakeAnimationFrames();
+    const region = await createRegion();
+    const owner = new EventTarget();
+    let presented = true;
+    let width = 300;
+    region.visualPresentation = { owner, isPresented: () => presented };
+    const read = vi.spyOn(region.elements!.primary, "getBoundingClientRect");
+    read.mockImplementation(() => new DOMRect(0, 0, width, 200));
+    const commits: boolean[] = [];
+    root(region).addEventListener(SIDEBAR_GEOMETRY_COMMIT_EVENT, (event) => {
+      commits.push((event as CustomEvent<{ widthChanged: boolean }>).detail.widthChanged);
+    });
+    await region.updateComplete;
+    vi.advanceTimersToNextFrame();
+    read.mockClear();
+    commits.length = 0;
+
+    await update(region, { layout: { ...region.layout } });
+    presented = false;
+    owner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+    width = 360;
+    await update(region, { panelDefinitions: [...region.panelDefinitions] });
+    vi.advanceTimersToNextFrame();
+    expect(read).not.toHaveBeenCalled();
+    expect(commits).toEqual([]);
+
+    presented = true;
+    owner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+    vi.advanceTimersToNextFrame();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(commits).toEqual([true]);
+    await update(region, { layout: { ...region.layout } });
+    vi.advanceTimersToNextFrame();
+    expect(commits).toEqual([true, false]);
   });
 
   it.each([false, true])(
@@ -410,6 +450,7 @@ describe("chat sidebar region", () => {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map(),
     };

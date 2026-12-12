@@ -84,6 +84,9 @@ export function resolveInstalledCliInvocation(
     platform: process.platform,
   },
 ) {
+  if (/\.mjs$/iu.test(cliPath)) {
+    return { command: process.execPath, args: [cliPath, ...args], shell: false };
+  }
   const platform = options.platform ?? process.platform;
   if (platform !== "win32") {
     return { command: cliPath, args, shell: false };
@@ -135,8 +138,9 @@ export function buildInstallerSmokeScript(
   const connectTimeoutSeconds = options.connectTimeoutSeconds ?? INSTALLER_CONNECT_TIMEOUT_SECONDS;
   const requestTimeoutSeconds = options.requestTimeoutSeconds ?? INSTALLER_REQUEST_TIMEOUT_SECONDS;
   if ((params.platform ?? process.platform) === "win32") {
+    // Keep ordinary temp-file operations independent of PowerShell module discovery.
     return `
-$installerPath = Join-Path ([System.IO.Path]::GetTempPath()) ("openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
+$installerPath = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   & curl.exe -fsSL --connect-timeout ${connectTimeoutSeconds} --max-time ${requestTimeoutSeconds} -o $installerPath '${powerShellSingleQuote(params.installerUrl)}'
   if ($LASTEXITCODE -ne 0) {
@@ -145,7 +149,11 @@ try {
   $content = [System.IO.File]::ReadAllText($installerPath, [System.Text.Encoding]::UTF8)
   & ([scriptblock]::Create($content)) -Tag '${powerShellSingleQuote(params.installTarget)}' -NoOnboard
 } finally {
-  Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  try {
+    [System.IO.File]::Delete($installerPath)
+  } catch {
+    Microsoft.PowerShell.Management\\Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  }
 }
 `;
   }
@@ -168,13 +176,18 @@ export async function runInstallerSmoke(params: {
   logPath: string;
 }) {
   const script = buildInstallerSmokeScript(params);
-  const runScript = process.platform === "win32" ? runPowerShellScript : runPosixShellScript;
-  await runScript(script, {
+  const options = {
     cwd: params.lane.homeDir,
     env: params.env,
     logPath: params.logPath,
     timeoutMs: installTimeoutMs(),
-  });
+  };
+  if (process.platform === "win32") {
+    await runPowerShellScript(script, options);
+  } else {
+    // Preserve the runner-provisioned Node PATH; fresh-login discovery is checked separately.
+    await runCommand("/bin/bash", ["-c", script], options);
+  }
 }
 
 function buildWindowsPathBootstrapScript() {

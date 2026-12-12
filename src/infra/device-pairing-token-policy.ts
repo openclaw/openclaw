@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import {
   listApprovedPairedDeviceRoles,
   resolveApprovedDeviceScopeBaseline,
 } from "./device-pairing-identity.js";
+import { deviceAuthTokenForWire } from "./device-pairing-token-utils.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 import { verifyPairingToken } from "./pairing-token.js";
 
@@ -11,13 +13,8 @@ export type DeviceTokenVerification = {
   ok: boolean;
   reason?: string;
   issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceAuthToken["person"];
 };
-export type DeviceTokenRequest = {
-  role: string;
-  scopes: string[];
-  issuer?: DeviceAuthToken["issuer"];
-};
-
 const SHARED_GATEWAY_AUTH_ISSUER_KIND = "shared-gateway-auth";
 const BROWSER_DEVICE_CLIENT_IDS = new Set(["openclaw-control-ui", "webchat-ui"]);
 const BROWSER_DEVICE_CLIENT_MODE = "webchat";
@@ -32,13 +29,27 @@ function isBrowserRelatedPairedDevice(device: Pick<PairedDevice, "clientId" | "c
 }
 
 function deviceTokenIssuerMatches(
-  entry: DeviceAuthToken,
+  entry: Pick<DeviceAuthToken, "issuer">,
   issuer: DeviceAuthToken["issuer"] | undefined,
 ): boolean {
   if (!issuer) {
     return !entry.issuer;
   }
   return entry.issuer?.kind === issuer.kind && entry.issuer.generation === issuer.generation;
+}
+
+export function isDeviceTokenIssuerCurrent(
+  entry: Pick<DeviceAuthToken, "issuer">,
+  requiredSharedGatewaySessionGeneration: string | undefined,
+): boolean {
+  return (
+    entry.issuer?.kind !== SHARED_GATEWAY_AUTH_ISSUER_KIND ||
+    (requiredSharedGatewaySessionGeneration !== undefined &&
+      deviceTokenIssuerMatches(entry, {
+        kind: SHARED_GATEWAY_AUTH_ISSUER_KIND,
+        generation: requiredSharedGatewaySessionGeneration,
+      }))
+  );
 }
 
 export function scopesWithinApprovedDeviceBaseline(params: {
@@ -79,17 +90,15 @@ export function verifyPairedDeviceToken(
   if (entry.revokedAtMs) {
     return { ok: false, reason: "token-revoked" };
   }
-  if (!verifyPairingToken(params.token, entry.token)) {
+  if (!verifyPairingToken(params.token, deviceAuthTokenForWire(entry))) {
     return { ok: false, reason: "token-mismatch" };
   }
-  if (
-    entry.issuer?.kind === SHARED_GATEWAY_AUTH_ISSUER_KIND &&
-    entry.issuer.generation !== params.requiredSharedGatewaySessionGeneration
-  ) {
+  if (!isDeviceTokenIssuerCurrent(entry, params.requiredSharedGatewaySessionGeneration)) {
     return { ok: false, reason: "issuer-generation-stale" };
   }
   if (
     !entry.issuer &&
+    !entry.person &&
     params.requiredSharedGatewaySessionGeneration !== undefined &&
     isBrowserRelatedPairedDevice(device)
   ) {
@@ -99,7 +108,7 @@ export function verifyPairedDeviceToken(
   if (
     !scopesWithinApprovedDeviceBaseline({
       role,
-      scopes: entry.scopes,
+      scopes: entry.person?.deviceScopes ?? entry.scopes,
       approvedScopes,
     })
   ) {
@@ -109,12 +118,23 @@ export function verifyPairedDeviceToken(
   if (!roleScopesAllow({ role, requestedScopes, allowedScopes: entry.scopes })) {
     return { ok: false, reason: "scope-mismatch" };
   }
-  return entry.issuer ? { ok: true, issuer: entry.issuer } : { ok: true };
+  return {
+    ok: true,
+    ...(entry.issuer ? { issuer: entry.issuer } : {}),
+    ...(entry.person ? { person: entry.person } : {}),
+  };
 }
 
 export function reusablePairedDeviceToken(
   device: PairedDevice | null,
-  params: DeviceTokenRequest,
+  params: {
+    role: string;
+    scopes: string[];
+    authenticatedToken?: string;
+    issuer?: DeviceAuthToken["issuer"];
+    person?: DeviceAuthToken["person"];
+    approval?: DeviceAuthToken["approval"];
+  },
 ): DeviceAuthToken | null {
   const role = params.role.trim();
   const existing = device?.tokens?.[role];
@@ -127,11 +147,21 @@ export function reusablePairedDeviceToken(
     !existing.revokedAtMs &&
     scopesWithinApprovedDeviceBaseline({
       role,
-      scopes: requestedScopes,
+      scopes: params.person?.deviceScopes ?? requestedScopes,
       approvedScopes,
     }) &&
-    scopesWithinApprovedDeviceBaseline({ role, scopes: existing.scopes, approvedScopes }) &&
+    scopesWithinApprovedDeviceBaseline({
+      role,
+      scopes: existing.person?.deviceScopes ?? existing.scopes,
+      approvedScopes,
+    }) &&
+    isDeepStrictEqual(existing.person, params.person) &&
+    (params.authenticatedToken !== undefined
+      ? verifyPairingToken(params.authenticatedToken, deviceAuthTokenForWire(existing))
+      : !params.person ||
+        isDeepStrictEqual(normalizeDeviceAuthScopes(existing.scopes), requestedScopes)) &&
     deviceTokenIssuerMatches(existing, params.issuer) &&
+    (!params.approval || isDeepStrictEqual(existing.approval, params.approval)) &&
     roleScopesAllow({
       role,
       requestedScopes,

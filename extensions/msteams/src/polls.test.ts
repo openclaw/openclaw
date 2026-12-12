@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
+import type { OpenAsyncKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
@@ -140,6 +141,33 @@ describe("msteams polls", () => {
     }
   });
 
+  it("preserves a first vote across publication and disposes only the rejected poll", async () => {
+    const store = createMSTeamsPollStoreState();
+    const conversationId = "fixture-room";
+    for (const id of ["accepted", "rejected"]) {
+      await store.createPoll(poll({ id, conversationId }), { pendingPublication: true });
+      expect(await store.recordVote({ pollId: id, voterId: "first", selections: ["0"] })).toBe(
+        true,
+      );
+    }
+    const firstVoteAt = (await store.getPoll("accepted"))?.updatedAt;
+    expect(firstVoteAt).toEqual(expect.any(String));
+    await store.setPollMessageId("accepted", "activity-id");
+    await store.discardPoll("rejected");
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+
+    const reopened = createMSTeamsPollStoreState();
+    expect(await reopened.getPoll("accepted")).toMatchObject({
+      conversationId,
+      messageId: "activity-id",
+      updatedAt: firstVoteAt,
+    });
+    expect(await storedVotes("accepted")).toEqual({ first: ["0"] });
+    expect(await reopened.getPoll("rejected")).toBeNull();
+    expect(await storedVotes("rejected")).toEqual({});
+  });
+
   it("serializes concurrent votes for the same poll", async () => {
     const store = createMSTeamsPollStoreState();
     await store.createPoll(poll({ id: "poll-race" }));
@@ -239,6 +267,29 @@ describe("msteams polls", () => {
     async (failure) => {
       const metadata = pluginStore<unknown>("polls", 2000);
       const buckets = pluginStore<unknown>("poll-vote-buckets", 32_032);
+      setMSTeamsRuntime({
+        ...msteamsRuntimeStub,
+        state: {
+          ...msteamsRuntimeStub.state,
+          openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
+            const backing = msteamsRuntimeStub.state.openKeyedStore<T>(options);
+            if (options.namespace !== "polls") {
+              return backing;
+            }
+            return {
+              ...backing,
+              async delete(...args: Parameters<typeof backing.delete>) {
+                const deleted = await backing.delete(...args);
+                if (args[0] === "expired-a" && failure !== "delete") {
+                  // The trigger injects an offline fault outside committed writer facts.
+                  await closeOpenClawStateDatabaseAsync();
+                }
+                return deleted;
+              },
+            };
+          },
+        },
+      });
       const store = createMSTeamsPollStoreState();
       await store.createPoll(poll({ id: "new", question: "Pick" }));
       const expiredAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
@@ -275,6 +326,8 @@ describe("msteams polls", () => {
               AND entry_key = 'failing'; END;
         `,
         );
+        // Reload the deliberately rewritten timestamps before the real mutation.
+        await closeOpenClawStateDatabaseAsync();
         await expect(
           store.recordVote({ pollId: "new", voterId: "voter", selections: ["1"] }),
         ).rejects.toThrow(

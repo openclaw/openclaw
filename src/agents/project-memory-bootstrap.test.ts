@@ -1,7 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTrustedInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 import type { MemorySearchResult } from "../memory-host-sdk/host/types.js";
-import type { MemoryProviderHandle, MemorySearchHit } from "../plugins/memory-provider-types.js";
+import type {
+  MemoryProviderHandle,
+  MemorySearchHit,
+} from "../plugins/memory-provider-runtime-types.js";
 import {
+  admittedWorkspaceMemoryPath,
   filterProjectScopedCuratedContextFiles,
   prepareProjectMemoryBootstrap,
 } from "./project-memory-bootstrap.js";
@@ -14,6 +19,11 @@ const runtimeMocks = vi.hoisted(() => ({
   legacyRuntime: undefined as unknown,
   providerRuntime: undefined as unknown,
 }));
+
+// These fast-provider cases exclude cold module loading from their latency fixture.
+beforeAll(async () => {
+  await import("../plugins/memory-audience.js");
+});
 
 const projectKeys = ["github.com/OpenClaw/OpenClaw"];
 const bootstrap = (overrides: Partial<Parameters<typeof prepareProjectMemoryBootstrap>[0]> = {}) =>
@@ -33,7 +43,7 @@ function expectProjectSelection(lines: string[]) {
   expect(rendered.length).toBeLessThanOrEqual(2_000);
 }
 
-const logMocks = vi.hoisted(() => ({ debug: vi.fn() }));
+const logMocks = vi.hoisted(() => ({ debug: vi.fn(), warn: vi.fn() }));
 
 vi.mock("../plugins/memory-state.js", () => ({
   getMemoryRuntime: () => runtimeMocks.legacyRuntime,
@@ -154,6 +164,21 @@ it.each(["legacy", "native"])("filters project recall and its budget via %s", as
           ),
         ]);
   expectProjectSelection(lines);
+});
+
+it("uses only the admitted agent note, including when its prompt text was clipped", () => {
+  const note = {
+    name: "MEMORY.md" as const,
+    path: "/agent/MEMORY.md",
+    content: "Agent fact",
+    missing: false,
+  };
+  const other = { ...note, path: "/work/MEMORY.md", content: "Different fact" };
+  const clipped = [{ path: note.path, content: "Age…" }];
+  expect(admittedWorkspaceMemoryPath("/agent", [other, note], clipped)).toBe(note.path);
+  expect(admittedWorkspaceMemoryPath("/agent", [other, note], [other])).toBeUndefined();
+  const scoped = { ...note, content: "Fact <!-- project: github.com/example/private -->" };
+  expect(admittedWorkspaceMemoryPath("/agent", [scoped], clipped)).toBeUndefined();
 });
 
 describe("project memory bootstrap", () => {
@@ -285,6 +310,47 @@ describe("project memory bootstrap", () => {
     expect(lines).toContain("- Use the release helper. (Source: MEMORY.md#L5)");
   });
 
+  it("omits entries the prompt already carries through an injected MEMORY.md", async () => {
+    const second = {
+      ...entry,
+      startLine: 3,
+      endLine: 3,
+      snippet: "Run the second check. <!-- project: github.com/OpenClaw/OpenClaw -->",
+    };
+    runtimeMocks.listCurated.mockResolvedValue([entry, second]);
+    runtimeMocks.getManager.mockResolvedValue({
+      manager: { listCuratedProjectCandidates: runtimeMocks.listCurated },
+    });
+    const memory = `# Memory\n- ${entry.snippet}\n- ${second.snippet}\n`;
+    // A private session injects the whole file; the budget can also cut one entry from it.
+    await expect(
+      bootstrap({ contextFiles: [{ path: "/w/MEMORY.md", content: memory }] }),
+    ).resolves.toEqual([]);
+    const truncated = (
+      await bootstrap({ contextFiles: [{ path: "/w/MEMORY.md", content: `- ${entry.snippet}` }] })
+    ).join("\n");
+    expect(truncated).toContain("Run the second check. (Source: MEMORY.md#L3)");
+    expect(truncated).not.toContain("Use the release helper.");
+    // The prompt renderer drops a foreign-project entry with the same text; recall keeps its copy.
+    const foreign = (
+      await bootstrap({
+        contextFiles: [
+          {
+            path: "/w/MEMORY.md",
+            content: `- Run the second check. <!-- project: github.com/example/other -->`,
+          },
+        ],
+      })
+    ).join("\n");
+    expect(foreign).toContain("Run the second check. (Source: MEMORY.md#L3)");
+    // Subagent, cron, group and channel sessions omit root memory and keep the recall.
+    const shared = (
+      await bootstrap({ contextFiles: [{ path: "/w/AGENTS.md", content: "Agents" }] })
+    ).join("\n");
+    expect(shared).toContain("Use the release helper. (Source: MEMORY.md#L2)");
+    expect(shared).toContain("Run the second check. (Source: MEMORY.md#L3)");
+  });
+
   it("does not load the slot plugin when no memory runtime is active", async () => {
     runtimeMocks.legacyRuntime = undefined;
 
@@ -400,3 +466,84 @@ describe("native project memory bootstrap", () => {
     },
   );
 });
+
+it.each(["legacy", "native", "open", "close"])(
+  "bounds optional project recall and records a slow %s provider",
+  async (stage) => {
+    resetRuntime(stage !== "legacy");
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const delayed = async () => {
+      started.resolve();
+      await pending.promise;
+      return stage === "legacy" ? entries : { hits: nativeEntries };
+    };
+    const closed = Promise.withResolvers<void>();
+    const provider = setProvider({
+      close: vi.fn(async () => {
+        if (stage === "close") {
+          await delayed();
+        }
+        closed.resolve();
+      }),
+    });
+    runtimeMocks.getManager.mockResolvedValue({
+      manager: { listCuratedProjectCandidates: runtimeMocks.listCurated },
+    });
+    runtimeMocks.listCurated.mockImplementation(delayed);
+    if (stage === "open") {
+      runtimeMocks.getProvider.mockImplementation(async () => {
+        await delayed();
+        return { provider };
+      });
+      runtimeMocks.listCurated.mockResolvedValue({ hits: nativeEntries });
+    }
+    if (stage === "close") {
+      runtimeMocks.listCurated.mockResolvedValue({ hits: nativeEntries });
+    }
+    const caller = new AbortController();
+    const outcomes: unknown[] = [];
+    const stop = onTrustedInternalDiagnosticEvent((event) => outcomes.push(event), {
+      include: ["diagnostic.phase.completed"],
+    });
+    let result: string[] | undefined;
+    const preparation = bootstrap({
+      context: {
+        authority: { kind: "host", operation: "project-test" },
+        signal: caller.signal,
+        assertCurrent() {},
+      },
+    }).then((lines) => {
+      result = lines;
+    });
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(result).toEqual([]);
+      expect(logMocks.warn).toHaveBeenCalledWith(expect.stringContaining("1000ms budget"));
+      expect(outcomes).toEqual([
+        expect.objectContaining({
+          type: "diagnostic.phase.completed",
+          name: "project-memory.recall",
+          details: { outcome: "skipped", reason: "budget_exceeded", budgetMs: 1_000 },
+        }),
+      ]);
+      expect(caller.signal.aborted).toBe(false);
+      caller.abort();
+      if (stage !== "legacy") {
+        const context = runtimeMocks.getProvider.mock.calls[0]?.[0].context;
+        expect(context?.signal.aborted).toBe(true);
+        expect(() => context?.assertCurrent()).toThrow();
+      }
+    } finally {
+      stop();
+      pending.resolve();
+      await preparation;
+      if (stage !== "legacy") {
+        await closed.promise;
+      }
+      vi.useRealTimers();
+    }
+  },
+);

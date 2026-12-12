@@ -12,6 +12,13 @@ import { prepareSessionRowSelection } from "../session-utils-list.js";
 
 export type MemoryProjectStores = ReturnType<typeof readMemoryProjectStores>;
 
+/** A listing read raced a config, projection, or disclosure change; a fresh read can succeed. */
+export class ProjectListingChangedError extends Error {
+  constructor() {
+    super("Projects changed while loading. Try again.");
+  }
+}
+
 export function readMemoryProjectStores(assertCurrent: () => void) {
   assertCurrent();
   const binding = getSessionActorStorageBinding({});
@@ -61,7 +68,7 @@ export function assertMemoryProjectStoresCurrent(
         fields.some((field) => !isDeepStrictEqual(selected.entry[field], latest.entry?.[field])) ||
         !isDeepStrictEqual(selected.members, latest.members)
       ) {
-        throw new Error("Project access changed while preparing the listing. Retry the request.");
+        throw new ProjectListingChangedError();
       }
     }
   }
@@ -122,6 +129,17 @@ function createProjectSessionStore(
   }
   return Object.freeze({
     store: Object.freeze(store),
+    readMembership(key: string) {
+      const target = targets.get(key);
+      return (
+        target &&
+        projection.readMembership({
+          key: target.key,
+          agentId: target.agentId,
+          storePath: target.storeTarget.storePath,
+        })
+      );
+    },
     assertCurrent(keys: Iterable<string>) {
       for (const key of keys) {
         // The memory snapshot retains its own final disclosure guard.
@@ -157,7 +175,7 @@ function assertProjectEntryCurrent(
     "incognito",
   ] as const;
   if (!current || fields.some((field) => !isDeepStrictEqual(entry?.[field], current[field]))) {
-    throw new Error("Project access changed while preparing the listing. Retry the request.");
+    throw new ProjectListingChangedError();
   }
 }
 
@@ -167,7 +185,16 @@ export async function loadProjectRecentCandidates(
   memoryStores: MemoryProjectStores,
   profileIds: ReadonlySet<string>,
 ) {
-  const durable = await projection.projectRecentCandidates(profileIds);
+  const options = { metadataOnly: true };
+  do {
+    await projection.prepareSelection(options);
+  } while (projection.needsSelectionPreparation(options));
+  // The retained broad selection owns the creator index sessions.list keeps current.
+  const durable = prepareSessionRowSelection(
+    projection,
+    {},
+    { ordered: true, metadataPrepared: true },
+  ).createdEntries(profileIds);
   const privateEntries = new Map<string, { key: string; entry: SessionEntry; agentId: string }>();
   for (const source of memoryStores) {
     for (const { sessionKey, entry } of source.entries) {

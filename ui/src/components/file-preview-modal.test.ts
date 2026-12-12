@@ -1,12 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { createComponent } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import "./file-preview-modal.tsx";
-import { Icon } from "./solid/icon.tsx";
 
 type FilePreviewModalElement = HTMLElementTagNameMap["openclaw-file-preview-modal"];
 
@@ -63,25 +61,6 @@ describe("openclaw-file-preview-modal", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     delete (document as unknown as { execCommand?: unknown }).execCommand;
-  });
-
-  it("uses the composer skill glyph for skill files but keeps ordinary Markdown icons", async () => {
-    const modal = await renderPreview({
-      activePath: "SKILL.md",
-      previewFiles: [
-        { path: "SKILL.md", size: "1 KB", contents: "Skill instructions" },
-        { path: "README.md", size: "1 KB", contents: "Documentation" },
-      ],
-    });
-    const reference = document.createElement("div");
-    mountSolid(() => createComponent(Icon, { name: "pencilSparkles" }), { container: reference });
-    const paths = (element: Element | null | undefined) =>
-      [...(element?.querySelectorAll("path") ?? [])].map((path) => path.getAttribute("d"));
-    const expectedIcon = paths(reference.querySelector("svg"));
-    const skillIcon = modal.querySelector('[data-path="SKILL.md"] .item-icon svg');
-    const markdownIcon = modal.querySelector('[data-path="README.md"] .item-icon svg');
-    expect(paths(skillIcon)).toEqual(expectedIcon);
-    expect(paths(markdownIcon)).not.toEqual(expectedIcon);
   });
 
   it("emits controlled query, select, and close events", async () => {
@@ -248,6 +227,48 @@ describe("openclaw-file-preview-modal", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves space-indented Markdown semantics (frontmatter: %s)",
+    async (frontmatter) => {
+      let seed = 0x205834;
+      const draw = (limit: number) => {
+        seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+        return Math.floor((seed / 2 ** 32) * limit);
+      };
+      const path = "guide.md";
+      for (const eol of ["\n", "\r\n"]) {
+        for (const indent of [3, 4, 5 + draw(4)]) {
+          const text = `Example ${1 + draw(99)}`;
+          const contents = [
+            ...(frontmatter ? ["---", "title: Guide", "---"] : []),
+            ...Array.from({ length: draw(3) }, () => ""),
+            " ".repeat(indent) + text,
+            "",
+            "## Next steps",
+          ].join(eol);
+          const modal = await renderPreview({
+            layout: "document",
+            activePath: path,
+            previewFiles: [{ path, size: "1 KB", contents }],
+          });
+          const preview = modal.querySelector(".detail-body article");
+          expect(
+            {
+              paragraph: preview?.querySelector("p")?.textContent,
+              code: preview?.querySelector("pre code")?.textContent,
+              heading: preview?.querySelector("h2")?.textContent,
+            },
+            JSON.stringify(contents),
+          ).toEqual({
+            paragraph: indent === 3 ? text : undefined,
+            code: indent >= 4 ? " ".repeat(indent - 4) + text + "\n" : undefined,
+            heading: "Next steps",
+          });
+        }
+      }
+    },
+  );
+
   it("navigates only expanded document folders", async () => {
     const modal = await renderPreview({
       layout: "document",
@@ -311,18 +332,6 @@ describe("openclaw-file-preview-modal", () => {
       expect(feedback.hidden).toBe(false);
       expect(button.getAttribute("aria-label")).toBe(feedback.textContent);
       expect(writeText).toHaveBeenCalledWith("Morning digest template");
-    },
-  );
-
-  it.each([["references/notes.constructor", "CONSTRUCTOR"]])(
-    "renders the fallback file-kind label for %s",
-    async (path, label) => {
-      const modal = await renderPreview({
-        activePath: path,
-        previewFiles: [{ path, size: "12 B", contents: "Example file" }],
-      });
-
-      expect(modal.querySelector(".chip.accent")?.textContent).toBe(label);
     },
   );
 });

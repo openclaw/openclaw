@@ -11,6 +11,14 @@ import { canAccessSync, realpathExistingAncestorSync } from "./path-existence.js
 import { isPathInside, safeStatSync } from "./path-guards.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 
+export function resolveDefaultNpmInstallPrefix(): string {
+  const stateDir =
+    process.platform !== "win32" && process.getuid?.() === 0
+      ? "/var/lib/openclaw"
+      : path.join(os.homedir(), ".openclaw");
+  return path.join(stateDir, "tools", "node", "npm");
+}
+
 function isKnownPathDir(existingPathParts: ReadonlySet<string>, dirPath: string): boolean {
   return existingPathParts.has(dirPath) || safeStatSync(dirPath)?.isDirectory() === true;
 }
@@ -144,9 +152,13 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   if (npmPrefix) {
     append.push(path.join(npmPrefix, "bin"));
   }
-  const miseDataDir = resolveMiseDataDir({ homeDir, platform });
-  const miseShims = path.join(miseDataDir, "shims");
-  if (isKnownPathDir(existingPathParts, miseShims)) {
+  // Validate the complete candidate so significant spaces in the data root survive.
+  const miseShims = normalizeTrustedPackageManagerRoot({
+    value: path.join(resolveMiseDataDir({ homeDir, platform }), "shims"),
+    cwd,
+    homeDir,
+  });
+  if (miseShims) {
     append.push(miseShims);
   }
   if (platform === "darwin") {
@@ -155,8 +167,13 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
       path.join(homeDir, "Library", "pnpm"),
     );
   }
-  if (process.env.XDG_BIN_HOME) {
-    append.push(process.env.XDG_BIN_HOME);
+  const xdgBinHome = normalizeTrustedPackageManagerRoot({
+    value: process.env.XDG_BIN_HOME,
+    cwd,
+    homeDir,
+  });
+  if (xdgBinHome) {
+    append.push(xdgBinHome);
   }
   append.push(path.join(homeDir, ".local", "bin"));
   append.push(path.join(homeDir, ".npm-global", "bin"));
@@ -165,9 +182,20 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   append.push(path.join(homeDir, ".bun", "bin"));
   append.push(path.join(homeDir, ".yarn", "bin"));
 
+  const managedNpmPrefix = resolveDefaultNpmInstallPrefix();
+  const managedNpmBin = normalizeTrustedPackageManagerRoot({
+    value: platform === "win32" ? managedNpmPrefix : path.join(managedNpmPrefix, "bin"),
+    cwd,
+    homeDir,
+  });
+
   return {
     prepend: prepend.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
-    append: append.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
+    append: [
+      ...append.filter((candidate) => isKnownPathDir(existingPathParts, candidate)),
+      // Keep the managed destination searchable before the first skill install creates it.
+      ...(managedNpmBin ? [managedNpmBin] : []),
+    ],
   };
 }
 

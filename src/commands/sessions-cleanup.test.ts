@@ -4,6 +4,8 @@ import { stripAnsi, visibleWidth } from "../../packages/terminal-core/src/ansi.j
 import { GatewayCredentialsRequiredError } from "../gateway/call.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { gatewayTransportError } from "./agents.delete.test-helpers.js";
 import { sessionsCleanupLargeLabelsEntrypoint } from "./sessions-cleanup-runtime.test-support.js";
 import { cleanupSummary } from "./sessions-cleanup-summary.test-support.js";
 import { createCapturingTestRuntime as makeRuntime } from "./test-runtime-config-helpers.js";
@@ -46,15 +48,6 @@ function expectLogsToInclude(logs: readonly string[], text: string): void {
   expect(logs.some((line) => line.includes(text))).toBe(true);
 }
 
-function gatewayTransportError(kind: "closed" | "timeout", code?: number): GatewayTransportError {
-  return new GatewayTransportError({
-    kind,
-    code,
-    message: `gateway ${kind}`,
-    connectionDetails: { url: "ws://127.0.0.1:1", urlSource: "test", message: "test gateway" },
-  });
-}
-
 function gatewayCleanupResult(
   storePath: string,
   overrides: Partial<CleanupPreview["summary"]> = {},
@@ -67,6 +60,7 @@ function gatewayCleanupResult(
       beforeCount: 3,
       afterCount: 1,
       pruned: 2,
+      unreferencedArtifacts: artifactStats(),
       ...overrides,
     }).summary,
     applied: true,
@@ -248,23 +242,7 @@ describe("sessionsCleanupCommand", () => {
       allAgents: true,
       mode: "enforce",
       dryRun: false,
-      stores: [
-        {
-          ...gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite", {
-            beforeCount: 1,
-            afterCount: 0,
-            missing: 1,
-            pruned: 0,
-            unreferencedArtifacts: {
-              scannedFiles: 0,
-              removedFiles: 0,
-              freedBytes: 0,
-              olderThanMs: 0,
-            },
-          }),
-          appliedCount: 0,
-        },
-      ],
+      stores: [{ ...gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite"), appliedCount: 0 }],
       partialError: {
         failingAgentId: "work",
         failingStorePath: "/gateway/work/openclaw-agent.sqlite",
@@ -440,5 +418,19 @@ describe("sessionsCleanupCommand", () => {
         },
       ],
     });
+  });
+
+  it("keeps the canonical abort outcome instead of falling back to local cleanup", async () => {
+    const scope = new AsyncWorkScope();
+    const reason = new Error("sessions cleanup interrupted");
+    mocks.callGateway.mockImplementation(async () => {
+      scope.beginClose(reason);
+      throw gatewayTransportError("closed");
+    });
+
+    await expect(scope.run(() => cleanup({}))).rejects.toBe(reason);
+    expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
+    await scope.drain();
   });
 });

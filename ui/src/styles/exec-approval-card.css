@@ -14,6 +14,18 @@
   margin-top: 10px;
 }
 
+@media (max-width: 640px) {
+  .exec-approval-card--modal:has(> .exec-approval-list) > .exec-approval-modal-content {
+    flex-shrink: 0;
+    max-height: 50dvh;
+  }
+
+  .exec-approval-card--modal > .exec-approval-list {
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
 .exec-approval-card--severity-warning {
   --exec-approval-accent: var(--warn);
 }
@@ -123,10 +135,10 @@
   }
 
   .exec-approval-title {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 16px;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
     font-weight: 400;
     line-height: 24px;
     overflow-wrap: anywhere;
@@ -222,6 +234,7 @@
   }
 }
 
+.exec-approval-sentence.exec-approval-request,
 .exec-approval-sentence .exec-approval-request {
   display: inline;
 }
@@ -232,8 +245,10 @@
 }
 
 .exec-approval-fallback-icon {
-  display: grid;
+  display: inline-grid;
   place-items: center;
+  margin-inline-end: 6px;
+  vertical-align: top;
   flex: 0 0 24px;
   width: 24px;
   height: 24px;
@@ -242,7 +257,7 @@
   color: var(--muted);
 }
 
-.exec-approval-shortcut {
+.exec-approval-card .exec-approval-shortcut {
   background: color-mix(in srgb, currentColor 8%, transparent);
   color: inherit;
 }
@@ -260,14 +275,6 @@
   border-radius: var(--radius-full);
   font-size: 12px;
   font-weight: 500;
-}
-
-.exec-approval-source {
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
 }
 
 .exec-approval-terminal,
@@ -342,7 +349,6 @@
 .exec-approval-details.oc-popover {
   /* A viewport budget lets native positioning flip instead of shrinking above the trigger. */
   max-height: min(420px, calc(100dvh - 16px));
-  width: 380px;
   max-width: calc(100dvw - 32px);
   --oc-popover-padding: 12px;
   font-size: var(--control-ui-text-sm);
@@ -525,9 +531,7 @@
 
 .exec-approval-list__item {
   display: grid;
-  --exec-approval-row-bg: var(--card);
-
-  grid-template-columns: 20px minmax(0, 1fr);
+  grid-template-columns: 20px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   width: 100%;
@@ -542,10 +546,8 @@
 
 .exec-approval-list__item:hover,
 .exec-approval-list__item:focus-visible {
-  --exec-approval-row-bg: var(--secondary);
-
   border-color: var(--border);
-  background: var(--exec-approval-row-bg);
+  background: var(--secondary);
 }
 
 .exec-approval-list__item:focus-visible {
@@ -561,23 +563,29 @@
   font-size: 10px;
 }
 
-.exec-approval-list__command {
+.exec-approval-list__request {
   grid-column: 2;
   grid-row: 1;
+  display: grid;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
   font-size: 12px;
 }
 
+.exec-approval-list__name,
+.exec-approval-list__command {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.exec-approval-list__name {
+  font-weight: 600;
+}
+
 .exec-approval-list__expiry {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 1;
   justify-self: end;
-  z-index: 1;
-  min-width: calc(6ch + 24px);
-  padding-inline-start: 24px;
-  background: linear-gradient(to right, transparent, var(--exec-approval-row-bg) 24px);
   color: var(--warn);
   font: 11px/1.2 var(--mono);
   font-variant-numeric: tabular-nums;

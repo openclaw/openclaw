@@ -9,17 +9,21 @@ import {
 } from "../../config/future-version-guard.js";
 // Gateway-specific future-config actions shared by pre-bootstrap and runtime startup.
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.js";
+import {
+  isUpdateRehearsalReadOnlyPath,
+  resolveUpdateRehearsalRoot,
+} from "../../infra/update-rehearsal-paths.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import type { GatewayRunOpts } from "./run-options.js";
 
 export type GatewayRunPreBootstrapOptions = Pick<GatewayRunOpts, "force" | "reset">;
 
-export function enforceGatewayRunFutureConfigGuard(params: {
+export async function enforceGatewayRunFutureConfigGuard(params: {
   opts: GatewayRunPreBootstrapOptions;
   snapshot?: ConfigFileSnapshot | null;
   config?: Pick<OpenClawConfig, "env" | "meta"> | null;
   runtime: RuntimeEnv;
-}): boolean {
+}): Promise<boolean> {
   const processServiceMode = Boolean(process.env.OPENCLAW_SERVICE_MARKER?.trim());
   const candidateConfig =
     params.config ??
@@ -49,8 +53,64 @@ export function enforceGatewayRunFutureConfigGuard(params: {
     snapshot: params.snapshot,
     config: params.config,
     env: guardEnv,
+    serviceMode,
   });
   if (!block) {
+    return true;
+  }
+  if (
+    !params.opts.reset &&
+    !params.opts.force &&
+    params.snapshot?.valid &&
+    process.env.OPENCLAW_LAUNCHER_IPC === "1" &&
+    process.connected &&
+    process.send
+  ) {
+    const [fs, path, { readTrial, resolvePrefix }, { resolveOpenClawPackageRoot }, version] =
+      await Promise.all([
+        import("node:fs/promises"),
+        import("node:path"),
+        import("../../update/store.js"),
+        import("../../infra/openclaw-root.js"),
+        import("../../version.js"),
+      ]);
+    const prefix = resolvePrefix();
+    const [trial, root] = await Promise.all([
+      readTrial(prefix),
+      resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
+    ]);
+    if (
+      trial?.v === 2 &&
+      trial.phase === "trial" &&
+      trial.version === version.VERSION &&
+      (!trial.buildId || trial.buildId === version.resolveRuntimeServiceBuildId()) &&
+      root
+    ) {
+      const [running, target, selectedConfig, trialConfig] = await Promise.all(
+        [
+          root,
+          path.resolve(prefix, trial.target),
+          params.snapshot.path,
+          trial.config ?? params.snapshot.path,
+        ].map((file) => fs.realpath(file).catch(() => undefined)),
+      );
+      // The selected candidate reconciles its writer stamp under startup custody,
+      // with the original config in the trial restore manifest before any write.
+      if (running && running === target && selectedConfig && selectedConfig === trialConfig) {
+        return true;
+      }
+    }
+  }
+  if (
+    !serviceMode &&
+    !params.opts.reset &&
+    !params.opts.force &&
+    params.snapshot?.valid &&
+    resolveUpdateRehearsalRoot(process.env) &&
+    !isUpdateRehearsalReadOnlyPath(params.snapshot.path, process.env)
+  ) {
+    // Rehearsal preserves writer stamps for shipped-driver capture comparisons.
+    // The target's live finalizer restamps validated downgrade config before restart.
     return true;
   }
   if (serviceMode) {

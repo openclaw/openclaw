@@ -40,7 +40,6 @@ import {
   sweepStaleRunContexts,
 } from "./agent-run-registry.js";
 import type { AgentRunContext } from "./agent-run-registry.types.js";
-import { emitAgentRunStatusEvent } from "./agent-run-status-events.js";
 
 type AgentEventsModule = {
   events: typeof import("./agent-events.js");
@@ -83,22 +82,6 @@ afterEach(() => {
   resetAgentEventsForTest();
 });
 
-test("emits typed run startup status with run context", () => {
-  registerRun("run", { sessionKey: "session", agentId: "main" });
-  const events = captureEvents();
-  emitAgentRunStatusEvent({ runId: "run", phase: "preparing_workspace" });
-  expect(events).toEqual([
-    expect.objectContaining({
-      runId: "run",
-      seq: 1,
-      stream: "run_status",
-      sessionKey: "session",
-      agentId: "main",
-      data: { phase: "preparing_workspace" },
-    }),
-  ]);
-});
-
 test("publishes only projection-relevant run context changes", () => {
   const changed = vi.fn();
   onTestFinished(sessionChanges.subscribe(changed));
@@ -121,6 +104,7 @@ test("publishes only projection-relevant run context changes", () => {
       sessionKey: "agent:main:projected",
       agentId: undefined,
       scope: "runtime",
+      runtimeSession: { sessionId: "session-id", agentId: undefined },
     });
     changed.mockClear();
     registerRun("run", update);
@@ -304,6 +288,44 @@ test("stamps lifecycle session identity and refreshes it after rotation (#88538)
   ]);
 });
 
+test("stamps only the owning exec continuation start with a read-only in-process source", () => {
+  const seen = captureEvents();
+  const context = {
+    agentId: "main",
+    sessionKey: "agent:main:continuation",
+    sessionId: "conversation",
+    execSourceRunId: "launch-A",
+  };
+  registerRun("continuation-B", context);
+  registerRun("ordinary", { ...context, execSourceRunId: undefined });
+  const start = {
+    runId: "continuation-B",
+    stream: "lifecycle",
+    data: { phase: "start", startedAt: 1_234 },
+    execSourceRunId: "forged",
+  };
+  emitAgentEvent(start);
+  emitAgentEvent({ ...start, sessionKey: "agent:main:unrelated" });
+  emitAgentEvent({ ...start, sessionId: "replaced-conversation" });
+  emitAgentEvent({ ...start, runId: "ordinary" });
+  emitAgentEvent({ ...start, data: { phase: "end" } });
+  emitAgentEvent({ ...start, stream: "tool" });
+
+  expect(seen[0]?.runId).toBe("continuation-B");
+  expect(Object.getOwnPropertyDescriptor(seen[0]!, "execSourceRunId")).toEqual({
+    value: "launch-A",
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  expect(Reflect.set(seen[0]!, "execSourceRunId", "replacement")).toBe(false);
+  expect(JSON.stringify(seen[0])).not.toContain('"execSourceRunId"');
+  expect({ ...seen[0] }).not.toHaveProperty("execSourceRunId");
+  for (const event of seen.slice(1)) {
+    expect(event).not.toHaveProperty("execSourceRunId");
+  }
+});
+
 test("rejects lifecycle starts without a finite producer timestamp", () => {
   const seen = captureEvents();
   sendEvent("missing", "lifecycle", { phase: "start" });
@@ -337,6 +359,8 @@ test("does not invent or replace producer-owned lifecycle start timestamps", () 
 });
 
 test("keeps hidden routing private while preserving lifecycle persistence identity", () => {
+  const collectDescriptors = vi.spyOn(Object, "defineProperties");
+  const defineProperty = vi.spyOn(Object, "defineProperty");
   const privateRouting = {
     mainSessionRestartRecovery: true,
     projectSessionLifecycle: false,
@@ -374,6 +398,18 @@ test("keeps hidden routing private while preserving lifecycle persistence identi
   });
   for (const key of ["lifecycleGeneration", ...Object.keys(privateRouting)]) {
     expect(Object.keys(event)).not.toContain(key);
+  }
+  // Fixed metadata must not allocate an intermediate descriptor collection per delta.
+  expect(
+    collectDescriptors.mock.calls.filter(([target]) => received.some((entry) => entry === target)),
+  ).toHaveLength(0);
+  for (const target of received) {
+    const descriptors = defineProperty.mock.calls
+      .filter(
+        ([definedEvent, key]) => definedEvent === target && key !== "admitLifecyclePublication",
+      )
+      .map((call) => call[2]);
+    expect(new Set(descriptors).size).toBe(1);
   }
 });
 

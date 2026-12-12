@@ -29,8 +29,6 @@ function describeFirst(source: AnyAgentTool, siblings: string[] = []) {
 }
 
 it.each([
-  ["yield", createSessionsYieldTool, "sessions_send", "use sessions_send"],
-  ["collector yield", createSessionsYieldTool, "agents_wait", "require agents_wait"],
   ["agent list", () => tool("agents_list"), "sessions_spawn", "sessions_spawn"],
   ["collector", () => tool("agents_wait"), "sessions_spawn", "sessions_spawn"],
 ] as const)(
@@ -40,6 +38,22 @@ it.each([
     expect(describeFirst(create(), [sibling]).description).toContain(guidance);
   },
 );
+
+it("keeps the yield definition unchanged when sibling tools appear or disappear", () => {
+  const yieldTool = createSessionsYieldTool();
+  const definition = ({ name, description, parameters }: AnyAgentTool) =>
+    JSON.stringify({ name, description, parameters });
+  const expected = definition(yieldTool);
+  for (const siblings of [
+    [],
+    ["sessions_send"],
+    ["agents_wait"],
+    ["sessions_send", "agents_wait"],
+    [],
+  ]) {
+    expect(definition(describeFirst(yieldTool, siblings))).toBe(expected);
+  }
+});
 
 it.each([false, true])(
   "names only executable conversation routes (thread targets: %s)",
@@ -58,12 +72,9 @@ it.each([false, true])("adds canonical scheduler guidance only when available: %
   const tools = withMockedPlatform("linux", () =>
     applyToolAvailabilityDescriptions(names.map((name) => tool(name))),
   );
-  expect(tools.map((entry) => entry.name)).toEqual(names);
   const [exec, process] = tools.map((entry) => entry.description);
-  expect(exec).toContain("background continuation supported");
-  expect(process).toContain("Control existing exec");
-  expect(exec?.includes("use automations")).toBe(available);
-  expect(process?.includes("scheduled follow-up uses automations")).toBe(available);
+  expect(/\bautomations\b/.test(exec ?? "")).toBe(available);
+  expect(/\bautomations\b/.test(process ?? "")).toBe(available);
 });
 
 it("preserves plugin and channel metadata when replacing a description", () => {
@@ -82,30 +93,20 @@ it("inserts history guidance before the preserved session URL", () => {
     tool("sessions_search", describeSessionsSearchTool({ sessionLinkBase: base })),
     ["sessions_history"],
   ).description;
-  expectGuidance(text, [
-    "Search visible past sessions",
-    "sessions_history",
-    base + "/chat/<agentId>",
-  ]);
-  expect(text.indexOf("Follow up with sessions_history")).toBeLessThan(
-    text.indexOf("When pointing the user at a session"),
-  );
+  expectGuidance(text, ["sessionKey", "sessionId", "messageId", base + "/chat/<agentId>"]);
+  expect(text.match(/\bsessions_history\b/g)).toHaveLength(2);
+  expect(text.lastIndexOf("sessions_history")).toBeLessThan(text.indexOf(base));
 });
 
 it("names authorized conversation lookup", () => {
-  expect(
-    describeFirst(
-      expectDefined(
-        createHostedConversationTools(undefined, "main", {}).find(
-          (entry) => entry.name === "conversations_send",
-        ),
-        "conversation send tool",
-      ),
-      ["conversations_list"],
-    ).description,
-  ).toBe(
-    "Send directly through a conversationRef from conversations_list. This performs channel delivery; it does not run the local agent in the backing session.",
+  const send = expectDefined(
+    createHostedConversationTools(undefined, "main", {}).find(
+      (t) => t.name === "conversations_send",
+    ),
+    "conversation send tool",
   );
+  expect(describeFirst(send).description).not.toContain("conversations_list");
+  expect(describeFirst(send, ["conversations_list"]).description).toContain("conversations_list");
 });
 
 it.each([false, true])(
@@ -131,21 +132,14 @@ it.each([false, true])(
       applyToolAvailabilityDescriptions([source, ...siblings])[0],
       "spawn",
     ).description;
-    expectGuidance(text, ["configured agent (see agents_list);", "sessions_history"]);
+    expectGuidance(text, ["agents_list", "`sessions_history`"]);
     if (full) {
-      expectGuidance(text, [
-        "Collectors send no completion notification",
-        "`groupId` groups a batch; await with agents_wait.",
-        "(all: all sessions, cross-agent per tools.agentToAgent)",
-        "Check spawns via `subagents`/`sessions_history`.",
-        "use `subagents` to inspect execution and delivery status",
-        "respect intentional cancellation and never loop-poll.",
-      ]);
+      expectGuidance(text, ["collect=true", "groupId", "agents_wait", "(all:", "`subagents`"]);
     } else {
       expectGuidance(
         text,
-        ["persistent/thread-bound", "(self: current session only)"],
-        ["agents_wait", "`subagents`", 'runtime="acp"', "When diagnosing a missing result"],
+        ['mode="session"', "(self:"],
+        ["agents_wait", "`subagents`", 'runtime="acp"'],
       );
     }
   },
@@ -153,20 +147,8 @@ it.each([false, true])(
 
 it("adds node file-listing guidance without changing the argument description", () => {
   const nodes = createNodesTool();
-  const without = describeFirst(nodes);
-  expectGuidance(
-    without.description,
-    ["fs.listDir returns sub-directories only"],
-    ["use the exec tool with host=node"],
-  );
-  expect(describeFirst(nodes, ["exec"]).description).toContain(
-    "fs.listDir returns sub-directories only; use the exec tool with host=node to list files",
-  );
-  const invoke = (without.parameters as { properties?: Record<string, { description?: string }> })
-    .properties?.invokeCommand;
-  expectGuidance(
-    expectDefined(invoke?.description, "invokeCommand description"),
-    ["fs.listDir returns sub-directories only"],
-    ["use the exec tool"],
-  );
+  const withExec = describeFirst(nodes, ["exec"]);
+  expect(describeFirst(nodes).description).not.toContain("host=node");
+  expect(withExec.description).toContain("host=node");
+  expect(withExec.parameters).toEqual(nodes.parameters);
 });

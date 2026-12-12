@@ -12,7 +12,10 @@ import type {
 import type { PluginStateSequencedJournalParams } from "./plugin-state-store.journal.js";
 import type { PluginStateReadRow } from "./plugin-state-store.kernel.js";
 import type { PluginStateMoveEntriesParams } from "./plugin-state-store.moves.worker.js";
-import type { PluginStateRegisterEntryParams } from "./plugin-state-store.retention.js";
+import type {
+  PluginStateNamespaceReplacement,
+  PluginStateRegisterEntryParams,
+} from "./plugin-state-store.retention.js";
 import type {
   PluginStateCompareResult,
   PluginStateEntry,
@@ -29,6 +32,10 @@ type Key = Namespace & { key: string };
 type Register = Omit<PluginStateRegisterEntryParams, "createdAtMs">;
 
 export type PluginStateWorkerRequests = {
+  "pluginState.loadNamespace": {
+    input: Namespace & { maxBytes: number };
+    output: PluginStateReadRow[] | undefined;
+  };
   "pluginState.executeOperation": {
     input: PluginStateOperationInput;
     output: PluginStateOperationResult;
@@ -60,9 +67,7 @@ export type PluginStateWorkerRequests = {
   "pluginState.register": { input: Register; output: void };
   "pluginState.replaceEntry": { input: Register; output: void };
   "pluginState.replace": {
-    input: Omit<Register, "key" | "valueJson" | "ttlMs"> & {
-      entries: readonly Pick<Register, "key" | "valueJson" | "ttlMs">[];
-    };
+    input: PluginStateNamespaceReplacement;
     output: void;
   };
   "pluginState.registerIfAbsent": {
@@ -116,9 +121,11 @@ export type PluginStateReadCommand = SqliteWorkerCommand<
   Pick<PluginStateWorkerOperations, PluginStateReadType>
 >;
 export type PluginStateReadResult = {
-  type: PluginStateReadType;
-  result: PluginStateWorkerOperations[PluginStateReadType]["output"];
-};
+  [Type in PluginStateReadType]: {
+    type: Type;
+    result: PluginStateWorkerOperations[Type]["output"];
+  };
+}[PluginStateReadType];
 
 export function isPluginStateReadCommand(command: {
   type: PropertyKey;
@@ -147,6 +154,7 @@ function writeFailure<
 }
 
 export const pluginStateWorkerOperations = {
+  "pluginState.loadNamespace": readFailure("entries", "Failed to load plugin state namespace."),
   "pluginState.executeOperation": writeFailure(
     "register",
     "Failed to execute plugin state operation.",

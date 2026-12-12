@@ -12,13 +12,9 @@ import { handleLineWebhookEvents } from "./bot-handlers.js";
 import { createLineWebhookSpool } from "./webhook-spool.js";
 
 const DEFAULT_MEDIA_MAX_MB = 10;
-type BuildChannelInboundContext =
-  typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
-
 interface LineBotOptions {
   accountId?: string;
   runtime: RuntimeEnv;
-  buildContext?: BuildChannelInboundContext;
   config: OpenClawConfig;
   onMessage: Parameters<typeof handleLineWebhookEvents>[1]["processMessage"];
 }
@@ -70,7 +66,6 @@ export function createLineBot(opts: LineBotOptions) {
         cfg,
         account,
         runtime,
-        buildContext: opts.buildContext,
         mediaMaxBytes,
         processMessage: opts.onMessage,
         ...(control.turnAdoptionLifecycle

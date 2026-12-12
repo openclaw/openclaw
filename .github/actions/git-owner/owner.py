@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from types import TracebackType
 
 linux = os.environ.get("RUNNER_OS", sys.platform) in ("Linux", "linux")
@@ -19,6 +20,14 @@ cancelled = 0
 closed = False
 git = shutil.which("git")
 checkout_environment = {}
+
+
+def lifetime_fds(environment):
+    # Native children and their hooks/helpers share the enclosing PR lifetime.
+    if os.name == "nt":
+        return ()
+    return ((7,) if environment.get("OPENCLAW_PR_LIFETIME_FILE") else ()) + tuple(
+        item["fd"] for item in json.loads(environment.get("OPENCLAW_PR_LIFETIME_ANCESTORS", "[]")))
 
 
 def cancel(signum, _frame):
@@ -179,6 +188,7 @@ def group_states(pgid, deadline):
             ["ps", "-o", "pgid=,stat=", "-g", str(pgid)], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "COMMAND_MODE": "unix2003"},
+            pass_fds=lifetime_fds(os.environ),
             timeout=max(0.001, deadline - time.monotonic()),
         )
     except subprocess.TimeoutExpired as error:
@@ -350,6 +360,7 @@ def run_git(directory, *arguments, timeout=None, stdout=None, stderr=None, env=N
             command = [sys.executable, "-I", "-S", "-c", bootstrap, str(job), *command]
         else:
             options["start_new_session"] = True
+            options["pass_fds"] = lifetime_fds(environment if environment is not None else os.environ)
         # Signal handlers only latch cancellation, so Popen cannot lose ownership
         # between process creation and saving its handle/group for cleanup.
         child = subprocess.Popen(command, **options)
@@ -359,7 +370,11 @@ def run_git(directory, *arguments, timeout=None, stdout=None, stderr=None, env=N
             if deadline is not None and time.monotonic() >= deadline:
                 timed_out = True
                 raise FetchTimeout()
-            time.sleep(0.05)
+            # Wake on Git exit without delaying cancellation/deadline checks beyond 50ms.
+            try:
+                child.wait(timeout=0.05)
+            except subprocess.TimeoutExpired:
+                pass
     finally:
         # Failed inspection/cleanup permanently fences this policy process. Only
         # verified extinction permits another command, even after a caught error.
@@ -391,21 +406,37 @@ def backoff(seconds):
 
 
 def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
-          blobless=False, retry_failures=False, retry_codes=()):
+          blobless=False, retry_failures=False, retry_codes=(), retry_receive_error=False):
     for attempt in range(1, max_attempts + 1):
-        try:
-            run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
-                    *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
-                    *(["--filter=blob:none"] if blobless else []), "origin", *refs,
-                    timeout=fetch_timeout_seconds, reclaim_locks=True)
-            return
-        except (FetchTimeout, GitFailure) as error:
-            check_cancelled()
-            retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
-            if not retryable or attempt == max_attempts:
-                raise
-            print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
-            backoff(5)
+        # A regular file cannot fill a pipe while run_git waits for its child.
+        with tempfile.TemporaryFile() if retry_receive_error else nullcontext() as stderr:
+            try:
+                run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
+                        *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
+                        *(["--filter=blob:none"] if blobless else []), "origin", *refs,
+                        timeout=fetch_timeout_seconds, reclaim_locks=True, stderr=stderr,
+                        env={"LC_ALL": "C"} if stderr is not None else None)
+                return
+            except (FetchTimeout, GitFailure) as error:
+                check_cancelled()
+                if attempt == max_attempts:
+                    raise
+                retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
+                if not retryable and stderr is not None and isinstance(error, GitFailure) and error.code == 128:
+                    # Status 128 alone also covers permanent errors like missing refs or locks.
+                    start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
+                    stderr.seek(start)
+                    tail = stderr.read(16384)
+                    retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                if not retryable:
+                    raise
+            finally:
+                if stderr is not None and not closed:
+                    stderr.seek(0)
+                    shutil.copyfileobj(stderr, sys.stderr.buffer)
+                    sys.stderr.flush()
+        print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
+        backoff(5)
 
 
 def git_output(directory, *arguments, timeout=None, env=None):
@@ -463,13 +494,24 @@ def checkout_selected_ref():
 def checkout_harness(sha):
     action = ".github/actions/setup-node-env/action.yml"
     node_setup_scripts = ("scripts/lib/pnpm-lockfile-documents.mjs",)
-    evidence_scripts = ("scripts/ios-screenshot-evidence.mjs", "scripts/lib/ios-test-results.mjs", "scripts/lib/direct-run.mjs", "scripts/ci-static-step.sh", "scripts/ci-collect-checks.sh", "scripts/macos-native-runtime-artifact.mjs")
+    security_scripts = (".github/zizmor.yml", "scripts/detect-private-keys.mts", "scripts/ci-production-audit.mjs", "scripts/ci-collect-checks.sh", "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json")
+    evidence_scripts = ("scripts/ios-screenshot-evidence.mjs", "scripts/lib/ios-test-results.mjs", "scripts/lib/direct-run.mjs", "scripts/ci-static-step.sh", "scripts/ci-collect-checks.sh", "scripts/macos-native-runtime-artifact.mjs", "scripts/lib/process-memory.mts", "packages/normalization-core/src/mountinfo-path.ts")
     platform_scripts = ("scripts/lib/swift-toolchain.sh", "scripts/lib/ci-ios-smoke-plan.mjs", "scripts/ci-xcodebuild.py", "scripts/swift-build-cache-metadata.py")
     upgrade_scripts = ("scripts/lib/release-upgrade-baseline.mjs", "scripts/lib/release-version.mjs", "scripts/lib/canonical-json.mjs", "scripts/lib/upgrade-survivor-policy.mjs", "scripts/lib/upgrade-survivor-scenarios.json")
     # Preflight imports these siblings by file-relative paths.
     preflight_scripts = (
         "scripts/ci-build-manifest.mjs",
+        "scripts/ci-resolve-runner-profile.sh",
+        "scripts/lib/ci-blacksmith-capacity.mjs",
+        "scripts/ci-adaptive-priors.mjs",
+        "scripts/lib/actions-artifact-archive.mjs",
+        "scripts/lib/plain-gh.mjs",
+        "scripts/lib/changed-path-facts.mjs",
+        "scripts/lib/ci-test-observations.mjs",
         "scripts/lib/ci-ios-smoke-plan.mjs",
+        "scripts/lib/ci-node-test-capacity.mts",
+        "scripts/lib/vitest-shard-metadata.mts",
+        "scripts/lib/ci-skills-python-plan.mjs",
         "scripts/lib/release-context.mjs",
         "scripts/lib/release-version.mjs",
     )
@@ -479,11 +521,14 @@ def checkout_harness(sha):
         "scripts/generate-npm-package-lock.mts",
         "scripts/changed-lanes.mts",
         "scripts/lib/merge-head-diff-base.mjs",
+        "scripts/lib/npm-lock-package-selection.mjs",
+        "scripts/lib/npm-lock-package-selection.d.mts",
+        "scripts/lib/record-shared.mjs",
+        "scripts/lib/record-shared.d.mts",
     )
     linux_node_scripts = (
         *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
         "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
-        "scripts/ui-browser-runtime-artifact.mjs",
     )
     if kind == "linux-node" and not os.path.isfile(os.path.join(workspace, action)):
         raise GitFailure(1)
@@ -500,7 +545,7 @@ def checkout_harness(sha):
     if sha == os.environ["WORKFLOW_SHA"]:
         # Export the workflow revision from the freshly populated index, replacing
         # retained harness files without updating the index or trusting later edits.
-        pathspecs = [".github/actions", *node_setup_scripts]
+        pathspecs = [".github/actions", *(security_scripts if kind == "security-harness" else node_setup_scripts)]
         if kind in ("platform", "linux-node"):
             pathspecs += evidence_scripts
         elif kind == "preflight":
@@ -549,7 +594,7 @@ def checkout():
         os.makedirs(workspace, exist_ok=True)
         # Every earlier Git group has been drained before deleting its workspace.
         subprocess.run(["find", workspace, "-mindepth", "1", "-maxdepth", "1",
-                        "-exec", "rm", "-rf", "{}", "+"], check=True)
+                        "-exec", "rm", "-rf", "{}", "+"], check=True, pass_fds=lifetime_fds(os.environ))
     run_git(workspace, "init", workspace)
     if kind in ("linux-node", "android"):
         run_git(workspace, "config", "--global", "--add", "safe.directory", workspace)
@@ -570,7 +615,7 @@ def checkout():
     # credential scope ends and test workers create historical worktrees.
     refs.extend(prerequisites)
     fetch(workspace, *refs, prune=True, max_attempts=1 if reset else 3,
-          retry_codes=(124, 137) if kind == "skills" else ())
+          retry_codes=(124, 137) if kind == "skills" else (), retry_receive_error=kind == "platform")
     run_git(workspace, "checkout", *(["--force"] if reset else []), "--detach",
             sha if kind in ("linux-node", "android") else target)
     if kind == "android":
@@ -610,6 +655,13 @@ def main():
     if kind == "prepare":
         raise SystemExit(0)
     workspace = os.environ["GITHUB_WORKSPACE"]
+    if kind == "security-harness":
+        # No candidate code has run: the index still belongs to its trusted checkout.
+        if resolve_ref("HEAD") == os.environ["WORKFLOW_SHA"]:
+            checkout_harness(os.environ["WORKFLOW_SHA"])
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write("reused=true\n")
+        return
     remote = f"https://github.com/{os.environ['CHECKOUT_REPO']}.git"
     # The workflow's token is repository-bound; never lend it to a sibling checkout.
     token = os.environ.pop("CHECKOUT_TOKEN", "")

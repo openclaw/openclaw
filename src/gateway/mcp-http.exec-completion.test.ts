@@ -8,6 +8,8 @@ import {
   prepareSystemAgentRunAdmission,
   type PreparedAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import { buildDefaultTestCliBackend } from "../agents/cli-runner.test-helpers.js";
@@ -18,11 +20,13 @@ import * as preparation from "../agents/cli-runner/prepare.test-support.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import "../auto-reply/dispatch.js";
 import { prewarmConfigDrivenReplyRuntime } from "../auto-reply/reply/get-reply-from-config.runtime.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-batch.js";
+import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -36,7 +40,7 @@ let state: testState.OpenClawTestState;
 let config: OpenClawConfig;
 const contexts: PreparedCliRunContext[] = [];
 const admissions: PreparedAgentRunAdmission[] = [];
-const receipts: sessionEvents.SessionEventReceipt[] = [];
+const receipts: SessionEventReceipt[] = [];
 const sessionKeys: string[] = [];
 const workspacePath = (name: string) => path.join(state.workspaceDir, name);
 const expectMissing = (name: string) =>
@@ -87,8 +91,8 @@ beforeAll(async () => {
     resolveExecutionArgs: ({ baseArgs }) => baseArgs,
   });
   mcp.setMinimalCliPrepareDeps(preparation.setCliRunnerPrepareTestDeps);
-  const enqueue = sessionEvents.enqueueSessionEventForHost;
-  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((...args) => {
+  const enqueue = sessionEvents.enqueueBatchedSessionEventForHost;
+  vi.spyOn(sessionEvents, "enqueueBatchedSessionEventForHost").mockImplementation((...args) => {
     const receipt = enqueue(...args);
     receipts.push(receipt);
     return receipt;
@@ -132,7 +136,7 @@ async function readToolSurface(context: PreparedCliRunContext, signal: AbortSign
 it.for<[string, string, string, string, string[] | undefined]>([
   ["no caller cap", "exec-full", "text", "completed", undefined],
   ["a finite caller cap", "exec-capped", "text", "failed", ["exec", "process", "session_status"]],
-  ["an empty CLI final", "exec-empty", "empty", "failed", undefined],
+  ["an empty CLI final", "exec-empty", "empty", "completed", undefined],
   ["a failed CLI final", "exec-failed", "failed", "failed", undefined],
 ])(
   "retains the CLI surface and enforces completion effects with %s",
@@ -251,6 +255,10 @@ it.for<[string, string, string, string, string[] | undefined]>([
         expect(outcome.error).toBeTruthy();
         expect(outcome).toMatchObject({ delivered: false, deliveryAttempted: false });
       }
+      if (terminal === "empty") {
+        expect(outcome.error).toBeUndefined();
+        expect(outcome).toMatchObject({ delivered: false, deliveryAttempted: false });
+      }
       if (toolsAllow) {
         expect(outcome.error).toContain("Session event permissions were restricted");
       }
@@ -262,3 +270,86 @@ it.for<[string, string, string, string, string[] | undefined]>([
     }
   },
 );
+
+it("keeps the original request's process custody across CLI loopback callbacks", async ({
+  signal,
+}) => {
+  const start = async (label: string) => {
+    const sessionId = `mcp-custody-${label}`;
+    const sessionKey = `agent:main:${sessionId}`;
+    const runId = `${sessionId}-run`;
+    const session = { agentId: "main", sessionKey, sessionId };
+    const storePath = resolveSessionStorePathCore(config.session?.store, { agentId: "main" });
+    sessionKeys.push(sessionKey);
+    const entry = {
+      sessionId,
+      lifecycleRevision: "original",
+      updatedAt: Date.now(),
+      permissionMode: "full" as const,
+    };
+    await replaceSessionEntry({ agentId: "main", sessionKey }, entry);
+    const admission = prepareSystemAgentRunAdmission(config, runId, "main", "exec-custody-test");
+    admissions.push(admission);
+    const context = await withExecRequestTurn(
+      {
+        identity: {
+          ...session,
+          runId,
+          storePath,
+          initiatingPersonalOperator: createTestOperatorAuthority({ profileId: label, scopes: [] }),
+        },
+      },
+      () =>
+        prepareCliRunContext({
+          preparedRunAdmission: admission,
+          config,
+          ...session,
+          sessionEntry: entry,
+          sessionTarget: { ...session, storePath },
+          sessionFile: state.path(`${sessionId}.jsonl`),
+          workspaceDir: state.workspaceDir,
+          cwd: state.workspaceDir,
+          provider: "claude-cli",
+          model: "sonnet",
+          modelHasVision: false,
+          prompt: "Run the held command.",
+          skillsSnapshot: { prompt: "", skills: [] },
+          senderIsOwner: true,
+          runId,
+          timeoutMs: 60_000,
+          abortSignal: signal,
+        }),
+    );
+    contexts.push(context);
+    const call = await connectPreparedTurn(context, signal);
+    const result = await call("tools/call", {
+      command: `node -e "const f=require('node:fs');f.writeFileSync('${label}.started','1');const t=setInterval(()=>{if(f.existsSync('${label}.release')){clearInterval(t);f.writeFileSync('${label}.effect','1')}},10)"`,
+      background: true,
+    });
+    expect(result).toMatchObject({ status: 200, body: { result: { isError: false } } });
+    await vi.waitFor(async () =>
+      expect(await fs.readFile(workspacePath(`${label}.started`), "utf8")).toBe("1"),
+    );
+  };
+  try {
+    await start("selected");
+    await start("unrelated");
+    const cancellation = captureExecRequestCancellation(
+      {},
+      (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
+      { includeIndependentServices: true },
+    );
+    cancellation.cancel();
+    await cancellation.settle();
+    await fs.writeFile(workspacePath("selected.release"), "1");
+    await fs.writeFile(workspacePath("unrelated.release"), "1");
+    await vi.waitFor(async () =>
+      expect(await fs.readFile(workspacePath("unrelated.effect"), "utf8")).toBe("1"),
+    );
+    await expectMissing("selected.effect");
+  } finally {
+    for (const label of ["selected", "unrelated"]) {
+      await fs.writeFile(workspacePath(`${label}.release`), "1");
+    }
+  }
+});

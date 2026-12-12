@@ -46,11 +46,8 @@ export async function withAdminIngress(
   await withTestChannelRegistry(plugin, () =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const fixture = await createAdminIngressFixture(state, authority, channelId);
-      try {
-        await run(fixture);
-      } finally {
-        fixture.unregister();
-      }
+      using _ = { [Symbol.dispose]: () => fixture.unregister() };
+      await run(fixture);
     }),
   );
 }
@@ -123,7 +120,10 @@ export async function createAdminIngressFixture(
     state,
     admins,
     gateway: host.gateway,
+    resolveGatewayContext: host.owner.resolveGatewayContext,
     context,
+    ingress: host.ingress,
+    buildContext: host.buildContext,
     replaceGatewayContext: (replacement?: GatewayRequestContext) => {
       host.replaceGatewayContext(
         replacement ?? ({ getRuntimeConfig: () => cfg } as GatewayRequestContext),

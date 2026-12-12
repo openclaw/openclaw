@@ -4,9 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
-import { createGatewayMethodRegistry } from "../../gateway/methods/registry.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { captureGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "../../gateway/operator-run-recovery.test-support.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
+import { createRequestGatewayMethodRegistry } from "../../gateway/server-methods.js";
 import { cronHandlers } from "../../gateway/server-methods/cron.js";
 import {
   createCronFixture,
@@ -15,10 +20,11 @@ import {
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
 import { dispatchGatewayMethodInProcessRaw } from "../../gateway/server-plugin-in-process-dispatch.js";
-import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { CronEvent } from "../service.js";
 import {
   createAuthorityCronService,
@@ -26,20 +32,15 @@ import {
   resetAuthorityRunHarness,
   withAuthorityTools,
 } from "./run.authority.test-support.js";
-import {
-  loadRunCronIsolatedAgentTurn,
-  makeCronSession,
-  resolveCronSessionMock,
-  runEmbeddedAgentMock,
-} from "./run.test-harness.js";
+import * as harness from "./run.test-harness.js";
 
-const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
+const runCronIsolatedAgentTurn = await harness.loadRunCronIsolatedAgentTurn();
 installRequesterCronAuthorityTestHooks();
 
 beforeEach(resetAuthorityRunHarness);
 
 afterEach(() => {
-  runEmbeddedAgentMock.mockReset();
+  harness.runEmbeddedAgentMock.mockReset();
 });
 
 it.each(["allowed", "senderless", "read-only", "disable", "remove"] as const)(
@@ -53,7 +54,9 @@ it.each(["allowed", "senderless", "read-only", "disable", "remove"] as const)(
       session: { store: sessionStorePath },
       tools: { allow: [AUTOMATIONS_TOOL_NAME, "read"] },
     });
-    resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath: sessionStorePath }));
+    harness.resolveCronSessionMock.mockReturnValue(
+      harness.makeCronSession({ storePath: sessionStorePath }),
+    );
     const fixture = createCronFixture(undefined, config);
     const { context } = fixture;
     context.resolveGatewayContext = () => context;
@@ -62,27 +65,14 @@ it.each(["allowed", "senderless", "read-only", "disable", "remove"] as const)(
       expectDefined(cronHandlers["cron.list"], "cron.list")(options),
     );
     context.getGatewayMethodRegistry = () =>
-      createGatewayMethodRegistry(
-        (
-          [
-            ["cron.add", "operator.admin"],
-            ["cron.run", "operator.write"],
-            ["cron.list", "operator.read"],
-          ] as const
-        ).map(([name, scope]) => ({
-          name,
-          scope,
-          owner: { kind: "core", area: "cron" },
-          handler: name === "cron.list" ? listHandler : expectDefined(cronHandlers[name], name),
-        })),
-      );
+      createRequestGatewayMethodRegistry({ "cron.list": listHandler });
     const toolsReady = createDeferredCore();
     const continueTool = createDeferredCore();
     const finished = createDeferredCore<CronEvent>();
     let offeredTools: string[] = [];
     let toolResult: unknown;
     let toolError: string | undefined;
-    runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) =>
+    harness.runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) =>
       withAuthorityTools(
         params,
         async (constructed) => {
@@ -119,19 +109,49 @@ it.each(["allowed", "senderless", "read-only", "disable", "remove"] as const)(
       },
     });
     context.cron = execution;
-    const client = createOperatorClient({
-      profileName: "manual-tool-authority",
-      scopes: ["operator.read", "operator.write", "operator.admin"],
+    const profile = ensureProfileForEmail("manual-tool-authority@example.test");
+    using resources = new DisposableStack();
+    resources.defer((await prepareUserProfileCatalog()).release);
+    const paired = pairedOperator();
+    const { client } = await createOperatorRecoveryFixture({
+      stateDir,
+      config,
+      context,
+      profileId: profile.id,
+      device: paired,
     });
+    const device = captureGatewayDeviceRevocation(
+      context,
+      { deviceId: paired.deviceId, role: "operator" },
+      () => true,
+      undefined,
+      { isCurrent: () => true, subscribe: () => () => {} },
+    );
+    resources.defer(device.release);
     // The admin request source lives through admission, then closes before the job's tool call.
     const source = expectDefined(
-      await captureGatewayOperatorRunAuthority({ client, context }),
+      await prepareGatewayOperatorRunAuthority({
+        client,
+        context,
+        hasCurrentClientAuthority: device.isCurrent,
+        sourceAuthority: null,
+      }),
       "operator request source",
     );
-    client.internal = { operatorRunAuthority: source.authority };
+    expect(
+      source.authority.recoverySnapshot,
+      source.authority.recoverySnapshotUnavailableReason,
+    ).toBeDefined();
+    client.internal = { ...client.internal, operatorRunAuthority: source.authority };
     const asOperator = <T>(run: () => Promise<T>) =>
       withPluginRuntimeGatewayRequestScope(
-        { client, context, resolveGatewayContext: () => context, isWebchatConnect: () => false },
+        {
+          client,
+          context,
+          resolveGatewayContext: () => context,
+          hasCurrentClientAuthority: device.isCurrent,
+          isWebchatConnect: () => false,
+        },
         run,
       );
     await execution.start();
@@ -146,7 +166,7 @@ it.each(["allowed", "senderless", "read-only", "disable", "remove"] as const)(
           delivery: { mode: "none" },
         }),
       );
-      expect(added).toMatchObject({ ok: true });
+      expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
       const jobId = expectDefined((await fixture.read())[0], "stored job").id;
       const accepted = await asOperator(() =>
         dispatchGatewayMethodInProcessRaw("cron.run", { id: jobId, mode: "force" }),
@@ -180,10 +200,9 @@ it.each(["allowed", "senderless", "read-only", "disable", "remove"] as const)(
       } else {
         expect(toolError).toBeUndefined();
         expect(listHandler).toHaveBeenCalledOnce();
-        // The run gets the job's restricted inventory, not the admin caller's.
+        // Admission keeps the same-job inventory after the admin caller closes.
         expect(toolResult).toMatchObject({
-          details:
-            senderIsOwner === false ? { jobs: [{ id: jobId }] } : { scope: "caller", jobs: [] },
+          details: { jobs: [{ id: jobId }] },
         });
         expect(finishedEvent.status).toBe("ok");
       }

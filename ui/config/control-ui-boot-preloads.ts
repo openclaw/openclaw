@@ -5,6 +5,8 @@ import { controlUiBootEntryRoute, controlUiBootManifestKey } from "./control-ui-
 // These common interactions download beside the route, but evaluate only on use.
 // Include the nested option entries too: opening a menu must not start a second RTT.
 const sharedInteractionEntries = new Set([
+  "ui/src/pages/chat/components/chat-composer-mention-menu-engine.ts",
+  "ui/src/pages/chat/components/chat-composer-emoji-engine.ts",
   "ui/src/pages/chat/components/chat-composer-slash-menu.tsx",
   "ui/src/pages/chat/components/chat-composer-slash-menu-options.tsx",
   "ui/src/pages/chat/components/chat-composer-skill-menu.tsx",
@@ -16,6 +18,7 @@ const sharedInteractionEntries = new Set([
   "ui/src/components/app-sidebar-online.tsx",
 ]);
 const chatInteractionEntries = new Set([
+  "ui/src/pages/chat/chat-composer-capability-host.tsx",
   "ui/src/pages/chat/components/chat-context-breakdown.tsx",
   "ui/src/components/markdown-live.ts",
   // Cached environment facts reveal without another network round trip.
@@ -28,6 +31,10 @@ const chatInteractionEntries = new Set([
   "ui/src/pages/chat/chat-command-dispatch.runtime.ts",
   "ui/src/pages/chat/chat-pane-session-operations.runtime.ts",
   // Image viewers and provider-review dialogs load only when their own UI is needed.
+]);
+const offlineEntries = new Set([
+  "ui/src/components/login-gate-solid.tsx",
+  "ui/src/lib/protocol-validators.generated/history-state.js",
 ]);
 
 export function collectControlUiStaticAssets(
@@ -65,7 +72,7 @@ export function collectControlUiBootAssets(
   }
   const routes = { chat: new Set(initial), new: new Set(initial) };
   const interactions = { chat: new Set<string>(), new: new Set<string>() };
-  const login = new Set(initial);
+  const offline = new Set(initial);
   // Browser admission signs before the shell can become interactive. Download
   // the signer first without evaluating it or requesting its dynamic fallback.
   for (const chunk of chunks) {
@@ -95,14 +102,8 @@ export function collectControlUiBootAssets(
   for (const chunk of chunks) {
     // Optimized dynamic imports can live inside a shared chunk without a facade.
     const entries = chunk.facadeModuleId ? [chunk.facadeModuleId] : Object.keys(chunk.modules);
-    // Forgetting local sign-in or rejecting cached admission must show the real
-    // gate offline, not fail while downloading its optional component.
-    if (
-      entries.some(
-        (id) => controlUiBootManifestKey(id) === "ui/src/components/login-gate-solid.tsx",
-      )
-    ) {
-      collectControlUiStaticAssets(bundle, chunk.fileName, login);
+    if (entries.some((id) => offlineEntries.has(controlUiBootManifestKey(id)))) {
+      collectControlUiStaticAssets(bundle, chunk.fileName, offline);
     }
     for (const route of ["chat", "new"] as const) {
       if (
@@ -134,7 +135,7 @@ export function collectControlUiBootAssets(
   // Grouping can emit dynamic re-export facades that the ungrouped capture did
   // not need. They introduce no code beyond the measured graph, but a warm
   // import still requests their URL (for example, a sidebar controller).
-  for (const assets of [...Object.values(routes), ...Object.values(interactions), login]) {
+  for (const assets of [...Object.values(routes), ...Object.values(interactions), offline]) {
     let added;
     do {
       added = false;
@@ -161,7 +162,7 @@ export function collectControlUiBootAssets(
       }
     }
   }
-  return { initial, ...routes, login, interactionOnly };
+  return { initial, ...routes, offline, interactionOnly };
 }
 
 export function controlUiBootPreloadsPlugin(): Plugin {
@@ -176,6 +177,14 @@ export function controlUiBootPreloadsPlugin(): Plugin {
           return html;
         }
         const assets = collectControlUiBootAssets(bundle);
+        const importedStyles = new Set<string>();
+        for (const output of Object.values(bundle)) {
+          if (output.type === "chunk") {
+            for (const file of output.viteMetadata?.importedCss ?? []) {
+              importedStyles.add(file);
+            }
+          }
+        }
         const templates = (["chat", "new"] as const).map((route) => {
           const links = [...assets[route]]
             // URL assets such as attachment workers belong to the offline cache,
@@ -183,7 +192,7 @@ export function controlUiBootPreloadsPlugin(): Plugin {
             .filter(
               (file) =>
                 !assets.initial.has(file) &&
-                (bundle[file]?.type === "chunk" || file.endsWith(".css")),
+                (bundle[file]?.type === "chunk" || importedStyles.has(file)),
             )
             .map((file) => ({
               tag: "link",
@@ -196,11 +205,10 @@ export function controlUiBootPreloadsPlugin(): Plugin {
                     href: `./${file}`,
                   }
                 : {
-                    rel: "modulepreload",
+                    ...(assets.interactionOnly[route].has(file)
+                      ? { rel: "preload", as: "script", fetchpriority: "low" }
+                      : { rel: "modulepreload" }),
                     crossorigin: "",
-                    // Every route dependency can gate its first frame. Only
-                    // interaction-only hints yield to post-connect requests.
-                    ...(assets.interactionOnly[route].has(file) ? { fetchpriority: "low" } : {}),
                     href: `./${file}`,
                   },
             }));

@@ -133,6 +133,7 @@ export function createCodexSteeringQueue(params: {
     input: CodexUserInput[];
     message: AgentMessage;
   }>;
+  onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
   beforeSubmit?: (items: readonly CodexSteeringCommitItem[]) => Promise<void>;
 }) {
   type PendingSteerMessage = CodexSteeringQueueOptions & {
@@ -509,11 +510,15 @@ export function createCodexSteeringQueue(params: {
       removeDispatchedBatch(clientUserMessageId);
       clearTimeout(confirmationTimers.get(clientUserMessageId));
       confirmationTimers.delete(clientUserMessageId);
+      params.onConsumed?.(batch);
       for (const item of batch) {
         resolveItem(item);
       }
       return true;
     },
+    // Receipts can settle before a terminal tool's release check. Retain the
+    // submitted fact for this native turn, not just its still-pending batches.
+    hasSubmittedMessages: () => dispatchedBatches.size > 0 || acceptedMessages.length > 0,
     getAcceptedMessages: () => acceptedMessages.slice(),
     sealAdmission: sealQueueAdmission,
     drainBeforeCancel() {

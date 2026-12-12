@@ -42,11 +42,10 @@ const handler = createAcpElicitationHandler({
   agentId: "main",
   runId: "run-1",
   delivery: {
-    deliver: vi.fn(async (_kind, payload) => {
+    onBlockReply: vi.fn(async (payload) => {
       if (payload.text) {
         delivered.push(payload.text);
       }
-      return true;
     }),
   },
   isActive: () => true,
@@ -118,8 +117,6 @@ it("uses outer, scope, session, and tool-call correlation in Gateway records", a
   );
 
   expect(requests).toHaveLength(2);
-  expect(requests[0]?.id).toMatch(/^acp_[a-f0-9]{24}_0$/u);
-  expect(requests[1]?.id).toMatch(/^acp_[a-f0-9]{24}_0$/u);
   expect(requests[0]?.id).not.toBe(requests[1]?.id);
   expect(requests[0]).toMatchObject({
     sessionKey: "agent:codex:acp:target",

@@ -1,7 +1,8 @@
-import { replaceCompactionReplayOwnerContent } from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { classifyToolUseResultPairing } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { normalizeOpenAIResponsesToolCallIds } from "../../embedded-agent-helpers/openai.js";
 import {
   mergeConsecutiveUserMessages,
@@ -33,7 +34,7 @@ const REPLAY_TOOL_CALL_NAME_MAX_CHARS = 64;
 function isReplaySafeThinkingTurn(
   content: unknown[],
   allowedToolNames: Set<string> | undefined,
-  isCompleted: ReturnType<typeof createCompletedToolCallPredicate>,
+  isCompleted: (block: RunnerToolCallBlock) => boolean,
 ): boolean {
   const seenToolCallIds = new Set<string>();
   for (const block of content) {
@@ -81,16 +82,27 @@ function sanitizeReplayToolCallInputs(
   allowedToolNames?: Set<string>,
   allowProviderOwnedThinkingReplay?: boolean,
 ) {
-  let changed = false;
+  let out: AgentMessage[] | undefined;
   let droppedAssistantMessages = 0;
-  const out: AgentMessage[] = [];
   const preservedThinkingToolCallIds = new Set<string>();
-  const priorToolCallIds = new Set<string>();
-  const isCompleted = createCompletedToolCallPredicate(messages);
+  const priorToolCallIds = allowProviderOwnedThinkingReplay ? new Set<string>() : undefined;
+  let pairing: ReturnType<typeof classifyToolUseResultPairing> | undefined;
+  let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
+  // Completion only affects names that the current catalog would otherwise change or drop.
+  const isCompleted = (block: RunnerToolCallBlock) =>
+    Boolean(
+      allowedToolNames?.size &&
+      typeof block.name === "string" &&
+      !allowedToolNames.has(block.name.trim()) &&
+      (completed ??= createCompletedToolCallPredicate(
+        messages,
+        (pairing ??= classifyToolUseResultPairing(messages)),
+      ))(block),
+    );
 
   for (const [index, message] of messages.entries()) {
     if (!message) {
-      changed = true;
+      out ??= messages.slice(0, index);
       continue;
     }
     if (
@@ -98,7 +110,7 @@ function sanitizeReplayToolCallInputs(
       message.role !== "assistant" ||
       !Array.isArray(message.content)
     ) {
-      out.push(message);
+      out?.push(message);
       continue;
     }
     if (allowProviderOwnedThinkingReplay && isSignedThinkingReplayAssistantSpan(message)) {
@@ -114,29 +126,31 @@ function sanitizeReplayToolCallInputs(
         replaySafeToolCalls.every(
           (toolCall) =>
             !preservedThinkingToolCallIds.has(toolCall.id) &&
-            (!followingToolResults.displaced || !priorToolCallIds.has(toolCall.id)) &&
+            (!followingToolResults.displaced || !priorToolCallIds?.has(toolCall.id)) &&
             followingToolResults.ids.has(toolCall.id),
         )
       ) {
         for (const toolCall of replaySafeToolCalls) {
           preservedThinkingToolCallIds.add(toolCall.id);
-          priorToolCallIds.add(toolCall.id);
+          priorToolCallIds?.add(toolCall.id);
         }
-        changed ||= followingToolResults.displaced;
-        out.push(message);
+        if (followingToolResults.displaced) {
+          out ??= messages.slice(0, index);
+        }
+        out?.push(message);
       } else {
-        changed = true;
+        out ??= messages.slice(0, index);
         droppedAssistantMessages += 1;
       }
       continue;
     }
 
-    const nextContent: typeof message.content = [];
-    let messageChanged = false;
+    let nextContent: typeof message.content | undefined;
 
-    for (const block of message.content) {
+    for (let contentIndex = 0; contentIndex < message.content.length; contentIndex += 1) {
+      const block = message.content[contentIndex]!;
       if (!isRunnerToolCallBlock(block)) {
-        nextContent.push(block);
+        nextContent?.push(block);
         continue;
       }
 
@@ -145,32 +159,32 @@ function sanitizeReplayToolCallInputs(
         block.id,
         isCompleted(block) ? undefined : allowedToolNames,
       );
-      if (!resolvedName) {
-        messageChanged = true;
+      if (!resolvedName || block.name !== resolvedName) {
+        nextContent ??= message.content.slice(0, contentIndex);
+      }
+      if (resolvedName) {
+        nextContent?.push(block.name === resolvedName ? block : { ...block, name: resolvedName });
+        // Only signed-thinking replay needs prior ids; validation already visited this call.
+        if (typeof block.id === "string") {
+          priorToolCallIds?.add(block.id);
+        }
+      }
+    }
+
+    if (nextContent) {
+      out ??= messages.slice(0, index);
+      if (!nextContent.length) {
+        droppedAssistantMessages += 1;
         continue;
       }
-
-      messageChanged ||= block.name !== resolvedName;
-      nextContent.push(block.name === resolvedName ? block : { ...block, name: resolvedName });
     }
-
-    changed ||= messageChanged;
-    if (nextContent.length === 0 && messageChanged) {
-      droppedAssistantMessages += 1;
-      continue;
-    }
-    const nextMessage = messageChanged
-      ? replaceCompactionReplayOwnerContent(message, nextContent)
-      : message;
-    for (const toolCall of extractToolCallsFromAssistant(nextMessage)) {
-      priorToolCallIds.add(toolCall.id);
-    }
-    out.push(nextMessage);
+    out?.push(nextContent ? { ...message, content: nextContent } : message);
   }
 
   return {
-    messages: changed ? out : messages,
+    messages: out ?? messages,
     droppedAssistantMessages,
+    pairing: out ? undefined : pairing,
   };
 }
 
@@ -301,21 +315,12 @@ export function sanitizeReplayToolCallIdsForStream(params: {
   });
 }
 
-export function sanitizeOpenAIResponsesReplayForStream(messages: AgentMessage[]): AgentMessage[] {
-  const repaired = sanitizeToolUseResultPairingForModel(messages, true);
-  return normalizeOpenAIResponsesToolCallIds(repaired);
-}
-
 export function wrapStreamFnSanitizeMalformedToolCalls(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
   transcriptPolicy?: Pick<
     TranscriptPolicy,
-    | "validateGeminiTurns"
-    | "validateAnthropicTurns"
-    | "preserveSignatures"
-    | "dropThinkingBlocks"
-    | "appendOnlyRuntimeContext"
+    "validateGeminiTurns" | "validateAnthropicTurns" | "preserveSignatures" | "dropThinkingBlocks"
   >,
   provider?: string | null,
 ): StreamFn {
@@ -336,13 +341,10 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
       allowedToolNames,
       allowProviderOwnedThinkingReplay,
     );
-    const isOpenAIResponsesApi =
-      modelApi === "openai-responses" ||
-      modelApi === "openai-chatgpt-responses" ||
-      modelApi === "azure-openai-responses";
+    const responsesApi = isOpenAIResponsesApi(modelApi);
     const replayInputsChanged = sanitized.messages !== messages;
-    let nextMessages = isOpenAIResponsesApi
-      ? sanitizeToolUseResultPairingForModel(sanitized.messages, true)
+    let nextMessages = responsesApi
+      ? sanitizeToolUseResultPairingForModel(sanitized.messages, true, sanitized.pairing)
       : replayInputsChanged
         ? sanitizeToolUseResultPairing(sanitized.messages)
         : sanitized.messages;
@@ -358,25 +360,31 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
       nextMessages = stripTrailingAssistantPrefillTurns(nextMessages);
       strippedTrailingAssistantPrefill ||= nextMessages !== beforeStrip;
     }
-    // Appended Bedrock users need merging without revalidating unchanged signed tools.
-    if (nextMessages === messages) {
-      if (modelApi !== "bedrock-converse-stream") {
-        return baseFn(model, context, options);
-      }
-      nextMessages = mergeConsecutiveUserMessages(nextMessages);
-    } else if (
-      sanitized.droppedAssistantMessages > 0 ||
-      transcriptPolicy?.validateAnthropicTurns ||
-      strippedTrailingAssistantPrefill
+    if (
+      nextMessages !== messages &&
+      (sanitized.droppedAssistantMessages > 0 ||
+        transcriptPolicy?.validateAnthropicTurns ||
+        strippedTrailingAssistantPrefill)
     ) {
       if (transcriptPolicy?.validateGeminiTurns) {
         nextMessages = validateGeminiTurns(nextMessages);
       }
       if (transcriptPolicy?.validateAnthropicTurns) {
         nextMessages = validateAnthropicTurns(nextMessages, {
-          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(transcriptPolicy, modelApi),
+          mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
+          mergeConsecutiveUserTurns: false,
         });
       }
+    }
+    // Merge after prompt replacement and projection, without rewriting stored rows
+    // or revalidating unchanged signed tools.
+    if (transcriptPolicy?.validateAnthropicTurns && shouldMergeConsecutiveTurns(modelApi)) {
+      nextMessages = mergeConsecutiveUserMessages(nextMessages, {
+        preserveContextBoundaries: modelApi !== "bedrock-converse-stream",
+      });
+    }
+    if (responsesApi) {
+      nextMessages = normalizeOpenAIResponsesToolCallIds(nextMessages);
     }
     if (nextMessages === messages) {
       return baseFn(model, context, options);

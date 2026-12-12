@@ -5,6 +5,7 @@ import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { createAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import { getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import type { CapturedAgentRunTerminalWriteContext } from "../infra/agent-run-terminal-writes.js";
+import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -14,21 +15,21 @@ import {
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 type LifecyclePersistenceParams = Parameters<typeof persistGatewaySessionLifecycleEvent>[0];
-type TerminalPersistenceAuthority = {
+type LifecyclePersistenceAuthority = {
   claimId: string;
   lifecycleGeneration: string;
   runId: string;
 };
-type ObservedTerminalPersistenceParams = Omit<
+type ObservedLifecyclePersistenceParams = Omit<
   LifecyclePersistenceParams,
   "assertCommitAllowed" | "event"
 > & {
-  authority?: TerminalPersistenceAuthority;
+  authority?: LifecyclePersistenceAuthority;
   writeContext?: CapturedAgentRunTerminalWriteContext;
   event: AgentEventRuntimePayload;
 };
 
-function assertTerminalAuthority(authority: TerminalPersistenceAuthority): void {
+function assertLifecycleAuthority(authority: LifecyclePersistenceAuthority): void {
   if (
     getAgentRunContextOwnerStatus(
       authority.runId,
@@ -40,9 +41,9 @@ function assertTerminalAuthority(authority: TerminalPersistenceAuthority): void 
   }
 }
 
-function terminalEventAuthority(
+function lifecycleEventAuthority(
   event: LifecyclePersistenceParams["event"],
-): TerminalPersistenceAuthority | undefined {
+): LifecyclePersistenceAuthority | undefined {
   return event.contextClaimId && event.lifecycleGeneration && event.runId
     ? {
         claimId: event.contextClaimId,
@@ -52,7 +53,7 @@ function terminalEventAuthority(
     : undefined;
 }
 
-/** Owns each definitive lifecycle write before optional chat presentation code runs. */
+/** Owns runtime lifecycle writes before optional chat presentation code runs. */
 export function createSessionLifecyclePersistenceOwner() {
   let prepared = new WeakMap<LifecyclePersistenceParams["event"], Promise<void>>();
   const work = new AsyncWorkScope();
@@ -67,15 +68,22 @@ export function createSessionLifecyclePersistenceOwner() {
     );
   };
   const enqueue = (params: LifecyclePersistenceParams) => {
+    const cfg = getRuntimeConfig();
     const target = resolveSessionStoreIdentity({
-      cfg: getRuntimeConfig(),
+      cfg,
       sessionKey: params.sessionKey,
       agentId: params.agentId,
     });
     const persist = prepareGatewaySessionLifecycleEvent(params);
     const key = JSON.stringify([target.agentId, target.canonicalKey]);
     const previous = pendingBySession.get(key);
-    const promise = previous ? previous.then(persist, persist) : persist();
+    const promise = previous
+      ? measureDiagnosticsTimelineSpan("gateway.session_lifecycle.fifo", () => previous, {
+          config: cfg,
+          attributes: { runId: params.event.runId ?? null },
+          omitErrorMessage: true,
+        }).then(persist, persist)
+      : persist();
     pendingBySession.set(key, promise);
     const release = () => {
       if (pendingBySession.get(key) === promise) {
@@ -86,7 +94,7 @@ export function createSessionLifecyclePersistenceOwner() {
     return promise;
   };
 
-  const observe = (params: ObservedTerminalPersistenceParams) => {
+  const observe = (params: ObservedLifecyclePersistenceParams) => {
     const existing = prepared.get(params.event);
     if (existing) {
       return existing;
@@ -104,7 +112,7 @@ export function createSessionLifecyclePersistenceOwner() {
         ...(authority || params.writeContext
           ? {
               assertCommitAllowed: composeSessionSourceAssertion([
-                authority ? () => assertTerminalAuthority(authority) : undefined,
+                authority ? () => assertLifecycleAuthority(authority) : undefined,
                 params.writeContext?.assertCurrent,
               ]),
             }
@@ -128,14 +136,14 @@ export function createSessionLifecyclePersistenceOwner() {
         // Only the original runtime event may reuse its eager definitive write.
         return Promise.reject(createAgentRunStaleLifecycleError());
       }
-      const authority = terminalEventAuthority(params.event);
+      const authority = lifecycleEventAuthority(params.event);
       return track(() =>
         enqueue({
           ...params,
           ...(authority
             ? {
                 assertCommitAllowed: composeSessionSourceAssertion([
-                  () => assertTerminalAuthority(authority),
+                  () => assertLifecycleAuthority(authority),
                   params.assertCommitAllowed,
                 ]),
               }

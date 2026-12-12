@@ -140,7 +140,7 @@ it("publishes memory replacements after projection without exposing private fact
       ...scope,
       facts: {
         kind: "replacement",
-        communicationBinding: JSON.stringify([entry.sessionId, ...Array(12).fill(null)]),
+        communicationBinding: JSON.stringify([entry.sessionId, ...Array(14).fill(null)]),
         membership: [scope.sessionKey, null, [], {}, entry.sessionId],
         lifecycleChanged: false,
       },
@@ -208,7 +208,7 @@ it("does not create a missing cross-agent source while preparing a child", async
 });
 
 it.each(["main", "research"])("adopts transcript-only forks in %s memory", async (childAgent) => {
-  const { child, childKey, forkInput } = await fixture(childAgent);
+  const { parent, child, childKey, entry, forkInput } = await fixture(childAgent);
   const fork = await forkSessionTranscriptFromParent({
     ...forkInput,
     targetSessionId: "pending-child-transcript",
@@ -219,6 +219,17 @@ it.each(["main", "research"])("adopts transcript-only forks in %s memory", async
   expect(pending).toMatchObject(
     history(expect.arrayContaining([expect.objectContaining({ id: "a1" })])),
   );
+  await parent.actor.appendToolResult(
+    transcriptTurnCommand({ ...parent.scope, sessionId: entry.sessionId }, "later-answer", [
+      { eventId: "later", message: answer("Not in the original fork") },
+    ]),
+    authority,
+  );
+  await forkSessionTranscriptFromParent({
+    ...forkInput,
+    targetSessionId: "pending-child-transcript",
+  });
+  expect(await child.readHistory("pending-child-transcript")).toEqual(pending);
   await upsertSessionEntryCore(child.scope, {
     sessionId: "pending-child-transcript",
     updatedAt: 2,

@@ -35,6 +35,10 @@ import {
   recordPairedNodeConnection,
   recordPairedNodeDisconnection,
 } from "../infra/device-pairing-node.js";
+import {
+  deviceAuthTokenForWire,
+  isPersonDeviceAuthToken,
+} from "../infra/device-pairing-token-utils.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
@@ -92,6 +96,7 @@ import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { resolveConnectAuthDecision } from "./server/ws-connection/auth-context.js";
 import { resolveDeviceSignaturePayloadVersion } from "./server/ws-connection/handshake-auth-helpers.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
+import type { QueuedNodeEvent, WatchNodeSession } from "./watch-node-http.types.js";
 
 const BASE_PATH = "/api/nodes/watch";
 const CONNECT_PATH = `${BASE_PATH}/connect`;
@@ -112,24 +117,7 @@ const MAX_PENDING_CHALLENGES_PER_CLIENT = 8;
 const WATCH_COMMANDS = new Set(["device.info", "device.status", "system.notify"]);
 const WATCH_PERMISSIONS = new Set(["notifications"]);
 
-type QueuedNodeEvent = { json: string; byteLength: number };
-
 type PendingChallenge = { clientKey: string; expiresAtMs: number };
-
-type WatchNodeSession = {
-  token: string;
-  nodeId: string;
-  connId: string;
-  invalidatedReason?: string;
-  lastSeenAtMs: number;
-  expiresTimer?: ReturnType<typeof setTimeout>;
-  queue: QueuedNodeEvent[];
-  queuedBytes: number;
-  waiter?: {
-    res: ServerResponse;
-    timer: ReturnType<typeof setTimeout>;
-  };
-};
 
 type WatchNodeHttpRuntimeOptions = {
   nodeRegistry: NodeRegistry;
@@ -227,6 +215,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
   const challenges = new Map<string, PendingChallenge>();
   const sessionsByToken = new Map<string, WatchNodeSession>();
   const sessionsByNodeId = new Map<string, WatchNodeSession>();
+  const pendingDisconnections = new Set<Promise<unknown>>();
   let closed = false;
   const closeSession = (session: WatchNodeSession, reason: string) => {
     if (sessionsByToken.get(session.token) !== session) {
@@ -251,6 +240,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
             nodeId: nodeSession.nodeId,
             connectedAtMs: nodeSession.connectedAtMs,
             pairingGeneration: nodeSession.pairingGeneration,
+            ...(nodeSession.hostStats ? { hostStats: nodeSession.hostStats } : {}),
           }
         : undefined;
     const disconnectedNodeId = options.nodeRegistry.unregister(session.connId);
@@ -263,17 +253,21 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         options.onError?.("watch node disconnect cleanup failed", error);
       }
       if (disconnectHistory && disconnectHistory.nodeId === disconnectedNodeId) {
-        void recordPairedNodeDisconnection({
+        const pending = recordPairedNodeDisconnection({
           nodeId: disconnectHistory.nodeId,
           connectedAtMs: disconnectHistory.connectedAtMs,
           disconnectedAtMs,
+          ...(disconnectHistory.hostStats ? { hostStats: disconnectHistory.hostStats } : {}),
           expectedPairingGeneration: {
             nodeId: disconnectHistory.nodeId,
             key: disconnectHistory.pairingGeneration,
           },
-        }).catch((error: unknown) =>
-          options.onError?.("watch node disconnect persistence failed", error),
-        );
+        })
+          .catch((error: unknown) =>
+            options.onError?.("watch node disconnect persistence failed", error),
+          )
+          .finally(() => pendingDisconnections.delete(pending));
+        pendingDisconnections.add(pending);
       }
     }
   };
@@ -534,6 +528,9 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         authMethod: "token",
         sharedAuthOk: false,
         pendingSharedAuthFailure: false,
+        sharedSecretMatchesDeviceToken: false,
+        personalCredentialSupplied: isPersonDeviceAuthToken(deviceToken ?? undefined),
+        personalCredentialConflict: false,
         ...(bootstrapToken ? { bootstrapTokenCandidate: bootstrapToken } : {}),
         ...(deviceToken
           ? {
@@ -611,7 +608,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           return;
         }
         bootstrapDeviceTokens.push({
-          deviceToken: operatorToken.token,
+          deviceToken: deviceAuthTokenForWire(operatorToken),
           role: operatorToken.role,
           scopes: operatorToken.scopes,
           issuedAtMs: operatorToken.rotatedAtMs ?? operatorToken.createdAtMs,
@@ -1086,13 +1083,13 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         closeSession(session, session.invalidatedReason ?? "device removed");
       }
     },
-    close: () => {
+    close: async () => {
       closed = true;
       for (const session of sessionsByToken.values()) {
         closeSession(session, "gateway shutting down");
       }
       challenges.clear();
+      await Promise.all(pendingDisconnections);
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

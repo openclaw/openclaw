@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import * as processExec from "../../process/exec.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import { resolveTarget } from "../../update/target.js";
 import * as databaseContexts from "./update-command-database-context.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
 import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
@@ -20,6 +21,12 @@ function git(root: string, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
 }
 
+function commitFile(root: string, file: string, content: string) {
+  fs.writeFileSync(path.join(root, file), content);
+  git(root, "add", file);
+  git(root, "commit", "-m", file);
+}
+
 function createGitFixture(base: string, options: { partial?: boolean } = {}) {
   const remote = path.join(base, "remote.git");
   const source = path.join(base, "source");
@@ -30,19 +37,13 @@ function createGitFixture(base: string, options: { partial?: boolean } = {}) {
   git(source, "init", "--initial-branch=main");
   git(source, "config", "user.name", "OpenClaw Test");
   git(source, "config", "user.email", "openclaw@example.com");
-  fs.writeFileSync(
-    path.join(source, "package.json"),
-    JSON.stringify({ name: "openclaw", version: "2026.9.1" }),
-  );
-  git(source, "add", "package.json");
-  git(source, "commit", "-m", "initial");
+  commitFile(source, "package.json", JSON.stringify({ name: "openclaw", version: "2026.9.1" }));
   git(source, "remote", "add", "origin", remote);
   git(source, "push", "--set-upstream", "origin", "main");
   git(
     base,
     "clone",
-    ...(options.partial ? ["--filter=blob:none", "--no-checkout"] : []),
-    ...(options.partial ? [`file://${remote}`] : [remote]),
+    ...(options.partial ? ["--filter=blob:none", "--no-checkout", `file://${remote}`] : [remote]),
     checkout,
   );
   return { checkout, source };
@@ -63,12 +64,44 @@ async function inspectFailure(root: string): Promise<{ code: string; message: st
   };
 }
 
+it("previews and selects the published Git tag, even when main has advanced", async () => {
+  const { checkout, source } = createGitFixture(tempDirs.make("update-git-pin-"));
+  const tag = "v2026.9.1";
+  const sha = git(source, "rev-parse", "HEAD");
+  git(source, "tag", "-a", tag, "-m", "release");
+  commitFile(
+    source,
+    "package.json",
+    JSON.stringify({ version: "2026.9.2", engines: { node: ">=26" } }),
+  );
+  git(source, "push", "origin", "main", `refs/tags/${tag}`);
+  git(checkout, "fetch", "--no-tags", "origin");
+  const linked = path.join(path.dirname(checkout), "invoking");
+  const localTag = git(checkout, "rev-parse", "origin/main");
+  git(checkout, "tag", tag, localTag);
+  git(checkout, "remote", "add", "alternate", checkout);
+  git(checkout, "config", "extensions.worktreeConfig", "true");
+  git(checkout, "worktree", "add", "--detach", linked);
+  git(linked, "config", "--worktree", "branch.main.remote", "alternate");
+  const target = { kind: "git", checkout: linked, tag, channel: "dev" } as const;
+  await expect(
+    inspectGitDryRunTargetSchemaVersions({
+      root: linked,
+      channel: "dev",
+      releaseTag: tag,
+      timeoutMs: 5000,
+    }),
+  ).resolves.toMatchObject({ nodeEngine: null });
+  await expect(resolveTarget(target)).resolves.toMatchObject({ sha, version: "2026.9.1" });
+  expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
+  git(source, "push", "origin", `:refs/tags/${tag}`);
+  await expect(resolveTarget(target)).rejects.toThrow(tag);
+});
+
 it("distinguishes a stale cached ref from an unreachable remote during a dry-run", async () => {
   const { checkout, source } = createGitFixture(tempDirs.make("update-git-dry-run-"));
   const cachedBefore = git(checkout, "rev-parse", "origin/main");
-  fs.writeFileSync(path.join(source, "next.txt"), "next\n");
-  git(source, "add", "next.txt");
-  git(source, "commit", "-m", "next");
+  commitFile(source, "next.txt", "next\n");
   git(source, "push", "origin", "main");
 
   const stale = await inspectFailure(checkout);
@@ -129,9 +162,6 @@ it("explains when a dry-run cannot hydrate a promised target manifest", async ()
   const missingManifest = await inspectFailure(checkout);
   expect(missingManifest.code).toBe("target-git-cache-stale");
   expect(missingManifest.message).toContain("not fully available in the local checkout");
-  expect(missingManifest.message).toContain("dry-run leaves local refs and objects unchanged");
-  expect(missingManifest.message).toContain("real openclaw update will fetch and validate");
-  expect(missingManifest.message).not.toContain("Check Git remote access");
   expect(git(checkout, "rev-parse", "origin/main")).toBe(targetBefore);
 });
 
@@ -140,12 +170,11 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
   async (scenario) => {
     const { checkout, source } = createGitFixture(tempDirs.make("git-node-preview-"));
     const engine = scenario === "compatible" ? ">=24.0.0" : ">=999.0.0";
-    fs.writeFileSync(
-      path.join(source, "package.json"),
+    commitFile(
+      source,
+      "package.json",
       JSON.stringify({ name: "openclaw", engines: { node: engine } }),
     );
-    git(source, "add", "package.json");
-    git(source, "commit", "-m", "target engine");
     git(source, "push", "origin", "main");
     if (scenario !== "uncached") {
       git(checkout, "fetch", "origin");

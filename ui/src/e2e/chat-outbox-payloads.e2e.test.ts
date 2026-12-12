@@ -95,10 +95,10 @@ suite.define(() => {
       const releasePreviewReads = await holdOutboxPreviewReads(page);
       await page.reload();
       await waitForControlUiGatewayReady(page);
-      await paneFor(page)
-        .locator(".chat-send-status")
-        .getByText("Queued", { exact: true })
-        .waitFor();
+      const retainedTurn = paneFor(page).locator(".chat-group.user", { hasText: message });
+      const status = retainedTurn.getByRole("status");
+      await status.filter({ hasText: "Waiting to send" }).waitFor();
+      expect(await retainedTurn.locator("time, .chat-send-status button").count()).toBe(0);
       await expectRequestCountStable(gateway, "chat.send", 0);
       // Automatic replay waits for a private copy of the complete Blob payload.
       expect(await releasePreviewReads()).toBeGreaterThan(0);
@@ -114,6 +114,8 @@ suite.define(() => {
       await expectPayload(page, recovered.attachmentPayload.key);
       const retried = await gateway.waitForRequest("chat.send");
       expect(retried.params).toEqual(sent.params);
+      await status.filter({ hasText: "Sending…" }).waitFor();
+      expect(await retainedTurn.locator(".chat-send-status button").count()).toBe(0);
       await gateway.resolveDeferred("chat.send");
       await expect.poll(async () => (await readQueue(page)).length).toBe(0);
       await expect.poll(() => readPayloadBytes(page, recovered.attachmentPayload!.key)).toBeNull();
@@ -138,6 +140,10 @@ suite.define(() => {
       const isQueueAsset = (text: string) =>
         queueModule.test(text) || text.includes(`/assets/${queueStyles[0]}`);
       await page.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", {
+          configurable: true,
+          value: Object.assign(new EventTarget(), { saveData: true, effectiveType: "4g" }),
+        });
         window.addEventListener("vite:preloadError", (event) => {
           console.debug(
             "outbox-preload-error: " + String((event as Event & { payload?: unknown }).payload),
@@ -169,9 +175,8 @@ suite.define(() => {
       await expect.poll(() => payloadCount(page)).toBe(1);
       await expect.poll(() => composerFor(page).inputValue()).toBe("");
       await expectRequestCountStable(gateway, "chat.send", 0);
-      const reloaded = page.waitForEvent("domcontentloaded");
       await context.setOffline(false);
-      await reloaded;
+      await page.reload({ waitUntil: "domcontentloaded" });
       await gateway.setOnline(true);
       const sent = await gateway.waitForRequest("chat.send");
       expectAttachmentSend(sent.params, { message, idempotencyKey: queued.sendRunId });
@@ -260,7 +265,10 @@ suite.define(() => {
           .poll(async () => (await readQueue(removedDuplicate))[0]?.attachmentPayload?.key)
           .not.toBe(original.attachmentPayload?.key);
         await expect.poll(() => payloadCount(page)).toBe(3);
+        // Routine replay is quiet; discard remains available when delivery needs reconnecting.
+        await disconnect(removedDuplicate, removalGateway);
         await paneFor(removedDuplicate)
+          .locator('.chat-send-status[data-send-state="waiting-reconnect"]')
           .getByRole("button", { name: "Discard", exact: true })
           .click();
         await expect.poll(() => payloadCount(page)).toBe(2);
@@ -314,11 +322,8 @@ suite.define(() => {
       await duplicate.addInitScript((eventName) => {
         const manager = navigator.locks;
         const nativeRequest = manager.request.bind(manager);
-        let release!: () => void;
         let released = false;
-        const latch = new Promise<void>((resolve) => {
-          release = resolve;
-        });
+        const { promise: latch, resolve: release } = Promise.withResolvers<void>();
         window.addEventListener(
           eventName,
           () => {

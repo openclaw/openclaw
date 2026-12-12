@@ -13,7 +13,7 @@ import {
   conversationRef,
 } from "../config/sessions/conversation-delivery-store.test-support.js";
 import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
-import { readExactSessionEntryRowForCanonicalRepair } from "../config/sessions/session-accessor.sqlite-canonical-repair.js";
+import { readExactSessionEntryRowForCanonicalRepair } from "../config/sessions/session-accessor.sqlite-canonical-read.js";
 import { readSessionDeliveryRepairInventory } from "../config/sessions/session-accessor.sqlite-delivery-repair.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
@@ -130,6 +130,8 @@ async function withRelativeStore(
   }) => Promise<void>,
 ) {
   await withDoctorConfigPreflightHome(async (home) => {
+    fs.writeFileSync(path.join(home, "package.json"), '{"name":"openclaw"}');
+    mocks.packageRoot.mockReturnValue(home);
     const stateDir = path.join(home, ".openclaw");
     const workspace = path.join(stateDir, "workspace");
     fs.mkdirSync(workspace, { recursive: true });
@@ -141,12 +143,9 @@ async function withRelativeStore(
     };
     await writeOpenClawConfig(home, cfg);
     await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
-      const cwd = vi.spyOn(process, "cwd").mockReturnValue(home);
-      try {
-        await run({ home, cfg, canonical: agentDatabase(stateDir), legacy: agentDatabase(home) });
-      } finally {
-        cwd.mockRestore();
-      }
+      using _ = vi.spyOn(process, "cwd").mockReturnValue(home);
+
+      await run({ home, cfg, canonical: agentDatabase(stateDir), legacy: agentDatabase(home) });
     });
   });
 }
@@ -271,7 +270,7 @@ it.each(["history", "sharing"] as const)(
   },
 );
 
-it.each(["completed", "created", "queued", "unknown", "outbox", "goal", "archive"] as const)(
+it.each(["completed", "created", "queued", "unknown", "outbox", "archive"] as const)(
   "preserves delivery evidence and refuses unsettled %s state before retiring the source",
   async (state) => {
     await withDoctorConfigPreflightHome(async (home) => {
@@ -318,12 +317,6 @@ it.each(["completed", "created", "queued", "unknown", "outbox", "goal", "archive
                 "INSERT INTO context_engine_turn_outbox (advancement_key, engine_id, session_id, payload_json, created_at) VALUES ('pending', 'synthetic', 'receipt-session', '{}', 100)",
               )
               .run();
-          } else if (state === "goal") {
-            database.db
-              .prepare(
-                "INSERT INTO session_goal_operations (session_key, operation_id, session_id, request_fingerprint, result_json, expires_at) VALUES (?, 'pending-goal', 'receipt-session', 'request', '{}', ?)",
-              )
-              .run(key, Date.parse("2100-01-01T00:00:00Z"));
           } else if (state === "archive") {
             ensureSessionTranscriptArchiveSchema(database.db);
             const archive = Buffer.from('{"type":"session","id":"archived"}\n');
@@ -362,9 +355,7 @@ it.each(["completed", "created", "queued", "unknown", "outbox", "goal", "archive
         await expect(repairOwner(cfg)).rejects.toThrow("retired source");
         expect(inventory(canonical)).toEqual(sourceEvidence);
       } else {
-        await expect(repairOwner(cfg)).rejects.toThrow(
-          /pending|goal-operation|transcript archives/,
-        );
+        await expect(repairOwner(cfg)).rejects.toThrow(/pending|transcript archives/);
         expect(readSession(canonical, key)).toEqual({ found: true, value: undefined });
         expect(readSession(legacy, key)).toEqual(original);
         expect(inventory(legacy)).toEqual(sourceEvidence);

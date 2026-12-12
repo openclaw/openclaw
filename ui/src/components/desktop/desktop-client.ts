@@ -1,7 +1,10 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { DesktopSizingMode } from "./desktop-panel-state.ts";
+import { openDesktopSocket } from "./desktop-socket.ts";
 
 export type DesktopDisconnectDetail = {
   clean: boolean;
@@ -101,22 +104,8 @@ function createDesktopViewport(host: HTMLElement) {
   };
 }
 
-type DesktopConnectOptions = {
-  background?: string;
-  credentials?: { username?: string; password?: string };
-  gatewayUrl?: string;
-  isCurrent: () => boolean;
-  onConnect?: () => void;
-  onDisconnect?: (detail: DesktopDisconnectDetail) => void;
-  onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
-  canResize?: boolean;
-  sizingMode?: DesktopSizingMode;
-  target: HTMLElement;
-  viewOnly: boolean;
-  wsUrl: string;
-};
-
 export type DesktopConnectionHandle = {
+  readonly clipboardText?: string;
   disconnect(): void;
   disableInput(): void;
   setPresented(presented: boolean): boolean;
@@ -129,6 +118,7 @@ export type DesktopConnectionHandle = {
 type RfbClient = EventTarget & {
   background: string;
   disconnect(): void;
+  clipboardPasteFrom(text: string): void;
   sendKey(keysym: number, code: string | null, down?: boolean): void;
   scaleViewport: boolean;
   resizeSession: boolean;
@@ -144,20 +134,37 @@ type RfbConstructor = new (
 const loadDefaultRfb = async () => {
   // @novnc/novnc 1.7 exports RFB from the package root; keeping this import
   // here ensures the substantial client stays in the lazy desktop chunk.
-  const module = (await import("@novnc/novnc")) as { default: RfbConstructor };
+  const module = (await retryControlUiImport(() => import("@novnc/novnc"))) as {
+    default: RfbConstructor;
+  };
   return module.default;
 };
 
 /** Thin owner for one noVNC RFB lifecycle. */
 export class DesktopClient {
-  async connect(options: DesktopConnectOptions): Promise<DesktopConnectionHandle> {
+  async connect(options: {
+    background?: string;
+    credentials?: { username?: string; password?: string };
+    gatewayUrl?: string;
+    isCurrent: () => boolean;
+    onConnect?: () => void;
+    onClipboardChange?: () => void;
+    platform?: string;
+    onDisconnect?: (detail: DesktopDisconnectDetail) => void;
+    onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
+    canResize?: boolean;
+    sizingMode?: DesktopSizingMode;
+    target: HTMLElement;
+    viewOnly: boolean;
+    wsUrl: string;
+  }): Promise<DesktopConnectionHandle> {
     const Rfb = await loadDefaultRfb();
     const wsUrl = resolveGatewayWebSocketUrl(options.wsUrl, options.gatewayUrl);
     // The socket claims control before RFB authentication; canceled lazy loads must not open it.
     if (!options.isCurrent()) {
       throw new DOMException("Desktop connection is no longer current", "AbortError");
     }
-    const socket = new WebSocket(wsUrl);
+    const socket = openDesktopSocket(wsUrl);
     let closeDetail: Pick<CloseEvent, "code" | "reason"> | undefined;
     const trackSocketClose = (event: CloseEvent) => {
       closeDetail = { code: event.code, reason: event.reason };
@@ -203,6 +210,11 @@ export class DesktopClient {
       });
     const heldKeys = new Map<string, KeyboardEvent>();
     const activePointers = new Set<number>();
+    let clipboardText: string | undefined;
+    let copyRequested = false;
+    const cancelCopy = () => {
+      copyRequested = false;
+    };
     const trackKeyDown = (event: KeyboardEvent) => {
       const code = event.code || event.key;
       // noVNC completes virtual presses and macOS CapsLock toggles on keydown.
@@ -225,9 +237,70 @@ export class DesktopClient {
       }
       heldKeys.clear();
     };
-    const trackPointerDown = (event: PointerEvent) => activePointers.add(event.pointerId);
+    const ownsClipboardGesture = () =>
+      connected &&
+      !rfb.viewOnly &&
+      !retired &&
+      options.isCurrent() &&
+      options.target.ownerDocument.hasFocus() &&
+      options.target.contains(options.target.ownerDocument.activeElement);
+    const guestMeta = /^(darwin|macos)$/iu.test(options.platform ?? "");
+    const clipboardPress = (key: string) => {
+      // Keep physical modifiers balanced, including when Command on this computer
+      // needs to become Control on the desktop. Shift stays down for terminal paste.
+      const held = [...heldKeys.values()].filter((e) => e.key === "Meta" || e.key === "Control");
+      for (const event of held) {
+        dispatchKeyboardEvent(cloneKeyboardEvent(event, "keyup"));
+      }
+      const code = guestMeta ? "MetaLeft" : "ControlLeft";
+      const keysym = guestMeta ? 0xffeb : 0xffe3;
+      rfb.sendKey(keysym, code, true);
+      rfb.sendKey(key.charCodeAt(0), "Key" + key.toUpperCase());
+      rfb.sendKey(keysym, code, false);
+      for (const event of held) {
+        dispatchKeyboardEvent(cloneKeyboardEvent(event));
+      }
+    };
+    const clipboardKeyDown = (event: KeyboardEvent) => {
+      if (!event.isTrusted || !ownsClipboardGesture() || event.altKey || event.isComposing) {
+        return;
+      }
+      const modifier =
+        event.ctrlKey !== event.metaKey && (isApplePlatform() ? event.metaKey : event.ctrlKey);
+      const key = event.key.toLowerCase();
+      copyRequested = modifier && (key === "c" || key === "x");
+      if (copyRequested && (event.metaKey || guestMeta)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        clipboardPress(key);
+      } else if (modifier && key === "v") {
+        // Let the browser deliver an actual paste, rather than asking the guest
+        // to paste its old clipboard or requesting ambient clipboard access.
+        event.stopImmediatePropagation();
+      }
+    };
+    const paste = (event: ClipboardEvent) => {
+      if (!event.isTrusted || !ownsClipboardGesture()) {
+        return;
+      }
+      event.stopPropagation();
+      event.preventDefault();
+      if (!event.clipboardData?.types.includes("text/plain")) {
+        return;
+      }
+      rfb.clipboardPasteFrom(event.clipboardData.getData("text/plain"));
+      clipboardPress("v");
+    };
+    const trackPointerDown = (event: PointerEvent) => {
+      cancelCopy();
+      activePointers.add(event.pointerId);
+    };
     const trackPointerUp = (event: PointerEvent) => activePointers.delete(event.pointerId);
     const inputListeners = [
+      listen(options.target, "keydown", clipboardKeyDown, true),
+      listen(options.target, "paste", paste),
+      listen(options.target, "focusout", cancelCopy),
+      listen(window, "blur", cancelCopy),
       listen(options.target, "keydown", trackKeyDown, true),
       listen(options.target, "keyup", trackKeyUp, true),
       listen(options.target, "pointerdown", trackPointerDown, true),
@@ -242,6 +315,8 @@ export class DesktopClient {
     };
     const disableInput = () => {
       releaseHeldKeys();
+      cancelCopy();
+      clipboardText = undefined;
       inputDisabled = true;
       rfb.resizeSession = false;
       rfb.viewOnly = true;
@@ -265,6 +340,20 @@ export class DesktopClient {
     applySizing();
     // noVNC's EventTargetMixin ignores listener options, including AbortSignal.
     const stopRfb = [
+      listen(rfb, "clipboard", (event) => {
+        // A guest can publish clipboard changes without a user copying anything.
+        if (retired || rfb.viewOnly || !options.isCurrent()) {
+          return;
+        }
+        // SAFETY: noVNC emits clipboard as a CustomEvent with the decoded text in detail.text.
+        const { text } = (event as CustomEvent<{ text: string }>).detail;
+        clipboardText = text;
+        if (copyRequested && ownsClipboardGesture() && navigator.userActivation?.isActive) {
+          cancelCopy();
+          void copyToClipboard(text, ownsClipboardGesture);
+        }
+        options.onClipboardChange?.();
+      }),
       listen(rfb, "connect", () => {
         if (retired || !options.isCurrent()) {
           disableInput();
@@ -293,6 +382,9 @@ export class DesktopClient {
       }),
     ];
     return {
+      get clipboardText() {
+        return rfb.viewOnly ? undefined : clipboardText;
+      },
       disconnect: () => {
         if (!retired) {
           retired = true;
@@ -314,6 +406,8 @@ export class DesktopClient {
           return false;
         }
         if (!presented) {
+          cancelCopy();
+          clipboardText = undefined;
           releaseHeldKeys();
         }
         rfb.resizeSession = false;

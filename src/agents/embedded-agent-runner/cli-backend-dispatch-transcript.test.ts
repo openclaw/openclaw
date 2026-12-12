@@ -1,4 +1,6 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createCliDispatchTranscriptRecorder } from "./cli-backend-dispatch-transcript.js";
 
 const appendTranscriptMessage = vi.hoisted(() => vi.fn());
@@ -48,8 +50,12 @@ beforeEach(() => {
   appendTranscriptMessage.mockResolvedValue({ appended: true, message: {}, messageId: "m" });
 });
 
-it.each(["wrapped", "bare-array"])("mirrors %s recall tool results", async (shape) => {
+const recallCases = ["wrapped", "bare-array", "quarantined", "ambiguous"] as const;
+it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
   const recorder = createRecorder();
+  if (shape === "ambiguous") {
+    recorder.noteToolResultTaint();
+  }
   const details = shape === "wrapped" ? recallDetails : undefined;
   const result = shape === "wrapped" ? { content: recallContent, details } : recallContent;
   recorder.noteToolEvent({
@@ -62,6 +68,8 @@ it.each(["wrapped", "bare-array"])("mirrors %s recall tool results", async (shap
     ...recallCall,
     result,
     isError: false,
+    resultContentSource:
+      shape === "wrapped" ? "network" : shape === "quarantined" ? "untrusted-memory" : undefined,
   });
   await recorder.finalize("Lemon pepper.");
 
@@ -93,30 +101,42 @@ it.each(["wrapped", "bare-array"])("mirrors %s recall tool results", async (shap
     },
     assistantMessage("Lemon pepper.", "stop"),
   ]);
+  const metadata = messages()
+    .slice(1)
+    .map((message) => message["__openclaw"]);
+  expect(metadata).toEqual([
+    undefined,
+    shape === "wrapped" ? { resultContentSource: "network" } : undefined,
+    shape === "bare-array" ? undefined : { turnTainted: true },
+  ]);
 });
 
-it("persists network-result taint on the result and subsequent assistant", async () => {
+// Later turns replay the mirrored row, so it is bounded like a live result.
+it("bounds a long CLI tool result and saves its full text", async () => {
+  const huge = `${"cli row\n".repeat(20_000)}CLI-END`;
   const recorder = createRecorder();
+  recorder.noteToolEvent({ phase: "start", toolName: "Bash", toolCallId: "call-big" });
   recorder.noteToolEvent({
     phase: "result",
-    toolName: "fake_web_tool",
-    result: { content: textContent("untrusted page") },
-    isError: false,
-    resultContentSource: "network",
+    toolName: "Bash",
+    toolCallId: "call-big",
+    result: huge,
   });
-  await recorder.finalize("summary");
+  await recorder.finalize("done");
 
-  expect(messages()[1]).toMatchObject({
-    role: "toolResult",
-    __openclaw: { resultContentSource: "network" },
-  });
-  expect(messages()[2]).toMatchObject({
-    role: "assistant",
-    __openclaw: { turnTainted: true },
-  });
+  const stored = messages().find((message) => message.role === "toolResult")!;
+  const text = (stored.content as Array<{ text: string }>)[0]!.text;
+  const spill = isRecord(stored.details) ? stored.details.spill : undefined;
+  const file = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
+  onTestFinished(() => fs.rm(file, { force: true }));
+  expect(text.length).toBeLessThan(huge.length);
+  expect(text).toContain(`Full output: ${file}`);
+  expect(text).toMatch(/CLI-END/u);
+  expect(await fs.readFile(file, "utf8")).toContain(huge);
 });
 
-it("appends tool records incrementally for the live terminal-search watcher", async () => {
+it("survives a failed append and publishes later tool records before finalization", async () => {
+  appendTranscriptMessage.mockRejectedValueOnce(new Error("store unavailable"));
   const recorder = createRecorder();
   recorder.noteToolEvent({
     phase: "result",
@@ -131,7 +151,8 @@ it("appends tool records incrementally for the live terminal-search watcher", as
       isError: true,
     });
   });
-  await recorder.finalize();
+  await expect(recorder.finalize("text")).resolves.toBeUndefined();
+  expect(messages().at(-1)).toMatchObject(assistantMessage("text", "stop"));
 });
 
 it.each([
@@ -141,26 +162,22 @@ it.each([
   const recorder = createRecorder();
   recorder.noteAssistantText("partial before kill");
   recorder.flushAssistantSnapshot();
-  await vi.waitFor(() => {
-    expect(assistants()).toHaveLength(1);
+  recorder.noteToolEvent({
+    phase: "result",
+    ...recallCall,
+    resultContentSource: "untrusted-memory",
   });
+  await vi.waitFor(() => expect(assistants()).toHaveLength(1));
   await recorder.finalize(finalText);
   expect(assistants()).toHaveLength(count);
+  expect(assistants()[0]?.message["__openclaw"]).toBeUndefined();
+  if (finalText) {
+    expect(assistants().at(-1)?.message["__openclaw"]).toEqual({ turnTainted: true });
+  }
   expect(assistants()[0]?.message).toMatchObject(
     assistantMessage("partial before kill", "aborted"),
   );
-  expect(assistants()[0]?.scope).toMatchObject(scope);
   if (finalText) {
     expect(assistants()[1]?.message).toMatchObject(assistantMessage(finalText, "stop"));
   }
-});
-
-it("survives append failures without failing the run or later appends", async () => {
-  appendTranscriptMessage.mockRejectedValueOnce(new Error("store unavailable"));
-  const recorder = createRecorder();
-  recorder.noteToolEvent({ phase: "result", toolName: "memory_search", isError: false });
-  await expect(recorder.finalize("text")).resolves.toBeUndefined();
-  expect(messages().map(({ role }) => role)).toEqual(
-    expect.arrayContaining(["toolResult", "assistant"]),
-  );
 });

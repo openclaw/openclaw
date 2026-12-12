@@ -1,7 +1,12 @@
 import { For, Show, createMemo } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
-import { projectUpdateRun, updateRunStepOwner } from "../app/update-run-projection.ts";
+import {
+  formatUpdateRunDuration,
+  projectUpdateRun,
+  updateRunStepOwner,
+} from "../app/update-run-projection.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { useStreamAutoFollow } from "../lib/reactive/stream-auto-follow.ts";
@@ -56,9 +61,17 @@ function ReportHeadline(props: { headline: string }) {
   );
 }
 
-function RunStep(props: { step: UpdateRunStep; label?: string }) {
+function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number }) {
   const label = () => props.label ?? formatUpdateRunStepLabel(props.step.step);
   const status = () => t(`updates.run.step.${props.step.status}`);
+  // Live elapsed time only; an ETA or percentage would be a guess.
+  const elapsed = () =>
+    props.step.status === "in_progress" &&
+    props.step.startedAtMs !== undefined &&
+    props.nowMs !== undefined &&
+    props.nowMs >= props.step.startedAtMs
+      ? formatUpdateRunDuration(props.nowMs - props.step.startedAtMs)
+      : null;
   return (
     <li
       class={["update-run-view__step", `update-run-view__step--${props.step.status}`]}
@@ -78,12 +91,21 @@ function RunStep(props: { step: UpdateRunStep; label?: string }) {
           </pre>
         </details>
       </Show>
-      <span class="update-run-view__step-status">{status()}</span>
+      <span class="update-run-view__step-status">
+        {status()}
+        <Show when={elapsed()}>{(value) => <> · {value()}</>}</Show>
+      </span>
     </li>
   );
 }
 
-export function UpdateRunView(props: { run: UpdateRunRecord | null; connected: boolean }) {
+export function UpdateRunView(props: {
+  run: UpdateRunRecord | null;
+  connected: boolean;
+  serving?: UpdateRunServingIdentity;
+  /** A ticking clock shows elapsed time on running steps. */
+  nowMs?: number;
+}) {
   let details: HTMLPreElement | undefined;
   let steps: HTMLOListElement | undefined;
   const identity = () => props.run?.runId;
@@ -101,7 +123,7 @@ export function UpdateRunView(props: { run: UpdateRunRecord | null; connected: b
   });
   const view = createMemo(() => {
     i18nRevision();
-    return props.run ? projectUpdateRun(props.run, props.connected) : null;
+    return props.run ? projectUpdateRun(props.run, props.connected, props.serving) : null;
   });
   return (
     <openclaw-update-run-view>
@@ -129,7 +151,7 @@ export function UpdateRunView(props: { run: UpdateRunRecord | null; connected: b
             <Show when={current().phases.length}>
               <ol class="update-run-view__phases" aria-label={t("updates.run.phases")}>
                 <For each={current().phases} keyed={false}>
-                  {(phase) => <RunStep step={phase()} label={phase().label} />}
+                  {(phase) => <RunStep step={phase()} label={phase().label} nowMs={props.nowMs} />}
                 </For>
               </ol>
             </Show>
@@ -147,14 +169,14 @@ export function UpdateRunView(props: { run: UpdateRunRecord | null; connected: b
                   onScroll={stepsFollow.handleScroll}
                 >
                   <For each={current().steps} keyed={false}>
-                    {(step) => <RunStep step={step()} />}
+                    {(step) => <RunStep step={step()} nowMs={props.nowMs} />}
                   </For>
                 </ol>
               </details>
             </Show>
             <details
               class="update-run-view__diagnostics"
-              open
+              open={!current().terminal}
               onToggle={(event) => event.currentTarget.open && logFollow.schedule(true)}
             >
               <summary>
@@ -179,7 +201,13 @@ export function UpdateRunView(props: { run: UpdateRunRecord | null; connected: b
               </pre>
             </details>
             <Show when={current().oracles.length}>
-              <ul class="update-run-view__oracles" aria-label={t("updates.run.verification")}>
+              <Show when={current().historicalVerificationLabel}>
+                {(label) => <strong>{label()}</strong>}
+              </Show>
+              <ul
+                class="update-run-view__oracles"
+                aria-label={current().historicalVerificationLabel ?? t("updates.run.verification")}
+              >
                 <For each={current().oracles}>
                   {(oracle) => (
                     <li
@@ -199,13 +227,7 @@ export function UpdateRunView(props: { run: UpdateRunRecord | null; connected: b
               </ul>
             </Show>
             <Show when={current().terminal}>
-              <section
-                class={[
-                  "update-run-view__report",
-                  { [`update-run-view__report--${props.run?.status}`]: !current().reconciled },
-                ]}
-                aria-label={t("updates.run.report")}
-              >
+              <section class="update-run-view__report" aria-label={t("updates.run.report")}>
                 <h4>
                   <ReportHeadline headline={current().report.headline} />
                 </h4>

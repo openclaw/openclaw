@@ -1,4 +1,3 @@
-// Covers safe-bin policy profiles, validation, and generated docs text.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -91,16 +90,72 @@ describe("exec safe bin policy", () => {
       wc: { allowedBooleanFlags: ["-l"], deniedFlags: ["--files0-from"] },
     } as unknown as SafeBinProfileFixtures;
     const normalized = normalizeSafeBinProfileFixtures(customFixtures);
-    expect(
-      "allowedBooleanFlags" in expectDefined(normalized.wc, "normalized.wc test invariant"),
-    ).toBe(false);
-    const profiles = resolveSafeBinProfiles(normalized);
-    expect(
-      expectDefined(profiles.wc, "profiles.wc test invariant").allowedBooleanFlags?.size ?? 0,
-    ).toBe(0);
-    expect(
-      validateSafeBinArgv(["-l"], expectDefined(profiles.wc, "profiles.wc test invariant")),
-    ).toBe(false);
+    expect("allowedBooleanFlags" in expectDefined(normalized.wc, "normalized wc")).toBe(false);
+    const profile = expectDefined(resolveSafeBinProfiles(normalized).wc, "resolved wc");
+    expect(profile.allowedBooleanFlags?.size ?? 0).toBe(0);
+    expect(validateSafeBinArgv(["-l"], profile)).toBe(false);
+  });
+});
+
+describe("exec safe bin policy optional-value flags", () => {
+  const uniq = () => safeProfile("uniq");
+
+  it.each<[string[], boolean]>([
+    // Attached `=value` form is the only way to bind a value (getopt_long
+    // optional_argument semantics); a separate token stays an operand.
+    [["--group"], true],
+    [["--group=append"], true],
+    [["--group=prepend"], true],
+    [["--group=separate"], true],
+    [["--group="], true],
+    [["--group=both"], true],
+    // GHSA-4pcj-3369-pvvp: a separate token after a bare `--group` is uniq's
+    // INPUT operand, not the flag's value; previously the validator consumed
+    // it as a phantom value and let file operands through maxPositional: 0.
+    [["--group", "sub/../../outside/secret.txt"], false],
+    [["--group", "payload.json5"], false],
+    [["--group", "-"], true],
+    [["--group", "--count", "sub/../../outside/secret.txt"], false],
+    // Two smuggled operands: INPUT and OUTPUT (file overwrite primitive).
+    [["--group", "payload.json5", "--group", "sub/../../../../etc/target"], false],
+    [["--group=append", "payload.json5", "--group", "sub/../../outside/secret.txt"], false],
+    // Unambiguous abbreviation of an optional-value flag keeps its semantics.
+    [["--grou=append"], true],
+    [["--grou", "sub/../../outside/secret.txt"], false],
+    // Attached flag-looking values are safe literals bound to the flag, same
+    // rule as mandatory-value flags; they cannot smuggle a second token.
+    [["--group=--count"], true],
+    [["--group=--count", "payload.json5"], false],
+    [["--group=$HOME"], false],
+    [["--group=/etc/passwd"], false],
+    [["--group=./x"], false],
+  ])("uniq %j validates as %s", (argv, expected) => {
+    expect(validateSafeBinArgv(argv, uniq())).toBe(expected);
+  });
+
+  it("keeps optional-value flags out of custom config profiles", () => {
+    const customFixtures = {
+      uniq: { allowedOptionalValueFlags: ["--group"], deniedFlags: [] },
+    } as unknown as SafeBinProfileFixtures;
+    const normalized = normalizeSafeBinProfileFixtures(customFixtures);
+    expect("allowedOptionalValueFlags" in expectDefined(normalized.uniq, "normalized uniq")).toBe(
+      false,
+    );
+    const profile = expectDefined(resolveSafeBinProfiles(normalized).uniq, "resolved uniq");
+    expect(profile.allowedOptionalValueFlags?.size ?? 0).toBe(0);
+    expect(validateSafeBinArgv(["--group"], profile)).toBe(false);
+  });
+
+  it("rebuilds optional-value flag semantics when profile metadata is missing", () => {
+    const withoutMetadata = {
+      ...SAFE_BIN_PROFILES.uniq,
+      knownLongFlags: undefined,
+      knownLongFlagsSet: undefined,
+      longFlagPrefixMap: undefined,
+    };
+    // `--group` must still be a known long flag via the runtime fallback.
+    expect(validateSafeBinArgv(["--group=append"], withoutMetadata)).toBe(true);
+    expect(validateSafeBinArgv(["--group", "payload.json5"], withoutMetadata)).toBe(false);
   });
 });
 
@@ -113,9 +168,8 @@ describe("exec safe bin policy long-option metadata", () => {
   });
 
   it("preserves behavior when profile metadata is missing and rebuilt at runtime", () => {
-    const sortProfile = SAFE_BIN_PROFILES.sort;
     const withoutMetadata = {
-      ...sortProfile,
+      ...SAFE_BIN_PROFILES.sort,
       knownLongFlags: undefined,
       knownLongFlagsSet: undefined,
       longFlagPrefixMap: undefined,

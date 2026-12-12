@@ -5,10 +5,14 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { isDefaultClawHubBaseUrl, resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
-import { buildNpmResolutionFields, type NpmSpecResolution } from "../infra/install-source-utils.js";
-import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import {
+  buildNpmResolutionFields,
+  parseRegistryNpmSpec,
+  type NpmSpecResolution,
+} from "../infra/npm-registry-spec.js";
 import { normalizeUpdateChannel, resolveRegistryUpdateChannel } from "../infra/update-channels.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { InstallPolicySource } from "../security/install-policy.js";
 import { resolveCompatibilityHostVersion, VERSION } from "../version.js";
 import { installBundledPluginSource } from "./bundled-install.js";
 import type { BundledPluginSource } from "./bundled-sources.js";
@@ -57,7 +61,7 @@ import {
 import type { PluginLifecycleRuntimeApply } from "./lifecycle.js";
 import { installPluginFromMarketplace } from "./marketplace.js";
 import { getOfficialExternalPluginCatalogEntryForPackage } from "./official-external-plugin-catalog.js";
-import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
+import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 
 export type ManagedPluginSourceInstallRequest =
   | {
@@ -65,6 +69,8 @@ export type ManagedPluginSourceInstallRequest =
       path: string;
       /** Stable source provenance when installing an owner-verified temporary copy. */
       recordPath?: string;
+      expectedIntegrity?: string;
+      policySource?: InstallPolicySource;
       recordSource: "archive" | "path";
       mode: "install" | "update";
       link?: boolean;
@@ -154,7 +160,7 @@ type SourceInstallerResult =
 async function resolveOfficialManagedInstallSpec(params: {
   request: Extract<ManagedPluginSourceInstallRequest, { source: "npm" | "clawhub" }>;
   config: OpenClawConfig;
-}): Promise<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel> | null> {
+}): Promise<Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>> | null> {
   const { request } = params;
   const trustedSourceLinkedOfficialInstall = request.trustedSourceLinkedOfficialInstall === true;
   if (
@@ -185,26 +191,31 @@ async function resolveOfficialManagedInstallSpec(params: {
   if (request.source === "npm" && updateChannel !== "beta" && updateChannel !== "extended-stable") {
     return null;
   }
-  const specs =
+  const clawhub =
     request.source === "clawhub"
-      ? resolveClawHubInstallSpecsForUpdateChannel({
+      ? await resolveClawHubInstallSpecsForUpdateChannel({
           spec: request.recordSpec ?? request.spec,
           updateChannel,
+          baseUrl: request.clawhubUrl,
           officialPackageName: packageName,
           coreVersion: resolveCompatibilityHostVersion(),
           preferCoreVersion: true,
         })
-      : await resolveNpmInstallSpecsForUpdateChannel({
-          spec: request.spec,
-          updateChannel,
-          officialPackageName: packageName,
-          coreVersion: VERSION,
-        });
+      : undefined;
+  const specs =
+    clawhub ??
+    (await resolveNpmInstallSpecsForUpdateChannel({
+      spec: request.spec,
+      updateChannel,
+      officialPackageName: packageName,
+      coreVersion: VERSION,
+    }));
   return specs.installSpec === request.spec || specs.installSpec === request.recordSpec
     ? null
     : {
         ...specs,
-        fallbackSpec: updateChannel === "stable" && specs.fallbackSpec ? request.spec : undefined,
+        fallbackSpec:
+          updateChannel === "stable" && clawhub?.fallbackSpec ? request.spec : undefined,
       };
 }
 
@@ -212,6 +223,7 @@ type ManagedPluginSourceInstallParams = {
   request: ManagedPluginSourceInstallRequest;
   snapshot: ConfigSnapshotForInstallPersist;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   env?: NodeJS.ProcessEnv;
   logger?: PluginInstallLogger & { terminalLinks?: boolean };
   safetyOverrides?: InstallSafetyOverrides;
@@ -238,14 +250,16 @@ export type ManagedPluginInstallOptions = Omit<
   | "snapshot"
   | "acknowledgeCapabilities"
   | "enable"
-  | "requireCapabilityConsent"
+  | "replaceUninstallMarker"
   | "requireClawHubTrust"
 > & {
-  /** The enclosing Claw coordinator owns its package lease and adoption record. */
-  clawManaged?: boolean;
+  /** The enclosing Template coordinator owns its package lease and adoption record. */
+  templateManaged?: boolean;
   snapshot?: ConfigSnapshotForInstallPersist;
   signal?: AbortSignal;
   confirmInstall?: (warning?: string) => Promise<boolean>;
+  /** Host-owned provenance for an immutable local artifact staged from another package. */
+  localArtifact?: { sourcePath: string; integrity: string; policySource: InstallPolicySource };
 };
 
 export async function installManagedPluginSource(
@@ -258,12 +272,20 @@ export async function installManagedPluginSource(
           clawhubUrl: resolveClawHubBaseUrl(input.request.clawhubUrl, input.env),
         }
       : input.request;
-  return await withPluginLifecycleLease({ env: input.env }, async (lease) => {
-    const assertOwned = lease.assertOwned;
+  return await withPluginLifecycleLeaseAsync({ env: input.env }, async (lease) => {
+    const assertCurrent = lease.assertCurrent;
+    const prepareSettlement = () => lease.assertOwned();
     const params = {
       ...input,
       request,
-      beforePersistentApply: composeConfigWriteAssertions(input.beforePersistentApply, assertOwned),
+      beforePersistentApply: composeConfigWriteAssertions(
+        input.beforePersistentApply,
+        assertCurrent,
+      ),
+      beforePersistentEffect: async () => {
+        await input.beforePersistentEffect?.();
+        await lease.assertOwned();
+      },
     };
     if (request.source === "official") {
       const { attempt: installAttempt, source: installedSource } = await installWithSourceFallback({
@@ -295,7 +317,11 @@ export async function installManagedPluginSource(
         : { ...installAttempt, installSource: installedSource };
     }
     if (request.source !== "npm" && request.source !== "clawhub") {
-      return await installResolvedManagedPluginSource({ ...params, request }, assertOwned);
+      return await installResolvedManagedPluginSource(
+        { ...params, request },
+        assertCurrent,
+        prepareSettlement,
+      );
     }
     let specs: Awaited<ReturnType<typeof resolveOfficialManagedInstallSpec>>;
     try {
@@ -310,28 +336,37 @@ export async function installManagedPluginSource(
       return { ok: false, error: error.message, code: error.code };
     }
     if (!specs) {
-      return await installResolvedManagedPluginSource({ ...params, request }, assertOwned);
+      return await installResolvedManagedPluginSource(
+        { ...params, request },
+        assertCurrent,
+        prepareSettlement,
+      );
     }
     const isUnavailableTarget =
       request.source === "clawhub" ? isUnavailableClawHubTarget : isUnavailableNpmTarget;
-    const result = await installWithChannelFallback({
-      ...specs,
-      install: (spec) =>
-        installResolvedManagedPluginSource(
-          {
-            ...params,
-            request: {
-              ...request,
-              spec,
-              recordSpec: request.recordSpec ?? request.spec,
-              expectedIntegrity: spec === request.spec ? request.expectedIntegrity : undefined,
-            },
+    const install = (spec: string) =>
+      installResolvedManagedPluginSource(
+        {
+          ...params,
+          request: {
+            ...request,
+            spec,
+            recordSpec: request.recordSpec ?? request.spec,
+            expectedIntegrity: spec === request.spec ? request.expectedIntegrity : undefined,
           },
-          assertOwned,
-        ),
-      isRetryable: (attempt) => !attempt.ok && isUnavailableTarget(attempt),
-      onFallback: (message) => params.logger?.warn?.(message),
-    });
+        },
+        assertCurrent,
+        prepareSettlement,
+      );
+    const result =
+      request.source === "npm"
+        ? await install(specs.installSpec)
+        : await installWithChannelFallback({
+            ...specs,
+            install,
+            isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
+            onFallback: (message) => params.logger?.warn?.(message),
+          });
     if (result.ok || !isUnavailableTarget(result)) {
       return result;
     }
@@ -349,6 +384,7 @@ async function installResolvedManagedPluginSource(
     request: Exclude<ManagedPluginSourceInstallRequest, { source: "official" }>;
   },
   assertOwned: () => void,
+  prepareSettlement: () => void | Promise<void>,
 ): Promise<ManagedPluginSourceInstallResult> {
   const { request } = params;
   const env = params.env ?? process.env;
@@ -407,10 +443,16 @@ async function installResolvedManagedPluginSource(
   const common = requestDeferredPluginInstall(
     {
       ...params.safetyOverrides,
+      ...(request.source === "local" && request.policySource
+        ? {
+            installPolicyRequest: { kind: "plugin-archive" as const, source: request.policySource },
+          }
+        : {}),
       config: params.snapshot.config,
       extensionsDir,
       logger: params.logger,
       beforePersistentApply: params.beforePersistentApply,
+      onPluginArtifactAccept: capabilityConsent?.onPluginArtifactAccept,
       ...(capabilityConsent || params.onBeforePluginArtifactCommit || params.beforePersistentEffect
         ? {
             onBeforePluginArtifactCommit: async (artifact: PluginInstallArtifactConsentRequest) => {
@@ -425,6 +467,7 @@ async function installResolvedManagedPluginSource(
     },
     undefined,
     assertOwned,
+    prepareSettlement,
   );
   const complete = async <T extends SourceInstallerResult>(
     installResult: Promise<T>,
@@ -515,6 +558,7 @@ async function installResolvedManagedPluginSource(
           sourcePath: request.recordPath ?? request.path,
           installPath: installPath ?? result.targetDir,
           version: result.version,
+          ...(request.expectedIntegrity ? { integrity: request.expectedIntegrity } : {}),
         }),
       },
     );

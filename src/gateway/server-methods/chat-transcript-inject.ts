@@ -15,18 +15,10 @@ import {
   projectAssistantDisplayContent,
   retainAssistantModelContent,
 } from "../../shared/assistant-display-content.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { ChatAbortOrigin } from "./chat-aborted-partial.js";
 
 type AppendMessageArg = Parameters<SessionManager["appendMessage"]>[0];
-
-/** Metadata persisted on gateway-injected assistant messages that mark a stopped run. */
-type GatewayInjectedAbortMeta = {
-  aborted: true;
-  origin: ChatAbortOrigin;
-  runId: string;
-  /** The registered native producer has finished its canonical transcript writes. */
-  producerSettled?: true;
-};
 
 export type GatewayInjectedTranscriptAppendResult = {
   ok: boolean;
@@ -79,7 +71,14 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   content?: Array<Record<string, unknown>>;
   idempotencyKey?: string;
   stopReason?: "stop" | "aborted";
-  abortMeta?: GatewayInjectedAbortMeta;
+  /** Metadata persisted on gateway-injected assistant messages that mark a stopped run. */
+  abortMeta?: {
+    aborted: true;
+    origin: ChatAbortOrigin;
+    runId: string;
+    /** The registered native producer has finished its canonical transcript writes. */
+    producerSettled?: true;
+  };
   ttsSupplement?: GatewayInjectedTtsSupplementMarker;
   contextFreeCommand?: true;
   /** Trusted Gateway selections bound to UTF-16 offsets in `message`; never client input. */
@@ -123,7 +122,14 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   };
   const messageBody: AppendMessageArg & Record<string, unknown> = {
     role: "assistant",
-    content: retainAssistantModelContent(displayContent),
+    // A stopped partial tells the model it was cut off, which also keeps its content non-empty;
+    // the displayed reply stays as streamed.
+    content: params.abortMeta
+      ? [
+          ...retainAssistantModelContent(displayContent),
+          { type: "text", text: STOPPED_PARTIAL_MODEL_TAG },
+        ]
+      : retainAssistantModelContent(displayContent),
     [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
     timestamp: now,
     // Runtime projections retain their terminal state; host-authored partials
@@ -156,7 +162,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         }
       : {}),
   };
-  if (displayMessage.openclawDelivery) {
+  if (messageBody.role === "assistant" && displayMessage.openclawDelivery) {
     messageBody.openclawDelivery = displayMessage.openclawDelivery;
   }
 

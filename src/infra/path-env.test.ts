@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { prepareBinaryAvailability } from "../shared/config-eval.js";
 import { ensureOpenClawCliOnPath } from "./path-env.js";
 
 const state = vi.hoisted(() => ({
@@ -14,6 +16,7 @@ const abs = (p: string) => path.resolve(p);
 const setDir = (p: string) => state.dirs.add(abs(p));
 const setExe = (p: string) => state.executables.add(abs(p));
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const actualAccessSync = fs.accessSync;
 const actualStatSync = fs.statSync;
 
@@ -110,6 +113,30 @@ describe("ensureOpenClawCliOnPath", () => {
     delete process.env.LOCALAPPDATA;
   }
 
+  it("discovers npm skill tools installed after startup and after restart", async () => {
+    const homeDir = tempDirs.make("openclaw-npm-path-");
+    const execPath = process.execPath;
+    const binDir = path.join(homeDir, ".openclaw", "tools", "node", "npm", "bin");
+    const bin = "openclaw-npm-path-probe";
+    if (process.getuid) {
+      vi.spyOn(process, "getuid").mockReturnValue(501);
+    }
+    const boot = () => {
+      resetBootstrapEnv();
+      return bootstrapPath({ execPath, cwd: homeDir, homeDir, platform: "linux" });
+    };
+
+    const parts = boot();
+    expect((await prepareBinaryAvailability([bin])).hasBinary(bin)).toBe(false);
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, bin), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+
+    expect((await prepareBinaryAvailability([bin])).hasBinary(bin)).toBe(true);
+    expectPathsAfter(parts, "/usr/bin", [binDir]);
+    boot();
+    expect((await prepareBinaryAvailability([bin])).hasBinary(bin)).toBe(true);
+  });
+
   function expectPathsAfter(parts: string[], anchor: string, expectedPaths: string[]) {
     const anchorIndex = parts.indexOf(anchor);
     expect(anchorIndex).toBeGreaterThanOrEqual(0);
@@ -122,11 +149,11 @@ describe("ensureOpenClawCliOnPath", () => {
   }
 
   it("prepends the bundled app bin dir when a sibling openclaw exists", () => {
-    const { tmp, appBinDir, appCli } = setupAppCliRoot("case-bundled");
+    const { tmp, appBinDir } = setupAppCliRoot("case-bundled");
     resetBootstrapEnv();
 
     const updated = bootstrapPath({
-      execPath: appCli,
+      execPath: path.join(appBinDir, "node"),
       cwd: tmp,
       homeDir: tmp,
       platform: "darwin",
@@ -225,6 +252,27 @@ describe("ensureOpenClawCliOnPath", () => {
     }
   });
 
+  it("preserves significant spaces in an external mise data directory", () => {
+    const { tmp, appCli } = setupAppCliRoot("case-mise-spaces");
+    const miseDataDir = path.join(tmp, "mise ");
+    const exactShims = path.join(miseDataDir, "shims");
+    const trimmedShims = path.join(tmp, "mise", "shims");
+    setDir(exactShims);
+    setDir(trimmedShims);
+    resetBootstrapEnv();
+    process.env.MISE_DATA_DIR = miseDataDir;
+
+    const updated = bootstrapPath({
+      execPath: appCli,
+      cwd: path.join(tmp, "workspace"),
+      homeDir: tmp,
+      platform: "linux",
+    });
+
+    expectPathsAfter(updated, "/usr/bin", [exactShims]);
+    expect(updated).not.toContain(trimmedShims);
+  });
+
   it("only appends project-local node_modules/.bin when enabled via the environment", () => {
     const { tmp, appCli } = setupAppCliRoot("case-project-local");
     const localBinDir = path.join(tmp, "node_modules", ".bin");
@@ -292,6 +340,7 @@ describe("ensureOpenClawCliOnPath", () => {
       homeDir: tmp,
       platform: "linux",
     });
+    expect(updated).toContain(xdgBinHome);
     expect(updated.indexOf(xdgBinHome)).toBeLessThan(updated.indexOf(localBin));
   });
 
@@ -383,9 +432,14 @@ describe("ensureOpenClawCliOnPath", () => {
 
   it("ignores relative package-manager env roots", () => {
     const { tmp, appCli } = setupAppCliRoot("case-package-manager-relative");
+    for (const dir of [".", "bin", "npm-prefix/bin", "trojan/shims", "trojan-bin"]) {
+      setDir(path.join(tmp, dir));
+    }
     resetBootstrapEnv("/usr/bin:/bin");
     process.env.PNPM_HOME = ".";
     process.env.NPM_CONFIG_PREFIX = "npm-prefix";
+    process.env.MISE_DATA_DIR = "./trojan";
+    process.env.XDG_BIN_HOME = "./trojan-bin";
 
     const updated = bootstrapPath({
       execPath: appCli,
@@ -397,6 +451,8 @@ describe("ensureOpenClawCliOnPath", () => {
     expect(updated).not.toContain(".");
     expect(updated).not.toContain("bin");
     expect(updated).not.toContain(path.join("npm-prefix", "bin"));
+    expect(updated).not.toContain(path.join("trojan", "shims"));
+    expect(updated).not.toContain("./trojan-bin");
   });
 
   it.each([".pnpm", "..cache"])(
@@ -408,6 +464,8 @@ describe("ensureOpenClawCliOnPath", () => {
       const appCli = path.join(appBinDir, "openclaw");
       const pnpmHome = path.join(cwd, packageManagerDir);
       const npmPrefix = path.join(cwd, ".npm-prefix");
+      const miseDataDir = path.join(cwd, "trojan");
+      const xdgBinHome = path.join(cwd, "trojan-bin");
       for (const dir of [
         homeDir,
         cwd,
@@ -415,6 +473,8 @@ describe("ensureOpenClawCliOnPath", () => {
         pnpmHome,
         path.join(pnpmHome, "bin"),
         npmPrefix,
+        path.join(miseDataDir, "shims"),
+        xdgBinHome,
       ]) {
         setDir(dir);
       }
@@ -423,6 +483,8 @@ describe("ensureOpenClawCliOnPath", () => {
       resetBootstrapEnv("/usr/bin:/bin");
       process.env.PNPM_HOME = pnpmHome;
       process.env.NPM_CONFIG_PREFIX = npmPrefix;
+      process.env.MISE_DATA_DIR = miseDataDir;
+      process.env.XDG_BIN_HOME = xdgBinHome;
 
       const updated = bootstrapPath({
         execPath: appCli,
@@ -434,6 +496,8 @@ describe("ensureOpenClawCliOnPath", () => {
       expect(updated).not.toContain(pnpmHome);
       expect(updated).not.toContain(path.join(pnpmHome, "bin"));
       expect(updated).not.toContain(path.join(npmPrefix, "bin"));
+      expect(updated).not.toContain(path.join(miseDataDir, "shims"));
+      expect(updated).not.toContain(xdgBinHome);
     },
   );
 
@@ -448,10 +512,13 @@ describe("ensureOpenClawCliOnPath", () => {
     setExe(appCli);
     resetBootstrapEnv("/usr/bin:/bin");
     process.env.PNPM_HOME = "/tmp/workspace-link/missing-pnpm-home";
+    if (process.getuid) {
+      vi.spyOn(process, "getuid").mockReturnValue(501);
+    }
 
     const realpathNative = vi.spyOn(fs.realpathSync, "native").mockImplementation((candidate) => {
       const value = String(candidate);
-      if (value === "/tmp/workspace-link") {
+      if (value === "/tmp/workspace-link" || value === path.join(homeDir, ".openclaw")) {
         return cwd;
       }
       if (value === cwd || value === homeDir) {
@@ -470,6 +537,7 @@ describe("ensureOpenClawCliOnPath", () => {
 
       expect(updated).not.toContain(process.env.PNPM_HOME);
       expect(updated).not.toContain(path.join(process.env.PNPM_HOME, "bin"));
+      expect(updated).not.toContain(path.join(homeDir, ".openclaw", "tools", "node", "npm", "bin"));
     } finally {
       realpathNative.mockRestore();
     }

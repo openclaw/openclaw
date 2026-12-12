@@ -7,6 +7,7 @@ import {
 } from "../../infra/restart.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { restartHandlers } from "./restart.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -15,6 +16,7 @@ const emitted = vi.fn();
 async function restart(params: Record<string, unknown>, guard?: () => void) {
   let result: unknown;
   await restartHandlers["gateway.restart.request"]!({
+    req: gatewayRequest("restart-owner", "gateway.restart.request", params),
     params,
     context: { getRuntimeConfig: () => config },
     sessionMutationCommitGuard: guard,
@@ -49,34 +51,27 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each(["non-owner", "disabled", "requester-revoked"])(
-  "refuses %s without restarting",
-  async (change) => {
-    if (change === "disabled") {
-      config.commands!.restart = false;
-    }
-    await expect(
-      restart(
-        {
-          requester: { channel: "slack", senderId: change === "non-owner" ? "other" : "owner" },
-        },
-        change === "requester-revoked"
-          ? () => {
-              throw new Error("requester revoked");
-            }
-          : undefined,
-      ),
-    ).rejects.toThrow(
-      change === "disabled"
-        ? "commands.restart=false"
-        : change === "non-owner"
-          ? "current owner principal"
-          : "requester revoked",
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(emitted).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  ["non-owner", "other", "current owner principal"],
+  ["disabled", "owner", "commands.restart=false"],
+  ["requester-revoked", "owner", "requester revoked"],
+])("refuses %s without restarting", async (change, senderId, error) => {
+  if (change === "disabled") {
+    config.commands!.restart = false;
+  }
+  await expect(
+    restart(
+      { requester: { channel: "slack", senderId } },
+      change === "requester-revoked"
+        ? () => {
+            throw new Error("requester revoked");
+          }
+        : undefined,
+    ),
+  ).rejects.toThrow(error);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(emitted).not.toHaveBeenCalled();
+});
 
 it.each(["owner", "restart-policy"])(
   "cancels deferred restart when %s authority changes",

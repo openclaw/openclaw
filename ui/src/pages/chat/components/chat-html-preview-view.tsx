@@ -6,24 +6,29 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import type { SessionFileSource } from "./chat-sidebar-content-types.ts";
 
-export type PreviewProps = {
+const Preview = lazy(() => import("./chat-html-preview-element.tsx"), {
+  export: "ChatHtmlPreview",
+});
+
+export function HtmlPreviewLoading(props: { overlay?: boolean }) {
+  return (
+    <PanelLoadingSkeleton
+      variant="document"
+      label={t("common.loading")}
+      compact
+      overlay={props.overlay}
+    />
+  );
+}
+
+export function HtmlPreview(props: {
   desktop?: boolean;
   content: string;
   sourceIdentity: string;
   title: string;
   embedSandboxMode: EmbedSandboxMode;
   sessionFileSource?: SessionFileSource;
-};
-
-const Preview = lazy(() => import("./chat-html-preview-element.tsx"), {
-  export: "ChatHtmlPreview",
-});
-
-export function HtmlPreviewLoading() {
-  return <PanelLoadingSkeleton variant="document" label={t("common.loading")} compact />;
-}
-
-export function HtmlPreview(props: PreviewProps) {
+}) {
   return (
     <ChatImportBoundary
       identity={[props.sourceIdentity, props.content]}
@@ -41,14 +46,12 @@ export function HtmlPreview(props: PreviewProps) {
   );
 }
 
-export type SourceFallbackProps = {
+export function HtmlPreviewSourceFallback(props: {
   error: Error;
   stale: boolean;
   onRetry: () => void;
   text: string;
-};
-
-export function HtmlPreviewSourceFallback(props: SourceFallbackProps) {
+}) {
   return (
     <>
       <LazyViewError error={props.error} stale={props.stale} onRetry={props.onRetry} />

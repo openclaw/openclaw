@@ -9,11 +9,17 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
+import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { getRuntimeApiMockState } from "./message-handler-mock-support.test-support.js";
+import {
+  keepConfiguredMSTeamsAllowlistActive,
+  projectStableMSTeamsGroupAllowlist,
+  projectStableMSTeamsTeamsConfig,
+} from "../resolve-allowlist.js";
 import { createMSTeamsMessageHandler } from "./message-handler.js";
 import {
   buildChannelActivity,
@@ -63,6 +69,12 @@ function accountHandler(cfg: OpenClawConfig, listenerAccount: string, peer: stri
       agentId: "main",
       accountId,
     }),
+  });
+  fixture.deps.accountPolicyCfg = cfg;
+  fixture.deps.cfg = withAccountScopedMSTeamsConfig({
+    cfg,
+    accountId: listenerAccount,
+    accountConfig: resolveMSTeamsAccountConfig(cfg, listenerAccount),
   });
   return { ...fixture, handler: createMSTeamsMessageHandler(fixture.deps) };
 }
@@ -227,6 +239,11 @@ describe("msteams message authorization and supplemental context", () => {
       setRuntimeConfigSnapshot(cfg);
       const support = accountHandler(cfg, "support", `channel:${channelId}`);
       const { handler: salesHandler } = accountHandler(cfg, "sales", `channel:${channelId}`);
+      // Retain startup allowlists after an unrelated reload, then revoke during preparation.
+      setRuntimeConfigSnapshot({
+        ...structuredClone(cfg),
+        agents: { defaults: { userTimezone: "UTC" } },
+      });
       const started = createDeferred<void>();
       const replies = createDeferred<GraphThreadMessage[]>();
       graph.fetchThreadReplies.mockImplementationOnce(() => {
@@ -350,6 +367,104 @@ describe("msteams message authorization and supplemental context", () => {
     expectBlocked(conversationStore);
   });
 
+  it.each([
+    {
+      name: "name-keyed teams allowlist that did not resolve",
+      raw: {
+        groupPolicy: "open",
+        requireMention: false,
+        teams: { Engineering: {} },
+      } as MSTeamsConfig,
+    },
+    {
+      name: "name-only channels under a conversation-id team",
+      raw: {
+        groupPolicy: "open",
+        requireMention: false,
+        teams: { "19:product@thread.tacv2": { channels: { Roadmap: {} } } },
+      } as MSTeamsConfig,
+      // Probe an unlisted channel inside the configured team so the channel gate decides.
+      probe: { teamId: "19:product@thread.tacv2", channelId: "19:product-random@thread.tacv2" },
+    },
+    {
+      name: "name-only channels under a wildcard team",
+      raw: {
+        groupPolicy: "open",
+        requireMention: false,
+        teams: { "*": { channels: { Roadmap: {} } } },
+      } as MSTeamsConfig,
+    },
+    {
+      name: "names-only groupAllowFrom with open DMs",
+      raw: {
+        dmPolicy: "open",
+        allowFrom: ["*"],
+        groupPolicy: "allowlist",
+        requireMention: false,
+        groupAllowFrom: ["Bob Builder"],
+      } as MSTeamsConfig,
+    },
+  ])("does not admit an unlisted channel for a $name", async ({ raw, probe }) => {
+    // Same startup projection monitor.ts applies before the handler sees the config.
+    const projected: MSTeamsConfig = {
+      ...raw,
+      teams: projectStableMSTeamsTeamsConfig(raw.teams),
+      groupAllowFrom: keepConfiguredMSTeamsAllowlistActive(
+        raw.groupAllowFrom,
+        projectStableMSTeamsGroupAllowlist(raw.groupAllowFrom),
+      ),
+    };
+    const { handle, conversationStore } = setup(projected);
+    await handle({
+      conversation: {
+        id: probe?.channelId ?? "19:outsider-random@thread.tacv2",
+        conversationType: "channel",
+      },
+      channelData: { team: { id: probe?.teamId ?? "19:outsider-general@thread.tacv2" } },
+    });
+    expectBlocked(conversationStore);
+  });
+
+  it("does not let an operator-defined access group grant a names-only groupAllowFrom", async () => {
+    const raw: MSTeamsConfig = {
+      dmPolicy: "allowlist",
+      allowFrom: ["11111111-1111-1111-1111-111111111111"],
+      groupPolicy: "allowlist",
+      requireMention: false,
+      groupAllowFrom: ["Bob Builder"],
+    };
+    const projected: MSTeamsConfig = {
+      ...raw,
+      groupAllowFrom: keepConfiguredMSTeamsAllowlistActive(
+        raw.groupAllowFrom,
+        projectStableMSTeamsGroupAllowlist(raw.groupAllowFrom),
+      ),
+    };
+    // The names the earlier access-group placeholder used; a same-named group must not matter.
+    const { handle, conversationStore } = setup(
+      projected,
+      {},
+      {
+        accessGroups: {
+          "openclaw-msteams-unresolved-allowlist": {
+            type: "message.senders",
+            members: { msteams: ["22222222-2222-2222-2222-222222222222"] },
+          },
+        },
+      },
+    );
+    await handle({
+      from: {
+        id: "29:second",
+        aadObjectId: "22222222-2222-2222-2222-222222222222",
+        name: "Second",
+      },
+      conversation: { id: "19:outsider-random@thread.tacv2", conversationType: "channel" },
+      channelData: { team: { id: "19:outsider-general@thread.tacv2" } },
+    });
+    expectBlocked(conversationStore);
+  });
+
   it("persists the reply reference for DM pairing without dispatching", async () => {
     const { handle, conversationStore, upsertPairingRequest, recordInboundSession } = setup({
       dmPolicy: "pairing",
@@ -460,10 +575,18 @@ describe("msteams message authorization and supplemental context", () => {
       expect.any(Object),
     );
     expect(context().BodyForAgent).toBe("please check the build");
-    expect(dispatch.mock.calls[0]![0].cfg).not.toBe(deps.cfg);
-    expect(dispatch.mock.calls[0]![0].cfg.agents).toEqual({
-      defaults: { userTimezone: "America/New_York" },
+    expect(context().SenderTimeZone).toBe("America/New_York");
+    expect(dispatch.mock.calls[0]![0].cfg).toBe(deps.cfg);
+  });
+
+  it("keeps the configured clock for a personal chat even when the sender reports a zone", async () => {
+    const { handle } = setup({ dmPolicy: "open", allowFrom: ["*"] });
+    await handle({
+      conversation: { id: "a:personal-chat", conversationType: "personal" },
+      entities: [{ type: "clientInfo", timezone: "America/Los_Angeles" }],
     });
+    expect(context().ChatType).toBe("direct");
+    expect(context().SenderTimeZone).toBeUndefined();
   });
 
   it("filters thread senders while keeping supplemental history out of command text", async () => {

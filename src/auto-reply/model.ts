@@ -3,7 +3,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import { escapeRegExp } from "../shared/regexp.js";
-import { removeDirectiveSpan } from "./reply/directive-parsing.js";
+import { removeDirectiveSpan, type DirectiveRemoval } from "./reply/directive-parsing.js";
 
 export type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 
@@ -43,7 +43,11 @@ const ADDITIONAL_MODEL_SCOPE_PATTERN = new RegExp(
 /** Extract and remove a `/model` directive, including optional auth profile/runtime hints. */
 export function extractModelDirective(
   body?: string,
-  options?: { aliases?: string[] },
+  options?: {
+    aliases?: string[];
+    isKnownInlineModel?: (raw: string) => boolean;
+    onRemove?: DirectiveRemoval;
+  },
 ): {
   cleaned: string;
   rawModel?: string;
@@ -127,16 +131,38 @@ export function extractModelDirective(
   const cleaned = match
     ? removeDirectiveSpan(body, match.index, match.index + match[0].length)
     : body;
+  const scopeConflict = match
+    ? ADDITIONAL_MODEL_SCOPE_PATTERN.test(body.slice(match.index + match[0].length))
+    : false;
+  // A bare word in prose is ambiguous; explicit syntax retains command validation.
+  if (
+    modelMatch &&
+    rawModel &&
+    cleaned &&
+    !quotedModel &&
+    !/^\/model\s*:/i.test(modelMatch[0]) &&
+    !rawProfile &&
+    !rawRuntime &&
+    !scope &&
+    !scopeConflict &&
+    !/[/@]/.test(rawModel) &&
+    !/^\d+$/.test(rawModel) &&
+    options?.isKnownInlineModel &&
+    !options.isKnownInlineModel(rawModel)
+  ) {
+    return { cleaned: body, scopeConflict: false, hasDirective: false };
+  }
 
+  if (match && options?.onRemove) {
+    removeDirectiveSpan(body, match.index, match.index + match[0].length, options.onRemove);
+  }
   return {
     cleaned,
     rawModel,
     rawProfile,
     rawRuntime,
     scope,
-    scopeConflict: match
-      ? ADDITIONAL_MODEL_SCOPE_PATTERN.test(body.slice(match.index + match[0].length))
-      : false,
+    scopeConflict,
     hasDirective: Boolean(match),
     ...(match ? { source: modelMatch ? ("model" as const) : ("alias" as const) } : {}),
   };

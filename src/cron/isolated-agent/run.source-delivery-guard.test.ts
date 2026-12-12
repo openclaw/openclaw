@@ -1,28 +1,23 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   clearAgentRunContext,
   getAgentRunContext,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
-import { finalizeCronPromptForResolvedTools } from "./run-delivery-trace.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
-import { resolveCronSourceDeliveryPlan } from "./source-delivery-plan.js";
 
 const { resolveCronDeliveryPlan } =
   await vi.importActual<typeof import("../delivery-plan.js")>("../delivery-plan.js");
 const runCronIsolatedAgentTurn = await harness.loadRunCronIsolatedAgentTurn();
-const runTurn = ({
-  job,
-  ...overrides
-}: {
-  job?: Record<string, unknown>;
-  [key: string]: unknown;
-}) =>
+const runTurn = (job: Record<string, unknown>, cfg: OpenClawConfig = {}) =>
   runCronIsolatedAgentTurn(
-    makeIsolatedAgentParamsFixture({ ...overrides, job: makeIsolatedAgentJobFixture(job) }),
+    makeIsolatedAgentParamsFixture({ cfg, job: makeIsolatedAgentJobFixture(job) }),
   );
 
 describe("cron source delivery policy", () => {
@@ -66,13 +61,11 @@ describe("cron source delivery policy", () => {
       return embeddedRun(params);
     });
     const result = await runTurn({
-      job: { delivery: { mode: row.mode, channel: "messagechat", to: "123" } },
+      delivery: { mode: row.mode, channel: "messagechat", to: "123" },
     });
     expect(result.status, result.error).toBe("ok");
     expect(harness.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(harness.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
-      sourceReplyDeliveryMode: undefined,
-      terminalReplyExpectation: "optional",
       disableMessageTool: row.disabled,
       forceMessageTool: false,
       requireExplicitMessageTarget: row.explicitTarget,
@@ -96,7 +89,7 @@ describe("cron source delivery policy", () => {
       deliverySuppressionReason: "channel_transform",
     });
     const result = await runTurn({
-      job: { delivery: { mode: "announce", target: "owner", directPolicy: "block" } },
+      delivery: { mode: "announce", target: "owner", directPolicy: "block" },
     });
     expect(harness.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(harness.runEmbeddedAgentMock.mock.calls[0]?.[0].disableMessageTool).toBe(true);
@@ -108,24 +101,11 @@ describe("cron source delivery policy", () => {
     expect(result.deliveryError).toBeUndefined();
   });
 
-  it("rejects required message-tool delivery when the runtime cannot expose the tool", () => {
-    const sourceDelivery = resolveCronSourceDeliveryPlan({
-      deliveryPlan: { source: "delivery", mode: "announce", requested: true },
-      resolvedDelivery: { channel: "messagechat", to: "123" },
-    });
-    sourceDelivery.sourceReplyDeliveryMode = "message_tool_only";
-    expect(() =>
-      finalizeCronPromptForResolvedTools({
-        prompt: "send a message",
-        messageToolAvailable: false,
-        deliveryRequested: true,
-        resolvedDelivery: { ok: true, channel: "messagechat", to: "123" },
-        sourceDelivery,
-      }),
-    ).toThrow("Cron source delivery requires the message tool");
-  });
-
-  it("honors an explicit OpenClaw runtime override during cron execution", async () => {
+  it.each([
+    ["codex", "openclaw", "openclaw"],
+    ["acp-antigravity", "openclaw", "openclaw"],
+    ["acp-antigravity", "acp-antigravity", undefined],
+  ] as const)("routes %s on OpenAI with override %s", async (pin, override, expected) => {
     harness.resolveConfiguredModelRefMock.mockReturnValue({
       provider: "openai",
       model: "gpt-5.6-luna",
@@ -133,27 +113,42 @@ describe("cron source delivery policy", () => {
     harness.resolveCronSessionMock.mockReturnValue(
       harness.makeCronSession({
         sessionEntry: harness.makeCronSessionEntry({
-          agentRuntimeOverride: "openclaw",
-          agentHarnessId: "codex",
+          agentRuntimeOverride: override,
+          agentHarnessId: pin,
         }),
       }),
     );
-    const result = await runTurn({
-      cfg: {
-        agents: {
-          defaults: { models: { "openai/gpt-5.6-luna": { agentRuntime: { id: "codex" } } } },
+    const registry = createEmptyPluginRegistry();
+    registry.agentHarnesses.push({
+      pluginId: "acpx",
+      source: "runtime",
+      harness: {
+        id: "acp-antigravity",
+        label: "ACP",
+        supports: ({ provider }) => ({ supported: provider === "acp-antigravity" }),
+        runAttempt: async () => {
+          throw new Error("unexpected ACP dispatch");
         },
       },
-      job: {
-        payload: { kind: "agentTurn", message: "run an Ultra task", thinking: "ultra" },
-      },
     });
+    harness.preparedRunPluginRegistryMock.mockReturnValue(registry);
+    const result = await withPluginRuntimeRegistryScope(registry, () =>
+      runTurn(
+        { payload: { kind: "agentTurn", message: "run an Ultra task", thinking: "ultra" } },
+        {
+          plugins: { entries: { acpx: { enabled: true } } },
+          agents: {
+            defaults: { models: { "openai/gpt-5.6-luna": { agentRuntime: { id: "codex" } } } },
+          },
+        },
+      ),
+    );
     expect(result.status).toBe("ok");
     expect(harness.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
       provider: "openai",
       model: "gpt-5.6-luna",
       thinkLevel: "ultra",
-      agentHarnessRuntimeOverride: "openclaw",
+      agentHarnessRuntimeOverride: expected,
     });
     expect(harness.runEmbeddedAgentMock.mock.calls[0]?.[0]).not.toHaveProperty("agentHarnessId");
   });

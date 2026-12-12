@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ForeignLaunchdJob } from "../daemon/launchd-foreign-jobs.js";
-import { noteMacForeignLaunchdJobs } from "./doctor-foreign-launchd-jobs.js";
+import {
+  checkMacForeignLaunchdJobRepairPending,
+  noteMacForeignLaunchdJobs,
+} from "./doctor-foreign-launchd-jobs.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
 
 const mocks = vi.hoisted(() => ({
@@ -77,7 +80,6 @@ describe("Doctor foreign launchd jobs", () => {
   it("reports owner rejection without claiming removal", async () => {
     mocks.repair.mockResolvedValue({ removed: false, detail: "Lifecycle command changed." });
     await run({ repair: true, nonInteractive: true });
-    expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(lifecycleJob, {});
     expect(runtime.log).toHaveBeenCalledWith(
       `Removal not confirmed for launchd job ${lifecycleJob.label}: Lifecycle command changed.`,
     );
@@ -93,6 +95,27 @@ describe("Doctor foreign launchd jobs", () => {
       `Removal not confirmed for launchd job ${lifecycleJob.label}: launchd job inspection failed`,
     );
     expect(runtime.log).toHaveBeenCalledWith(removed(secondJob.label));
+  });
+
+  it("has pending work only while --fix would remove a stray lifecycle job", async () => {
+    await expect(checkMacForeignLaunchdJobRepairPending({ repair: true }, {})).resolves.toBe(
+      "work",
+    );
+    await expect(checkMacForeignLaunchdJobRepairPending({}, {})).resolves.toBe("none");
+    expect(mocks.repair).not.toHaveBeenCalled();
+    mocks.repair.mockResolvedValue({ removed: true, detail: removed(lifecycleJob.label) });
+    await run();
+    expect(mocks.repair).toHaveBeenCalledExactlyOnceWith(lifecycleJob, {});
+
+    mocks.find.mockResolvedValue([reportOnlyJob]);
+    await expect(checkMacForeignLaunchdJobRepairPending({ repair: true }, {})).resolves.toBe(
+      "none",
+    );
+    Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+    mocks.find.mockResolvedValue([lifecycleJob]);
+    await expect(checkMacForeignLaunchdJobRepairPending({ repair: true }, {})).resolves.toBe(
+      "none",
+    );
   });
 
   it("reports unavailable inspection without removing jobs or aborting Doctor", async () => {

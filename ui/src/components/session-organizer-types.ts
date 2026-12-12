@@ -1,11 +1,27 @@
+import type { SessionsListResult } from "../api/types.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
+import type {
+  SidebarSessionProjection,
+  SidebarVisibleSections,
+} from "./app-sidebar-session-projection.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
+import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 
 export interface SessionOrganizerDependencies {
+  readonly sidebarSnapshot: SidebarSnapshotModel | null;
+  readonly sessionProjection: Pick<SidebarSessionProjection, "visibleTree">;
+  isUngroupedPromotion(session: SidebarRecentSession): boolean;
+  selectedAgentSessionResult(): SessionsListResult | null;
+  selectedAgentSessionRows(navigation: SidebarSessionNavigationState): SidebarRecentSession[];
+  getSessionNavigationState(): SidebarSessionNavigationState;
+  zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections;
+  isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
+  isSessionChildrenFullyShown(key: string): boolean;
   readonly sessionData: Pick<
     SessionDataOwner,
     | "beginSessionMutation"
@@ -19,6 +35,9 @@ export interface SessionOrganizerDependencies {
   readonly sidebarEntries: readonly string[];
   readonly onUpdateSidebarEntries?: (entries: string[]) => void;
   sessionsGrouping: SidebarSessionsGrouping;
+  releaseSidebarSnapshot(): void;
+  effectiveSessionsGrouping(): SidebarSessionsGrouping;
+  isOrdinaryPinRoot(pin: SidebarRecentSession): boolean;
   sessionsShowCron: boolean;
   sessionsShowPreview: boolean;
   sessionsShowSystem: boolean;

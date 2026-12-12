@@ -1,4 +1,4 @@
-import { GATEWAY_SERVER_CAPS } from "@openclaw/gateway-protocol";
+import { GATEWAY_SERVER_CAPS } from "@openclaw/gateway-protocol/frame-guards";
 import { type Mock, vi } from "vitest";
 import type {
   GatewayBrowserClient,
@@ -7,6 +7,8 @@ import type {
 } from "../../api/gateway.ts";
 import type { ChannelsStatusSnapshot } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import type { ChannelsState } from "../../lib/channels/index.ts";
+import * as uuid from "../../lib/uuid.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
@@ -18,6 +20,26 @@ import {
 import { createChannelsState } from "../channels/view.test-support.ts";
 import { CustodianSessionStore } from "./custodian-session-store.ts";
 import "./custodian-page.tsx";
+
+export const pageHooks = {
+  stubUuid: (): void => {
+    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
+  },
+  setup: (): void => {
+    // Start each page with a fresh session identity.
+    localStorage.clear();
+    pageHooks.stubUuid();
+    window.history.replaceState({}, "", "/");
+  },
+  teardown: (): void => {
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  },
+  teardownWithStorage: (): void => {
+    localStorage.clear();
+    pageHooks.teardown();
+  },
+};
 
 type TestCustodianPage = HTMLElement & {
   onboarding: boolean;
@@ -90,7 +112,7 @@ export function createContext(
     },
   });
   const agentListeners = new Set<() => void>();
-  const channelListeners = new Set<(state: ApplicationContext["channels"]["state"]) => void>();
+  const channelListeners = new Set<(state: ChannelsState) => void>();
   const channelState = createChannelsState(options.channelsSnapshot ?? null, null, {
     client,
     channelsLastSuccess: options.channelsSnapshot ? Date.now() : null,
@@ -144,6 +166,14 @@ export function createContext(
       return () => overlayListeners.delete(listener);
     },
   } satisfies Pick<ApplicationContext["overlays"], "snapshot" | "subscribe">;
+  const channels = {
+    state: channelState,
+    refresh: refreshChannels,
+    subscribe: (listener: (state: ChannelsState) => void) => {
+      channelListeners.add(listener);
+      return () => channelListeners.delete(listener);
+    },
+  };
   const context = {
     gateway,
     runtimeConfig: {
@@ -175,14 +205,7 @@ export function createContext(
       refreshList: vi.fn(),
     },
     agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
-    channels: {
-      state: channelState,
-      refresh: refreshChannels,
-      subscribe: (listener: (state: ApplicationContext["channels"]["state"]) => void) => {
-        channelListeners.add(listener);
-        return () => channelListeners.delete(listener);
-      },
-    },
+    acquireChannels: () => channels,
     overlays,
     basePath: "",
     navigate: vi.fn(),

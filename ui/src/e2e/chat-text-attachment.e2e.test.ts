@@ -1,7 +1,7 @@
-import { readFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { expect, it } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
+import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-download.ts";
 import { newChatPage } from "./chat-flow-fixtures.test-support.ts";
 import { createChatFlowE2eSuite, installMockGateway } from "./chat-flow.test-support.ts";
 
@@ -85,6 +85,12 @@ suite.define(() => {
         const panel = page.locator("openclaw-chat-detail-panel:visible");
         const reader = panel.locator(extension === "md" ? "article" : "pre");
         await reader.waitFor();
+        if (width === 1280 && extension === "md") {
+          const rail = await panel.locator(".sidebar-file-toolbar").boundingBox();
+          const content = await reader.boundingBox();
+          expect(content!.x - rail!.x).toBeCloseTo(16, 0);
+          expect(rail!.x + rail!.width - content!.x - content!.width).toBeCloseTo(16, 0);
+        }
         const downloadAction = panel.getByRole("link", {
           name: `Download ${filename}`,
           exact: true,
@@ -129,7 +135,7 @@ suite.define(() => {
           await scroller.evaluate((element) => {
             element.scrollTop = 0;
           });
-          await panel.getByRole("button", { name: "View Raw Text", exact: true }).click();
+          await panel.getByRole("button", { name: "View raw text", exact: true }).click();
         }
         expect(await panel.locator("pre").textContent()).toBe(text);
         expect(await panel.locator("script, iframe").count()).toBe(0);
@@ -146,9 +152,7 @@ suite.define(() => {
         ]);
         expect(download.suggestedFilename()).toBe(filename);
         expect(await download.failure()).toBeNull();
-        const downloadedPath = await download.path();
-        expect(downloadedPath).not.toBeNull();
-        expect(await readFile(downloadedPath!)).toEqual(Buffer.from(text, "utf8"));
+        expect(await readControlUiE2eDownload(download)).toEqual(Buffer.from(text, "utf8"));
         expect(downloads).toBe(1);
         expect(reads).toEqual([
           { url: mediaUrl, authorization: undefined },

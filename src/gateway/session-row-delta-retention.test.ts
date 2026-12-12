@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { SESSION_ROW_DELTA_MAX_ENTRIES } from "../../packages/gateway-protocol/src/session-row-deltas.js";
+import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.js";
 import { ConnectionSessionRows, prepareSessionAncestor } from "./session-ancestor-references.js";
 import { observeSessionEventRowRetention } from "./session-event-row-retention.test-support.js";
 import { createSessionRowDeltaDiffer } from "./session-row-delta-fields.js";
@@ -24,50 +25,42 @@ async function fixture(connectionCount = 1) {
   owner.clear();
   const before = await read();
   const diff = createSessionRowDeltaDiffer();
+  const prepare = (
+    value: GatewaySessionRow,
+    ancestors?: ReturnType<typeof prepareSessionAncestor>[],
+    revision?: Parameters<ConnectionSessionRows["prepareDelivery"]>[2],
+    connection = owner,
+  ) => connection.prepareDelivery(value, ancestors, revision, diff);
+  const deliver = (value: GatewaySessionRow, connection = owner) =>
+    connection.deliver(prepare(value, undefined, undefined, connection));
   const close = async () => {
     owners.forEach((value) => value.clear());
     expect(await read()).toEqual(before);
   };
-  return { owner, owners, resets, read, before, diff, close };
+  return { owner, owners, resets, read, before, prepare, deliver, close };
 }
 
 it("retains only handed-off vectors, separates ancestor admission, and restarts generations in full", async () => {
-  const { owner, resets, read, before, diff, close } = await fixture();
+  const { owner, resets, read, before, prepare, deliver, close } = await fixture();
   const first = row("agent:main:one", { label: "a".repeat(500), lastRunError: "old" });
   try {
-    owner.prepareDelivery(first, undefined, undefined, diff);
+    prepare(first);
     expect(await read()).toEqual(before);
-    owner.deliver(owner.prepareDelivery(first, undefined, undefined, diff));
+    deliver(first);
     expect((await read()).entries - before.entries).toBe(1);
     owner.clearAncestors();
-    const changed = owner.prepareDelivery(
-      row(first.key, { label: first.label, updatedAt: 2 }),
-      undefined,
-      undefined,
-      diff,
-    );
-    expect(changed.rows?.wire[0]).toMatchObject({
-      base: 1,
-      version: 2,
-      set: { updatedAt: 2 },
-      remove: ["lastRunError"],
-    });
+    const changed = prepare(row(first.key, { label: first.label, updatedAt: 2 }));
     expect(changed.rows?.encoded[0]).toBe(
       '{"key":"agent:main:one","agentId":"main","version":2,"base":1,"set":{"updatedAt":2},"remove":["lastRunError"]}',
     );
     owner.deliver(changed);
-    const replacement = owner.prepareDelivery(
-      row(first.key, { sessionId: "replacement" }),
-      undefined,
-      undefined,
-      diff,
-    );
+    const replacement = prepare(row(first.key, { sessionId: "replacement" }));
     expect(replacement.rows?.wire[0]).toHaveProperty("full");
     await read();
     expect(resets).toEqual([]);
     owner.deliver(replacement);
     owner.clear("projection");
-    expect(owner.prepareDelivery(first, undefined, undefined, diff).rows?.wire[0]).toMatchObject({
+    expect(prepare(first).rows?.wire[0]).toMatchObject({
       version: 4,
       full: first,
     });
@@ -80,15 +73,15 @@ it("retains only handed-off vectors, separates ancestor admission, and restarts 
   ]);
 });
 
-it("evicts by handed-off row order and bounds 25 fully populated connections", async () => {
-  const { owner, owners, resets, read, before, diff, close } = await fixture(25);
+it("keeps cyclic overflow from evicting established rows across the count cap", async () => {
+  const { owners, resets, read, before, prepare, deliver, close } = await fixture(25);
   const rows = Array.from({ length: SESSION_ROW_DELTA_MAX_ENTRIES }, (_, i) =>
     row(`agent:main:memory-${i}`, { label: "reusable".repeat(100) }),
   );
   try {
     for (const connection of owners) {
       for (const value of rows) {
-        connection.deliver(connection.prepareDelivery(value, undefined, undefined, diff));
+        deliver(value, connection);
       }
     }
     const retained = await read();
@@ -96,14 +89,26 @@ it("evicts by handed-off row order and bounds 25 fully populated connections", a
     expect(retained.estimatedBytes - before.estimatedBytes).toBeLessThanOrEqual(
       25 * 2 * 1024 * 1024,
     );
-    owner.deliver(owner.prepareDelivery(rows[0]!, undefined, undefined, diff));
-    owner.deliver(owner.prepareDelivery(row("agent:main:overflow"), undefined, undefined, diff));
-    expect(
-      owner.prepareDelivery(rows[0]!, undefined, undefined, diff).rows?.wire[0],
-    ).toHaveProperty("base");
-    expect(
-      owner.prepareDelivery(rows[1]!, undefined, undefined, diff).rows?.wire[0],
-    ).toHaveProperty("full");
+    const overflow = row("agent:main:overflow", { label: "overflow".repeat(100) });
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const missed = prepare(overflow);
+      expect(missed.rows?.wire[0]).toMatchObject({ full: overflow, retain: false });
+      owners[0]!.deliver(missed);
+      for (const value of rows) {
+        const hit = prepare(value);
+        expect(hit.rows?.wire[0]).toHaveProperty("base");
+        owners[0]!.deliver(hit);
+      }
+    }
+    expect(await read()).toEqual(retained);
+    expect(resets).toEqual([]);
+
+    deliver(rows[0]!);
+    deliver(overflow);
+    deliver(overflow);
+    expect(prepare(overflow).rows?.wire[0]).toHaveProperty("base");
+    expect(prepare(rows[0]!).rows?.wire[0]).toHaveProperty("base");
+    expect(prepare(rows[1]!).rows?.wire[0]).toHaveProperty("full");
     await read();
     expect(resets).toEqual([{ cause: "evicted", count: 1 }]);
   } finally {
@@ -115,64 +120,104 @@ it("evicts by handed-off row order and bounds 25 fully populated connections", a
   ]);
 });
 
-it("sends retain:false without disturbing the LRU when vectors exceed the byte cap", async () => {
-  const { owner, read, before, diff, close } = await fixture();
+it("keeps cyclic overflow from evicting established rows across the byte cap", async () => {
+  const { owner, read, before, resets, prepare, close } = await fixture();
   const wide = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`field${i}`, i]));
+  const retained: GatewaySessionRow[] = [];
   let rejected: GatewaySessionRow | undefined;
   try {
     for (let i = 0; i < SESSION_ROW_DELTA_MAX_ENTRIES; i++) {
       const next = row(`agent:main:wide-${i}`, wide);
-      const delivery = owner.prepareDelivery(next, undefined, undefined, diff);
+      const delivery = prepare(next);
       owner.deliver(delivery);
       if ("retain" in delivery.rows!.wire[0]!) {
         rejected = next;
         break;
       }
+      retained.push(next);
     }
-    expect(rejected).toBeDefined();
     expect((await read()).estimatedBytes - before.estimatedBytes).toBeLessThanOrEqual(
       2 * 1024 * 1024,
     );
     if (!rejected) {
       throw new Error("Expected the vector byte limit");
     }
-    expect(owner.prepareDelivery(rejected, undefined, undefined, diff).rows?.wire[0]).toMatchObject(
-      {
-        full: rejected,
-        retain: false,
-      },
-    );
+    for (let cycle = 0; cycle < 2; cycle++) {
+      for (const value of retained) {
+        const hit = prepare(value);
+        expect(hit.rows?.wire[0]).toHaveProperty("base");
+        owner.deliver(hit);
+      }
+      const miss = prepare(rejected);
+      expect(miss.rows?.wire[0]).toMatchObject({ full: rejected, retain: false });
+      owner.deliver(miss);
+    }
+    expect((await read()).entries - before.entries).toBe(retained.length);
+    expect(resets).toEqual([]);
+  } finally {
+    await close();
+  }
+});
+
+it("releases a newer row without overwriting a slot still occupied on the client", async () => {
+  const { owner, read, before, prepare, close } = await fixture();
+  const decoder = new GatewaySessionRowEvents();
+  const send = (value: GatewaySessionRow) => {
+    const plan = prepare(value);
+    owner.deliver(plan);
+    return decoder.project({
+      event: "sessions.changed",
+      payload: { session: plan.rows?.wire[0] },
+    });
+  };
+  const first = row("agent:main:kept", { label: "kept".repeat(100) });
+  const newest = row("agent:main:removed");
+  try {
+    send(first);
+    for (let index = 0; index < SESSION_ROW_DELTA_MAX_ENTRIES - 2; index++) {
+      send(row(`agent:main:slot-${index}`));
+    }
+    send(newest);
+    owner.retire(newest.key, newest.agentId);
+    expect((await read()).entries - before.entries).toBe(SESSION_ROW_DELTA_MAX_ENTRIES - 1);
+    send(row("agent:main:after-removal"));
+    const updated = { ...first, updatedAt: 2 };
+    expect(send(updated)).toEqual({
+      event: { event: "sessions.changed", payload: { session: updated } },
+      missingBaseline: false,
+    });
   } finally {
     await close();
   }
 });
 
 it("resends an unchanged ancestor after its socket row baseline is evicted", async () => {
-  const { owner, diff, close } = await fixture();
+  const { owner, prepare, deliver, close } = await fixture();
   const parent = row("agent:main:parent", { snapshotAt: 1 });
   const child = row("agent:main:child");
   const prepared = [prepareSessionAncestor(parent)];
   const recoveryRevision = "00000000-0000-4000-8000-000000000001";
   try {
-    const first = owner.prepareDelivery(child, prepared, undefined, diff);
+    const first = prepare(child, prepared);
     owner.deliver(first);
-    expect(
-      owner.prepareDelivery(child, prepared, undefined, diff).ancestor?.ancestorSessionRefs,
-    ).toHaveLength(1);
-    for (let index = 0; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
-      owner.deliver(
-        owner.prepareDelivery(row(`agent:main:leaf-${index}`), undefined, undefined, diff),
-      );
+    expect(prepare(child, prepared).ancestor?.ancestorSessionRefs).toHaveLength(1);
+    for (let index = 0; index < SESSION_ROW_DELTA_MAX_ENTRIES - 2; index++) {
+      deliver(row(`agent:main:leaf-${index}`));
     }
-    const recovered = owner.prepareDelivery(child, prepared, recoveryRevision, diff);
+    deliver(child);
+    const overflow = row("agent:main:overflow");
+    deliver(overflow);
+    deliver(overflow);
+    const recovered = prepare(child, prepared, recoveryRevision);
     expect(recovered.ancestor?.ancestorSessions).toEqual([
       { ...parent, ancestorRevision: recoveryRevision },
     ]);
     expect(recovered.ancestor?.ancestorSessionRefs).toBeUndefined();
     owner.deliver(recovered);
-    expect(
-      owner.prepareDelivery(child, prepared, undefined, diff).ancestor?.ancestorSessionRefs,
-    ).toHaveLength(1);
+    expect(recovered.rows?.wire[1]).toHaveProperty("retain", false);
+    owner.retire("agent:main:leaf-0", parent.agentId);
+    owner.deliver(prepare(child, prepared));
+    expect(prepare(child, prepared).ancestor?.ancestorSessionRefs).toHaveLength(1);
   } finally {
     await close();
   }

@@ -82,7 +82,7 @@ it.each([false, true])(
     const outboxValue = "outbox-value-".repeat(12_000);
     const chatValue = "chat-value-".repeat(50_000);
     const sources: Record<string, string> = {
-      [sidebar]: `globalThis.desktopBuildFixture.events.push("sidebar"); export const value = ${JSON.stringify(sidebarValue)};`,
+      [sidebar]: `import pluginStyle from ${JSON.stringify(local("plugin.css?url"))}; globalThis.desktopBuildFixture.pluginStyle = pluginStyle; globalThis.desktopBuildFixture.events.push("sidebar"); export const value = ${JSON.stringify(sidebarValue)};`,
       [outbox]: `globalThis.desktopBuildFixture.events.push("outbox"); export const value = ${JSON.stringify(outboxValue)};`,
       [chat]: `${hasComposer ? 'import "fixture:composer";' : ""} globalThis.desktopBuildFixture.events.push("chat"); export const value = ${JSON.stringify(chatValue)};`,
       [composer]: 'globalThis.desktopBuildFixture.events.push("composer");',
@@ -90,6 +90,7 @@ it.each([false, true])(
     };
     const files = {
       "package.json": '{"type":"module"}',
+      "plugin.css": ".plugin-view { color: red; }",
       "index.html":
         '<html><head></head><body><script type="module" src="./main.js"></script></body></html>',
       "main.js": `globalThis.desktopBuildFixture.loadSidebar = () => import("fixture:sidebar");
@@ -120,11 +121,8 @@ it.each([false, true])(
     const shared = isolated.chunks.find(
       (chunk) => sidebar in chunk.modules && outbox in chunk.modules,
     );
-    expect(shared).toBeDefined();
     const chatChunk = isolated.chunks.find((chunk) => chat in chunk.modules);
-    expect(chatChunk).toBeDefined();
     const interactionChunk = isolated.chunks.find((chunk) => composerInteraction in chunk.modules);
-    expect(interactionChunk).toBeDefined();
     for (const route of ["chat", "new"] as const) {
       const before = routePreloads(original.html, route);
       const after = routePreloads(isolated.html, route);
@@ -148,6 +146,9 @@ it.each([false, true])(
       expect(hints.find((hint) => hint.includes(interactionChunk!.fileName))).toContain(
         'fetchpriority="low"',
       );
+      expect(hints.find((hint) => hint.includes(interactionChunk!.fileName))).toContain(
+        'rel="preload" as="script"',
+      );
       if (route === "chat") {
         const chatHint = hints.find((hint) => hint.includes(chatChunk!.fileName));
         expect(chatHint).toBeDefined();
@@ -155,7 +156,6 @@ it.each([false, true])(
       }
     }
     const desktopChunk = isolated.chunks.find((chunk) => chunk.exports.includes("default"));
-    expect(desktopChunk).toBeDefined();
     expect(isolated.html).not.toContain(desktopChunk!.fileName);
 
     const entered = Promise.withResolvers<void>();
@@ -175,7 +175,6 @@ it.each([false, true])(
     };
     vi.stubGlobal("desktopBuildFixture", fixture);
     const entry = isolated.chunks.find((chunk) => chunk.isEntry);
-    expect(entry).toBeDefined();
     await import(
       /* @vite-ignore */ pathToFileURL(path.join(isolated.outDir, entry!.fileName)).href
     );
@@ -214,10 +213,8 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   const entries = {
     online: modulePath("../components/app-sidebar-online.tsx"),
     catalog: modulePath("../components/mcp-app-catalog-view.tsx"),
-    resources: modulePath("../components/mcp-app-resources-view.tsx"),
-    context: modulePath("../components/solid/mcp-app-context-strip-view.tsx"),
     placement: modulePath("./session-placement-startup.runtime.ts"),
-    creator: modulePath("../pages/claws/creator-review-view.tsx"),
+    creator: modulePath("../pages/templates/creator-review-view.tsx"),
     signer: modulePath("../lib/nodes/device-signing.runtime.ts"),
     chat: modulePath("../pages/chat/route-entry.ts"),
   };
@@ -269,7 +266,6 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   );
   const chunkFor = (id: string) => {
     const chunk = chunks.find((output) => id in output.modules);
-    expect(chunk).toBeDefined();
     return chunk!;
   };
   const commonChunks = [entries.online, commonDependency].map((id) => chunkFor(id).fileName);
@@ -292,6 +288,9 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   const links = [...html.matchAll(/<link[^>]+>/gu)].map((match) => match[0]);
   const linkFor = (file: string) => links.find((link) => link.includes(`href="./${file}"`));
   expect(linkFor(chunkFor(entries.online).fileName)).toContain('fetchpriority="low"');
+  expect(linkFor(chunkFor(entries.online).fileName)).toContain('rel="preload" as="script"');
+  expect(linkFor(chunkFor(entries.online).fileName)).toContain("crossorigin");
+  expect(linkFor(chatChunk)).toContain('rel="modulepreload"');
   expect(linkFor(chunkFor(commonDependency).fileName)).not.toContain("fetchpriority");
   expect(linkFor(signerChunk)).not.toContain("fetchpriority");
   expect(html).not.toContain(chunkFor(signingFallback).fileName);
@@ -299,9 +298,7 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
     signerChunk,
   );
   expect(html).not.toContain(chunkFor(entries.creator).fileName);
-  for (const entry of [entries.catalog, entries.resources, entries.context]) {
-    expect(html).not.toContain(chunkFor(entry).fileName);
-  }
+  expect(html).not.toContain(chunkFor(entries.catalog).fileName);
 
   const fixture: {
     events: string[];
@@ -309,7 +306,6 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   } = { events: [], load: {} };
   vi.stubGlobal("preloadBuildFixture", fixture);
   const entry = chunks.find((chunk) => chunk.isEntry);
-  expect(entry).toBeDefined();
   await import(/* @vite-ignore */ pathToFileURL(path.join(outDir, entry!.fileName)).href);
   expect(fixture.events).toEqual([]);
   expect((await fixture.load.online!()).value).toBe("common");

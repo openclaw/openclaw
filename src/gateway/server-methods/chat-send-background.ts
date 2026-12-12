@@ -6,6 +6,8 @@ import {
   isDashboardSessionTitleCandidate,
   maybeGenerateDashboardSessionTitle,
 } from "../dashboard-session-title.js";
+import type { CreatedGatewaySession } from "../session-create-service.types.js";
+import { sessionTitleRequests, hasExplicitSessionName } from "../session-title-state.js";
 import { formatForLog } from "../ws-log.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { emitSessionTitleChanged } from "./session-change-event.js";
@@ -19,8 +21,26 @@ type DashboardSessionTitleRequest = {
   request: Pick<NormalizedChatSendRequest, "normalizedAttachments" | "rawMessage">;
   sessionKey: string;
   storePath: string;
-  initialMessagePending?: boolean;
 };
+
+export function holdCreatedDashboardSessionTitle(
+  holds: DisposableStack,
+  created: CreatedGatewaySession,
+  source: string,
+) {
+  if (
+    !hasExplicitSessionName(created.entry) &&
+    isDashboardSessionTitleCandidate({ sessionKey: created.key, userMessage: source })
+  ) {
+    holds.defer(
+      sessionTitleRequests.holdCreation({
+        storePath: created.storePath,
+        sessionKey: created.key,
+        sessionId: created.entry.sessionId,
+      }),
+    );
+  }
+}
 
 export function scheduleCreatedDashboardSessionTitle(
   created: {
@@ -45,7 +65,6 @@ export function scheduleCreatedDashboardSessionTitle(
     request: { rawMessage: titleSource, normalizedAttachments: [] },
     sessionKey: created.key,
     storePath: created.storePath,
-    initialMessagePending: true,
   });
 }
 
@@ -71,13 +90,12 @@ export function scheduleChatDashboardSessionTitle(
       sessionId: params.admittedSessionId,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
-      initialMessagePending: params.initialMessagePending,
       currentUserMessage: params.request.rawMessage,
       userMessage: titleSource,
       ...(retryAfter ? { retryAfter } : {}),
       onFallback: () =>
         params.context.logGateway.warn(
-          "dashboard session title generation exhausted; using a crustacean fallback name",
+          "session title generation exhausted; no model title generated",
         ),
       onTitleStateChanged: () =>
         emitSessionTitleChanged(params.context, {

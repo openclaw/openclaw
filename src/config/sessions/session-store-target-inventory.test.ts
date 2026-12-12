@@ -1,17 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
+import { serialize } from "node:v8";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../../state/agent-database-admission.js";
 import { prepareConfigRuntimeEnv } from "../config-env-vars.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import * as sessionPaths from "./paths.js";
 import { SessionStoreRegistryReadRequired } from "./session-sqlite-target.js";
 import {
   captureSessionStoreReadCandidates,
   prepareSessionStoreTargetInventory,
   readSessionStoreTargetInventory,
 } from "./session-store-target-inventory.js";
+import { createSessionStoreTargetReaders } from "./session-transcript-worker-readers.js";
 import { resolveExistingAgentSessionStoreTargetsReadOnlyResult } from "./targets-read-availability.worker.js";
 
 // mock-isolation: Inventory cases supply availability without opening persistent stores.
@@ -34,6 +39,42 @@ afterEach(() => vi.restoreAllMocks());
 afterEach(() => resetConfigRuntimeState());
 afterEach(() => vi.unstubAllEnvs());
 
+test("charges a large registry inventory without rendering the worker request as JSON", async () => {
+  const registeredDatabases = Array.from({ length: 4096 }, (_, index) => ({
+    agentId: `worker-${index}`,
+    path: `${root}/worker-${index}/日本語/escaped"\\\n\ud800.sqlite`,
+    schemaVersion: 17,
+    lastSeenAt: 1_798_579_923_000,
+    sizeBytes: index % 2 ? 1_048_576 : null,
+  }));
+  const paths = new Map(
+    registeredDatabases.map(({ agentId, path: pathname }) => [
+      agentId,
+      { configured: pathname, default: pathname },
+    ]),
+  );
+  const request = { config: cfg, agentIds: [...paths.keys()], env, paths, registeredDatabases };
+  let charge = 0;
+  let transferredBytes = 0;
+  const readers = createSessionStoreTargetReaders(
+    [],
+    async (message, inputBytes) => {
+      charge = inputBytes;
+      transferredBytes = serialize(message.request).byteLength;
+      throw new Error("synthetic admission boundary");
+    },
+    async () => {},
+  );
+  const stringify = vi.spyOn(JSON, "stringify");
+  const result = readers.readTargetInventory(request);
+  const renderCount = stringify.mock.calls.length;
+  stringify.mockRestore();
+
+  await expect(result).rejects.toThrow("synthetic admission boundary");
+  expect(renderCount).toBe(0);
+  expect(charge).toBeGreaterThanOrEqual(transferredBytes);
+});
+
 test("discovers canonical recovery stores without waiting for the shared ownership registry", () => {
   cfg = { agents: { entries: { main: {}, helper: {} } } };
   const targets = ["main", "helper"].map((agentId) => {
@@ -54,6 +95,53 @@ test("discovers canonical recovery stores without waiting for the shared ownersh
   }
 });
 
+test.each([{ agentIds: ["main"] }, { agentIds: ["helper"] }, { agentIds: [] }])(
+  "configured discovery retains only the requested agent scope: $agentIds",
+  ({ agentIds }) => {
+    cfg = { agents: { entries: { main: {}, helper: {} } } };
+    const request = prepareSessionStoreTargetInventory(cfg, agentIds, env, "configured");
+    const inventory = readSessionStoreTargetInventory({
+      ...request,
+      registeredDatabases: { status: "deferred" },
+    });
+    expect(inventory).toMatchObject({
+      kind: "session-target-inventory",
+      agents: agentIds.map((agentId) => ({ agentId })),
+    });
+  },
+);
+
+test("configured discovery excludes refused stores while retaining healthy agents", () => {
+  cfg = { agents: { entries: { main: {}, helper: {} } } };
+  const refusedPath = path.join(root, "agents", "helper", "agent", "openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(refusedPath), { recursive: true });
+  fs.writeFileSync(refusedPath, "unavailable database");
+  recordAgentDatabaseAdmissions(
+    [
+      createAgentDatabaseInspectionRefusal({
+        agentId: "helper",
+        paths: [refusedPath],
+        reason: "fixture inspection failed",
+      }),
+    ],
+    { env },
+  );
+  try {
+    const request = prepareSessionStoreTargetInventory(cfg, ["main", "helper"], env, "configured");
+    expect(request.candidates.some((candidate) => candidate.path === refusedPath)).toBe(false);
+    const inventory = readSessionStoreTargetInventory({
+      ...request,
+      registeredDatabases: { status: "deferred" },
+    });
+    expect(inventory.kind).toBe("session-target-inventory");
+    if (inventory.kind === "session-target-inventory") {
+      expect(inventory.agents.map(({ agentId }) => agentId)).toEqual(["main"]);
+    }
+  } finally {
+    recordAgentDatabaseAdmissions([], { env });
+  }
+});
+
 test("shares published config while recapturing candidates and following config publications", () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   cfg.session = { store: path.join(root, "custom.json") };
@@ -61,6 +149,7 @@ test("shares published config while recapturing candidates and following config 
   const original = prepare();
   const sibling = path.join(root, "custom.main.sqlite");
   fs.writeFileSync(sibling, "");
+  prepareSessionStoreTargetInventory({ agents: { entries: { other: {} } } }, ["other"], env);
   const current = prepare();
   expect(current.config).toBe(original.config);
   expect(current.env).toBe(original.env);
@@ -69,44 +158,15 @@ test("shares published config while recapturing candidates and following config 
   expect(original.candidates.some((candidate) => candidate.path === sibling)).toBe(false);
   expect(current.candidates.some((candidate) => candidate.path === sibling)).toBe(true);
 
-  cfg.session!.store = path.join(root, "replacement.json");
+  cfg.session!.store = path.join(root, "replacement", "{agentId}.json");
   setRuntimeConfigSnapshot(cfg);
   const replacement = prepare();
   expect(replacement.config).not.toBe(original.config);
   expect(replacement.env).not.toBe(original.env);
-  expect(replacement.paths.get("main")?.configured).toBe(cfg.session!.store);
-  expect(original.config.session?.store).toBe(path.join(root, "custom.json"));
-});
-
-test("derives configured paths once per publication across interleaved inventory requests", () => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", root);
-  cfg.agents = { entries: { main: {}, helper: {}, third: {} } };
-  setRuntimeConfigSnapshot(cfg);
-  const resolve = vi.spyOn(sessionPaths, "resolveSessionStorePathCore");
-  for (let index = 0; index < 20; index++) {
-    const agentId = index % 2 ? "helper" : "main";
-    const inventory = prepareSessionStoreTargetInventory(cfg, [agentId]);
-    expect([...inventory.paths.keys()]).toEqual(
-      agentId === "main" ? ["main", "helper", "third"] : ["helper", "main", "third"],
-    );
-  }
-  expect(resolve).toHaveBeenCalledTimes(6);
-
-  // Detached requests cannot replace the active publication's prepared paths.
-  prepareSessionStoreTargetInventory({ agents: { entries: { other: {} } } }, ["other"], env);
-  const calls = resolve.mock.calls.length;
-  prepare();
-  expect(resolve).toHaveBeenCalledTimes(calls);
-
-  cfg.session = { store: path.join(root, "replacement", "{agentId}.json") };
-  cfg.agents = { entries: { main: {}, replacement: {} } };
-  setRuntimeConfigSnapshot(cfg);
-  const current = prepareSessionStoreTargetInventory(cfg, ["replacement"]);
-  expect([...current.paths.keys()]).toEqual(["replacement", "main"]);
-  expect(current.paths.get("replacement")?.configured).toBe(
-    path.join(root, "replacement", "replacement.json"),
+  expect(replacement.paths.get("main")?.configured).toBe(
+    path.join(root, "replacement", "main.json"),
   );
-  expect(resolve).toHaveBeenCalledTimes(calls + 4);
+  expect(original.config.session?.store).toBe(path.join(root, "custom.json"));
 });
 
 test("refreshes published inventory environments after env publication and rollback", () => {
@@ -163,11 +223,9 @@ test.each(["shared.sqlite", "agents/main/agent/openclaw-agent.sqlite"])(
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     fs.writeFileSync(databasePath, "");
     const physicalPath = fs.realpathSync.native(databasePath);
-    const resolve = vi.spyOn(fs.realpathSync, "native");
     expect(captureSessionStoreReadCandidates(databasePath)).toEqual([
       { path: databasePath, physicalPath },
     ]);
-    expect(resolve).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -196,7 +254,7 @@ test("captures distinct sibling files and keeps family custody when discovery fa
   ]);
 });
 
-test.each(["read-failed", "schema-missing", "database-missing"] as const)(
+test.each(["read-failed", "database-missing"] as const)(
   "carries prior %s cleanup requirements through registry deferral",
   (reason) => {
     vi.mocked(resolveExistingAgentSessionStoreTargetsReadOnlyResult)

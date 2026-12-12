@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
 import type {
   PluginControlUiActivation,
@@ -19,8 +20,10 @@ import type {
   ControlUiSurface,
 } from "../../../src/plugin-sdk/control-ui.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { readOfflineStorageScope } from "../app/boot-record.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
+import { i18n } from "../i18n/lib/translate.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import {
@@ -33,6 +36,7 @@ import type {
   ControlUiContributions,
   ControlUiPluginCapability,
   ControlUiRegistration,
+  LoadedSettingsView,
 } from "./control-ui-capability.ts";
 
 export type ControlUiPluginOwner = {
@@ -59,6 +63,7 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
   accessories: "accessory",
   widgets: "widget",
   inlineViews: "inline",
+  noticeViews: "inline",
   replacements: "replacement",
 } as const satisfies Record<
   keyof ControlUiContributions,
@@ -81,12 +86,14 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly stops: ControlUiDisposer[] = [];
   private client: GatewayBrowserClient | null = null;
   private connectionId: string | null = null;
+  private recoveryScope: string | undefined;
   private refreshGeneration = 0;
   private disposed = false;
   private readonly settingsLifetimes = new Set<AbortController>();
   private firstConnection = true;
   private diagnostics: PluginControlUiDiagnostic[] = [];
   private grantTimer: ReturnType<typeof setInterval> | null = null;
+  private ungranted: PluginControlUiModule[] = [];
 
   constructor(private readonly getContext: () => ApplicationContext) {}
 
@@ -113,11 +120,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   loadSettingsView(
     placement: ControlUiSettingsView["placement"],
     signal: AbortSignal,
-  ): Promise<{ view: ControlUiSettingsView; signal: AbortSignal; dispose: () => void }>;
+  ): Promise<LoadedSettingsView<ControlUiSettingsView>>;
   loadSettingsView(
     placement: ControlUiChannelSettingsView["placement"],
     signal: AbortSignal,
-  ): Promise<{ view: ControlUiChannelSettingsView; signal: AbortSignal; dispose: () => void }>;
+  ): Promise<LoadedSettingsView<ControlUiChannelSettingsView>>;
   async loadSettingsView(placement: ControlUiSettingsPlacement, signal: AbortSignal) {
     const { loadPackagedSettingsView } = await import("./control-ui-settings-view.ts");
     if (this.disposed) {
@@ -191,10 +198,23 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   start(): void {
     const context = this.getContext();
-    const preload = () =>
+    const preload = () => {
       this.preloads.sync(context.config.current, context.resourceBasePath, (id, error) =>
         this.reportError(id, error),
       );
+      if (
+        this.ungranted.some(
+          (descriptor) =>
+            !controlUiPluginAssetGrantError(
+              descriptor,
+              context.config.current,
+              context.resourceBasePath,
+            ),
+        )
+      ) {
+        void this.refresh(true);
+      }
+    };
     // Owner publications drive asset preloads and revoke obsolete plugin activations synchronously.
     this.stops.push(
       context.config.subscribe(preload),
@@ -217,7 +237,13 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     // Plugin generations can change while the server connection and UI owners survive.
     const connectionId =
       snapshot.phase === "connected" ? (snapshot.hello?.server?.connId ?? "") : null;
-    if (this.client === client && this.connectionId === connectionId) {
+    const recoveryScope = readOfflineStorageScope({
+      client,
+      connected: snapshot.phase === "connected",
+    });
+    const recoveryChanged = this.recoveryScope !== recoveryScope;
+    this.recoveryScope = recoveryScope;
+    if (this.client === client && this.connectionId === connectionId && !recoveryChanged) {
       return;
     }
     this.retireOwners();
@@ -289,6 +315,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
+      this.ungranted = [];
       if (catalog.plugins.length) {
         const gatewayUrl = new URL(client.gatewayUrl, window.location.href);
         gatewayUrl.protocol = gatewayUrl.protocol.replace(/^ws/u, "http");
@@ -297,19 +324,22 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             continue;
           }
           const grantError = !sameOrigin
-            ? `Native plugin UI requires the Control UI served by the connected Gateway. Open ${gatewayUrl.origin} and reconnect there.`
+            ? `Native plugin UI requires the web app served by the connected Gateway. Open ${gatewayUrl.origin} and reconnect there.`
             : !bootstrap
-              ? "Could not authenticate native plugin assets. Reconnect and retry."
+              ? "Couldn’t authenticate native plugin assets. Reconnect and try again."
               : controlUiPluginAssetGrantError(descriptor, bootstrap, context.resourceBasePath);
           if (grantError) {
             installed.delete(descriptor.pluginId);
+            if (sameOrigin) {
+              this.ungranted.push(descriptor);
+            }
             const error = new Error(grantError);
             this.reportError(descriptor.pluginId, error);
             reports.push({
               pluginId: descriptor.pluginId,
               revision: descriptor.revision,
               status: "failed",
-              error: grantError.slice(0, 512),
+              error: truncateUtf16Safe(grantError, 512),
             });
           }
         }
@@ -374,7 +404,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       return;
     }
     this.grantTimer = setInterval(() => {
-      if (this.client && this.owners.size) {
+      if (this.client && (this.owners.size || this.ungranted.length)) {
         const context = this.getContext();
         void context.config
           .refresh({ signal: context.lifecycleAbortSignal })
@@ -404,6 +434,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
     };
@@ -417,15 +448,15 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         );
       };
       const complete = await raceWithTimeout(
-        racePromiseWithAbortSignal(
-          initialize(),
-          abort.signal,
-          () => new Error("Plugin UI activation ended."),
-        ),
+        racePromiseWithAbortSignal(initialize(), abort.signal),
         ACTIVATION_TIMEOUT_MS,
         () => {
+          const message = i18n.t("pluginUi.activationTimedOut");
+          // A stalled loader has not registered its lazy copy; keep the deadline synchronous.
           throw new Error(
-            "Plugin UI initialization timed out. Check the plugin and reload its UI.",
+            message === "pluginUi.activationTimedOut"
+              ? i18n.t("pluginUi.inlineUnavailable")
+              : message,
           );
         },
       );
@@ -497,7 +528,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           pluginId: descriptor.pluginId,
           revision: descriptor.revision,
           status: "failed",
-          error: formatUiError(error, "Plugin UI activation failed.").slice(0, 512),
+          error: truncateUtf16Safe(formatUiError(error, "Plugin UI activation failed."), 512),
         };
       }
     } finally {
@@ -559,7 +590,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     for (const owner of this.owners.values()) {
       for (const [id, entry] of owner.contributions[kind]) {
         if (
-          kind === "inlineViews" &&
+          (kind === "inlineViews" || kind === "noticeViews") &&
           !this.inlineLabels.has(owner.descriptor.pluginId + "/" + id)
         ) {
           continue;
@@ -567,7 +598,14 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         values.push({
           key: `${owner.descriptor.pluginId}/${id}`,
           pluginId: owner.descriptor.pluginId,
+          pluginName: owner.descriptor.name,
           value: entry.value,
+          ...(kind === "panels" && owner.descriptor.panelIcon
+            ? { panelIcon: owner.descriptor.panelIcon }
+            : {}),
+          ...(kind === "navigation" && owner.descriptor.navigationIcon
+            ? { navigationIcon: owner.descriptor.navigationIcon }
+            : {}),
           host: owner.host,
           signal: entry.signal,
         });

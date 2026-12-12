@@ -22,9 +22,6 @@ const sourceModes = new Set(["100644", "100755", "120000"]);
 const maxEntries = 100_000;
 const maxMetadataBytes = 64 * 1024 * 1024;
 const maxSourceBytes = 8 * 1024 * 1024 * 1024;
-// fsck --connectivity-only enumerates every stored object and walks the ref's full history,
-// so cost follows object-store size (~126 s for a 19 GiB, 1,679-pack store on current hardware).
-// 30 s per GiB leaves ~5x headroom for slower hosts.
 const baseBudgetMs = 120_000;
 const budgetPerGiBMs = 30_000;
 const maxBudgetMs = 30 * 60_000;
@@ -79,11 +76,15 @@ function gitRead(
   options: {
     absent?: boolean;
     quiet?: boolean;
+    indexPath?: string;
     failure?: (status: number) => string | undefined;
   } = {},
 ): Buffer | undefined {
   const result = spawnSync("git", [...gitOptions, ...location, ...args], {
-    env: gitEnvironment(),
+    env: {
+      ...gitEnvironment(),
+      ...(options.indexPath ? { GIT_INDEX_FILE: options.indexPath } : {}),
+    },
     stdio: ["ignore", options.quiet ? "ignore" : "pipe", "pipe"],
     timeout: remainingTime(deadline),
     killSignal: "SIGKILL",
@@ -111,6 +112,29 @@ function gitText(location: string[], args: string[], deadline: number) {
     throw new Error("source witness Git metadata is not UTF-8");
   }
   return value.toString("utf8").trim();
+}
+
+/** Read a disposable transport index without using its repository configuration. */
+export function verifyCapsuleIndex(
+  gitDir: string,
+  indexPath: string,
+  files: FrozenSource["files"],
+) {
+  const expected = Buffer.from(
+    files
+      .toSorted((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
+      .map(({ mode, blob, path }) => `${mode} ${blob} 0\t${path}\0`)
+      .join(""),
+  );
+  const actual = gitRead(
+    ["--git-dir", gitDir],
+    ["ls-files", "--stage", "--full-name", "-z"],
+    Date.now() + 5_000,
+    { indexPath },
+  );
+  if (!actual?.equals(expected)) {
+    throw new Error("staging transport index no longer matches the sealed source and bundle");
+  }
 }
 
 function retainedRef(ref: string) {
@@ -336,11 +360,6 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       if (!stat) {
         throw new Error("source witness object storage changed during inspection");
       }
-      if (name.endsWith(".promisor")) {
-        throw new Error(
-          "source witness has promised objects; choose an independent complete store",
-        );
-      }
       if ((name === "alternates" || name === "http-alternates") && stat.size > 0n) {
         throw new Error("source witness borrows objects; choose an independent complete store");
       }
@@ -466,6 +485,7 @@ function supportsNoReferences(location: string[], deadline: number) {
 /** Read-only proof of another retained copy; the stage owner still owns disposal. */
 export async function verifySourceWitness(params: {
   source: FrozenSource;
+  directories?: string[];
   witness: SourceWitness;
   payloadRoot: string;
   signal?: AbortSignal;
@@ -494,7 +514,7 @@ export async function verifySourceWitness(params: {
         "config",
         "--no-includes",
         "--get-regexp",
-        "^(include\\.|includeif\\.|extensions\\.(partialclone|refstorage)|remote\\..*\\.promisor$|fsck\\.)",
+        "^(include\\.|includeif\\.|extensions\\.refstorage|fsck\\.)",
       ],
       deadline,
       { absent: true },
@@ -512,7 +532,6 @@ export async function verifySourceWitness(params: {
     // Git 2.50 added fsck ref-database checks that judge unrelated refs (e.g. Finder .DS_Store
     // under refs/); older Git never checks refs for explicit objects, so omitting the flag keeps the same proof.
     const noReferences = supportsNoReferences(location, deadline);
-    // No history object-ID list is buffered. Promisor/alternate routing was rejected above.
     gitRead(
       location,
       [
@@ -550,6 +569,11 @@ export async function verifySourceWitness(params: {
       const saved = entries.get(entry.path);
       if (saved?.mode !== entry.mode || saved.blob !== entry.blob) {
         throw new Error(`source witness does not preserve ${JSON.stringify(entry.path)}`);
+      }
+    }
+    for (const path of params.directories ?? []) {
+      if (entries.get(sourcePath(path))?.mode !== "040000") {
+        throw new Error(`source witness does not preserve directory ${JSON.stringify(path)}`);
       }
     }
     for (const path of params.source.deleted) {

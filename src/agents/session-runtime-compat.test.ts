@@ -1,5 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as providerRoutes from "../plugins/provider-model-routes.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "./harness/registry.js";
 import {
   resolveManualCompactionCliTarget,
   resolvePersistedSessionRuntimeId,
@@ -24,46 +32,81 @@ const nativeTarget = {
   cliSessionId: "native-claude-session",
 };
 
-describe("resolvePersistedSessionRuntimeId", () => {
-  it.each([
-    ["locked harness outranks override", lockedCodex, "codex"],
-    ["plugin owns override", { ...lockedCodex, pluginOwnerId: "model-owner" }, "openclaw"],
-    [
-      "default falls back to harness",
-      { agentHarnessId: "codex-app-server", agentRuntimeOverride: "default" },
-      "codex",
-    ],
-  ] as const)("%s", (_name, entry, expected) => {
-    expect(resolvePersistedSessionRuntimeId(entry)).toBe(expected);
-  });
+it.each([
+  ["locked harness outranks override", lockedCodex, "codex"],
+  ["plugin owns override", { ...lockedCodex, pluginOwnerId: "model-owner" }, "openclaw"],
+  [
+    "default falls back to harness",
+    { agentHarnessId: "codex-app-server", agentRuntimeOverride: "default" },
+    "codex",
+  ],
+] as const)("persisted runtime: %s", (_name, entry, expected) => {
+  expect(resolvePersistedSessionRuntimeId(entry)).toBe(expected);
 });
 
-describe("resolveSessionRuntimeOverrideForProvider", () => {
-  it("keeps a locked harness across a conflicting provider runtime alias", () => {
+it.each([
+  [undefined, { agentRuntimeOverride: "openclaw" }, "openclaw"],
+  ["anthropic", { ...lockedCodex, agentRuntimeOverride: "claude-cli" }, "codex"],
+  ...[undefined, "codex", "claude-cli"].map(
+    (agentHarnessId) =>
+      [
+        "openai",
+        { ...lockedCodex, agentHarnessId, pluginOwnerId: "model-owner" },
+        "openclaw",
+      ] as const,
+  ),
+] as const)("preserves runtime ownership for %s / %j", (provider, entry, expected) => {
+  expect(resolveSessionRuntimeOverrideForProvider({ provider, entry })).toBe(expected);
+});
+
+it.each([
+  [undefined, undefined],
+  ["   ", undefined],
+  ["anthropic", undefined],
+  ["acp-antigravity", "acp-antigravity"],
+] as const)("routes an ACP picker override for %s", (provider, expected) => {
+  expect(
+    resolveSessionRuntimeOverrideForProvider({
+      provider,
+      entry: { agentRuntimeOverride: "acp-antigravity" },
+      cfg: { plugins: { entries: { acpx: { enabled: true } } } },
+    }),
+  ).toBe(expected);
+});
+
+it.each([
+  [["acp-opencode"], "acp-opencode"],
+  [["openclaw"], undefined],
+  [undefined, undefined],
+] as const)(
+  "honors cross-provider compatible IDs %j for an unloaded ACP runtime",
+  (compatibleIds, expected) => {
+    const runtime = "acp-opencode";
+    expect(getRegisteredAgentHarness(runtime)).toBeUndefined();
+    const routes = vi.spyOn(providerRoutes, "resolveProviderModelRoutes");
+    onTestFinished(() => routes.mockRestore());
+    routes.mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-responses",
+          baseUrl: "https://other.example.test/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          // @ts-expect-error A provider can return a runtime policy without its compatibility list.
+          runtimePolicy: compatibleIds ? { compatibleIds } : {},
+        },
+      ],
+    });
     expect(
       resolveSessionRuntimeOverrideForProvider({
-        provider: "anthropic",
-        entry: { ...lockedCodex, agentRuntimeOverride: "claude-cli" },
+        provider: "other",
+        entry: { agentRuntimeOverride: runtime },
+        cfg: { plugins: { entries: { acpx: { enabled: true } } } },
       }),
-    ).toBe("codex");
-  });
-
-  it("retains a plugin-owned runtime request after another harness reports usage", () => {
-    const entry = {
-      agentRuntimeOverride: "openclaw",
-      modelSelectionLocked: true,
-      pluginOwnerId: "model-owner",
-    };
-    for (const agentHarnessId of [undefined, "codex", "claude-cli"]) {
-      expect(
-        resolveSessionRuntimeOverrideForProvider({
-          provider: "openai",
-          entry: { ...entry, agentHarnessId },
-        }),
-      ).toBe("openclaw");
-    }
-  });
-});
+    ).toBe(expected);
+  },
+);
 
 describe("resolveManualCompactionCliTarget", () => {
   const compact = (
@@ -71,15 +114,6 @@ describe("resolveManualCompactionCliTarget", () => {
     provider = "anthropic",
     cfg?: Parameters<typeof resolveManualCompactionCliTarget>[0]["cfg"],
   ) => resolveManualCompactionCliTarget({ provider, entry, cfg });
-  const useSetupBackend = (expectedConfig?: Parameters<typeof compact>[2]) => {
-    cliBackendsTesting.setDepsForTest({
-      resolveRuntimeCliBackends: () => [],
-      resolvePluginSetupCliBackend: ({ backend, config }) =>
-        backend === "claude-cli" && (!expectedConfig || config === expectedConfig)
-          ? ({ pluginId: "anthropic", backend: cliBackend() } as never)
-          : undefined,
-    });
-  };
   beforeEach(() => {
     cliBackendsTesting.setDepsForTest({
       resolveRuntimeCliBackends: () => [cliBackend()] as never,
@@ -88,26 +122,44 @@ describe("resolveManualCompactionCliTarget", () => {
 
   afterEach(cliBackendsTesting.resetDepsForTest);
 
-  it("uses setup metadata for claude-cli", () => {
-    useSetupBackend();
-    expect(compact({ cliSessionBindings: nativeBinding }, "claude-cli", {})).toEqual(nativeTarget);
+  it.each([false, true])("uses setup metadata (explicit runtime: %s)", (explicit) => {
+    const cfg = explicit ? { plugins: { entries: { anthropic: { enabled: true } } } } : {};
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: () => [],
+      resolvePluginSetupCliBackend: ({ backend, config }) =>
+        backend === "claude-cli" && config === cfg
+          ? ({ pluginId: "anthropic", backend: cliBackend() } as never)
+          : undefined,
+    });
+    const entry = {
+      cliSessionBindings: nativeBinding,
+      ...(explicit ? { agentRuntimeOverride: "claude-cli" } : {}),
+    };
+    expect(compact(entry, explicit ? "anthropic" : "claude-cli", cfg)).toEqual(nativeTarget);
   });
 
-  it("passes config when resolving an explicit setup-registered runtime binding", () => {
-    const cfg = { plugins: { entries: { anthropic: { enabled: true } } } };
-    useSetupBackend(cfg);
-
-    expect(
-      compact(
-        { agentRuntimeOverride: "claude-cli", cliSessionBindings: nativeBinding },
-        "anthropic",
-        cfg,
-      ),
-    ).toEqual(nativeTarget);
-  });
-
-  it("does not infer a CLI runtime without its native binding", () => {
-    expect(compact({})).toEqual({});
+  it("uses registered provider support for manual compaction regardless of plugin owner", () => {
+    const snapshot = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(snapshot));
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    const runtime = "fixture-harness";
+    registerAgentHarness(
+      {
+        id: runtime,
+        label: runtime,
+        supports: ({ provider }) =>
+          provider === "fixture-provider"
+            ? { supported: true }
+            : { supported: false, reason: "other provider" },
+        runAttempt: async () => {
+          throw new Error("not dispatched");
+        },
+      },
+      { ownerPluginId: "fixture-plugin" },
+    );
+    const entry = { agentHarnessId: runtime };
+    expect(compact(entry, "anthropic").agentHarnessId).toBeUndefined();
+    expect(compact(entry, "fixture-provider").agentHarnessId).toBe(runtime);
   });
 
   it("does not choose between multiple compatible native bindings", () => {
@@ -125,18 +177,17 @@ describe("resolveManualCompactionCliTarget", () => {
     ).toEqual({});
   });
 
-  it("does not reuse an unlocked historical harness binding after a provider switch", () => {
-    expect(
-      compact(
-        {
-          agentHarnessId: "claude-cli",
-          modelSelectionLocked: false,
-          cliSessionBindings: {
-            "claude-cli": { sessionId: "stale-claude-session" },
-          },
-        },
-        "openai",
-      ),
-    ).toEqual({});
+  it.each([
+    [{}, "anthropic"],
+    [
+      {
+        agentHarnessId: "claude-cli",
+        modelSelectionLocked: false,
+        cliSessionBindings: nativeBinding,
+      },
+      "openai",
+    ],
+  ] as const)("does not infer an incompatible or unbound CLI runtime: %j", (entry, provider) => {
+    expect(compact(entry, provider)).toEqual({});
   });
 });

@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js";
-import type { RealtimeTranscriptionSessionCreateRequest } from "../../realtime-transcription/provider-types.js";
+import type { RealtimeTranscriptionSessionCreateRequest } from "../../realtime-transcription/provider-contexts.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { MAX_BUFFERED_BYTES, WEBSOCKET_CLOSE_GRACE_MS } from "../server-constants.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
@@ -15,6 +15,7 @@ import {
 } from "./session-registry.js";
 import {
   createTalkTranscriptionRelaySession,
+  readTalkDictationRecovery,
   sendTalkTranscriptionRelayAudio,
   stopTalkTranscriptionRelaySession,
 } from "./transcription-relay.js";
@@ -74,6 +75,7 @@ function createRelay(
   connId = "conn-1",
   providerConfig: Record<string, unknown> = {},
   onRequest?: (req: RealtimeTranscriptionSessionCreateRequest) => void,
+  assertCurrent: () => void = () => {},
 ) {
   let request: RealtimeTranscriptionSessionCreateRequest | undefined;
   const provider = createTranscriptionProvider(sttSession, (value) => {
@@ -83,6 +85,7 @@ function createRelay(
   const session = createTalkTranscriptionRelaySession({
     context,
     connId,
+    assertCurrent,
     provider,
     providerConfig,
   });
@@ -236,7 +239,7 @@ describe("talk transcription gateway relay", () => {
       },
     );
     assertEvent("inputAudio", { byteLength: 8 }, { type: "input.audio.delta" });
-    assertEvent("close", { reason: "completed" }, { type: "session.closed", final: true });
+    assertEvent("close", { reason: "error" }, { type: "session.closed", final: true });
     for (const { payload, opts } of events) {
       const { type } = requireGatewayRecord(payload, "transcription relay event");
       expect(opts, `${String(type)} delivery`).toEqual({
@@ -245,8 +248,34 @@ describe("talk transcription gateway relay", () => {
     }
   });
 
-  it.each(["synchronous", "asynchronous", "prior-final"] as const)(
-    "delivers a %s provider final before gracefully closing an active transcription turn",
+  it.each(["append", "finalize"] as const)(
+    "rejects %s after the retained session authority is revoked",
+    async (operation) => {
+      const sttSession = createSttSessionMock();
+      const { context } = createBroadcastContext();
+      const assertCurrent = vi.fn();
+      const { session } = createRelay(context, sttSession, "conn-1", {}, undefined, assertCurrent);
+      await Promise.resolve();
+      sendAudio(session);
+      assertCurrent.mockImplementation(() => {
+        throw new Error("revoked session");
+      });
+
+      expect(() =>
+        operation === "append"
+          ? sendAudio(session)
+          : stopTalkTranscriptionRelaySession({
+              transcriptionSessionId: session.transcriptionSessionId,
+              connId: "conn-1",
+            }),
+      ).toThrow("revoked session");
+      expect(sttSession.sendAudio).toHaveBeenCalledTimes(1);
+      expect(sttSession.close).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["synchronous", "asynchronous", "prior-final", "provider-close"] as const)(
+    "delivers all final transcripts before closing: %s",
     async (delivery) => {
       vi.useFakeTimers();
       const sttSession = createSttSessionMock();
@@ -260,7 +289,12 @@ describe("talk transcription gateway relay", () => {
           deliverSecond();
         } else {
           queueMicrotask(deliverFirst);
-          setTimeout(deliverSecond, 1_000);
+          setTimeout(() => {
+            deliverSecond();
+            if (delivery === "provider-close") {
+              request.onClose?.();
+            }
+          }, 1_000);
         }
       });
       const { events, session, request } = await createStartedRelaySession(sttSession);
@@ -281,7 +315,7 @@ describe("talk transcription gateway relay", () => {
         "first provider transcript",
         "second provider transcript",
       ]);
-      expect(hasType(events, "close")).toBe(false);
+      expect(hasType(events, "close")).toBe(delivery === "provider-close");
       await vi.advanceTimersByTimeAsync(4_000);
       const terminalEvents = events
         .map((event) => {
@@ -301,7 +335,9 @@ describe("talk transcription gateway relay", () => {
         "turn.ended",
         "session.closed",
       ]);
-      expect(findPayloadByType(events, "close").reason).toBe("completed");
+      expect(findPayloadByType(events, "close").reason).toBe(
+        delivery === "provider-close" ? "completed" : "error",
+      );
       expect(sttSession.close).toHaveBeenCalledOnce();
 
       const eventCount = events.length;
@@ -333,7 +369,8 @@ describe("talk transcription gateway relay", () => {
     await vi.advanceTimersByTimeAsync(1);
 
     const close = findPayloadByType(events, "close");
-    expect(close.reason).toBe("completed");
+    expect(close.reason).toBe("error");
+    expect(findPayloadByType(events, "error").message).toContain("stt-test");
     expect(sttSession.close).toHaveBeenCalledOnce();
   });
 
@@ -378,7 +415,7 @@ describe("talk transcription gateway relay", () => {
     ]);
     expect(hasType(events, "close")).toBe(false);
     await vi.advanceTimersByTimeAsync(3_400);
-    expect(findPayloadByType(events, "close").reason).toBe("completed");
+    expect(findPayloadByType(events, "close").reason).toBe("error");
   });
 
   it("does not report a provider ready after graceful draining has started", async () => {
@@ -407,7 +444,7 @@ describe("talk transcription gateway relay", () => {
       }),
     );
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(findPayloadByType(events, "close").reason).toBe("completed");
+    expect(findPayloadByType(events, "close").reason).toBe("error");
   });
 
   it("closes a draining provider immediately when its browser owner disconnects", async () => {
@@ -618,6 +655,141 @@ describe("talk transcription gateway relay", () => {
     expect(unrelated.close).toHaveBeenCalledOnce();
   });
 
+  it.each(["before-stop", "during-stop", "after-stop"])(
+    "recovers the exact recording when the owner disconnects %s",
+    async (disconnectAt) => {
+      vi.useFakeTimers();
+      const { context, events, logGateway } = createBroadcastContext();
+      const stt = createSttSessionMock();
+      const releaseAuthority = vi.fn();
+      const connectionId = "recoverable-dictation";
+      const recoveryKey = "owner-session-incarnation";
+      let request!: RealtimeTranscriptionSessionCreateRequest;
+      const session = createTalkTranscriptionRelaySession({
+        context,
+        connId: connectionId,
+        provider: createTranscriptionProvider(stt, (value) => (request = value)),
+        providerConfig: {},
+        assertCurrent: () => {},
+        releaseAuthority,
+        recoveryKey,
+      });
+      await Promise.resolve();
+      sendAudio(session, "AQI=", connectionId);
+      request.onTranscript?.("First segment.");
+      if (disconnectAt !== "before-stop") {
+        await stop(session, { connId: connectionId });
+      }
+      const recordingId = session.transcriptionSessionId;
+      const read = () => readTalkDictationRecovery(context, recoveryKey, recordingId);
+      expect(read()).toEqual({ status: "pending" });
+      expect(readTalkDictationRecovery(context, recoveryKey, "unknown-recording")).toEqual({
+        status: "unavailable",
+      });
+      const finish = () => {
+        request.onPartial?.("Never recover a partial");
+        request.onTranscript?.("Second segment.");
+        request.onClose?.();
+      };
+      if (disconnectAt === "after-stop") {
+        await vi.advanceTimersByTimeAsync(4_000);
+        finish();
+      }
+
+      const connectedEventCount = events.length;
+      cleanupTalkConnection(connectionId, logGateway);
+      expect(stt.close).toHaveBeenCalledOnce();
+      if (disconnectAt !== "after-stop") {
+        expect(releaseAuthority).not.toHaveBeenCalled();
+        expect(read()).toEqual({ status: "pending" });
+        finish();
+      }
+      expect(releaseAuthority).toHaveBeenCalledOnce();
+      expect(events).toHaveLength(connectedEventCount);
+      const ready = { status: "ready", text: "First segment. Second segment." };
+      expect(read()).toEqual(ready);
+      if (disconnectAt === "after-stop") {
+        await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
+        expect(read()).toEqual(ready);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(read()).toEqual({ status: "unavailable" });
+      }
+    },
+  );
+
+  it("stops reporting a starting recording after an audio-less disconnect", async () => {
+    const { context, events, logGateway } = createBroadcastContext();
+    const stt = createSttSessionMock();
+    const connId = "dictation-starting";
+    const recoveryKey = "owner-session-incarnation";
+    const { transcriptionSessionId } = createTalkTranscriptionRelaySession({
+      context,
+      connId,
+      provider: createTranscriptionProvider(stt),
+      providerConfig: {},
+      assertCurrent: () => {},
+      recoveryKey,
+    });
+    const read = () => readTalkDictationRecovery(context, recoveryKey, transcriptionSessionId);
+    expect(read()).toEqual({ status: "pending" });
+    cleanupTalkConnection(connId, logGateway);
+    await Promise.resolve();
+    expect(read()).toEqual({ status: "unavailable" });
+    expect(hasType(events, "ready")).toBe(false);
+    expect(stt.close).toHaveBeenCalledOnce();
+  });
+
+  it("leaves no recovery after explicit discard during final drain", async () => {
+    const { context, logGateway } = createBroadcastContext();
+    const stt = createSttSessionMock();
+    const recoveryKey = "owner-session-incarnation";
+    const request = vi.fn<(value: RealtimeTranscriptionSessionCreateRequest) => void>();
+    const session = createTalkTranscriptionRelaySession({
+      context,
+      connId: "conn-1",
+      provider: createTranscriptionProvider(stt, request),
+      providerConfig: {},
+      assertCurrent: () => {},
+      recoveryKey,
+    });
+    sendAudio(session);
+    request.mock.calls[0]?.[0].onTranscript?.("Never recover this");
+    await stop(session);
+    await stop(session, { discard: true });
+    cleanupTalkConnection("conn-1", logGateway);
+    expect(readTalkDictationRecovery(context, recoveryKey, session.transcriptionSessionId)).toEqual(
+      {
+        status: "unavailable",
+      },
+    );
+  });
+
+  it("drops detached recovery when the admitted access lifetime aborts", () => {
+    const { context, logGateway } = createBroadcastContext();
+    const controller = new AbortController();
+    const connId = "dictation-revoked";
+    const recoveryKey = "dictation-revoked-session";
+    const releaseAuthority = vi.fn();
+    const session = createTalkTranscriptionRelaySession({
+      context,
+      connId,
+      provider: createTranscriptionProvider(createSttSessionMock()),
+      providerConfig: {},
+      assertCurrent: () => controller.signal.throwIfAborted(),
+      recoveryKey,
+      releaseAuthority,
+      signal: controller.signal,
+    });
+    sendAudio(session, "AQI=", connId);
+    cleanupTalkConnection(connId, logGateway);
+    const read = () =>
+      readTalkDictationRecovery(context, recoveryKey, session.transcriptionSessionId);
+    expect(read()).toEqual({ status: "pending" });
+    controller.abort();
+    expect(releaseAuthority).toHaveBeenCalledOnce();
+    expect(read()).toEqual({ status: "unavailable" });
+  });
+
   it("rejects provider configs that do not match relay audio input", () => {
     const provider = createTranscriptionProvider(createSttSessionMock());
     const { context } = createBroadcastContext();
@@ -626,10 +798,58 @@ describe("talk transcription gateway relay", () => {
       createTalkTranscriptionRelaySession({
         context,
         connId: "conn-1",
+        assertCurrent: () => {},
         provider,
         providerConfig: { encoding: "linear16", sampleRate: 16000 },
       }),
     ).toThrow("Gateway transcription relay requires g711_ulaw/8000 audio");
     expect(provider.createSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("transcription live authority", () => {
+  it("releases retained session authority once when the relay closes", async () => {
+    const { context, logGateway } = createBroadcastContext();
+    const releaseAuthority = vi.fn();
+    const session = createTalkTranscriptionRelaySession({
+      context,
+      connId: "conn-authority",
+      provider: createTranscriptionProvider(createSttSessionMock()),
+      providerConfig: {},
+      assertCurrent: () => {},
+      releaseAuthority,
+    });
+    expect(releaseAuthority).not.toHaveBeenCalled();
+    await stopTalkTranscriptionRelaySession({
+      transcriptionSessionId: session.transcriptionSessionId,
+      connId: "conn-authority",
+      discard: true,
+    });
+    cleanupTalkConnection("conn-authority", logGateway);
+    expect(releaseAuthority).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes instead of delivering a transcript after authority is revoked", async () => {
+    const { context, events } = createBroadcastContext();
+    const stt = createSttSessionMock();
+    let current = true;
+    const { request } = createRelay(context, stt, "revoked-dictation", {}, undefined, () => {
+      if (!current) {
+        throw new Error("revoked");
+      }
+    });
+    await Promise.resolve();
+    current = false;
+    request.onTranscript?.("private dictation must not be delivered");
+    expect(
+      events.some(
+        ({ payload }) =>
+          typeof payload === "object" &&
+          payload !== null &&
+          "text" in payload &&
+          payload.text === "private dictation must not be delivered",
+      ),
+    ).toBe(false);
+    expect(stt.close).toHaveBeenCalledOnce();
   });
 });

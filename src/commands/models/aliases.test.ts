@@ -1,6 +1,8 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
 import type { OpenClawConfig, TransformConfigFileParams } from "../../config/config.js";
+import { applyModelDefaults } from "../../config/defaults.js";
 import { stampConfigWriteMetadata } from "../../config/io.meta.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import {
@@ -12,10 +14,12 @@ import {
 const mocks = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
   replaceConfigFile: vi.fn(),
-  loadModelsConfig: vi.fn(),
+  readRuntimeConfig: vi.fn(),
 }));
 
-vi.mock("../../config/config.js", () => ({
+vi.mock("../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/config.js")>()),
+  captureRuntimeConfigAsyncReader: () => mocks.readRuntimeConfig,
   readConfigFileSnapshot: (...args: unknown[]) => mocks.readConfigFileSnapshot(...args),
   transformConfigFile: async ({ transform }: TransformConfigFileParams<unknown>) => {
     const loaded = await mocks.readConfigFileSnapshot();
@@ -33,10 +37,6 @@ vi.mock("../../config/config.js", () => ({
     await mocks.replaceConfigFile({ sourceConfig: nextConfig, baseHash: writeSnapshot.hash });
     return { nextConfig, result };
   },
-}));
-
-vi.mock("./load-config.js", () => ({
-  loadModelsConfig: (...args: unknown[]) => mocks.loadModelsConfig(...args),
 }));
 
 // Real provider activation is covered by model-selection.runtime.test.ts.
@@ -71,7 +71,7 @@ function modelConfig(
 }
 
 function configure(cfg: OpenClawConfig) {
-  mocks.loadModelsConfig.mockResolvedValue(cfg);
+  mocks.readRuntimeConfig.mockResolvedValue(cfg);
   mocks.readConfigFileSnapshot.mockResolvedValue(snapshot(cfg));
 }
 
@@ -89,7 +89,19 @@ beforeEach(() => {
   runtime = makeRuntime();
   mocks.readConfigFileSnapshot.mockReset();
   mocks.replaceConfigFile.mockReset().mockResolvedValue(undefined);
-  mocks.loadModelsConfig.mockReset();
+  mocks.readRuntimeConfig.mockReset();
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("saves manifest-owned provider aliases under the canonical model key", async () => {
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", path.resolve("extensions"));
+  configure({});
+  await modelsAliasesAddCommand("glm", "z.ai/glm-4.7", runtime);
+  expect(writtenConfig().agents?.defaults?.models).toEqual({
+    "zai/glm-4.7": { alias: "glm" },
+  });
+  expect(runtime.logs).toContain("Alias glm -> zai/glm-4.7");
 });
 
 it.each(["json", "plain", "text"] as const)(
@@ -137,6 +149,18 @@ it("removes every case-colliding user alias even when it shadows a built-in", as
     "openai/gpt-5.6-sol": { alias: undefined },
     "anthropic/claude-sonnet-4-6": { alias: "steady" },
   });
+  expect(runtime.logs).not.toContain("No explicit model aliases remain in your config.");
+});
+
+it("reports removal of the last explicit alias even when a built-in alias still applies", async () => {
+  const target = "google/gemini-4-argon";
+  configureModels({ [target]: { alias: "Harbor" } });
+  await modelsAliasesRemoveCommand("Harbor", runtime);
+
+  expect(runtime.logs).toContain("No explicit model aliases remain in your config.");
+  expect(applyModelDefaults(writtenConfig()).agents?.defaults?.models?.[target]?.alias).toBe(
+    "gemini",
+  );
 });
 
 it.each([
@@ -179,7 +203,7 @@ it("resolves alias targets from the CAS-fenced snapshot", async () => {
     "openai/gpt-5.6-sol": { params: { temperature: 0.2 } },
     "anthropic/claude-opus-5": { alias: "old-alias" },
   });
-  mocks.loadModelsConfig.mockResolvedValue(staleCfg);
+  mocks.readRuntimeConfig.mockResolvedValue(staleCfg);
   mocks.readConfigFileSnapshot.mockResolvedValue({
     ...snapshot(currentCfg),
     hash: "current-hash",
