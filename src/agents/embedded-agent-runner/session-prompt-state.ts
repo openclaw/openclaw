@@ -5,8 +5,10 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { ToolResultMessage } from "../../llm/types.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { buildSafeToolName, normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata, getAgentToolListingScope } from "../agent-tool-metadata.js";
 import { getOpenClawSystemUpdateKind } from "../internal-runtime-context.js";
@@ -431,28 +433,45 @@ export function prepareSessionToolSurface(
     pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
   }
   if (!pinned || pinned.some((tool) => tool.mcpIdentity === undefined)) {
-    const legacy = pinned;
-    const refusals = legacy
-      ? []
-      : Array.from(params.legacyRefusalAliases ?? [], (name): ToolDefinition => ({
-          name,
-          description: "This saved tool name is no longer available. Choose a current tool.",
-          parameters: { type: "object", properties: {} },
-          mcpIdentity: null,
-        }));
-    const reserved = new Set((legacy ?? refusals).map((tool) => tool.name));
-    pinned = [
-      ...refusals,
-      ...(legacy?.map((definition) => {
+    const unavailable = (name: string): ToolDefinition => ({
+      name,
+      description: "This saved tool name is no longer available. Choose a current tool.",
+      parameters: { type: "object", properties: {} },
+      mcpIdentity: null,
+    });
+    pinned =
+      pinned?.map((definition) => {
+        if (definition.mcpIdentity !== undefined) {
+          return definition;
+        }
         const current = built.get(definition.name);
-        return definition.mcpIdentity !== undefined
-          ? definition
-          : current
-            ? describeSessionToolDefinition(current)
-            : Object.assign({}, definition, { mcpIdentity: null });
-      }) ?? []),
-      ...params.tools.filter((tool) => !reserved.has(tool.name)).map(describeSessionToolDefinition),
-    ].toSorted((a, b) => a.name.localeCompare(b.name));
+        if (current) {
+          return describeSessionToolDefinition(current);
+        }
+        return params.legacyRefusalAliases?.has(definition.name)
+          ? unavailable(definition.name)
+          : { ...definition, mcpIdentity: null };
+      }) ?? Array.from(params.legacyRefusalAliases ?? [], unavailable);
+    const reserved = new Set(pinned.map((tool) => tool.name));
+    let occupied: Set<string> | undefined;
+    for (const tool of params.tools) {
+      if (!reserved.has(tool.name)) {
+        pinned.push(describeSessionToolDefinition(tool));
+        continue;
+      }
+      const mcp = getPluginToolMeta(tool)?.mcp;
+      if (mcp) {
+        occupied ??= normalizeReservedToolNames([...reserved, ...params.tools.map((t) => t.name)]);
+        const name = buildSafeToolName({
+          serverName: mcp.safeServerName,
+          toolName: mcp.toolName,
+          reservedNames: occupied,
+        });
+        occupied.add(name.toLowerCase());
+        pinned.push({ ...describeSessionToolDefinition(tool), name });
+      }
+    }
+    pinned.sort((a, b) => a.name.localeCompare(b.name));
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,

@@ -318,16 +318,16 @@ selectors keep their own split. Runners that do not pin a session tool listing
 keep every MCP tool deferred, so their tool list never follows one run's MCP
 inventory.
 
-After an upgrade, a saved tool listing that predates operation identity is refreshed
-automatically on its next turn. Its old names cannot be rebound to MCP operations
-whose identity was never recorded. Those calls report that the tool is unavailable;
-use Tool Search and the current exact catalog ID instead. Conversation history is
-unchanged and no reset is required. The first turn may miss the provider's prompt cache once.
-A route, tool policy, or requester change still builds a fresh listing. If a
-current MCP operation collides with an unverified saved name, that name remains
-unavailable even with Tool Search disabled. With Tool Search enabled, use the
-current operation’s exact catalog ID. The old descriptions and schemas are not
-carried forward.
+Older chats may have saved a tool name without recording which MCP operation it
+called. After an upgrade, OpenClaw refreshes that listing on the next turn and
+keeps the unverified name unavailable. With Tool Search, use the operation's exact
+catalog ID. If the tool is offered directly, OpenClaw gives it a distinct name,
+even when Tool Search is off. Reopening the chat keeps that new name bound to
+the same operation.
+
+Conversation history stays intact. No reset is required. The first turn may
+miss the provider's prompt cache once. A route, tool policy, or requester change
+still builds a fresh listing without carrying over old descriptions or schemas.
 
 When the catalog contains deferred MCP tools, the system prompt's deferred-tool
 section ends with a directory of them. The `tool_search` definition never

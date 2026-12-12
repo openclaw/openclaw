@@ -238,6 +238,7 @@ const mcpPinModes = [
   "selectors",
   "suffix",
   "legacy",
+  "legacy-direct",
   "legacy-route",
   "legacy-direct-route",
   "legacy-policy",
@@ -246,8 +247,8 @@ const mcpPinModes = [
 it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
   const legacy = mode.startsWith("legacy");
-  const rebuilt = legacy && mode !== "legacy";
-  const direct = mode === "legacy-direct-route";
+  const rebuilt = legacy && mode !== "legacy" && mode !== "legacy-direct";
+  const direct = mode.startsWith("legacy-direct");
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
     buildBundleMcpToolsFromCatalog({
@@ -291,7 +292,12 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
     requesterMcpListingKey,
     state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
   });
-  const assertCalls = async (listed: AnyAgentTool[], live: Set<string>, available: boolean) => {
+  const assertCalls = async (
+    listed: AnyAgentTool[],
+    live: Set<string>,
+    originalAvailable: boolean,
+  ) => {
+    const available = originalAvailable && !legacy;
     calls.length = 0;
     const dispatch = (id: string) => ({
       ...makeCall("dispatch_action", id),
@@ -302,6 +308,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       streamFn: wrapStreamFnTrimToolCallNames(
         createTurnSequenceStream([
           ...Array.from({ length: directCalls }, (_, i) => [makeCall(alias, `direct-${i}`)]),
+          ...(direct ? [[makeCall(alias + "-2", "current")]] : []),
           ...(mode === "suffix" || direct
             ? []
             : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
@@ -318,7 +325,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       expect(JSON.stringify(results[0]?.content)).toContain("not available");
     }
     if (mode === "suffix" || direct) {
-      expect(calls).toEqual([]);
+      expect(calls).toEqual(direct && originalAvailable ? ["weather.probe"] : []);
       return;
     }
     expect(calls).toEqual([
@@ -368,10 +375,11 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       }
     },
   });
-  routeKey = mode === "legacy-route" || direct ? "changed-route" : routeKey;
+  routeKey = mode.endsWith("-route") ? "changed-route" : routeKey;
   toolPolicy = mode === "legacy-policy" ? "changed-policy" : toolPolicy;
   requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
   for (const [tools, originalAvailable] of [
+    ...(mode === "legacy-direct" ? [[initial, true] as const] : []),
     [both, true],
     [buildMcp("weather-probe"), false],
   ] as const) {
@@ -405,7 +413,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         await assertCalls(
           listed,
           catalog.toolSearchRunPlan.liveAllowedToolNames,
-          originalAvailable && !legacy,
+          originalAvailable,
         );
         if (legacy) {
           prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
