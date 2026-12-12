@@ -196,6 +196,17 @@ describe("Codex app-server attempt context", () => {
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
+    const override = buildCodexSystemPromptReport({
+      ...reportParams,
+      instructionSources: ["/workspace/AGENTS.override.md"],
+      nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
+    });
+    expect(override.injectedWorkspaceFiles[0]).toMatchObject({
+      injectionStatus: "overridden",
+      injectedChars: 0,
+    });
+    expect(override.systemPrompt.projectContextChars).toBe(fragment.length);
+
     // Base text taken from configuration rather than the loaded thread is marked estimated.
     const estimated = buildCodexSystemPromptReport({
       ...reportParams,

@@ -422,6 +422,7 @@ export async function tryReuseCodexLiveThread(
           // Nothing is sent to this live thread, so report the base it got at creation,
           // never a render of current inputs.
           preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
+          preparedInstructionSources: creationPolicy?.instructionSources,
           lifecycle: { action: "resumed" },
         },
       };
@@ -764,6 +765,7 @@ export async function tryReuseCodexLiveThread(
         ...(!incognito && retainedThread.serviceTier && resumeParams.serviceTier === undefined
           ? { clearInheritedServiceTier: true }
           : {}),
+        preparedInstructionSources: ephemeralPolicy?.instructionSources,
         lifecycle: { action: "resumed" },
       },
     };

@@ -41,6 +41,7 @@ export function isThreadBackgroundOnly(
  * cold-resumed; persistent threads fingerprint it instead and omit it here.
  */
 export type CodexEphemeralThreadPolicy = {
+  instructionSources?: readonly string[];
   autoCompactTokenLimit?: number;
   autoCompactTokenLimitScope?: string;
   /** OpenClaw's rendered base, in the base or developer carrier. */

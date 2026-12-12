@@ -2335,7 +2335,14 @@ describe("runCodexAppServerAttempt", () => {
     ]);
     enableRuntimeTools(params);
     setAgentWorkspaceForTest(params, workspaceDir);
-    const harness = createStartedThreadHarness();
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "thread/start"
+        ? {
+            ...threadStartResult(),
+            instructionSources: [path.join(workspaceDir, "AGENTS.override.md")],
+          }
+        : undefined,
+    );
     const result = await finishRun(runCodexAppServerAttempt(params), harness);
     const threadStart = getRequestParams(harness.requests, "thread/start");
     const threadDeveloperInstructions = threadStart?.developerInstructions ?? "";
@@ -2385,9 +2392,9 @@ describe("runCodexAppServerAttempt", () => {
     });
     expect(fileStats.get("AGENTS.md")).toMatchObject({
       rawChars: agentsGuidance.length,
-      injectionStatus: "native_unverified",
-      injectedChars: null,
-      truncated: null,
+      injectionStatus: "overridden",
+      injectedChars: 0,
+      truncated: false,
     });
   });
 

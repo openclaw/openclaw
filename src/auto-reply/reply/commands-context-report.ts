@@ -511,6 +511,9 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
 
   const fileLines = report.injectedWorkspaceFiles.map((f) => {
     const label = formatInjectedWorkspaceFileLabel(f, report.injectedWorkspaceFiles);
+    if (f.injectionStatus === "overridden") {
+      return `- ${label}: Codex used AGENTS.override.md instead`;
+    }
     const nativeUnverified = f.injectionStatus === "native_unverified";
     const status = nativeUnverified
       ? "NATIVE/UNVERIFIED"

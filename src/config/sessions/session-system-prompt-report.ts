@@ -50,7 +50,7 @@ export type SessionSystemPromptReport = {
       rawChars: number;
     } & (
       | {
-          injectionStatus?: "verified";
+          injectionStatus?: "verified" | "overridden";
           injectedChars: number;
           truncated: boolean;
         }

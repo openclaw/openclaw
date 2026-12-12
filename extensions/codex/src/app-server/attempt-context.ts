@@ -161,6 +161,7 @@ export function buildCodexSystemPromptReport(params: {
   sourceTools?: readonly AnyAgentTool[];
   /** What Codex recorded after the turn; absent before the first turn or off-host. */
   nativeModelContext?: CodexNativeModelContext;
+  instructionSources?: readonly string[];
 }): CodexSystemPromptReport {
   const tools = flattenCodexDynamicToolFunctions(params.tools);
   const sources = new Map((params.sourceTools ?? []).map((tool) => [tool.name, tool]));
@@ -326,20 +327,30 @@ function buildCodexBootstrapInjectionStats(
       injected === undefined &&
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
-      // Codex's recorded AGENTS.md state confirms native injection; anything else
-      // (changed, truncated, or not yet recorded content) stays unverified.
+      const sources = params.instructionSources;
+      const listed = sources?.includes(pathValue);
+      const overridden =
+        listed === false &&
+        sources?.includes(pathValue.replace(/AGENTS\.md$/iu, "AGENTS.override.md"));
       const nativeText = params.nativeModelContext?.agentsMd?.text;
-      if (nativeText === null || (nativeText && content && nativeText.includes(content))) {
-        const injectedChars = nativeText ? rawChars : 0;
-        return {
+      if (
+        overridden ||
+        nativeText === null ||
+        (listed !== false && nativeText && content && nativeText.includes(content))
+      ) {
+        const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,
           path: pathValue,
           origin: file.origin,
           missing: false,
           rawChars,
-          injectedChars,
+          injectedChars: overridden || !nativeText ? 0 : rawChars,
           truncated: false,
         };
+        if (overridden) {
+          entry.injectionStatus = "overridden";
+        }
+        return entry;
       }
       return {
         name: displayName,
