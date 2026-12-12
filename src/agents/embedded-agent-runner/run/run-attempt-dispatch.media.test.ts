@@ -29,7 +29,12 @@ async function preparePluginHarnessPromptImages(
     skipPromptSubmission: false,
     pluginHarness: true,
   });
-  return { images: result.images, imageOrder: result.imageOrder, media: result.media };
+  return {
+    images: result.images,
+    imageOrder: result.imageOrder,
+    media: result.media,
+    failedMediaCount: result.failedMediaCount,
+  };
 }
 
 const TINY_PNG_BASE64 =
@@ -164,11 +169,14 @@ describe("plugin harness prompt media", () => {
       images: [{ ...image, data: "%%%" }],
       media: suppressedInlineImageFacts(),
     },
-  ])("surfaces inline hydration failure: $name", async ({ name: _name, ...input }) => {
-    await expect(
-      preparePluginHarnessPromptImages({ imageOrder: ["inline"], ...input }),
-    ).rejects.toThrow("failed to hydrate 1 structured image attachment");
-  });
+  ])(
+    "reports inline hydration failure without aborting: $name",
+    async ({ name: _name, ...input }) => {
+      await expect(
+        preparePluginHarnessPromptImages({ imageOrder: ["inline"], ...input }),
+      ).resolves.toMatchObject({ images: [], failedMediaCount: 1 });
+    },
+  );
 
   it("retains an intentionally non-hydrating remote-only image as a type-only fact", async () => {
     const media = buildInboundMediaNoteProjection({

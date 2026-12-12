@@ -25,6 +25,7 @@ import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
 import {
+  buildPromptImageFailureNotice,
   detectAndLoadPromptImages,
   detectImageReferences,
 } from "../embedded-agent-runner/run/images.js";
@@ -323,7 +324,7 @@ type CliPromptImageInput = {
   media?: MediaFact[];
 };
 
-export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
+export async function loadCliPromptImagesOrDegrade(params: CliPromptImageInput) {
   const imagePrompt = params.imagePrompt ?? params.prompt;
   const needsHydration =
     params.imagePrompt !== undefined ||
@@ -345,11 +346,14 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
       })
     : undefined;
   if (imageResult?.failedMediaCount) {
-    throw new Error(
-      `failed to hydrate ${imageResult.failedMediaCount} structured image attachment(s) for CLI input`,
+    cliBackendLog.warn(
+      `failed to hydrate ${imageResult.failedMediaCount} structured image attachment(s) for CLI input; continuing the turn without them`,
     );
   }
-  return imageResult?.images ?? params.images ?? [];
+  return {
+    images: imageResult?.images ?? params.images ?? [],
+    failedMediaCount: imageResult?.failedMediaCount ?? 0,
+  };
 }
 
 export async function prepareCliPromptImagePayload(
@@ -358,13 +362,20 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     /** Run-owned snapshot already inspected by the input gate; never reload its source paths. */
     preparedImages?: ImageContent[];
+    preparedImageFailedCount?: number;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
 }> {
   let prompt = params.prompt;
-  const resolvedImages = params.preparedImages ?? (await loadCliPromptImages(params));
+  const loaded = params.preparedImages
+    ? { images: params.preparedImages, failedMediaCount: params.preparedImageFailedCount ?? 0 }
+    : await loadCliPromptImagesOrDegrade(params);
+  const resolvedImages = loaded.images;
+  if (loaded.failedMediaCount) {
+    prompt = `${prompt.trimEnd()}\n\n${buildPromptImageFailureNotice(loaded.failedMediaCount)}`;
+  }
   const inlinePaths =
     !params.backend.imageArg || params.backend.input === "stdin" || params.backend.imageArg === "@";
   // Documents expand into model-facing text without an @image path. Correlate

@@ -54,7 +54,7 @@ import {
   getCliMessagingDeliveryEvidence,
 } from "./cli-runner/delivery-evidence.js";
 import { createCliFailoverError, readCliStreamRefusalOutput } from "./cli-runner/exit-error.js";
-import { loadCliPromptImages } from "./cli-runner/helpers.js";
+import { loadCliPromptImagesOrDegrade } from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
@@ -265,6 +265,7 @@ async function runPreparedCliAgentOwned(
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
+  let promptImageFailedCount = 0;
   const promptForHooks = context.promptForHooks ?? params.prompt;
   const contextWindowFields = () => ({
     ...(context.contextWindowInfo?.tokens
@@ -414,6 +415,7 @@ async function runPreparedCliAgentOwned(
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
+            promptImageFailedCount,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
               ? {
@@ -663,7 +665,7 @@ async function runPreparedCliAgentOwned(
     };
 
     if (hasBeforeAgentRunHooks && context.executionTarget.kind !== "node") {
-      promptImages = await loadCliPromptImages({
+      const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
@@ -674,6 +676,8 @@ async function runPreparedCliAgentOwned(
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
       });
+      promptImages = loaded.images;
+      promptImageFailedCount = loaded.failedMediaCount;
       params.abortSignal?.throwIfAborted();
       params.assertCurrent?.();
     }

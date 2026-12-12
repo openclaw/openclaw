@@ -3,7 +3,8 @@ import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
-import { detectAndLoadPromptImages } from "./images.js";
+import { log } from "../logger.js";
+import { buildPromptImageFailureNotice, detectAndLoadPromptImages } from "./images.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 
 type PromptExecutionAttempt = Pick<
@@ -69,11 +70,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   if (!input.pluginHarness) {
     return result;
   }
-  if (result.failedMediaCount) {
-    throw new Error(
-      `failed to hydrate ${result.failedMediaCount} structured image attachment(s) for plugin harness input`,
-    );
-  }
   const message = await attempt.userTurnTranscriptRecorder?.resolveMessage();
   const media = ((message ? readPersistedMediaFacts(message) : undefined) ?? attempt.media)?.filter(
     (fact) => !isImageMediaFact(fact),
@@ -83,5 +79,37 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
     imageOrder: result.images.length ? result.images.map(() => "inline" as const) : undefined,
     // Images are already inline; native harnesses still need admitted file sources.
     media: media?.length ? media : undefined,
+  };
+}
+
+export async function preparePluginHarnessPromptMedia(
+  attempt: PromptExecutionAttempt,
+  workspace: {
+    sessionAgentId: string;
+    effectiveFsWorkspaceOnly: boolean;
+    effectiveWorkspace: string;
+    sandbox?: SandboxContext | null;
+  },
+) {
+  const result = await prepareEmbeddedAttemptPromptExecution({
+    attempt,
+    mediaOwnerAgentId: workspace.sessionAgentId,
+    effectiveFsWorkspaceOnly: workspace.effectiveFsWorkspaceOnly,
+    effectiveWorkspace: workspace.effectiveWorkspace,
+    prompt: "",
+    sandbox: workspace.sandbox,
+    skipPromptSubmission: false,
+    pluginHarness: true,
+  });
+  if (result.failedMediaCount) {
+    log.warn(
+      `failed to hydrate ${result.failedMediaCount} structured image attachment(s) for plugin harness input; continuing the turn without them`,
+    );
+  }
+  return {
+    ...result,
+    imageFailureNotice: result.failedMediaCount
+      ? buildPromptImageFailureNotice(result.failedMediaCount)
+      : undefined,
   };
 }

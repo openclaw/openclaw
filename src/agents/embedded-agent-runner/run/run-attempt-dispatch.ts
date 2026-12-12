@@ -40,7 +40,7 @@ import { runEmbeddedAttemptWithBackend } from "./backend.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
+import { preparePluginHarnessPromptMedia } from "./prompt-image-preparation.js";
 import { projectEmbeddedMessageContext } from "./shared-run-context.js";
 import { MAX_BEFORE_AGENT_FINALIZE_REVISIONS } from "./terminal-retry-state.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
@@ -269,17 +269,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     assertActiveRun,
   );
   const promptMedia = pluginWorkspace
-    ? await prepareEmbeddedAttemptPromptExecution({
-        attempt: { ...params, model: effectiveModel },
-        mediaOwnerAgentId: pluginWorkspace.sessionAgentId,
-        effectiveFsWorkspaceOnly: pluginWorkspace.effectiveFsWorkspaceOnly,
-        effectiveWorkspace: pluginWorkspace.effectiveWorkspace,
-        prompt: "",
-        sandbox: pluginWorkspace.sandbox,
-        skipPromptSubmission: false,
-        pluginHarness: true,
-      })
-    : { images: params.images, imageOrder: params.imageOrder, media: params.media };
+    ? await preparePluginHarnessPromptMedia({ ...params, model: effectiveModel }, pluginWorkspace)
+    : {
+        images: params.images,
+        imageOrder: params.imageOrder,
+        media: params.media,
+        imageFailureNotice: undefined,
+      };
   // Plugin harnesses own their tool materialization, so the host cannot attest
   // a message tool. Finalize conservatively instead of leaking phantom guidance.
   const pluginHarnessPrompt =
@@ -468,7 +464,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : { authoredContextTokenCap: runtime.authoredContextTokenCap }),
     skillsSnapshot,
     prompt: remapSkillReferencePaths(
-      pluginHarnessPrompt ?? preparedExecApprovalContinuation.prompt,
+      promptMedia.imageFailureNotice
+        ? `${(pluginHarnessPrompt ?? preparedExecApprovalContinuation.prompt).trimEnd()}\n\n${promptMedia.imageFailureNotice}`
+        : (pluginHarnessPrompt ?? preparedExecApprovalContinuation.prompt),
       skillReferencePaths,
     ),
     transcriptPrompt:

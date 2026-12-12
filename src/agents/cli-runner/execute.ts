@@ -86,6 +86,7 @@ function exactToolAvailabilityError(params: {
 type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
+  promptImageFailedCount?: number;
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   /** Receives the exact composed prompt sent to the CLI, once per attempt. */
   onPromptPrepared?: (prompt: string) => void;
@@ -220,6 +221,7 @@ export async function executePreparedCliRun(
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
         preparedImages: options?.promptImages,
+        preparedImageFailedCount: options?.promptImageFailedCount,
         ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
   prompt = imagePayload.prompt;

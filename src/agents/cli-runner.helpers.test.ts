@@ -113,7 +113,9 @@ describe("prepareCliPromptImagePayload prompt references", () => {
           localRoots,
           media: [{ path: siblingImagePath, contentType: "image/png" }],
         }),
-      ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+      ).resolves.toEqual({
+        prompt: `describe the attachment\n\n${promptImageUtils.buildPromptImageFailureNotice(1)}`,
+      });
     } finally {
       envSnapshot.restore();
     }
@@ -148,7 +150,7 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
   });
 
-  it("surfaces inline sanitization failure when a preceding image fact is suppressed", async () => {
+  it("degrades inline sanitization failure when a preceding image fact is suppressed", async () => {
     await expect(
       prepareCliPromptImagePayload({
         backend: { command: "codex" },
@@ -165,7 +167,9 @@ describe("prepareCliPromptImagePayload prompt references", () => {
           { path: "/tmp/inline.png", contentType: "image/png" },
         ],
       }),
-    ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+    ).resolves.toEqual({
+      prompt: `already described\n\n${promptImageUtils.buildPromptImageFailureNotice(1)}`,
+    });
   });
 });
 
