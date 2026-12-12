@@ -193,6 +193,74 @@ if (process.platform === "linux") {
     const retained = cleanup.references
       .filter(({ reference }) => reference.deref() !== undefined)
       .map(({ name }) => name);
+    if (retained.length) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      gc();
+      const { getHeapSnapshot } = await import("node:v8");
+      const { text } = await import("node:stream/consumers");
+      const heap = JSON.parse(await text(getHeapSnapshot()));
+      const { nodes, edges, strings } = heap;
+      const nf = heap.snapshot.meta.node_fields;
+      const ef = heap.snapshot.meta.edge_fields;
+      const nw = nf.length,
+        ew = ef.length;
+      const nt = nf.indexOf("type"),
+        nn = nf.indexOf("name"),
+        ne = nf.indexOf("edge_count");
+      const et = ef.indexOf("type"),
+        en = ef.indexOf("name_or_index"),
+        to = ef.indexOf("to_node");
+      const edgeTypes = heap.snapshot.meta.edge_types[et];
+      const nodeTypes = heap.snapshot.meta.node_types[nt];
+      const incoming = new Map<number, Array<{ from: number; edge: string }>>();
+      let offset = 0,
+        target = -1;
+      for (let from = 0; from < nodes.length; from += nw) {
+        let matches = false,
+          output = false;
+        for (let count = 0; count < nodes[from + ne]; count++, offset += ew) {
+          const type = edgeTypes[edges[offset + et]];
+          const edge =
+            type === "element" || type === "hidden"
+              ? String(edges[offset + en])
+              : strings[edges[offset + en]];
+          const destination = edges[offset + to];
+          matches ||= edge === "id" && strings[nodes[destination + nn]] === "cleanup-only";
+          output ||= edge === "output";
+          if (type !== "weak") {
+            const parents = incoming.get(destination) ?? [];
+            parents.push({ from, edge });
+            incoming.set(destination, parents);
+          }
+        }
+        if (matches && output) target = from;
+      }
+      const queue = [target];
+      const previous = new Map<number, { next: number; edge: string }>();
+      previous.set(target, { next: -1, edge: "target" });
+      for (let index = 0; index < queue.length && !previous.has(0); index++) {
+        const child = queue[index]!;
+        for (const parent of incoming.get(child) ?? []) {
+          if (!previous.has(parent.from)) {
+            previous.set(parent.from, { next: child, edge: parent.edge });
+            queue.push(parent.from);
+          }
+        }
+      }
+      const path = [];
+      for (let node = 0; previous.has(node) && path.length < 50;) {
+        const next = previous.get(node)!;
+        path.push({
+          type: nodeTypes[nodes[node + nt]],
+          name: strings[nodes[node + nn]],
+          edge: next.edge,
+        });
+        node = next.next;
+      }
+      console.log(JSON.stringify({ retained, target, retentionPath: path }));
+    }
     assert.deepEqual(retained, [], "retained cleanup must release completed state");
     assert.equal(listExecSessionsForCancellation().length, 1);
     assert.equal(existsSync(`/proc/${cleanup.pid}`), true);

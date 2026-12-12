@@ -14,6 +14,7 @@ import {
   drainAgentExecProcesses,
   stopSessionExecProcesses,
 } from "./bash-process-control.js";
+import * as registry from "./bash-process-registry.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
   acknowledgeNotifyOnExitFrom,
@@ -510,6 +511,30 @@ it.each(["uncertain", "rejected"] as const)(
     await expect.soft(fresh.settle()).resolves.toBeUndefined();
   },
 );
+
+it("retires naturally confirmed cleanup without enumerating process output registries", async () => {
+  const extinction = createDeferred<ProcessExtinctionResult>();
+  const session = makeSession({ id: "natural-cleanup" });
+  adoptExecSurvivors(session, [], {
+    runId: session.id,
+    startedAtMs: Date.now(),
+    activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+    wait: vi.fn<ManagedRun["wait"]>(),
+    cancel: vi.fn(),
+    waitForExtinction: () => extinction.promise,
+  });
+  markExited(session, 0, null, "completed");
+  using running = vi.spyOn(registry, "listRunningSessions");
+  using finished = vi.spyOn(registry, "listFinishedSessions");
+  extinction.resolve();
+  await vi.waitFor(() => expect(session.requestCleanup!.active).toBe(false));
+  expect(running).not.toHaveBeenCalled();
+  expect(finished).not.toHaveBeenCalled();
+  expect(
+    listExecSessionsForCancellation().find((entry) => entry.id === session.id)?.requestCleanup
+      ?.active,
+  ).toBe(false);
+});
 
 it("a recovered cleanup does not clear another retained owner's failure", async () => {
   const identity = { runId: "two-cleanups", sessionId: "two-cleanups" };
