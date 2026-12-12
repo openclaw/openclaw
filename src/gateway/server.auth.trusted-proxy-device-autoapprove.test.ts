@@ -1196,6 +1196,30 @@ test("lets a signed-in native device enroll only its own personal node without p
           })
         ).ok,
       ).toBe(false);
+      const linked = await rpcReq(node, "node.event", {
+        event: "agent.request",
+        payload: { message: "hello from a link", sessionKey: created.payload!.key },
+      });
+      expect(linked, JSON.stringify(linked)).toMatchObject({
+        ok: true,
+        payload: { handled: true },
+      });
+      const history = await rpcReq<{ messages: unknown[] }>(operator, "chat.history", {
+        sessionKey: created.payload!.key,
+      });
+      expect(JSON.stringify(history.payload?.messages)).toContain("hello from a link");
+      expect(
+        await rpcReq(node, "node.event", {
+          event: "agent.request",
+          payload: { message: "hello from a link", sessionKey: privateSessionKey },
+        }),
+      ).toMatchObject({ ok: false });
+      expect(
+        await rpcReq(node, "node.event", {
+          event: "agent.request",
+          payload: { message: "hello from a link" },
+        }),
+      ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
       const described = await rpcReq<{ commands: string[] }>(operator, "node.describe", {
         nodeId: identity.deviceId,
       });

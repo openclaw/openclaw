@@ -16,7 +16,22 @@ struct DeepLinkAgentPromptAlert: ViewModifier {
             Alert(
                 title: Text("Run OpenClaw agent?")
                     .font(OpenClawType.headline),
-                message: Text(verbatim: String(
+                message: Text(verbatim: prompt.request.sessionKey.map { sessionKey in
+                    String(
+                        format: String(localized: """
+                        Message:
+                        %1$@
+
+                        Session:
+                        %2$@
+
+                        URL:
+                        %3$@
+                        """),
+                        prompt.messagePreview,
+                        sessionKey,
+                        prompt.urlPreview)
+                } ?? String(
                     format: String(localized: """
                     Message:
                     %1$@

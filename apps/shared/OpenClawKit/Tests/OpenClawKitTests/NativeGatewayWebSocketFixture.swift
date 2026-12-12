@@ -68,6 +68,12 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private var operatorScopes: [String]?
+    var personalNodeHello: Bool {
+        get { self.queue.sync { self.nodeHelloIsPersonal } }
+        set { self.queue.sync { self.nodeHelloIsPersonal = newValue } }
+    }
+
+    private var nodeHelloIsPersonal = false
     var issuedDeviceTokensByRole: [String: String]? {
         get { self.queue.sync { self.roleDeviceTokens } }
         set { self.queue.sync { self.roleDeviceTokens = newValue } }
@@ -527,6 +533,8 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         if role == "operator", let scopes = self.operatorScopes {
             auth["role"] = "operator"
             auth["scopes"] = scopes
+        } else if self.nodeHelloIsPersonal {
+            auth["personalNode"] = true
         }
         let token: String? = if let roleDeviceTokens = self.roleDeviceTokens {
             roleDeviceTokens[role]

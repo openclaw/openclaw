@@ -10158,11 +10158,12 @@ extension NodeAppModel {
             return
         }
         let urlText = originalURL.absoluteString
+        let personalNode = await self.nodeGateway.connectedAsPersonalNode()
         let prompt = AgentDeepLinkPrompt(
             id: UUID().uuidString,
             messagePreview: message,
             urlPreview: urlText.count > 500 ? "\(urlText.prefix(500))…" : urlText,
-            request: self.effectiveAgentDeepLinkForPrompt(link))
+            request: self.effectiveAgentDeepLinkForPrompt(link, personalNode: personalNode))
 
         let promptIntervalSeconds = 5.0
         let elapsed = Date().timeIntervalSince(self.lastAgentDeepLinkPromptAt)
@@ -10295,11 +10296,12 @@ extension NodeAppModel {
         }
     }
 
-    private func effectiveAgentDeepLinkForPrompt(_ link: AgentDeepLink) -> AgentDeepLink {
+    private func effectiveAgentDeepLinkForPrompt(_ link: AgentDeepLink, personalNode: Bool) -> AgentDeepLink {
         // Links are untrusted until confirmed; strip delivery/routing knobs to reduce exfiltration risk.
         AgentDeepLink(
             message: link.message,
-            sessionKey: link.sessionKey,
+            sessionKey: personalNode && Self.trimmedOrNil(link.sessionKey) == nil
+                ? self.chatSessionKey : link.sessionKey,
             thinking: link.thinking,
             deliver: false,
             to: nil,
