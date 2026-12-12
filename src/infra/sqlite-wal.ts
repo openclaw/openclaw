@@ -371,7 +371,19 @@ export function configureSqliteWalMaintenance(
       throw failure.error;
     }
     if (!result) {
-      throw new Error("SQLite page reclamation owner is unavailable");
+      if (invalidated) {
+        throw new Error(
+          "SQLite page reclamation is blocked by a sidecar mismatch; a new database connection is required.",
+        );
+      }
+      if (inspectingSidecars) {
+        throw new Error(
+          "SQLite page reclamation is paused while WAL sidecars are being inspected; retry after inspection finishes.",
+        );
+      }
+      throw new Error(
+        "The SQLite WAL maintenance wrapper did not run page reclamation; retry when the wrapper allows maintenance.",
+      );
     }
     return { ...result, checkpoint: checkpointOwner.snapshot };
   };
