@@ -257,7 +257,7 @@ openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --json
 What `apply` may update:
 
 - `openclaw.json` (SecretRef targets + provider upserts/deletes)
-- matching `.bak*` config backups, including backups of active `$include` files, to remove plaintext at migrated credential paths
+- the five managed backups (`.bak` and `.bak.1` through `.bak.4`) of the config and active `$include` files
 - auth profile store (explicit targets and provider-target scrubbing of profiles with valid replacement refs)
 - legacy `auth.json` residues
 - `.env` files in the effective state and active-config directories, for known secret keys whose values were migrated
@@ -266,13 +266,13 @@ Plan contract details (allowed target paths, validation rules, failure semantics
 
 ### Why no rollback backups
 
-After a successful `secrets apply`, config `.bak*` backups no longer contain plaintext at the plan's migrated credential paths. Apply scrubs existing backup files before saving the config, and the normal config writer stages the new backup with those fields removed before rotating recovery history. Unrelated backup data is preserved. Reapplying a plan also cleans matching backup residue when the active config already uses SecretRefs. Normal config writes still rotate their backups.
+OpenClaw keeps five recovery generations. `secrets apply` cleans the managed backups before saving the config and cleans the new backup before rotating it. At selected settings that accept a SecretRef, it replaces plaintext with the plan’s reference. It clears obsolete plaintext at retired locations without migrating unrelated settings. During recovery, the referenced secret must still be available.
 
-Safety comes from strict preflight plus atomic file replacement, with best-effort in-memory restore on failure. Backup cleanup failures fail the apply instead of reporting success; backup fields already scrubbed stay scrubbed. Dry-run performs the same backup containment checks as apply. Changed JSON5 backups are rewritten as JSON, so their comments and formatting are not retained. A rewrite containing an integer outside JavaScript's safe-integer range is refused before mutation rather than rounding an identifier; use a lossless editor to convert large identifiers to strings before retrying.
+Reapplying the plan cleans managed backups even when the live config already uses references. Dry runs check the same write boundaries. If cleanup fails, apply stops. Changes already made to backups stay in place. Changed JSON5 backups become JSON and lose comments and formatting. If a large integer would lose precision, apply refuses the rewrite. Use a lossless editor to convert the identifier to a string before retrying.
 
-`secrets audit` also scans these backups for plaintext without resolving historical SecretRefs or loading plugins selected only by a backup. Backup credential discovery uses bundled contracts or plugin origins trusted by the live config, and reuses Doctor's supported credential-path migrations without changing unrelated backup settings. Explicitly selected credentials are scrubbed even when audit's header-name heuristic does not flag them.
+`secrets audit` also checks manual and dated `.bak*` copies, which apply leaves untouched. Audit counts each stored credential once, even when Doctor recognizes it under a newer name. It skips historical reference resolution and uses only bundled plugins or plugins trusted by the live config. Apply honors explicit selections even when audit would skip a header name.
 
-Unreadable or malformed backups produce an incomplete-audit finding naming the failed check and recovery step, not a clean result. Archives such as `openclaw.json.bak.tgz` are preserved: apply warns that they were not inspected, and audit reports an incomplete inspection. Inspect those archives separately. Separate snapshots such as `.pre-update` and copies outside these config backup siblings are not scrubbed by apply.
+Unreadable or malformed backups make the audit incomplete. Inspect preserved archives such as `openclaw.json.bak.tgz` separately. Apply warns about these archives and audit reports that it could not inspect them. Separate snapshots such as `.pre-update` and exported copies outside the backup directory are outside this cleanup.
 
 <a id="example" />
 

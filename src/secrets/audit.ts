@@ -626,9 +626,12 @@ export async function runSecretsAudit(
           snapshot,
           env,
         });
+        const bySource = new Map(
+          backup.targets.map((target) => [JSON.stringify(target.sourcePath), target]),
+        );
         collectConfigSecrets({
           config: backup.config,
-          backupTargets: backup.targets,
+          backupTargets: [...bySource.values()],
           configPath: backupPath,
           collector,
           env,

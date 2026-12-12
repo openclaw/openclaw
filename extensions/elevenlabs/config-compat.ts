@@ -54,10 +54,7 @@ function resolveTalkMigrationTargetProviderId(talk: JsonRecord): string | null {
   return null;
 }
 
-export function migrateElevenLabsLegacyTalkConfig<T>(
-  raw: T,
-  onMove?: (source: string[], target: string[]) => void,
-): { config: T; changes: string[] } {
+export function migrateElevenLabsLegacyTalkConfig<T>(raw: T): { config: T; changes: string[] } {
   if (!isRecord(raw)) {
     return { config: raw, changes: [] };
   }
@@ -88,7 +85,6 @@ export function migrateElevenLabsLegacyTalkConfig<T>(
     if (!Object.hasOwn(nextTalk, key)) {
       continue;
     }
-    onMove?.(["talk", key], ["talk", "providers", providerId, key]);
     legacyFields[key] = nextTalk[key];
     delete nextTalk[key];
     movedKeys.push(key);

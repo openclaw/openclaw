@@ -148,5 +148,3 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
     },
   },
 ];
-
-export { migrateVoiceCallLegacyConfigInput } from "./src/config-migration.js";

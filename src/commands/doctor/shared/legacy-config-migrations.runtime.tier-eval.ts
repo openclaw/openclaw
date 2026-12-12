@@ -165,24 +165,9 @@ function migrateChannelAliases(raw: Record<string, unknown>, changes: string[]):
       migrateSignalEndpoint(entry, path, changes, inherited);
     });
   }
-  migrateGoogleChatServiceAccounts(raw, changes);
-}
-
-export function migrateGoogleChatServiceAccounts(
-  raw: Record<string, unknown>,
-  changes: string[],
-  onMove?: (source: string[], target: string[]) => void,
-): void {
-  visitChannelEntries(raw, "googlechat", (entry, path, accountId) => {
+  visitChannelEntries(raw, "googlechat", (entry, path) => {
     if (!Object.hasOwn(entry, "serviceAccountRef")) {
       return;
-    }
-    if (onMove) {
-      const prefix = ["channels", "googlechat"];
-      if (accountId !== undefined) {
-        prefix.push("accounts", accountId);
-      }
-      onMove([...prefix, "serviceAccountRef"], [...prefix, "serviceAccount"]);
     }
     const hadServiceAccount = entry.serviceAccount !== undefined;
     entry.serviceAccount = entry.serviceAccountRef;

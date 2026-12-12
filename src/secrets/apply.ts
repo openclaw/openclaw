@@ -269,7 +269,7 @@ async function projectPlanState(params: {
   }));
   const scrubbedValues = new Set<string>();
   const providerTargets = new Set<string>();
-  const selectedPaths = new Set<string>();
+  const backupRefs = new Map<string, SecretsPlanTarget["ref"]>();
   let configChanged = false;
 
   for (const { target, resolved } of resolvedTargets) {
@@ -289,7 +289,7 @@ async function projectPlanState(params: {
       continue;
     }
 
-    selectedPaths.add(JSON.stringify(resolved.pathSegments));
+    backupRefs.set(JSON.stringify(resolved.pathSegments), target.ref);
     if (applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues)) {
       configChanged = true;
     }
@@ -433,7 +433,8 @@ async function projectPlanState(params: {
       env: params.env,
       includeFileTargetsForWrite: writeOptions.includeFileTargetsForWrite,
     }),
-    selectedPaths,
+    backupRefs,
+    providerUpserts: params.plan.providerUpserts,
     changedFiles,
     warnings,
   };
@@ -703,9 +704,6 @@ export async function runSecretsApply(params: {
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
   const authStoreSnapshots: AuthStoreSnapshot[] = [];
-  for (const pathname of projected.envRawByPath.keys()) {
-    snapshots.set(pathname, captureFileSnapshot(pathname));
-  }
   for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
     const persistence = captureAuthProfileStorePersistenceSnapshot(
       target.kind === "agent" ? target.agentDir : undefined,
@@ -725,6 +723,7 @@ export async function runSecretsApply(params: {
   try {
     scrubSecretsConfigBackups(projected.configBackups, true);
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
+      snapshots.set(pathname, captureFileSnapshot(pathname));
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
     for (const snapshot of authStoreSnapshots) {

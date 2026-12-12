@@ -44,10 +44,6 @@ const log = createSubsystemLogger("doctor");
 export function seedMissingDefaultAccountsFromSingleAccountBase(
   cfg: OpenClawConfig,
   changes: string[],
-  options?: {
-    onMove?: (source: string[], target: string[]) => void;
-    resolveSurface?: typeof resolveDiscoveredChannelSetupPromotionSurface;
-  },
 ): OpenClawConfig {
   const next = cloneConfigWithResolutionFacts(cfg);
   const before = changes.length;
@@ -60,8 +56,7 @@ export function seedMissingDefaultAccountsFromSingleAccountBase(
     const promotion = resolveSingleAccountPromotion({
       channelKey: channelId,
       channel,
-      resolveBundledSurface: (key) =>
-        (options?.resolveSurface ?? resolveDiscoveredChannelSetupPromotionSurface)(key, cfg),
+      resolveBundledSurface: (key) => resolveDiscoveredChannelSetupPromotionSurface(key, cfg),
     });
     if (promotion.kind === "preserve-root") {
       continue;
@@ -78,10 +73,6 @@ export function seedMissingDefaultAccountsFromSingleAccountBase(
     }
     const defaultAccount: Record<string, unknown> = {};
     for (const key of promotion.keysToMove) {
-      options?.onMove?.(
-        ["channels", channelId, key],
-        ["channels", channelId, "accounts", DEFAULT_ACCOUNT_ID, key],
-      );
       defaultAccount[key] = channel[key];
       delete channel[key];
     }
@@ -583,11 +574,7 @@ export function normalizeLegacyOpenAIModelProviderApi(
 }
 
 /** Remove retired bundled skill config after migrating its image model and credentials. */
-export function normalizeLegacyNanoBananaSkill(
-  cfg: OpenClawConfig,
-  changes: string[],
-  onMove?: (source: string[], target: string[]) => void,
-): void {
+export function normalizeLegacyNanoBananaSkill(cfg: OpenClawConfig, changes: string[]): void {
   const key = "nano-banana-pro";
   const model = "google/gemini-3-pro-image-preview";
   const skills = cfg.skills;
@@ -608,9 +595,6 @@ export function normalizeLegacyNanoBananaSkill(
     return;
   }
   const legacy = entries[key];
-  for (const source of [["apiKey"], ["env", "GEMINI_API_KEY"]]) {
-    onMove?.(["skills", "entries", key, ...source], ["models", "providers", "google", "apiKey"]);
-  }
   if (cfg.agents?.defaults?.mediaModels?.image === undefined) {
     cfg.agents = {
       ...cfg.agents,

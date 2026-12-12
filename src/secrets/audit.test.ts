@@ -235,40 +235,23 @@ module.exports = { secretTargetRegistryEntries: [] };`,
 
   it("finds backup plaintext without resolving historical refs", async () => {
     await writeConfig(modelsConfig(modelProvider()));
-    const backupPath = `${fixture.configPath}.bak`;
-    const olderBackupPath = `${fixture.configPath}.bak.4`;
-    const manualBackupPath = `${fixture.configPath}.bak.manual`;
-    const releasedBackupPath = `${fixture.configPath}.bak.2026-7-1`;
-    const shadowedBackupPath = `${fixture.configPath}.bak.shadowed`;
-    await fs.writeFile(
-      backupPath,
-      "{ models: { providers: { openai: { apiKey: 'backup-plaintext' } } } }",
-    );
-    await writeJsonFile(olderBackupPath, modelsConfig(modelProvider("older-backup-plaintext")));
-    await writeJsonFile(manualBackupPath, modelsConfig(modelProvider(execRef("historic-key"))));
-    await fs.copyFile(
-      new URL("./test-fixtures/config-backup-2026.7.1.json", import.meta.url),
-      releasedBackupPath,
-    );
-    const shadowed = JSON.parse(
-      await fs.readFile(
-        new URL("./test-fixtures/config-defaults-2026.7.1.json", import.meta.url),
-        "utf8",
-      ),
-    );
-    shadowed.memory = { search: { remote: { apiKey: ENV_REF } } };
-    await writeJsonFile(shadowedBackupPath, shadowed);
-
+    const base = fixture.configPath + ".bak";
+    const files = [base, base + ".4", base + ".20260808"];
+    const manual = base + ".manual";
+    await fs.writeFile(base, "{models:{providers:{openai:{apiKey:'backup-plaintext'}}}}");
+    for (const file of files.slice(1)) {
+      await writeJsonFile(file, modelsConfig(modelProvider("backup-plaintext")));
+    }
+    await writeJsonFile(manual, modelsConfig(modelProvider(execRef("historic-key"))));
     const report = await audit(true);
-
     expect(report.status).toBe("findings");
-    expect(report.summary.plaintextCount).toBe(4);
+    expect(report.summary.plaintextCount).toBe(files.length);
     expect(report.summary.unresolvedRefCount).toBe(0);
     expect(report.resolution.refsChecked).toBe(1);
     expect(report.filesScanned).toEqual(
-      expect.arrayContaining([fixture.configPath, backupPath, olderBackupPath, manualBackupPath]),
+      expect.arrayContaining([fixture.configPath, ...files, manual]),
     );
-    for (const file of [backupPath, olderBackupPath]) {
+    for (const file of files) {
       expectFinding(report, {
         code: "PLAINTEXT_FOUND",
         file,
@@ -276,16 +259,6 @@ module.exports = { secretTargetRegistryEntries: [] };`,
       });
     }
     expect(JSON.stringify(report)).not.toContain("backup-plaintext");
-    expectFinding(report, {
-      code: "PLAINTEXT_FOUND",
-      file: releasedBackupPath,
-      jsonPath: "agents.entries.main.memory.search.remote.apiKey",
-    });
-    expectFinding(report, {
-      code: "PLAINTEXT_FOUND",
-      file: shadowedBackupPath,
-      jsonPath: "memory.search.remote.apiKey",
-    });
   });
 
   it("reports each retired credential at its canonical path in the correct backup", async () => {
@@ -302,71 +275,41 @@ module.exports = { secretTargetRegistryEntries: [] };`,
       ["messages.tts.providers.edge.apiKey", "tts.providers.microsoft.apiKey"],
       ["skills.entries.nano-banana-pro.apiKey", "models.providers.google.apiKey"],
       ["skills.entries.nano-banana-pro.env.GEMINI_API_KEY", "models.providers.google.apiKey"],
-      ["talk.apiKey", "talk.providers.elevenlabs.apiKey"],
-      [
-        "plugins.entries.voice-call.config.streaming.openaiApiKey",
-        "plugins.entries.voice-call.config.streaming.providers.openai.apiKey",
-      ],
-      ["models.providers.openai-codex.apiKey", "models.providers.openai.apiKey"],
       ["channels.googlechat.serviceAccountRef", "channels.googlechat.serviceAccount"],
     ];
+    const memorySearch = { remote: { apiKey: "synthetic-old" } };
+    const memory = { search: { remote: { apiKey: ENV_REF } } };
+    const agents = { entries: { main: { memory } }, list: [{ id: "main", memorySearch }] };
     const cases: [unknown, string][] = [
-      [
-        {
-          agents: {
-            entries: { main: { memory: { search: { remote: { apiKey: ENV_REF } } } } },
-            list: [
-              { id: "main", memorySearch: { remote: { apiKey: "synthetic-residual-roster" } } },
-            ],
-          },
-        },
-        "agents.entries.main.memory.search.remote.apiKey",
-      ],
-      [
-        {
-          models: {
-            providers: { ollama: { baseUrl: "https://ollama.com", apiKey: "synthetic-cloud-key" } },
-          },
-        },
-        "models.providers.ollama-cloud.apiKey",
-      ],
-      [
-        { channels: { discord: { token: "synthetic-discord-token", accounts: {} } } },
-        "channels.discord.accounts.default.token",
-      ],
+      [{ agents }, "agents.entries.main.memory.search.remote.apiKey"],
+      [{ agents: { defaults: { memorySearch } }, memory }, "memory.search.remote.apiKey"],
     ];
     for (const [source, target] of mappings) {
       const backup = {};
       setConfigValueAtPath(backup, source.split("."), "synthetic-retired-credential");
       cases.push([backup, target]);
     }
-    const files = cases.map((_, index) => `${fixture.configPath}.bak.${index}`);
-    for (const [index, [backup]] of cases.entries()) {
-      await writeJsonFile(files[index]!, backup);
+    const file = (index: number) => fixture.configPath + ".bak." + index;
+    for (const [i, [backup]] of cases.entries()) {
+      await writeJsonFile(file(i), backup);
     }
     const report = await audit();
-    for (const [index, [, jsonPath]] of cases.entries()) {
-      expectFinding(report, { code: "PLAINTEXT_FOUND", file: files[index]!, jsonPath });
+    for (const [i, [, jsonPath]] of cases.entries()) {
+      const found = report.findings.filter(
+        (f) => f.file === file(i) && f.code === "PLAINTEXT_FOUND",
+      );
+      expect(
+        found.map((f) => f.jsonPath),
+        jsonPath,
+      ).toEqual([jsonPath]);
     }
+    expect(report.summary.plaintextCount).toBe(cases.length);
   });
 
-  it("reports backup archives as not inspected instead of clean", async () => {
-    const file = `${fixture.configPath}.bak.tgz`;
+  it("reports unreadable backups and archives without exposing their contents", async () => {
+    const archive = fixture.configPath + ".bak.tgz";
     const bytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00]);
-    await fs.writeFile(file, bytes);
-    const report = await audit();
-    expect(report.status).toBe("unresolved");
-    expect(report.findings).toContainEqual(
-      expect.objectContaining({
-        file,
-        code: "REF_UNRESOLVED",
-        message: expect.stringMatching(/archive.*not inspected/i),
-      }),
-    );
-    expect(await fs.readFile(file)).toEqual(bytes);
-  });
-
-  it("reports unreadable backups without exposing their contents", async () => {
+    await fs.writeFile(archive, bytes);
     const malformed = `${fixture.configPath}.bak`;
     const oversized = `${fixture.configPath}.bak.1`;
     const invalidUtf8 = `${fixture.configPath}.bak.2`;
@@ -378,8 +321,10 @@ module.exports = { secretTargetRegistryEntries: [] };`,
     const report = await audit();
 
     expect(report.status).toBe("unresolved");
-    expect(report.summary.unresolvedRefCount).toBe(3);
+    expect(report.summary.unresolvedRefCount).toBe(4);
+    expect(await fs.readFile(archive)).toEqual(bytes);
     for (const [file, message] of [
+      [archive, /archive.*not inspected/i],
       [malformed, /JSON.*[Rr]epair/],
       [oversized, /size|large|16777216/i],
       [invalidUtf8, /UTF-8/],

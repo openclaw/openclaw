@@ -19,13 +19,13 @@ export function someAgentEntry(
 /** Visit mutable agent entries before or after read-time roster normalization. */
 export function visitAgentEntries(
   raw: JsonRecord,
-  visitor: (entry: JsonRecord, path: string, pathSegments: string[]) => void,
+  visitor: (entry: JsonRecord, path: string) => void,
 ): void {
   const agents = isRecord(raw.agents) ? raw.agents : undefined;
   if (isRecord(agents?.entries)) {
     for (const [agentId, entry] of Object.entries(agents.entries)) {
       if (!isBlockedObjectKey(agentId) && isRecord(entry)) {
-        visitor(entry, `agents.entries.${agentId}`, ["agents", "entries", agentId]);
+        visitor(entry, `agents.entries.${agentId}`);
       }
     }
     // Roster conversion discards a residual list; its settings must not affect other owners.
@@ -34,7 +34,7 @@ export function visitAgentEntries(
   if (Array.isArray(agents?.list)) {
     agents.list.forEach((entry, index) => {
       if (isRecord(entry) && !(typeof entry.id === "string" && isBlockedObjectKey(entry.id))) {
-        visitor(entry, `agents.list[${index}]`, ["agents", "list", String(index)]);
+        visitor(entry, `agents.list[${index}]`);
       }
     });
   }
@@ -92,7 +92,7 @@ export function deleteRetiredPath(
 export function visitChannelEntries(
   raw: JsonRecord,
   channelId: string,
-  visitor: (entry: JsonRecord, path: string, accountId?: string) => void,
+  visitor: (entry: JsonRecord, path: string) => void,
 ): void {
   const channels = raw.channels;
   if (!isRecord(channels)) {
@@ -108,7 +108,7 @@ export function visitChannelEntries(
   }
   for (const [accountId, account] of Object.entries(channel.accounts)) {
     if (isRecord(account)) {
-      visitor(account, `channels.${channelId}.accounts.${accountId}`, accountId);
+      visitor(account, `channels.${channelId}.accounts.${accountId}`);
     }
   }
 }

@@ -1,18 +1,6 @@
 import path from "node:path";
-import { resolveDiscoveredChannelSetupPromotionSurface } from "../channels/plugins/setup-promotion-discovery.js";
-import {
-  normalizeLegacyNanoBananaSkill,
-  seedMissingDefaultAccountsFromSingleAccountBase,
-} from "../commands/doctor/shared/legacy-config-core-normalizers.js";
-import { migrateLegacyMemorySearch } from "../commands/doctor/shared/legacy-config-migrations.runtime.agents.js";
-import { migrateLegacyOpenAICodexProvider } from "../commands/doctor/shared/legacy-config-migrations.runtime.models.codex.js";
-import { migrateGoogleChatServiceAccounts } from "../commands/doctor/shared/legacy-config-migrations.runtime.tier-eval.js";
 import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
 import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
-import {
-  planProviderRenames,
-  type ProviderRename,
-} from "../commands/doctor/shared/provider-rename.js";
 import { ConfigBackupInspectionError, rewriteConfigBackups } from "../config/backup-rotation.js";
 import { isInternalIncludeWriteTarget, resolveConfigIncludeWritePath } from "../config/includes.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
@@ -20,6 +8,7 @@ import { projectLegacyAgentRosterEntries } from "../config/legacy.roster.js";
 import { resolveIncludeRoots } from "../config/paths.js";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
+import type { SecretProviderConfig, SecretRef } from "../config/types.secrets.js";
 import { rejectConfigNonFiniteNumbers, visitConfigValueTree } from "../config/value-tree.js";
 import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
@@ -27,9 +16,13 @@ import {
   isManifestOwnerTrustedForInspection,
   passesManifestOwnerBasePolicy,
 } from "../plugins/manifest-owner-policy.js";
-import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
-import { deletePathStrict, getPath, setPathCreateStrict } from "./path-utils.js";
+import {
+  deletePathStrict,
+  getPath,
+  setPathCreateStrict,
+  setPathExistingStrict,
+} from "./path-utils.js";
 import { hasConfiguredPlaintextSecretValue } from "./secret-value.js";
 import { isRecord } from "./shared.js";
 import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
@@ -102,7 +95,6 @@ function parseSecretsConfigBackupSource(params: {
     value = parseJsonWithJson5Fallback(params.raw);
   } catch {
     throw new ConfigBackupInspectionError(
-      "parse",
       `Config backup is not valid JSON/JSON5: ${params.backupPath}. Repair or restore this file, then rerun secrets audit/apply.`,
     );
   }
@@ -122,7 +114,6 @@ function parseSecretsConfigBackupSource(params: {
   }
   if (!isRecord(value)) {
     throw new ConfigBackupInspectionError(
-      "parse",
       `Config backup must contain a config object: ${params.backupPath}. Repair or restore this file, then rerun secrets audit/apply.`,
     );
   }
@@ -133,7 +124,7 @@ export function parseSecretsConfigBackup(
   params: Parameters<typeof parseSecretsConfigBackupSource>[0] & { env: NodeJS.ProcessEnv },
 ) {
   const original = parseSecretsConfigBackupSource(params);
-  const targets: (DiscoveredConfigSecretTarget & { sourcePath: string[] })[] = [];
+  const targets: (DiscoveredConfigSecretTarget & { sourcePath: string[]; retired?: true })[] = [];
   const liveConfig = params.snapshot.config;
   const normalizedConfig = normalizePluginsConfig(liveConfig.plugins);
   const registry = resolveConfigWidePluginManifestRegistry({ config: liveConfig, env: params.env });
@@ -150,89 +141,86 @@ export function parseSecretsConfigBackup(
     ),
   };
   const discovery = { env: params.env, manifestRegistry };
-  const list = getPath(original, ["agents", "list"]);
-  const roster = Array.isArray(list) ? projectLegacyAgentRosterEntries(list) : undefined;
-  const configs: { config: Record<string, unknown>; roster?: typeof roster }[] = [
-    { config: original },
-  ];
-  if (roster) {
-    configs.push({
-      config: {
-        agents: {
-          entries: Object.fromEntries(roster.entries.map(({ id, config }) => [id, config])),
-        },
-      },
-      roster,
-    });
+  for (const target of discoverConfigSecretTargets(original, discovery)) {
+    if (target.value !== undefined) {
+      targets.push({ ...target, sourcePath: target.pathSegments });
+    }
   }
-  for (const { config, roster: projection } of configs) {
-    const sourceIndexes = new Map(
-      projection?.entries.map(({ id, sourceIndex }) => [id, sourceIndex]),
-    );
-    const sourcePath = (segments: string[]) => {
-      const index = sourceIndexes.get(segments[2] ?? "");
-      return segments[0] === "agents" && segments[1] === "entries" && index !== undefined
-        ? ["agents", "list", String(index), ...segments.slice(3)]
-        : segments;
-    };
-    const moves = [...listLegacyTtsConfigMoves(config), ...listLegacyWebConfigMoves(config)];
-    const onMove = (source: string[], target: string[]) => {
-      moves.push({ source, target });
-    };
-    const migrated = structuredClone(config);
-    migrateLegacyMemorySearch(migrated, [], onMove);
-    normalizeLegacyNanoBananaSkill(migrated, [], onMove);
-    migrateLegacyOpenAICodexProvider(migrated, [], onMove);
-    seedMissingDefaultAccountsFromSingleAccountBase(migrated, [], {
-      onMove,
-      resolveSurface: (key) =>
-        resolveDiscoveredChannelSetupPromotionSurface(key, liveConfig, manifestRegistry),
-    });
-    migrateGoogleChatServiceAccounts(migrated, [], onMove);
-    if (isRecord(config.talk)) {
-      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
-        migrateElevenLabsLegacyTalkConfig(raw: typeof config, move: typeof onMove): void;
-      }>({ dirName: "elevenlabs", artifactCandidates: ["doctor-contract-api.js"] });
-      owner?.migrateElevenLabsLegacyTalkConfig(config, onMove);
+  function alias(source: string[], target: string[]) {
+    const value = getPath(original, source);
+    if (value === undefined) {
+      return;
     }
-    const voiceCallPath = ["plugins", "entries", "voice-call", "config"];
-    const voiceCall = getPath(config, voiceCallPath);
-    if (isRecord(voiceCall)) {
-      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
-        migrateVoiceCallLegacyConfigInput(params: { value: unknown; onMove: typeof onMove }): void;
-      }>({ dirName: "voice-call", artifactCandidates: ["doctor-contract-api.js"] });
-      owner?.migrateVoiceCallLegacyConfigInput({
-        value: voiceCall,
-        onMove: (source, target) =>
-          onMove([...voiceCallPath, ...source], [...voiceCallPath, ...target]),
-      });
-    }
-    if (getPath(config, ["models", "providers", "ollama"])) {
-      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
-        providerRenames: readonly ProviderRename[];
-      }>({ dirName: "ollama", artifactCandidates: ["doctor-contract-api.js"] });
-      for (const { from, to } of planProviderRenames(config, owner?.providerRenames ?? [])) {
-        onMove(["models", "providers", from], ["models", "providers", to]);
-      }
-    }
-    for (const target of discoverConfigSecretTargets(config, discovery)) {
-      targets.push({ ...target, sourcePath: sourcePath(target.pathSegments) });
-    }
-    for (const move of moves) {
-      const originalPath = sourcePath(move.source);
-      const value = getPath(original, originalPath);
-      if (value === undefined) {
-        continue;
-      }
-      const mapped = {};
-      setPathCreateStrict(mapped, move.target, value);
-      for (const target of discoverConfigSecretTargets(mapped, discovery)) {
+    const mapped = {};
+    setPathCreateStrict(mapped, target, value);
+    for (const found of discoverConfigSecretTargets(mapped, discovery)) {
+      if (found.value !== undefined && target.every((part, i) => found.pathSegments[i] === part)) {
         targets.push({
-          ...target,
-          sourcePath: [...originalPath, ...target.pathSegments.slice(move.target.length)],
+          ...found,
+          retired: true,
+          sourcePath: [...source, ...found.pathSegments.slice(target.length)],
         });
       }
     }
+  }
+
+  const memoryKey = ["remote", "apiKey"];
+  for (const prefix of [[], ["agents", "defaults"]]) {
+    alias([...prefix, "memorySearch", ...memoryKey], ["memory", "search", ...memoryKey]);
+  }
+  function agentMemory(source: string[], id: string) {
+    alias(
+      [...source, "memorySearch", ...memoryKey],
+      ["agents", "entries", id, "memory", "search", ...memoryKey],
+    );
+  }
+  for (const id of Object.keys(original.agents?.entries ?? {})) {
+    agentMemory(["agents", "entries", id], id);
+  }
+  const list = getPath(original, ["agents", "list"]);
+  if (Array.isArray(list)) {
+    const { entries } = projectLegacyAgentRosterEntries(list);
+    const projected = Object.fromEntries(entries.map(({ id, config }) => [id, config]));
+    const indexes = new Map(entries.map(({ id, sourceIndex }) => [id, String(sourceIndex)]));
+    const roster = { agents: { entries: projected } };
+    for (const target of discoverConfigSecretTargets(roster, discovery)) {
+      const [root, group, id, ...tail] = target.pathSegments;
+      const index = id && indexes.get(id);
+      if (
+        root === "agents" &&
+        group === "entries" &&
+        index !== undefined &&
+        target.value !== undefined
+      ) {
+        targets.push({ ...target, sourcePath: ["agents", "list", index, ...tail] });
+      }
+    }
+    for (const { id, sourceIndex } of entries) {
+      agentMemory(["agents", "list", String(sourceIndex)], id);
+    }
+  }
+  const chat = ["channels", "googlechat"];
+  const accounts = getPath(original, [...chat, "accounts"]);
+  function serviceAccount(prefix: string[]) {
+    alias([...prefix, "serviceAccountRef"], [...prefix, "serviceAccount"]);
+  }
+  serviceAccount(chat);
+  if (isRecord(accounts)) {
+    for (const id of Object.keys(accounts)) {
+      serviceAccount([...chat, "accounts", id]);
+    }
+  }
+  for (const field of [["apiKey"], ["env", "GEMINI_API_KEY"]]) {
+    alias(
+      ["skills", "entries", "nano-banana-pro", ...field],
+      ["models", "providers", "google", "apiKey"],
+    );
+  }
+  for (const { source, target } of [
+    ...listLegacyTtsConfigMoves(original),
+    ...listLegacyWebConfigMoves(original),
+  ]) {
+    alias(source, target);
   }
   return { config: original, targets };
 }
@@ -240,7 +228,8 @@ export function parseSecretsConfigBackup(
 type ConfigBackupSelection = {
   snapshot: ConfigFileSnapshot;
   sources: readonly ConfigBackupSource[];
-  selectedPaths: ReadonlySet<string>;
+  backupRefs: ReadonlyMap<string, SecretRef>;
+  providerUpserts?: Record<string, SecretProviderConfig>;
   changedFiles: Set<string>;
   env: NodeJS.ProcessEnv;
   warnings: string[];
@@ -256,8 +245,9 @@ function scrubSecretsConfigBackupSource(
   const { config, targets } = parseSecretsConfigBackup(params);
   let changed = false;
   for (const target of targets) {
+    const ref = params.backupRefs.get(JSON.stringify(target.pathSegments));
     if (
-      params.selectedPaths.has(JSON.stringify(target.pathSegments)) &&
+      ref &&
       resolveConfigSecretRef({
         config,
         path: target.path,
@@ -266,7 +256,21 @@ function scrubSecretsConfigBackupSource(
       }) === null &&
       hasConfiguredPlaintextSecretValue(target.value, target.entry.expectedResolvedValue)
     ) {
-      changed = deletePathStrict(config, target.sourcePath) || changed;
+      const owner = params.source.prefix.every((part, index) => target.pathSegments[index] === part)
+        ? config
+        : params.snapshot.config;
+      if (
+        target.entry.secretShape === "sibling_ref" ||
+        (target.retired && getPath(owner, target.pathSegments) !== undefined)
+      ) {
+        changed = deletePathStrict(config, target.sourcePath) || changed;
+        continue;
+      }
+      changed = setPathExistingStrict(config, target.sourcePath, ref) || changed;
+      const provider = params.providerUpserts?.[ref.provider];
+      if (provider && params.source.prefix.length === 0) {
+        setPathCreateStrict(config, ["secrets", "providers", ref.provider], provider);
+      }
     }
   }
   if (!changed) {
@@ -280,7 +284,6 @@ function scrubSecretsConfigBackupSource(
     })
   ) {
     throw new ConfigBackupInspectionError(
-      "containment",
       `Cannot scrub backups of external config include ${params.source.path}: ${params.backupPath} failed the internal include write-target containment check. Migrate that file with its owner or securely move its backup outside this backup set, then rerun secrets apply.`,
     );
   }
@@ -294,7 +297,6 @@ function scrubSecretsConfigBackupSource(
       !Number.isSafeInteger(candidate)
     ) {
       throw new ConfigBackupInspectionError(
-        "precision",
         `Config backup ${params.backupPath} cannot be rewritten with lossless numeric precision. Convert large integer identifiers to strings with a lossless editor or securely move this backup outside the cleanup set, then rerun secrets apply.`,
       );
     }
@@ -318,7 +320,7 @@ export function createSecretsConfigBackupTransform(params: ConfigBackupSelection
 }
 
 export function scrubSecretsConfigBackups(params: ConfigBackupSelection, write: boolean): void {
-  if (!params.selectedPaths.size) {
+  if (!params.backupRefs.size) {
     return;
   }
   for (const source of params.sources) {

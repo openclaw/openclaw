@@ -36,13 +36,19 @@ export async function runWithConfigBackupTransform<T>(
 
 const MAX_CONFIG_BACKUP_BYTES = 16 * 1024 * 1024;
 
-export class ConfigBackupInspectionError extends Error {
-  constructor(
-    readonly check: "archive" | "read" | "parse" | "containment" | "precision",
-    message: string,
-  ) {
-    super(message);
-  }
+export class ConfigBackupInspectionError extends Error {}
+
+function managedBackupPaths(configPath: string) {
+  const base = `${configPath}.bak`;
+  return Array.from({ length: CONFIG_BACKUP_COUNT }, (_, index) =>
+    index === 0 ? base : `${base}.${index}`,
+  );
+}
+
+function archiveWarning(backupPath: string) {
+  return /\.(?:tgz|tar|gz|bz2|xz|zip|7z|zst)$/i.test(backupPath)
+    ? `Config backup archive ${backupPath} was preserved and not inspected. Inspect it separately for plaintext credentials before treating the migration as complete.`
+    : undefined;
 }
 
 export function listConfigBackupPaths(configPath: string): string[] {
@@ -63,11 +69,9 @@ export function listConfigBackupPaths(configPath: string): string[] {
 }
 
 export function readConfigBackupFile(backupPath: string): string {
-  if (/\.(?:tgz|tar|gz|bz2|xz|zip|7z|zst)$/i.test(backupPath)) {
-    throw new ConfigBackupInspectionError(
-      "archive",
-      `Config backup archive ${backupPath} was preserved and not inspected. Inspect it separately for plaintext credentials before treating the migration as complete.`,
-    );
+  const warning = archiveWarning(backupPath);
+  if (warning) {
+    throw new ConfigBackupInspectionError(warning);
   }
   const opened = openRootFileSync({
     absolutePath: backupPath,
@@ -79,7 +83,6 @@ export function readConfigBackupFile(backupPath: string): string {
   });
   if (!opened.ok) {
     throw new ConfigBackupInspectionError(
-      "read",
       `${describeRootFileOpenFailure({ failure: opened, subject: "Config backup", boundaryLabel: "config backup directory", filePath: backupPath })} (regular-file, alias and ${MAX_CONFIG_BACKUP_BYTES}-byte size checks). Restore access or repair the file boundary, then rerun secrets audit/apply.`,
     );
   }
@@ -90,7 +93,6 @@ export function readConfigBackupFile(backupPath: string): string {
     );
   } catch (error) {
     throw new ConfigBackupInspectionError(
-      "read",
       `Config backup ${backupPath} failed ${error instanceof Utf8InputError ? "UTF-8 decoding" : error instanceof RangeError ? `${MAX_CONFIG_BACKUP_BYTES}-byte size validation` : "descriptor reading"}. Repair or restore this file, then rerun secrets audit/apply.`,
     );
   } finally {
@@ -104,23 +106,16 @@ export function rewriteConfigBackups(
   write: boolean,
   warnings?: string[],
 ): void {
+  const managed = managedBackupPaths(configPath);
   for (const backupPath of listConfigBackupPaths(configPath)) {
-    let raw: string;
-    try {
-      raw = readConfigBackupFile(backupPath);
-    } catch (error) {
-      if (
-        !(error instanceof ConfigBackupInspectionError) ||
-        error.check !== "archive" ||
-        !warnings
-      ) {
-        throw error;
-      }
-      if (!warnings.includes(error.message)) {
-        warnings.push(error.message);
+    if (!managed.includes(backupPath)) {
+      const warning = archiveWarning(backupPath);
+      if (warning && warnings && !warnings.includes(warning)) {
+        warnings.push(warning);
       }
       continue;
     }
+    const raw = readConfigBackupFile(backupPath);
     const content = transform(raw, backupPath);
     if (write && content !== raw) {
       replaceFileAtomicSync({
@@ -327,13 +322,11 @@ export async function prepareConfigFileWrite(
               warnBackupRotationFailure();
             }
           };
-          const base = `${configPath}.bak`;
-          mutateBackupArtifact(`${base}.${CONFIG_BACKUP_COUNT - 1}`);
-          for (let index = CONFIG_BACKUP_COUNT - 2; index >= 0; index--) {
-            const from = index === 0 ? base : `${base}.${index}`;
-            mutateBackupArtifact(from, `${base}.${index + 1}`);
+          const paths = managedBackupPaths(configPath);
+          for (let index = paths.length - 1; index >= 0; index--) {
+            mutateBackupArtifact(paths[index]!, paths[index + 1]);
           }
-          mutateBackupArtifact(backup.path, base);
+          mutateBackupArtifact(backup.path, paths[0]!);
         },
       });
     },

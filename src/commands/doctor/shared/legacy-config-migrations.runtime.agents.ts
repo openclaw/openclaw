@@ -106,60 +106,6 @@ function migrateCanonicalMemorySearches(
   });
 }
 
-export function migrateLegacyMemorySearch(
-  raw: Record<string, unknown>,
-  changes: string[],
-  onMove?: (source: string[], target: string[]) => void,
-): void {
-  const recordKey = (source: string[], target: string[]) =>
-    onMove?.([...source, "remote", "apiKey"], [...target, "remote", "apiKey"]);
-  const agents = getRecord(raw.agents);
-  const defaults = getRecord(agents?.defaults);
-  const legacyDefaults = getRecord(defaults?.memorySearch);
-  const legacyTopLevel = getRecord(raw.memorySearch);
-  const memory = getRecord(raw.memory);
-  const canonical = getRecord(memory?.search);
-
-  if (legacyDefaults || legacyTopLevel) {
-    const target = structuredClone(canonical ?? {});
-    if (legacyDefaults) {
-      recordKey(["agents", "defaults", "memorySearch"], ["memory", "search"]);
-      mergeMissing(target, legacyDefaults);
-      delete defaults!.memorySearch;
-    }
-    if (legacyTopLevel) {
-      recordKey(["memorySearch"], ["memory", "search"]);
-      mergeMissing(target, legacyTopLevel);
-      delete raw.memorySearch;
-    }
-    ensureRecord(raw, "memory").search = target;
-    changes.push(
-      canonical
-        ? "Merged legacy memorySearch defaults → memory.search (kept explicit memory.search values)."
-        : "Moved legacy memorySearch defaults → memory.search.",
-    );
-  }
-
-  visitAgentEntries(raw, (agent, path, segments) => {
-    const legacy = getRecord(agent.memorySearch);
-    if (!legacy) {
-      return;
-    }
-    const agentMemory = ensureRecord(agent, "memory");
-    const existing = getRecord(agentMemory.search);
-    const target = structuredClone(existing ?? {});
-    recordKey([...segments, "memorySearch"], [...segments, "memory", "search"]);
-    mergeMissing(target, legacy);
-    agentMemory.search = target;
-    delete agent.memorySearch;
-    changes.push(
-      existing
-        ? `Merged ${path}.memorySearch → ${path}.memory.search (kept explicit memory.search values).`
-        : `Moved ${path}.memorySearch → ${path}.memory.search.`,
-    );
-  });
-}
-
 function getSandboxBrowserConfig(container: unknown): Record<string, unknown> | null {
   return getRecord(getRecord(getRecord(container)?.sandbox)?.browser);
 }
@@ -708,7 +654,50 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_AGENTS: LegacyConfigMigrationSpec[
         match: (value) => someAgentEntry(value, (agent) => agent.memorySearch !== undefined),
       },
     ],
-    apply: (raw, changes) => migrateLegacyMemorySearch(raw, changes),
+    apply: (raw, changes) => {
+      const agents = getRecord(raw.agents);
+      const defaults = getRecord(agents?.defaults);
+      const legacyDefaults = getRecord(defaults?.memorySearch);
+      const legacyTopLevel = getRecord(raw.memorySearch);
+      const memory = getRecord(raw.memory);
+      const canonical = getRecord(memory?.search);
+
+      if (legacyDefaults || legacyTopLevel) {
+        const target = structuredClone(canonical ?? {});
+        if (legacyDefaults) {
+          mergeMissing(target, legacyDefaults);
+          delete defaults!.memorySearch;
+        }
+        if (legacyTopLevel) {
+          mergeMissing(target, legacyTopLevel);
+          delete raw.memorySearch;
+        }
+        ensureRecord(raw, "memory").search = target;
+        changes.push(
+          canonical
+            ? "Merged legacy memorySearch defaults → memory.search (kept explicit memory.search values)."
+            : "Moved legacy memorySearch defaults → memory.search.",
+        );
+      }
+
+      visitAgentEntries(raw, (agent, path) => {
+        const legacy = getRecord(agent.memorySearch);
+        if (!legacy) {
+          return;
+        }
+        const agentMemory = ensureRecord(agent, "memory");
+        const existing = getRecord(agentMemory.search);
+        const target = structuredClone(existing ?? {});
+        mergeMissing(target, legacy);
+        agentMemory.search = target;
+        delete agent.memorySearch;
+        changes.push(
+          existing
+            ? `Merged ${path}.memorySearch → ${path}.memory.search (kept explicit memory.search values).`
+            : `Moved ${path}.memorySearch → ${path}.memory.search.`,
+        );
+      });
+    },
   },
   {
     id: "memorySearch.flat-fields->nested-fields",

@@ -4,7 +4,6 @@
  * Kept separate so hot Plugin SDK setup helpers never import plugin discovery.
  */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { PluginManifestRegistry } from "../../plugins/manifest-registry.js";
 import {
   getOfficialExternalPluginCatalogEntry,
   getOfficialExternalPluginCatalogManifest,
@@ -16,14 +15,11 @@ import type { ChannelSetupPromotionSurface } from "./setup-promotion-helpers.js"
 export function resolveDiscoveredChannelSetupPromotionSurface(
   channelKey: string,
   cfg: OpenClawConfig,
-  manifestRegistry?: Pick<PluginManifestRegistry, "plugins">,
 ): ChannelSetupPromotionSurface | null {
-  const registry =
-    manifestRegistry ??
-    loadPluginManifestRegistryForPluginRegistry({
-      config: cfg,
-      includeDisabled: true,
-    });
+  const registry = loadPluginManifestRegistryForPluginRegistry({
+    config: cfg,
+    includeDisabled: true,
+  });
   // Disabled owners still own their saved layout. Static declarations must not
   // require executing an installed plugin just to preserve its configuration.
   if (

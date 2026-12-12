@@ -7,7 +7,6 @@ import {
 export function migrateVoiceCallLegacyConfigInput(params: {
   value: unknown;
   configPathPrefix?: string;
-  onMove?: (source: string[], target: string[]) => void;
 }): {
   config: Record<string, unknown>;
   changes: string[];
@@ -66,7 +65,6 @@ export function migrateVoiceCallLegacyConfigInput(params: {
         changes.push(`Removed invalid ${source}.`);
         continue;
       }
-      params.onMove?.(["streaming", legacyKey], ["streaming", "providers", "openai", canonicalKey]);
       const providers = asOptionalRecord(normalizedStreaming.providers);
       const existing = asOptionalRecord(providers?.openai);
       const target = `${configPathPrefix}.streaming.providers.openai.${canonicalKey}`;
