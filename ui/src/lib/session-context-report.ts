@@ -82,7 +82,11 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const empty = (key?: string): SessionContextReportSnapshot => ({
     report: null,
     cost: null,
-    ...(key && (canRead() || gateway.snapshot.phase !== "connected") ? known.get(key) : undefined),
+    ...(key &&
+    gatewayPresentationScope(gateway).key === scope &&
+    (canRead() || gateway.snapshot.phase !== "connected")
+      ? known.get(key)
+      : undefined),
     loading: canRead(),
     failed: false,
     offline: gateway.snapshot.phase !== "connected",

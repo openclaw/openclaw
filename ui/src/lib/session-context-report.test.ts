@@ -286,9 +286,13 @@ it("paints the last known breakdown on remount and reconnect, never across scope
   expect(store.get(later)).toMatchObject({ report: null, cost: null });
   await store.refresh(later);
   expect(store.get(later).report).toEqual(report);
-  request.mockReturnValue(new Promise(() => {}));
+  // A scope change while nothing is subscribed must hide retained values before any watch.
+  store.unwatch(second);
+  expect(store.get(later).report).toEqual(report);
   Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
-  publish({ ...connected });
+  expect(store.get(later)).toMatchObject({ report: null, cost: null });
+  request.mockReturnValue(new Promise(() => {}));
+  store.watch(second, later);
   expect(store.get(later)).toMatchObject({ report: null, cost: null });
 });
 

@@ -28,8 +28,9 @@ const outDir = () => process.env.RING_ARTIFACT_DIR || suite.artifactDir;
 const samples = Math.max(1, Number(process.env.RING_SAMPLES ?? 1));
 const historyPairs = Number(process.env.RING_HISTORY_PAIRS ?? 1500);
 const sessions = [
-  { key: "agent:main:ring-alpha", label: "Ring alpha" },
-  { key: "agent:main:ring-beta", label: "Ring beta" },
+  { key: "agent:main:ring-alpha", label: "Ring alpha", pairs: historyPairs },
+  // A shorter history gives the second session a visibly different total.
+  { key: "agent:main:ring-beta", label: "Ring beta", pairs: Math.ceil(historyPairs / 2) },
 ] as const;
 
 type Step =
@@ -117,6 +118,8 @@ type UsageFrame = { id: string; at: number; key?: string };
 async function controlUsage(page: Page) {
   const state = {
     mode: "pass" as "pass" | "hold" | "fail",
+    // Scales lifetime cost in delivered responses so a refreshed total is visibly new.
+    costScale: 1,
     held: [] as Array<() => void>,
     requests: [] as UsageFrame[],
     responses: [] as Array<UsageFrame & { ok: boolean; ms: number }>,
@@ -157,7 +160,18 @@ async function controlUsage(page: Page) {
       const request = typeof frame?.id === "string" ? sent.get(frame.id) : undefined;
       if (frame?.type === "res" && request) {
         const deliver = () => {
-          socket.send(data);
+          const payload = asOptionalRecord(frame.payload);
+          if (state.costScale !== 1 && Array.isArray(payload?.sessions)) {
+            for (const row of payload.sessions) {
+              const usage = asOptionalRecord(asOptionalRecord(row)?.usage);
+              if (usage && typeof usage.totalCost === "number") {
+                usage.totalCost *= state.costScale;
+              }
+            }
+            socket.send(JSON.stringify(frame));
+          } else {
+            socket.send(data);
+          }
           state.responses.push({ ...request, ok: frame.ok === true, ms: Date.now() - request.at });
         };
         if (state.mode === "hold") {
@@ -328,17 +342,17 @@ const suite = createControlUiE2eSuite({
 });
 
 /** A long prior history gives the lifetime total real summarization work. */
-async function seedSession(key: string, label: string) {
+async function seedSession(key: string, label: string, pairs: number) {
   const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
     key,
     agentId: "main",
     label,
   });
-  const at = Date.now() - historyPairs * 60_000;
+  const at = Date.now() - pairs * 60_000;
   await appendTranscriptMessages(
     { agentId: "main", sessionKey: key, sessionId, env: instance.env },
     {
-      messages: Array.from({ length: historyPairs }, (_, i) => [
+      messages: Array.from({ length: pairs }, (_, i) => [
         {
           message: {
             role: "user",
@@ -387,6 +401,8 @@ async function closeRing(page: Page) {
   await popover(page).waitFor({ state: "hidden" });
 }
 
+const totalText = (page: Page) => popover(page).locator("[data-chat-session-cost]").textContent();
+
 async function settle(page: Page, timeout = 30_000) {
   await popover(page).locator(".chat-context__legend").waitFor({ timeout });
   await popover(page).locator("[data-chat-session-cost]").waitFor({ timeout });
@@ -404,7 +420,7 @@ suite.define(() => {
       const shot = (page: Page, name: string) =>
         page.screenshot({ path: path.join(outDir(), `${name}.png`) });
       for (const session of sessions) {
-        await seedSession(session.key, session.label);
+        await seedSession(session.key, session.label, session.pairs);
         // One real turn stores the prompt report the breakdown presents.
         provider.script.push({ kind: "text", text: `Ready in ${session.label}.`, input: 30_000 });
         await client.request("chat.send", {
@@ -487,6 +503,7 @@ suite.define(() => {
           await settle(page);
           await page.waitForTimeout(500);
         });
+        const alphaTotal = await totalText(page);
         await closeRing(page);
 
         await measure("reload-reopen", async () => {
@@ -543,10 +560,12 @@ suite.define(() => {
           }
           const requested = usage.state.requests.at(-1)?.key;
           expect(requested).toBe(beta.key);
+          expect(await totalText(page)).not.toBe(alphaTotal);
         });
         await closeRing(page);
 
         // Known values must paint while the refreshed usage read is still pending.
+        let knownTotal = alphaTotal;
         const heldOpen = async (scenario: string, act: () => Promise<void>) => {
           usage.state.mode = "hold";
           await measure(scenario, async () => {
@@ -556,8 +575,8 @@ suite.define(() => {
             await expect
               .poll(() => usage.state.held.length, { timeout: 30_000 })
               .toBeGreaterThan(0);
-            await expect(popover(page).locator(".chat-context__legend")).toBeVisible();
-            await expect(popover(page).locator("[data-chat-session-cost]")).toBeVisible();
+            await popover(page).locator(".chat-context__legend").waitFor({ timeout: 2_000 });
+            expect(await totalText(page)).toBe(knownTotal);
             if (sample === 0) {
               await shot(page, `${scenario}-held`);
             }
@@ -567,8 +586,10 @@ suite.define(() => {
               marks: await readMarks(page),
               pending: usage.state.held.length,
             });
+            usage.state.costScale += 1;
             usage.release();
-            await settle(page);
+            await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(knownTotal);
+            knownTotal = await totalText(page);
           });
           await closeRing(page);
         };
@@ -588,10 +609,16 @@ suite.define(() => {
 
         await openSession(page, alpha.key);
         {
+          // Tokens advance only once the first usage read is in flight.
+          const advance = createDeferred();
           const gate = createDeferred();
           provider.script.push(
             { kind: "exec", command: "echo step-1", input: 40_000 },
-            { kind: "exec", command: "echo step-2", input: 50_000 },
+            {
+              kind: "hold",
+              release: advance.promise,
+              next: { kind: "exec", command: "echo step-2", input: 50_000 },
+            },
             {
               kind: "hold",
               release: gate.promise,
@@ -609,13 +636,14 @@ suite.define(() => {
           usage.state.mode = "hold";
           await openRing(page);
           const opened = await header();
+          await expect.poll(() => usage.state.held.length, { timeout: 30_000 }).toBeGreaterThan(0);
+          advance.resolve();
           await expect.poll(header, { timeout: 30_000 }).not.toBe(opened);
           const moved = await header();
           if (sample === 0) {
             await shot(page, "run-drift-held");
           }
           // Only the first reply lands; any follow-up read stays held.
-          await expect.poll(() => usage.state.held.length, { timeout: 30_000 }).toBeGreaterThan(0);
           const requestsAtRelease = usage.state.requests.length;
           const released = Date.now();
           usage.releaseOne();
@@ -638,7 +666,6 @@ suite.define(() => {
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
           usage.release();
           await settle(page);
-          await expect(popover(page).locator(".chat-context__legend")).toBeVisible();
           record({
             sample,
             scenario: "run-drift-settled",
