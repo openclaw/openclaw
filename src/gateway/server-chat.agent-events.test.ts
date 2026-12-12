@@ -1212,11 +1212,11 @@ describe("agent event handler", () => {
       { ts: 1_234 },
     );
     expect(
-      h.broadcastToConnIds.mock.calls.map(([event, payload, recipients]) => [
+      h.broadcastToConnIds.mock.calls.map(([event, payload, recipients, options]) => [
         event,
         payload.runId,
         payload.agentId,
-        recipients,
+        new Set([...recipients].filter((id) => !options?.excludeConnIds?.has(id))),
       ]),
     ).toEqual([
       ["agent", "client-tool", "work", new Set(["conn-overlap", "conn-run-only"])],
