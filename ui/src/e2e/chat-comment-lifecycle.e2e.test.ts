@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { scrollChatThreadToTop, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { auditMarkdownTable } from "./chat-markdown-table-layout.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -344,7 +344,7 @@ suite.define(() => {
       await pin.click();
       await input.fill("Check the rollback plan.");
       const thread = page.locator(".chat-thread");
-      await thread.evaluate((element) => (element.scrollTop = 0));
+      await scrollChatThreadToTop(page);
       await source.waitFor({ state: "detached" });
       await pin.waitFor({ state: "hidden" });
       expect(await input.isVisible()).toBe(true);
