@@ -310,6 +310,9 @@ export function boundInFlightRunSnapshotForChatHistory(
       middle = Math.floor((start + end) / 2);
     }
     retainedEvents = events.length - end;
+    if (workflow && !retainedEvents) {
+      retainIfWithinBudget({ ...bounded, events: [workflow] });
+    }
   }
 
   if (params.snapshot.plan) {

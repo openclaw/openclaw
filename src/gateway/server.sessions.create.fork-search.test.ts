@@ -35,11 +35,9 @@ import {
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
 
 test("sessions.create attaches the running workflow before replying to the fork", async () => {
-  const { dir, storePath } = await createSessionStoreDir();
+  const { storePath } = await createSessionStoreDir();
   const sessionKey = "agent:main:dashboard:warehouse";
   const runId = "warehouse-check";
-  const skillFile = path.join(dir, "SKILL.md");
-  await fs.writeFile(skillFile, '---\nmetadata: { "openclaw": { "kind": "workflow" } }\n---\n');
   const forkSource = { sessionKey: "agent:main:dashboard:older", sessionId: "older" };
   await writeSessionStore({
     entries: { [sessionKey]: sessionStoreEntry("warehouse", { forkSource }) },
@@ -53,7 +51,13 @@ test("sessions.create attaches the running workflow before replying to the fork"
   const { ws } = await openClient();
   onTestFinished(() => closeGatewayTestWebSocket(ws));
   registerAgentRunContext(runId, { sessionKey, projectSessionActive: true });
-  recordRunSkillUsage({ runId, name: "stock", source: "workspace", activation: "read", skillFile });
+  recordRunSkillUsage({
+    runId,
+    name: "stock",
+    source: "workspace",
+    activation: "read",
+    workflow: true,
+  });
   try {
     const copy = await rpcReq<{ key: string }>(ws, "sessions.create", {
       parentSessionKey: sessionKey,

@@ -6,7 +6,6 @@ import type {
 } from "../../components/app-sidebar-session-types.ts";
 import type { SessionGroupActionHost } from "../../components/session-organizer-catalog.ts";
 import type * as SessionOperations from "../../components/session-organizer-operations.runtime.ts";
-import { t } from "../../i18n/index.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionRenameValue } from "../../lib/session-rename.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
@@ -51,9 +50,9 @@ export async function runHeaderSessionOperation(
   callbacks: {
     host: SessionGroupActionHost;
     session: SessionOperations.SessionActionRow;
-    resolveCurrentSession(
+    resolveCurrentSession: (
       notify?: boolean,
-    ): (SessionOperations.SessionActionRow & Pick<GatewaySessionRow, "unread">) | null;
+    ) => (SessionOperations.SessionActionRow & Pick<GatewaySessionRow, "unread">) | null;
     state(): ChatPageHost | undefined;
     draftSignal: AbortSignal;
     beginRename(state: ChatPageHost): {

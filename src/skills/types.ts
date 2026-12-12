@@ -67,6 +67,7 @@ export type SkillUsagePath = {
   skillFile: string;
   skillName: string;
   skillSource: SkillTelemetrySource;
+  workflow?: true;
 };
 
 export type ExplicitSkillSelection = {

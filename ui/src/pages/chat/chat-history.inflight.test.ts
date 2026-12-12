@@ -174,6 +174,14 @@ it("keeps a workflow skill's move offer through a reload", async () => {
   const snapshot = projectInFlightRunSnapshot({ chatRunState, runId: "run-live" });
   const marker = snapshot.events?.find((candidate) => candidate.stream === "skill");
   expect(marker).toBeDefined();
+  const markerOnly = { ...snapshot, events: [marker] };
+  expect(
+    boundInFlightRunSnapshotForChatHistory({
+      snapshot,
+      messages: [],
+      maxBytes: jsonUtf8Bytes([]) + jsonUtf8Bytes(markerOnly),
+    }),
+  ).toEqual(markerOnly);
   const maxBytes =
     jsonUtf8Bytes([]) + jsonUtf8Bytes({ ...snapshot, events: [marker, snapshot.events?.at(-1)] });
   const run = boundInFlightRunSnapshotForChatHistory({ snapshot, messages: [], maxBytes });

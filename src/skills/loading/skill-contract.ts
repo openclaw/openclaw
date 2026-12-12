@@ -28,6 +28,7 @@ export interface Skill {
   promptVersion?: string;
   sourceInfo: SourceInfo;
   disableModelInvocation: boolean;
+  workflow?: true;
   // Preserve legacy source reads while keeping the canonical upstream shape.
   source: string;
 }

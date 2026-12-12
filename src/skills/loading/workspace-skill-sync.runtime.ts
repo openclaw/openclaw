@@ -356,6 +356,7 @@ export async function syncWorkspaceSkills(params: {
         skillFile: await fsp.realpath(entry.skill.filePath).catch(() => entry.skill.filePath),
         skillName: entry.skill.name,
         skillSource: resolveSkillTelemetrySource(entry.skill),
+        ...(entry.metadata?.kind === "workflow" ? { workflow: true } : {}),
       });
     }
     if (!copyFailed) {
