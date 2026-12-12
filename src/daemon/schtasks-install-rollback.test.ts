@@ -484,10 +484,10 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   const npm = path.join(root, "npm");
   const checkout = path.join(root, "Git checkout");
   const previous = path.join(npm, "dist", "index.js");
-  const replacement = path.join(checkout, "dist", "entry.js");
+  const replacement = path.join(checkout, "dist", "index.js");
   await writePackageRoot(npm, "1.0.0");
   await writePackageRoot(checkout, "2.0.0");
-  await fs.writeFile(replacement, "");
+  await fs.writeFile(path.join(checkout, "dist", "entry.js"), "");
   const doctorProof = path.join(root, "doctor.json");
   await fs.writeFile(
     path.join(checkout, "openclaw.mjs"),
@@ -559,8 +559,8 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   };
   await withDaemonRuntimePinMigration(shell, () => undefined);
   await withDaemonRuntimePinMigration(env, () => undefined);
-  native.probe.mockReturnValue({
-    status: "found",
+  const selected = {
+    status: "found" as const,
     taskPath: "\\" + task,
     state: 1,
     enabled: false,
@@ -572,7 +572,8 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         workingDirectory: root,
       },
     ],
-  });
+  };
+  native.probe.mockReturnValue(selected);
   vi.spyOn(taskProcess, "readBoundedScheduledTaskProcess").mockImplementation(
     async (_env, _deadline, command) => (command ? { port: 19437, pid: null, command } : null),
   );
@@ -644,6 +645,10 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
       config,
     });
     expect(doctor.launcher).toBe(content);
+    native.probe.mockReturnValue({ ...selected, state: 3, enabled: true });
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(true);
+    selected.actions[0]!.workingDirectory = npm;
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
   } finally {
     await closeStateDatabaseForTest();
     process.argv = callerArgv;

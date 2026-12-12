@@ -622,7 +622,8 @@ its existing service-refresh behavior.
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
     - Ordinary upgrades leave disabled Gateway tasks untouched. When switching from npm to Git with a stopped, disabled task, the installer updates only the selected task's saved OpenClaw path, preserving its arguments, environment, runtime, and disabled state.
-    - The installer runs candidate Doctor before changing the disabled launcher. It keeps npm installed if another managed service (including a node host or Startup entry) exists, or if safe removal cannot be verified. It then reports the selected command and version and an incomplete Git switch, not an upgrade success. Deliberate retention can exit successfully. If the installer attempts to remove npm and removal fails, it exits nonzero without a success banner.
+    - The installer runs Doctor from the Git checkout before changing a disabled launcher. It keeps npm if another service may need it, a launcher depends on it, or a Startup entry is present. A CLI-only installation can switch once the installer confirms no service files remain.
+    - Older checkouts without service inspection can still run Doctor and use a separate Git wrapper. They leave npm installed. The installer reports success only when the Git command is selected and returns its version. If the switch is incomplete or npm removal fails, the installer exits nonzero.
     - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 

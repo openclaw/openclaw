@@ -21,7 +21,10 @@ import {
   installDurableServiceCli,
   isDisposableEntrypoint,
 } from "../../daemon/durable-service-entrypoint.js";
-import { buildGatewayInstallEntrypointCandidates } from "../../daemon/gateway-entrypoint.js";
+import {
+  buildGatewayInstallEntrypointCandidates,
+  resolveGatewayInstallEntrypoint,
+} from "../../daemon/gateway-entrypoint.js";
 import {
   readServiceHeapExecArgv,
   resolveGatewayHeapNodeOptions,
@@ -38,8 +41,14 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
-import { readScheduledTaskCommand, resolveTaskName } from "../../daemon/schtasks-layout.js";
 import {
+  readScheduledTaskCommand,
+  resolveStartupEntryPaths,
+  resolveTaskName,
+  resolveTaskScriptPath,
+} from "../../daemon/schtasks-layout.js";
+import {
+  isScheduledTaskDefinitionAbsent,
   probeScheduledTaskState,
   probeScheduledTaskUpdateAccess,
 } from "../../daemon/schtasks-state-probe.js";
@@ -176,7 +185,6 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   const npmRoot = await fs.realpath(previousRoot);
   const invokingEnv = { ...process.env };
   const taskName = resolveTaskName(invokingEnv);
-  const task = probeScheduledTaskState(taskName);
   const launchers = new Map<string, string>();
   let savedScript:
     | { edit: (index: number, replacement: string) => string; externalRedirection: boolean }
@@ -194,6 +202,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   }
   if (
     command &&
+    !command.startupEntryPaths?.length &&
     probeScheduledTaskUpdateAccess(taskName, undefined, {
       requireCallerPrincipal: true,
     }).status !== "allowed"
@@ -241,12 +250,29 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       stderr: "inherit",
     },
   );
-  if (!command || !savedScript || task.status !== "found" || typeof task.enabled !== "boolean") {
+  const noOtherBindings = async () =>
+    !(await hasOtherWindowsServiceBindings(invokingEnv, taskName));
+  if (!command) {
+    return (
+      (await isScheduledTaskDefinitionAbsent({
+        taskName,
+        resolveDefinitionPaths: () => [
+          resolveTaskScriptPath(invokingEnv),
+          ...resolveStartupEntryPaths(invokingEnv),
+        ],
+      })) && noOtherBindings()
+    );
+  }
+  if (!savedScript || command.startupEntryPaths?.length) {
+    return false;
+  }
+  const task = probeScheduledTaskState(taskName);
+  if (task.status !== "found" || typeof task.enabled !== "boolean") {
     return false;
   }
   const { programArguments, sourcePath, workingDirectory } = command;
   const entryIndex = resolveServiceEntrypointIndex(programArguments);
-  if (!entryIndex) {
+  if (!entryIndex || !isForegroundGatewayRunArgv(programArguments.slice(entryIndex - 1))) {
     return false;
   }
   const matches = await gatewayServiceCommandMatchesRoot(npmRoot, command);
@@ -256,31 +282,35 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   const oldEntry = programArguments[entryIndex]!;
   const runner = programArguments[0]!;
   const nodeOptions = resolveEnvironmentValue(command.environment, "NODE_OPTIONS", "win32") ?? "";
-  const supported =
-    !savedScript.externalRedirection &&
-    isForegroundGatewayRunArgv(programArguments.slice(entryIndex - 1)) &&
-    readServiceHeapExecArgv(programArguments).join(" ") ===
-      programArguments.slice(1, entryIndex).join(" ") &&
-    resolveGatewayHeapNodeOptions(nodeOptions) === nodeOptions &&
-    !isPathInside(npmRoot, await fs.realpath(runner)) &&
-    (!workingDirectory || !isPathInside(npmRoot, await fs.realpath(workingDirectory)));
-  const noOtherBindings = async () =>
-    !(await hasOtherWindowsServiceBindings(invokingEnv, taskName));
-  const replacement = path.join(root, "dist", "entry.js");
-  if (!matches) {
-    return oldEntry === replacement && supported && noOtherBindings();
-  }
+  const replacement = await resolveGatewayInstallEntrypoint(root);
   if (
-    !sourcePath ||
-    command.startupEntryPaths?.length ||
+    !replacement ||
+    !(await fs.stat(replacement)).isFile() ||
+    savedScript.externalRedirection ||
+    readServiceHeapExecArgv(programArguments).join(" ") !==
+      programArguments.slice(1, entryIndex).join(" ") ||
+    resolveGatewayHeapNodeOptions(nodeOptions) !== nodeOptions ||
     [oldEntry, runner].some((value) => path.resolve(value) !== path.normalize(value))
   ) {
     return false;
   }
+  for (const file of new Set([
+    replacement,
+    runner,
+    workingDirectory,
+    task.actions?.[0]?.workingDirectory,
+    ...launchers.keys(),
+  ])) {
+    if (file && (isPathInside(npmRoot, file) || isPathInside(npmRoot, await fs.realpath(file)))) {
+      return false;
+    }
+  }
+  if (!matches) {
+    return !path.relative(oldEntry, replacement) && noOtherBindings();
+  }
   const oldPhysical = await fs.realpath(oldEntry);
   if (
-    !(await fs.stat(replacement)).isFile() ||
-    isPathInside(npmRoot, await fs.realpath(replacement)) ||
+    !sourcePath ||
     !buildGatewayInstallEntrypointCandidates(npmRoot).some(
       (file) => !path.relative(file, oldPhysical),
     )
@@ -339,9 +369,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
               content,
             });
             mayRetire = Boolean(
-              staged &&
-              (!staged.pin || !isPathInside(npmRoot, await fs.realpath(staged.pin.path))) &&
-              supported,
+              staged && (!staged.pin || !isPathInside(npmRoot, await fs.realpath(staged.pin.path))),
             );
           } finally {
             try {

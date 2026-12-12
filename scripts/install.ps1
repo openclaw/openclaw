@@ -2333,11 +2333,16 @@ const previousRoot = process.argv[3];
 process.argv = [process.execPath, path.join(root, "openclaw.mjs"), "gateway", "install", "--force"];
 import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
   .then(async ({ runInstallerDisabledGatewayRefresh }) => {
+    if (typeof runInstallerDisabledGatewayRefresh !== "function") {
+      process.exitCode = 3;
+      return;
+    }
     if (await runInstallerDisabledGatewayRefresh(previousRoot) !== true) process.exitCode = 2;
   })
   .catch((error) => { console.error(error); process.exitCode = 1; });
 '@
     $refresh | & node - $installRoot $PreviousNpmRoot | Out-Host
+    if ($LASTEXITCODE -eq 3) { return $null }
     if ($LASTEXITCODE -eq 2) { return $false }
     if ($LASTEXITCODE -ne 0) { throw "Candidate Doctor or saved Gateway inspection failed." }
     return $true
@@ -2630,21 +2635,17 @@ function Main {
             } catch {
                 Write-Host "[!] Could not verify an npm-to-Git switch; leaving any previous npm install untouched. $($_.Exception.Message)" -ForegroundColor Yellow
             }
-            if ($previousNpmRoot) {
-                $gitWrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
-                if ((Test-Path -LiteralPath $gitWrapper -PathType Leaf) -and (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $previousCommand)) -ieq (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $gitWrapper))) {
-                    $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
-                }
+            $gitBin = [IO.Path]::Combine($env:USERPROFILE, ".local", "bin")
+            $gitWrapper = Join-Path $gitBin "openclaw.cmd"
+            if ($previousNpmRoot -and (Test-Path -LiteralPath $gitWrapper -PathType Leaf) -and (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $previousCommand)) -ieq (Resolve-PhysicalDirectoryPath -Path $gitBin)) {
+                $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher (Join-Path $previousNpmRoot "openclaw.mjs") -KeepOriginal
             }
             $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
             if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
                 Fail-Install
                 return
             }
-            if ($previousNpmRoot) {
-                $gitBin = Join-Path $env:USERPROFILE ".local\bin"
-                $env:Path = (@($gitBin) + @($env:Path -split ";" | Where-Object { $_ -ine $gitBin })) -join ";"
-            }
+            $env:Path = (@($gitBin) + @($env:Path -split ";" | Where-Object { $_ -ine $gitBin })) -join ";"
         }
 
         if (-not (Ensure-OpenClawOnPath)) {
@@ -2655,7 +2656,7 @@ function Main {
         }
 
         Refresh-GatewayServiceIfLoaded
-        $mayRetireNpm = $false
+        $mayRetireNpm = $null
         if ($previousNpmRoot) {
             try {
                 $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
@@ -2664,11 +2665,16 @@ function Main {
                 Fail-Install
                 return
             }
-        } elseif ($isUpgrade -or $InstallMethod -eq "git") {
+        }
+        if ($null -eq $mayRetireNpm -and ($isUpgrade -or $InstallMethod -eq "git")) {
             $doctorResults = @(Run-Doctor)
             if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
                 Fail-Install
                 return
+            }
+            if ($previousNpmRoot) {
+                Write-Host "[!] This checkout cannot check Windows services. Keeping the npm installation." -ForegroundColor Yellow
+                $restoreNpm = [bool]$npmShimBackup
             }
         }
 
@@ -2712,12 +2718,16 @@ function Main {
     try {
         $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
     } catch { }
-    if ($previousNpmRoot -and $restoreNpm) {
-        Write-Host "[!] Git switch incomplete. Keeping npm because another managed service exists or safe removal could not be verified. Leave disabled tasks disabled." -ForegroundColor Yellow
-        Write-Host "Selected command: $(Get-OpenClawCommandPath)" -ForegroundColor Cyan
-        Write-Host "Selected version: $installedVersion" -ForegroundColor Cyan
-        Write-Host "Source checkout prepared at: $GitDir" -ForegroundColor Cyan
-        return $true
+    if ($InstallMethod -eq "git") {
+        $selected = Get-OpenClawCommandPath
+        if (($previousNpmRoot -and $restoreNpm) -or $selected -ine $gitWrapper -or -not $installedVersion) {
+            Write-Host "[!] Git switch incomplete. Check the selected command and Windows services before retrying. Leave disabled tasks disabled." -ForegroundColor Red
+            Write-Host "Selected command: $selected" -ForegroundColor Cyan
+            Write-Host "Selected version: $installedVersion" -ForegroundColor Cyan
+            Write-Host "Source checkout prepared at: $GitDir" -ForegroundColor Cyan
+            Fail-Install
+            return
+        }
     }
 
     if (-not $installedVersion -and $InstallMethod -eq "npm") {

@@ -201,7 +201,7 @@ function Check-ExistingOpenClaw { return $true }
 function Install-OpenClawFromGit { $script:Installed = $true; return $true }
 function Get-NpmCommandPath { throw 'no previous npm owner' }
 function Ensure-OpenClawOnPath { return $true }
-function Get-OpenClawCommandPath { return 'openclaw' }
+function Get-OpenClawCommandPath { return $gitWrapper }
 function Invoke-OpenClawCommand {
     $command = $args -join ' '
     switch ($command) {
@@ -314,6 +314,7 @@ function Get-Command {
 function Invoke-OpenClawCommand {
     $selected = Get-OpenClawCommandPath
     if (($args -join ' ') -eq '--version') {
+        if ($script:VersionFails) { throw 'version failed' }
         if ([IO.File]::ReadAllText($selected) -match [regex]::Escape($script:GitEntry)) { return 'git-fixture-version' }
         return 'npm-fixture-version'
     }
@@ -324,7 +325,6 @@ function Invoke-OpenClawCommand {
             $script:DoctorRan = $true
             if ($script:DoctorFails) { throw 'saved task still needs npm' }
         }
-        '--version' { return 'fixture-version' }
         default { throw "unexpected CLI command: $args" }
     }
 }
@@ -390,19 +390,26 @@ try {
             $script:PublicationFails = $false
             $null = Main
             if ($script:RefreshReached -or -not (Test-Path -LiteralPath $script:PackageRoot) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Coexisting npm was treated as a cutover' }
+            [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
+            $env:Path = "$script:NpmPrefix;$gitBin"
+            $script:DoctorRan = $false
+            $script:VersionFails = $true
+            $output = Main 6>&1 | Out-String
+            if (-not $script:DoctorRan -or (Get-OpenClawCommandPath) -ne $gitWrapper -or -not (Test-Path $npmEntry)) { throw 'Custom shim displaced Git or authorized npm removal' }
+            if ($script:InstallExitCode -eq 0 -or $output -match 'installed successfully|Upgrade complete') { throw 'Failed version check reported success' }
             continue
         }
         $script:PublicationFails = $true
         $script:DoctorFails = $layout -eq 'shared'
         $null = Main
-        $expectedExit = if ($layout -eq 'shared') { 1 } else { 0 }
-        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne $expectedExit) { throw 'First fault changed the mandatory Doctor outcome' }
+        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne 1) { throw 'Incomplete switch reported success' }
         if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
         $script:DoctorFails = $false
         $script:InstallExitCode = 0
         $retainedOutput = (Main *>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
         if ($retainedOutput -match 'OpenClaw installed successfully|Upgrade complete' -or $retainedOutput -notmatch 'Git switch incomplete' -or $retainedOutput -notmatch 'npm-fixture-version' -or $retainedOutput -notmatch [regex]::Escape($npmShim)) { throw 'Retained npm was reported as a completed Git switch' }
         $script:PublicationFails = $false
+        $script:InstallExitCode = 0
         if ($layout -eq 'shared') {
             $script:UninstallFails = $true
             $failedOutput = Main 6>&1 | Out-String
