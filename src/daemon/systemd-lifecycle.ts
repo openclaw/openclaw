@@ -24,6 +24,7 @@ import {
 import {
   assertNoSystemGatewayOwnershipForActivation,
   findInstalledSystemdGatewayScope,
+  findSystemdUserUnitByFragment,
 } from "./systemd-scope.js";
 import {
   resolveSystemdServiceName,
@@ -155,37 +156,28 @@ type LegacySystemdUnit = {
   unitPath: string;
 };
 
-async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdUnit[]> {
-  const results: LegacySystemdUnit[] = [];
-  const systemctlAvailable = await isSystemctlAvailable(env);
-  for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
-    const unitPath = resolveSystemdUnitPathForName(env, name);
-    const exists = Boolean(await fs.access(unitPath).then(() => true, ignoreMissingPath));
-    const backupExists = Boolean(
-      await fs.access(`${unitPath}.bak`).then(() => true, ignoreMissingPath),
-    );
-    let enabled = false;
-    if (systemctlAvailable) {
-      const res = await execSystemctlUser(env, ["is-enabled", `${name}.service`]);
-      enabled = res.code === 0;
-    }
-    if (exists || backupExists || enabled) {
-      results.push({ name, unitPath });
-    }
-  }
-  return results;
-}
-
 export async function uninstallLegacySystemdUnits({
   env,
   stdout,
 }: GatewayServiceManageArgs): Promise<LegacySystemdUnit[]> {
-  const units = await findLegacySystemdUnits(env);
-  if (units.length === 0) {
-    return units;
+  const units: LegacySystemdUnit[] = [];
+  const systemctlAvailable = await isSystemctlAvailable(env);
+  for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
+    const installed = systemctlAvailable ? await findSystemdUserUnitByFragment(env, [name]) : null;
+    const unitPath = installed?.unitPath ?? resolveSystemdUnitPathForName(env, name);
+    const exists = await fs.access(unitPath).then(() => true, ignoreMissingPath);
+    const backupExists = await fs.access(`${unitPath}.bak`).then(() => true, ignoreMissingPath);
+    if (
+      installed ||
+      exists ||
+      backupExists ||
+      (systemctlAvailable &&
+        (await execSystemctlUser(env, ["is-enabled", `${name}.service`])).code === 0)
+    ) {
+      units.push({ name, unitPath });
+    }
   }
 
-  const systemctlAvailable = await isSystemctlAvailable(env);
   let removedAny = false;
   for (const unit of units) {
     if (systemctlAvailable) {

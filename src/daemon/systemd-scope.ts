@@ -39,7 +39,14 @@ import type {
   SystemdGatewayInstallation,
   SystemdServiceReadTarget,
 } from "./service-types.js";
-import { execSystemctl, isSystemdUnitActive } from "./systemd-exec.js";
+import {
+  execSystemctl,
+  execSystemctlUser,
+  isSystemdUnitActive,
+  isSystemdUnitMissingDetail,
+  readSystemctlDetail,
+  systemdInspectionError,
+} from "./systemd-exec.js";
 import {
   readSystemdServiceExecStart,
   resolveInstalledSystemdServiceNameCandidates,
@@ -511,6 +518,52 @@ async function findMarkerOwnedSystemSystemdUnit(
   return found;
 }
 
+// A legacy Gateway for profile node-<x> shares its name with profile <x>'s node.
+async function isOtherProfileNode(env: GatewayServiceEnv, name: string, unitPath: string) {
+  return (
+    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+    name.startsWith("openclaw-node-") &&
+    parseSystemdInlineEnvironment(
+      await fs.readFile(unitPath, "utf8"),
+    ).OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND
+  );
+}
+
+export async function findSystemdUserUnitByFragment(
+  env: GatewayServiceEnv,
+  names = resolveInstalledSystemdServiceNameCandidates(env),
+): Promise<SystemdServiceReadTarget | null> {
+  for (const name of names) {
+    const unitName = `${name}.service`;
+    const fragment = await execSystemctlUser(
+      env,
+      ["show", "--property=FragmentPath", "--value", unitName],
+      5000,
+    );
+    if (fragment.code !== 0) {
+      if (
+        fragment.termination === "exit" &&
+        isSystemdUnitMissingDetail(readSystemctlDetail(fragment))
+      ) {
+        continue;
+      }
+      throw systemdInspectionError(
+        fragment,
+        "The systemd service file could not be inspected.",
+        "user",
+      );
+    }
+    const fragmentPath = fragment.stdout.trim();
+    if (
+      path.posix.basename(fragmentPath) === unitName &&
+      !(await isOtherProfileNode(env, name, fragmentPath))
+    ) {
+      return { scope: "user", unitName, unitPath: fragmentPath };
+    }
+  }
+  return null;
+}
+
 export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
@@ -535,14 +588,7 @@ export async function findSystemdGatewayScope(
         }
         continue;
       }
-      // A legacy Gateway for profile node-<x> shares its name with profile <x>'s node.
-      if (
-        !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-        name.startsWith("openclaw-node-") &&
-        parseSystemdInlineEnvironment(
-          await fs.readFile(unitPath, "utf8"),
-        ).OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND
-      ) {
+      if (await isOtherProfileNode(env, name, unitPath)) {
         continue;
       }
       return {
