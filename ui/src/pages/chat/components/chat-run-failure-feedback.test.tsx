@@ -9,7 +9,7 @@ import { createViewRuntime } from "../../../plugins/control-ui-view.test-support
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { ChatFailedReply as ChatNotice } from "./chat-failed-reply.tsx";
+import { ChatNotice } from "./chat-notice-view.tsx";
 
 type Feedback = ControlUiViewContext<ControlUiSurfaceProps["run-failure-feedback"]>;
 

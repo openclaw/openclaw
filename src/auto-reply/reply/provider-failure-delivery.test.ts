@@ -1,6 +1,4 @@
 import { expect, it } from "vitest";
-import { markdownToSignalText } from "../../../extensions/signal/api.js";
-import { markdownToTelegramHtml } from "../../../extensions/telegram/api.js";
 import { createOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
@@ -55,18 +53,14 @@ it.each([
     expect(text).toContain("Send /model to choose another model, or ");
     const fallbackUrl =
       "https://gateway.example/control/settings/model-providers#agents.defaults.model.fallbacks";
-    if (channel === "telegram") {
-      expect(markdownToTelegramHtml(text)).toContain(
-        '<a href="' + fallbackUrl + '">set up a fallback model</a>',
-      );
-    } else if (channel === "slack" || channel === "discord") {
+    if (channel !== "signal") {
       expect(text).toContain("[set up a fallback model](<" + fallbackUrl + ">)");
     } else if (owner === "agent") {
-      expect(markdownToSignalText(text).text).toContain(
+      expect(text).toContain(
         "set up a fallback model: https://gateway.example/control/settings/agents/writer#agent.model.fallbacks",
       );
     } else {
-      expect(markdownToSignalText(text).text).toContain(
+      expect(text).toContain(
         "set up a fallback model in Settings → Models → More settings → Fallback model.",
       );
       expect(text).not.toMatch(/https?:\/\//);

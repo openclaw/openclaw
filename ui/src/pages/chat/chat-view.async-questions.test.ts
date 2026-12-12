@@ -4,8 +4,12 @@ import { createRoot } from "solid-js";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import {
+  captureChatOutboxAdmission,
+  readDiscardedOutboxSendAt,
+} from "../../lib/chat/outbox-store.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -284,16 +288,19 @@ it.each(["discard", "consumed"] as const)(
       const discard = () =>
         first.element.querySelector<HTMLButtonElement>(".chat-send-status__discard")!;
       expect(discard()).not.toBeNull();
-      const remove = vi.spyOn(storage, "removeItem").mockImplementation(() => {
+      const scope = resolveUiConversationIdentity(first.host, sessionKey);
+      const rejectedWrite = vi.spyOn(storage, "setItem").mockImplementationOnce(() => {
         throw new DOMException("Synthetic storage rejection", "QuotaExceededError");
       });
       discard().click();
-      expect(remove).toHaveBeenCalledOnce();
-      for (const { element } of panes) {
+      expect(rejectedWrite).toHaveBeenCalledOnce();
+      rejectedWrite.mockRestore();
+      expect(readDiscardedOutboxSendAt(first.host, scope)).toBeUndefined();
+      for (const { element, host } of panes) {
+        expect(host.chatQueue.map(({ id }) => id)).toEqual([row.id]);
         expect(dock(element)).toBeNull();
         expect(summaryText(element)).toContain("Answer not sent");
       }
-      remove.mockRestore();
       if (outcome === "discard") {
         discard().click();
       } else {
@@ -305,6 +312,9 @@ it.each(["discard", "consumed"] as const)(
           },
         );
       }
+      expect(readDiscardedOutboxSendAt(first.host, scope)).toBe(
+        outcome === "discard" ? row.createdAt : undefined,
+      );
       for (const { element, host, props } of panes) {
         expect(host.chatQueue).toEqual([]);
         if (outcome === "discard") {

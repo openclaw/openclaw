@@ -139,7 +139,7 @@ suite.define(() => {
       await retry.click();
       await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
       const [, sent] = await gateway.getRequests("chat.send");
-      expect(sent.params).toMatchObject({ idempotencyKey: "retry:" + runId });
+      expect(sent).toMatchObject({ params: { idempotencyKey: "retry:" + runId } });
       expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(0);
     });
   });
@@ -214,10 +214,12 @@ suite.define(() => {
       await page.clock.fastForward(53_000);
       await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
       const [, sent] = await gateway.getRequests("chat.send");
-      expect(sent.params).toMatchObject({
-        idempotencyKey: "retry:" + runId,
-        message:
-          "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      expect(sent).toMatchObject({
+        params: {
+          idempotencyKey: "retry:" + runId,
+          message:
+            "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        },
       });
       await row.waitFor({ state: "detached" });
       await paragraph(page, partial).waitFor();
