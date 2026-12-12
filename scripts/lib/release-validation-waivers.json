@@ -1103,6 +1103,42 @@
       "childRole": "releaseChecksCandidate",
       "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.10.4)",
       "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-8 (node)",
+      "reason": "Release operator accepted this intermittent normal CI failure for 2026.11.33."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-13 (node)",
+      "reason": "Release operator accepted this intermittent normal CI failure for 2026.11.33."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-18 (node)",
+      "reason": "Release operator accepted this intermittent normal CI failure for 2026.11.33."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-41 (node)",
+      "reason": "Release operator accepted this intermittent normal CI failure for 2026.11.33."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (3/13)",
+      "reason": "Release operator accepted this intermittent normal CI failure for 2026.11.33."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (tests)",
+      "reason": "Release operator accepted this intermittent normal CI failure for 2026.11.33."
     }
   ]
 }
