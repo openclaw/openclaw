@@ -231,7 +231,6 @@ export function ChatDetailsBackground(
     const snapshot = props.details;
     const openChild = snapshot.onOpenSubagent;
     const openCollection = snapshot.onOpenSubagents;
-    const stop = snapshot.onStopSubagent;
     if (!presentation || !openChild || !openCollection) {
       return undefined;
     }
@@ -251,7 +250,7 @@ export function ChatDetailsBackground(
           openCollection();
         }
       },
-      onStopSubagent: stop ? (key) => (current() ? stop(key) : Promise.resolve(false)) : undefined,
+      stopForSubagent: (key) => (current() ? snapshot.stopForSubagent?.(key) : undefined),
     };
   });
   const subagentTally = createMemo(() => {

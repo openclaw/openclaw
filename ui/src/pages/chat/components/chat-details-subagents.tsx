@@ -14,6 +14,7 @@ import {
 } from "../chat-details-snapshot.ts";
 import "./chat-details-processes.css";
 import "./chat-details-subagents.css";
+import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { SubagentAvatarBadge } from "./chat-subagent-badge.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -32,7 +33,7 @@ export type ChatDetailsSubagentsProps = {
   onOpenSubagent: (key: string) => void;
   /** Must request the collection explicitly, clearing any previously selected child. */
   onOpenSubagents: () => void;
-  onStopSubagent?: (key: string) => Promise<boolean>;
+  stopForSubagent?: ChatDetailsProps["stopForSubagent"];
 };
 
 const STATUS_KEYS = {
@@ -72,12 +73,12 @@ function SubagentAvatar(props: { row: Subagent; summary?: boolean }) {
 function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
   const nameOverflow = useScrollState(true, false);
   const [stopping, setStopping] = createSignal(false);
-  const canStop = () => Boolean(props.onStopSubagent) && isWorking(props.row);
+  const stop = () => (isWorking(props.row) ? props.stopForSubagent?.(props.row.key) : undefined);
   return (
     <div
       role="listitem"
       class="chat-details-subagents__item"
-      data-actionable={canStop() ? "" : undefined}
+      data-actionable={stop() ? "" : undefined}
     >
       <button
         type="button"
@@ -117,7 +118,7 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
           <Icon name="chevronRight" class="chat-details-subagents__chevron" />
         </Show>
       </button>
-      <Show when={canStop()}>
+      <Show when={stop()}>
         <button
           type="button"
           class="chat-details-processes__action chat-details-processes__stop"
@@ -125,12 +126,12 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
           title={t("chat.subagentsPanel.stop", { name: props.row.label })}
           disabled={stopping()}
           onClick={() => {
+            const request = stop();
+            if (!request || stopping()) {
+              return;
+            }
             setStopping(true);
-            void props.onStopSubagent?.(props.row.key).then((stopped) => {
-              if (!stopped) {
-                setStopping(false);
-              }
-            });
+            void request().finally(() => setStopping(false));
           }}
         >
           <Icon name="stop" />

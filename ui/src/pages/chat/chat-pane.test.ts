@@ -85,6 +85,44 @@ function observeErrors(state: ChatPageHost) {
   });
 }
 
+it("restores the moved request outside the activity tail when opening a copy", async () => {
+  const source = { sessionKey: "agent:main:dashboard:stock", sessionId: "warehouse" };
+  const message = { role: "user", content: "Count bolts", idempotencyKey: "inventory:user" };
+  const tail = Array.from({ length: 100 }, (_, timestamp) => ({ role: "toolResult", timestamp }));
+  const { pane, state } = createTestChatPane({
+    client: createGatewayBrowserClientFixture({
+      request: (_, params) => ({
+        sessionId: source.sessionId,
+        ...(asNullableRecord(params)?.cursor === "previous"
+          ? { messages: [{ role: "user", content: "Earlier" }, message, { role: "toolResult" }] }
+          : { messages: tail, olderCursor: "previous", inFlightRun: { runId: "inventory" } }),
+      }),
+    }),
+    sessions: createSessionCapabilityFixture({
+      subscribeMessages: async () => ({ key: source.sessionKey, agentId: "main" }),
+      unsubscribeMessages: vi.fn(),
+    }),
+  });
+  const observer = observeMovedTurn(
+    pane.context,
+    state,
+    source,
+    "inventory",
+    "main",
+    () => true,
+    () => ({
+      key: source.sessionKey,
+      sessionId: source.sessionId,
+      kind: "direct",
+      spawnedBy: state.sessionKey,
+      hasActiveRun: true,
+      activeRunIds: ["inventory"],
+    }),
+  );
+  onTestFinished(observer.stop);
+  await vi.waitFor(() => expect(state.followedTurn?.merge([])).toEqual([message, ...tail]));
+});
+
 it("follows only the workflow moved to this copy when the original chat is reused", async () => {
   const source = { sessionKey: "agent:main:dashboard:stock", sessionId: "warehouse" };
   const row: GatewaySessionRow = {

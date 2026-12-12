@@ -1,12 +1,18 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import { sessionContextReportsForGateway } from "../../lib/session-context-report.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { isHistoryCursor, type ChatHistoryResponse } from "./chat-history-snapshot.ts";
+import {
+  isHistoryCursor,
+  type ChatHistoryResponse,
+  type ChatHistoryResult,
+} from "./chat-history-snapshot.ts";
 import { readLiveAgentEvent } from "./chat-live-events.runtime.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedToolStreamMessages } from "./stream-segment-pruning.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
@@ -28,6 +34,7 @@ export function observeMovedTurn(
   let sequence = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let messages: unknown[] = [];
+  let opening: Promise<unknown> | undefined;
   let toolMessages: Record<string, unknown>[] = [];
   let usage: ToolStreamHost["chatRunUsageById"];
   const refreshCost = () => {
@@ -80,30 +87,81 @@ export function observeMovedTurn(
     },
     sessions: state.sessions,
   };
+  const readPage = async (selector?: { cursor: string } | { offset: number }) => {
+    const page = await client
+      ?.request<ChatHistoryResponse>("chat.history", {
+        sessionKey,
+        agentId,
+        limit: 100,
+        ...selector,
+      })
+      .catch(() => null);
+    return page &&
+      !isHistoryCursor(page) &&
+      page.sessionId === sessionId &&
+      (!page.inFlightRun || page.inFlightRun.runId === movedRunId)
+      ? page
+      : null;
+  };
+  const startsTurn = (message: unknown) =>
+    asRecord(message)?.role === "user" && !persistedSteerTargetRunId(message);
+  const findOpening = async (page: ChatHistoryResult) => {
+    const subscription = stopEvents;
+    const seen = new Set<string | number>();
+    let before = page.olderCursor || page.nextOffset;
+    while (before && !seen.has(before)) {
+      if (!subscription || stopEvents !== subscription || !currentPane()) {
+        break;
+      }
+      seen.add(before);
+      const older = await readPage(
+        typeof before === "string" ? { cursor: before } : { offset: before },
+      );
+      if (!older) {
+        break;
+      }
+      const request = older.messages?.findLast(startsTurn);
+      if (request) {
+        return (userTurnRunId(request) ?? movedRunId) === movedRunId ? request : undefined;
+      }
+      before = older.olderCursor || older.nextOffset;
+    }
+    return undefined;
+  };
   const load = async () => {
     timer = undefined;
     if (!client || !currentPane()) {
       return;
     }
     const current = ++sequence;
-    const history = await client
-      .request<ChatHistoryResponse>("chat.history", { sessionKey, agentId, limit: 100 })
-      .catch(() => null);
-    if (current !== sequence || !currentPane() || !history || isHistoryCursor(history)) {
+    const history = await readPage();
+    if (current !== sequence || !currentPane() || !history?.inFlightRun) {
       return;
     }
     const run = history.inFlightRun;
-    if (history.sessionId !== sessionId || run?.runId !== movedRunId) {
+    const all = history.messages ?? [];
+    const start = all.findLastIndex(startsTurn);
+    if (start >= 0 && (userTurnRunId(all[start]) ?? movedRunId) !== movedRunId) {
       return;
     }
-    const all = history.messages ?? [];
-    const start = all.findLastIndex((message) => asRecord(message)?.role === "user");
-    messages = all
-      .slice(Math.max(start, 0))
-      .filter(
-        (message) =>
-          asRecord(message)?.role !== "assistant" || asRecord(message)?.stopReason === "toolUse",
-      );
+    const tail = all.slice(Math.max(start, 0));
+    if (start >= 0) {
+      opening = Promise.resolve(all[start]);
+    } else {
+      const request = await (opening ??= findOpening(history));
+      if (current !== sequence || !currentPane()) {
+        return;
+      }
+      if (request) {
+        tail.unshift(request);
+      } else {
+        opening = undefined;
+      }
+    }
+    messages = tail.filter(
+      (message) =>
+        asRecord(message)?.role !== "assistant" || asRecord(message)?.stopReason === "toolUse",
+    );
     holder.chatRunId = movedRunId;
     for (const event of run.events ?? []) {
       if (event.runId === movedRunId) {
@@ -118,6 +176,7 @@ export function observeMovedTurn(
   };
   const stop = () => {
     sequence += 1;
+    opening = undefined;
     stopEvents?.();
     stopEvents = undefined;
     clearTimeout(timer);
