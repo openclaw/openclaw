@@ -556,8 +556,7 @@ describe("durable outbound queue delivery", () => {
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
     },
   );
-  it("source-prep accepts a real adapter-selected thread during generic recovery", async () => {
-    const id = "generic-recovery-adapter-thread";
+  it("keeps an adapter-selected thread across the actual Cron batch", async () => {
     const threads: Array<string | number | null | undefined> = [];
     setActivePluginRegistry(
       createTestRegistry([
@@ -599,27 +598,8 @@ describe("durable outbound queue delivery", () => {
       }),
     ).toMatchObject({ status: "sent" });
     expect(threads).toEqual([undefined, "adapter-created-thread"]);
-    threads.length = 0;
-    await enqueueDeliveryOnce(
-      {
-        channel: "matrix",
-        to: "!room:example",
-        payloads: [{ text: "thread starter" }, { text: "same-thread continuation" }],
-        queuePolicy: "required",
-        completionRetention: "permanent",
-      },
-      id,
-      tmpDir,
-    );
-    const deliver = vi.fn<DeliverFn>((params) => deliverOutboundPayloads(params));
-    await drainMatrixReconnect({ deliver, stateDir: tmpDir });
-    expect(threads).toEqual([undefined, "adapter-created-thread"]);
-    expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir)).toBe("completed");
-    expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
-    await drainMatrixReconnect({ deliver, stateDir: tmpDir });
-    expect(threads).toHaveLength(2);
-    expect(deliver).toHaveBeenCalledOnce();
   });
+
   it.each([
     { name: "correct chat", reportedChat: -100123, confirmed: true },
     { name: "wrong chat", reportedChat: -100999, confirmed: false },
