@@ -265,6 +265,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       !leftQueued &&
       terminalProducerFences.size === 0 &&
       executionCleanups.size === 0 &&
+      !executionCustody.held &&
       !getAttachedBackend(operation) &&
       !hasReplyOperationExecutionStarted(operation),
     releaseSourceClaim: () => {

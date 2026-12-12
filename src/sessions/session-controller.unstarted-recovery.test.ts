@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import "../agents/session-placement-admission.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { withSessionTurn } from "./session-controller.admission.js";
 import { bindSessionControllerSource } from "./session-controller.mailbox-source.js";
 import {
   bindSessionControllerInputOperation,
@@ -155,3 +156,33 @@ it.each(reachedExecution)(
     operation.complete();
   },
 );
+
+// An ACP turn inherits the admitted owner through withSessionTurn, which retains execution
+// before its producer runs. The operation stays queued with no fence, backend or execution
+// cleanup while the stream runs, and a stream that has not unwound ignores Stop.
+it("keeps an owner whose native turn still holds execution until the borrower settles", async () => {
+  vi.useFakeTimers();
+  const operation = await stalledUnstartedTurn();
+  let finishStream!: () => void;
+  const stream = new Promise<void>((resolve) => {
+    finishStream = resolve;
+  });
+  const turn = withSessionTurn({ sessionKey: key, replyOperation: operation }, () => stream);
+  const second = visibleInput("second");
+  const selection = observeSelection(second.run);
+  expect(operation.phase).toBe("queued");
+  operation.abortByUser();
+  await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_CLEANUP_MS + TEN_MINUTES_MS);
+  expect(operation.watchdog.snapshot().recovery?.status).toBe("blocked");
+  expect(findSessionControllerEntry(key)?.active).toBe(operation);
+  expect(selection.selected).toBe(false);
+  // The outer producer completes; custody defers it until the borrowed stream settles.
+  operation.complete();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(findSessionControllerEntry(key)?.active).toBe(operation);
+  finishStream();
+  await turn;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(isCurrentSessionControllerOperation(operation)).toBe(false);
+  cleanup(second.input);
+});
