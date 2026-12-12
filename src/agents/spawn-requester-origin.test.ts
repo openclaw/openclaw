@@ -137,6 +137,7 @@ describe("resolveRequesterOriginForChild", () => {
     ["telegram", "telegram:5550001", "42", "direct", "  ", "bot-alpha"],
     ["telegram", "telegram:-1001234567890", "42", "direct", "bot-beta", "bot-alpha"],
     ["telegram", "telegram:group:5550001", "42", undefined, "bot-beta", "bot-alpha"],
+    ["telegram", "tg:group:5550001", "42", "direct", "bot-beta", "bot-alpha"],
     ["telegram", "telegram:@publicforum", "42", undefined, "bot-beta", "bot-alpha"],
     ["telegram", "telegram:5550001", undefined, "direct", "bot-beta", "bot-alpha"],
     ["discord", "user:5550001", "42", "direct", "bot-beta", "bot-alpha"],
@@ -154,6 +155,21 @@ describe("resolveRequesterOriginForChild", () => {
       expect([origin?.accountId, origin?.threadId]).toEqual([exp, tid]);
     },
   );
+
+  it.each([
+    ["slack", "conv-a", "conv-a"],
+    ["matrix", "matrix:channel:@alice:example.org", "@alice:example.org"],
+  ])("keeps the existing %s account lookup for %s", (channel, to, id) => {
+    expectOrigin(
+      {
+        cfg: { bindings: [binding(channel, "bot-alpha", peer(id, "direct"))] },
+        requesterChannel: channel,
+        requesterTo: to,
+        requesterChatType: "group",
+      },
+      "bot-alpha",
+    );
+  });
 
   it("keeps explicit dm: prefix peerKind over stale requesterChatType", () => {
     const cfg = { bindings: [binding("slack", "bot-alpha", peer("conv-a", "direct"))] };
