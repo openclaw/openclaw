@@ -62,10 +62,6 @@ export function createOutputRelay(
   };
   const end = () => {
     ended = true;
-    if (active) {
-      listeners.clear();
-      rawListeners.clear();
-    }
   };
   if (stream) {
     if (!piped && !consumer) {
@@ -96,10 +92,6 @@ export function createOutputRelay(
         rawListeners.add(onRaw);
       }
       activate(true);
-      if (ended) {
-        listeners.clear();
-        rawListeners.clear();
-      }
     },
     consume: consumer?.consume,
     drain: () => (consumer ? consumer.drain() : activate(false)),
