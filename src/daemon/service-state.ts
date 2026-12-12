@@ -327,6 +327,7 @@ async function readGatewayServiceStateWithBinding(
           .hasInstalledDefinition?.({
             env: statusEnv,
             timeoutMs: remainingTimeoutMs("installed definition"),
+            ...(commandInspection ? { commandInspection } : {}),
           })
           .catch((error: unknown) => {
             // Strict command absence cannot erase a failed installed-definition read.
@@ -341,6 +342,7 @@ async function readGatewayServiceStateWithBinding(
       env: statusEnv,
       timeoutMs: remainingTimeoutMs("service load state"),
       ...(args.requireEffective ? { requireEffective: true } : {}),
+      ...(commandInspection ? { commandInspection } : {}),
     });
   const readRuntime = async () =>
     service

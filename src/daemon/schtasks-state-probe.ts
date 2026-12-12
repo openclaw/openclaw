@@ -35,6 +35,11 @@ type ScheduledTaskStateProbe =
       diagnostic: ServiceInspectionDiagnostic;
     };
 
+export type ScheduledTaskObservation = {
+  taskName: string;
+  probe: Exclude<ScheduledTaskStateProbe, { status: "unknown" }>;
+};
+
 export class ScheduledTaskInspectionError extends ServiceInspectionError {
   readonly timeoutMs?: number;
 

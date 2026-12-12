@@ -1,4 +1,5 @@
 import type { DaemonRuntimePinUpdate } from "./runtime-pin-types.js";
+import type { ScheduledTaskObservation } from "./schtasks-state-probe.js";
 import type { ServiceInspectionReason } from "./service-inspection-error.js";
 import type { GatewayServiceRuntime } from "./service-runtime.js";
 import type { GatewayServiceDefinitionTransactionHooks } from "./service-stage.js";
@@ -18,9 +19,9 @@ export type GatewayService = {
   start: (args: GatewayServiceControlArgs) => Promise<void>;
   stop: (args: GatewayServiceControlArgs) => Promise<void>;
   restart: (args: GatewayServiceControlArgs) => Promise<GatewayServiceRestartResult>;
-  isLoaded: (args: GatewayServiceEnvArgs) => Promise<boolean>;
+  isLoaded: (args: GatewayServiceInspectionArgs) => Promise<boolean>;
   isEnabled?: (args: GatewayServiceEnvArgs) => Promise<boolean>;
-  hasInstalledDefinition?: (args: GatewayServiceEnvArgs) => Promise<boolean>;
+  hasInstalledDefinition?: (args: GatewayServiceInspectionArgs) => Promise<boolean>;
   isAbsent?: (args: GatewayServiceEnvArgs & { strictCommandAbsent?: true }) => Promise<boolean>;
   readDefinitionMutationCapability?: (
     args: GatewayServiceEnvArgs & {
@@ -164,6 +165,9 @@ export type GatewayServiceEnvArgs = {
   requireEffective?: boolean;
 };
 
+export type GatewayServiceInspectionArgs = GatewayServiceEnvArgs &
+  Pick<GatewayServiceReadOptions, "commandInspection">;
+
 export type GatewayServiceLoadStateReader = Pick<GatewayService, "isLoaded">;
 
 /** Live recovery custody, never reconstructed from a saved record alone. Loading
@@ -192,8 +196,12 @@ export type SystemdServiceReadBinding = {
 };
 
 export type GatewayServiceCommandInspection =
-  | { kind: "absent" }
-  | { kind: "present"; command?: GatewayServiceCommandConfig }
+  | { kind: "absent"; scheduledTask?: ScheduledTaskObservation }
+  | {
+      kind: "present";
+      command?: GatewayServiceCommandConfig;
+      scheduledTask?: ScheduledTaskObservation;
+    }
   | { kind: "unavailable"; error: unknown };
 
 /** Selected native unit for one inspection; never a service mutation grant. */
