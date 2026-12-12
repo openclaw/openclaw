@@ -459,7 +459,7 @@ it("fits a large source into the assessment contract and grants only the reviewe
   const { page, render, calls, preflight } = fixture({
     plugins: [{ id: "notes", name: "Notes", enabled: true, origin: "global" }],
     components: { notes: { skills: names, mcpServers: ["notes"] } },
-    skills: names.map((name) => ({ name, filePath: `/${name}/SKILL.md`, ...usable })),
+    skills: names.map((name) => ({ name, filePath: `/${name}/SKILL.md`, eligible: true })),
     effective: Array.from({ length: 65 }, (_, index) => ({
       id: `notes__read_${index}`,
       source: "mcp",

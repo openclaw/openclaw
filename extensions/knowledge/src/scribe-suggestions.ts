@@ -199,7 +199,7 @@ export async function suggestScribes(
     drafts: [...fromPlugins, ...fromClawHub].flatMap((source) =>
       source ? [draftScribe(source)] : [],
     ),
-    isRetiredDraft(id: string): boolean {
+    isRetiredDraft: (id: string): boolean => {
       if (id.startsWith(`${DRAFTED_PREFIX}p-`)) {
         return (
           installed !== undefined &&
