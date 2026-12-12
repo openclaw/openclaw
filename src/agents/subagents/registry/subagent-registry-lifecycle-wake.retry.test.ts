@@ -409,6 +409,29 @@ describe("requester settle retry lifetime", () => {
     },
   );
 
+  it("records a Stop-settled private parent result as consumed privately", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = armRequesterWake(records());
+      input.subagent.completionTarget = "parent";
+      input.subagent.delivery = {
+        status: "pending",
+        requesterDelivery: { state: "consumed", runId: "settle-run", at: 5_000 },
+      };
+      const driver = seedDriver(database, input);
+      try {
+        await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
+          requesterNotified: true,
+        });
+        expect(storedRun(input)?.delivery).toMatchObject({
+          status: "delivered",
+          consumedPrivately: true,
+        });
+      } finally {
+        driver.controller.clearRuntimeState();
+      }
+    });
+  });
+
   it("retains a descendant event arriving before an in-flight read records its wait", async () => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());
