@@ -83,19 +83,27 @@ export async function applyLinkUnderstanding(params: {
       ? Math.floor(config.maxLinks)
       : DEFAULT_MAX_LINKS;
   // Display-only Markdown citations must not trigger link fetches.
+  const emphasisOpeners = new Map<number, number>();
+  const citations = findMarkdownLinkSourceSpans(message, (open, close) => {
+    emphasisOpeners.set(close, open);
+  });
   const chunks: string[] = [];
   let cursor = 0;
-  for (const [start, end] of findMarkdownLinkSourceSpans(message)) {
-    chunks.push(message.slice(cursor, start), " ");
+  for (const [start, end] of citations) {
+    chunks.push(message.slice(cursor, start), " ".repeat(end - start));
     cursor = end;
   }
   chunks.push(message.slice(cursor));
   const seen = new Set<string>();
   const links: string[] = [];
   for (const match of chunks.join("").matchAll(BARE_LINK_RE)) {
-    const raw = match[0]?.trim();
-    if (!raw) {
-      continue;
+    let raw = match[0];
+    for (const marker of raw.matchAll(/[*_]/g)) {
+      const open = emphasisOpeners.get(match.index + marker.index);
+      if (open !== undefined && open < match.index) {
+        raw = raw.slice(0, marker.index);
+        break;
+      }
     }
     const parsed = URL.parse(raw);
     if (

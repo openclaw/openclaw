@@ -9,7 +9,10 @@ type PositionedMarkdownNode = {
 };
 
 /** Returns parser-owned source spans for links, images, and reference definitions. */
-export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, number]> {
+export function findMarkdownLinkSourceSpans(
+  markdown: string,
+  onEmphasis?: (open: number, close: number) => void,
+): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   const tree: PositionedMarkdownNode = fromMarkdown(markdown);
   const pending = [tree];
@@ -27,6 +30,13 @@ export function findMarkdownLinkSourceSpans(markdown: string): Array<[number, nu
       }
       // The outer link owns nested image source, so overlapping spans are not useful to callers.
       continue;
+    }
+    if (onEmphasis && (node.type === "strong" || node.type === "emphasis")) {
+      const open = node.position?.start?.offset;
+      const close = node.children?.at(-1)?.position?.end?.offset;
+      if (open !== undefined && close !== undefined) {
+        onEmphasis(open, close);
+      }
     }
     for (const child of node.children ?? []) {
       pending.push(child);
