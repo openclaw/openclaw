@@ -436,8 +436,7 @@ export function prepareSessionToolSurface(
       ? []
       : Array.from(params.legacyRefusalAliases ?? [], (name): ToolDefinition => ({
           name,
-          description:
-            "This saved tool name is no longer available. Use Tool Search to find the current tool.",
+          description: "This saved tool name is no longer available. Choose a current tool.",
           parameters: { type: "object", properties: {} },
           mcpIdentity: null,
         }));

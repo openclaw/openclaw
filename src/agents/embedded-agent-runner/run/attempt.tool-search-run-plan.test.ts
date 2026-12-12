@@ -239,6 +239,7 @@ const mcpPinModes = [
   "suffix",
   "legacy",
   "legacy-route",
+  "legacy-direct-route",
   "legacy-policy",
   "legacy-requester",
 ];
@@ -246,6 +247,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
   const legacy = mode.startsWith("legacy");
   const rebuilt = legacy && mode !== "legacy";
+  const direct = mode === "legacy-direct-route";
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
     buildBundleMcpToolsFromCatalog({
@@ -266,8 +268,10 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const options = {
     allow: null,
     clientTools: [],
-    toolSearch:
-      mode === "selectors"
+    visibleTools: direct ? [] : undefined,
+    toolSearch: direct
+      ? false
+      : mode === "selectors"
         ? {
             enabled: true,
             mode: "tools" as const,
@@ -298,7 +302,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       streamFn: wrapStreamFnTrimToolCallNames(
         createTurnSequenceStream([
           ...Array.from({ length: directCalls }, (_, i) => [makeCall(alias, `direct-${i}`)]),
-          ...(mode === "suffix" ? [] : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
+          ...(mode === "suffix" || direct
+            ? []
+            : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
           [{ type: "text", text: "done" }],
         ]),
         live,
@@ -311,7 +317,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       expect(results[0]).toMatchObject({ toolName: alias, details: { gated: true } });
       expect(JSON.stringify(results[0]?.content)).toContain("not available");
     }
-    if (mode === "suffix") {
+    if (mode === "suffix" || direct) {
       expect(calls).toEqual([]);
       return;
     }
@@ -362,7 +368,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       }
     },
   });
-  routeKey = mode === "legacy-route" ? "changed-route" : routeKey;
+  routeKey = mode === "legacy-route" || direct ? "changed-route" : routeKey;
   toolPolicy = mode === "legacy-policy" ? "changed-policy" : toolPolicy;
   requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
   for (const [tools, originalAvailable] of [
@@ -376,6 +382,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       ...options,
       uncompactedTools: tools,
       exerciseLiveCatalog: async (catalog) => {
+        if (direct) {
+          expect(catalog.toolSearch.catalogRegistered).toBe(false);
+        }
         const pin = pinInput();
         await catalog.installToolListingPin(
           (listing) => listing,

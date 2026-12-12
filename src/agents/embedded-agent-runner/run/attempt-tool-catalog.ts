@@ -69,7 +69,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   let readUnverifiedNames: (() => readonly string[] | undefined) | undefined;
   let legacyRefusalAliases: ReadonlySet<string> | undefined;
   const restorePinPlacement = (tools: AnyAgentTool[]) => {
-    const definitions = readToolPin?.();
+    const definitions = catalogRef?.current ? readToolPin?.() : undefined;
     let names: Set<string> | undefined;
     let aliases: Set<string> | undefined;
     const unverified = definitions ? undefined : readUnverifiedNames?.();
@@ -432,11 +432,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       readToolPin = readPinnedTools;
       readUnverifiedNames = readLegacyNames;
       const tools = input.bundleTools.uncompactedEffectiveTools;
-      let catalogChanged = false;
+      const restored = restorePinPlacement(tools);
+      let catalogChanged = restored.aliasesRequireRefresh;
       if (catalogRef?.current) {
         const entries = catalogRef.current.entries;
         const previous = catalogRef.sessionPinnedToolNames;
-        const restored = restorePinPlacement(tools);
         const { codeModeControlsEnabledForRun, toolSearchConfig } = input.preparedToolBase;
         const firstMcp =
           !restored.names &&
@@ -450,7 +450,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
             : undefined;
         const next = restored.names ?? previous ?? firstMcp;
         catalogRef.sessionPinnedToolNames = next;
-        catalogChanged = restored.aliasesRequireRefresh;
         if (!catalogChanged) {
           const pinnedMcp = firstMcp ?? (next && selectDirectMcpToolNames(tools, next));
           catalogChanged = entries.some((entry) =>
