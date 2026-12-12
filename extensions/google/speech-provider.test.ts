@@ -304,6 +304,26 @@ it("synthesizes Opus voice notes with GEMINI_API_KEY and the configured base URL
   });
 });
 
+it("keeps model relay headers off a separately configured speech endpoint", async () => {
+  const { resolveProviderHttpRequestConfig } = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/provider-http")
+  >("openclaw/plugin-sdk/provider-http");
+  getProviderHttpMocks().resolveProviderHttpRequestConfigMock.mockImplementationOnce((params) => {
+    const resolved = resolveProviderHttpRequestConfig(params);
+    return { ...resolved, dispatcherPolicy: resolved.dispatcherPolicy };
+  });
+  const google = {
+    baseUrl: "https://relay.example",
+    models: [],
+    headers: { "X-Tenant": "studio" },
+  };
+  await synthesize({
+    cfg: { models: { providers: { google } } },
+    providerConfig: { apiKey: "speech-key", baseUrl: "https://generativelanguage.googleapis.com" },
+  });
+  expect(recorded().headers).not.toHaveProperty("x-tenant");
+});
+
 it("reuses the configured model-provider key without auth profiles", async () => {
   const cfg = googleConfig({
     apiKey: "model-provider-google-key",

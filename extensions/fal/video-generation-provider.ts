@@ -9,6 +9,7 @@ import {
   assertOkOrThrowHttpError,
   createProviderOperationDeadline,
   readProviderJsonResponse,
+  redactProviderResponseErrorText,
   resolveProviderOperationTimeoutMs,
   type ProviderOperationDeadline,
 } from "openclaw/plugin-sdk/provider-http";
@@ -29,7 +30,6 @@ import {
 } from "openclaw/plugin-sdk/video-generation";
 import { resolveFalHttpRequestConfig } from "./http-config.js";
 
-const DEFAULT_FAL_QUEUE_BASE_URL = "https://queue.fal.run";
 const DEFAULT_FAL_VIDEO_MODEL = "fal-ai/minimax/video-01-live";
 const HEYGEN_VIDEO_AGENT_MODEL = "fal-ai/heygen/v2/video-agent";
 const HEYGEN_VIDEO_AGENT_LABEL = "HeyGen Video Agent";
@@ -391,39 +391,51 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         req,
         capability: "video",
       });
+      const requestBody = buildFalVideoRequestBody(req, model);
+      const queueUrl = URL.parse(baseUrl);
+      if (!queueUrl || (queueUrl.protocol !== "https:" && queueUrl.protocol !== "http:")) {
+        throw new Error(
+          "Invalid fal video URL. Enter a complete URL starting with https:// or http://.",
+        );
+      }
+      if (queueUrl.hostname === "fal.run") {
+        queueUrl.hostname = "queue.fal.run";
+      }
+      const queueBaseUrl = queueUrl.toString().replace(/\/$/, "");
       const fetchFalJson = async (params: {
         url: string;
-        init?: RequestInit;
+        init: RequestInit;
         timeoutMs: number;
         auditContext: string;
         errorContext: string;
       }): Promise<unknown> => {
         const { errorContext, ...request } = params;
-        const { response, release } = await fetchWithSsrFGuard({ ...request, dispatcherPolicy });
+        const requestHeaders =
+          URL.parse(request.url)?.origin === queueUrl.origin ? headers : undefined;
+        const { response, release } = await fetchWithSsrFGuard({
+          ...request,
+          init: { ...request.init, headers: requestHeaders },
+          dispatcherPolicy,
+        });
         try {
-          await assertOkOrThrowHttpError(response, errorContext);
+          const label =
+            !requestHeaders && (response.status === 401 || response.status === 403)
+              ? "fal queue access denied. Configure the relay to return authorized queue links or handle queue requests itself"
+              : errorContext;
+          await assertOkOrThrowHttpError(response, label, { requestHeaders });
           return await readProviderJsonResponse<unknown>(response, errorContext, {
+            requestHeaders,
             malformedResponseError: FAL_VIDEO_MALFORMED_RESPONSE,
           });
         } finally {
           await release();
         }
       };
-      const requestBody = buildFalVideoRequestBody(req, model);
-      const queueUrl = URL.parse(baseUrl);
-      let queueBaseUrl = baseUrl.replace(/\/$/, "");
-      if (!queueUrl) {
-        queueBaseUrl = DEFAULT_FAL_QUEUE_BASE_URL;
-      } else if (queueUrl.hostname === "fal.run") {
-        queueUrl.hostname = "queue.fal.run";
-        queueBaseUrl = queueUrl.toString().replace(/\/$/, "");
-      }
       const submitted = readFalQueueResponse(
         await fetchFalJson({
           url: `${queueBaseUrl}/${model}`,
           init: {
             method: "POST",
-            headers,
             body: JSON.stringify(requestBody),
           },
           timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
@@ -455,7 +467,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         const statusPayload = readFalQueueResponse(
           await fetchFalJson({
             url: statusUrl,
-            init: { method: "GET", headers },
+            init: { method: "GET" },
             timeoutMs: requestTimeoutMs,
             auditContext: "fal-video-status",
             errorContext: "fal video status request failed",
@@ -470,7 +482,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
           completedResult = readFalCompletedQueueResult(
             await fetchFalJson({
               url: responseUrl,
-              init: { method: "GET", headers },
+              init: { method: "GET" },
               timeoutMs: resolveFalQueueRemainingMs(
                 operationDeadline,
                 lastStatus,
@@ -484,9 +496,12 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         }
         if (status === "FAILED" || status === "CANCELLED") {
           throw new Error(
-            statusPayload.detail ||
-              statusPayload.error?.message ||
-              `fal video generation ${normalizeLowercaseStringOrEmpty(status)}`,
+            redactProviderResponseErrorText(
+              statusPayload.detail ||
+                statusPayload.error?.message ||
+                `fal video generation ${normalizeLowercaseStringOrEmpty(status)}`,
+              headers,
+            ),
           );
         }
         if (!FAL_VIDEO_PENDING_STATUSES.has(status)) {

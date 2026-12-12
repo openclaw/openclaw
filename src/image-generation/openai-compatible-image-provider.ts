@@ -64,7 +64,7 @@ export type OpenAiCompatibleImageProviderOptions = {
     req: ImageGenerationRequest;
     providerConfig?: ModelProviderConfig;
   }) => boolean | undefined;
-  useConfiguredRequest?: boolean;
+  useConfiguredRequest?: boolean | "headers";
   defaultTimeoutMs?: number;
   resolveCount?: (params: {
     req: ImageGenerationRequest;
@@ -154,9 +154,12 @@ export function createOpenAiCompatibleImageGenerationProvider(
         req,
         providerConfig,
       });
-      const configuredRequest = options.useConfiguredRequest
-        ? sanitizeConfiguredModelProviderRequest(providerConfig?.request)
-        : undefined;
+      const overrides = options.useConfiguredRequest ? providerConfig?.request : undefined;
+      const configuredRequest = sanitizeConfiguredModelProviderRequest(
+        options.useConfiguredRequest === "headers"
+          ? { headers: overrides?.headers, auth: overrides?.auth }
+          : overrides,
+      );
       const {
         baseUrl,
         allowPrivateNetwork: resolvedAllowPrivateNetwork,
@@ -166,6 +169,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
         baseUrl: resolvedBaseUrl,
         defaultBaseUrl: options.defaultBaseUrl,
         allowPrivateNetwork,
+        providerHeaders: options.useConfiguredRequest ? providerConfig?.headers : undefined,
         request: configuredRequest,
         defaultHeaders: {
           Authorization: `Bearer ${auth.apiKey}`,
@@ -225,11 +229,12 @@ export function createOpenAiCompatibleImageGenerationProvider(
         await assertOkOrThrowHttpError(
           response,
           options.failureLabels?.[mode] ?? `${operation} failed`,
-          { bodyTimeoutMs: remainingTimeoutMs },
+          { bodyTimeoutMs: remainingTimeoutMs, requestHeaders: requestOptions.headers },
         );
         const maxImages = options.capabilities[mode].maxCount ?? count;
         const maxBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
         const payload = await readProviderJsonResponse(response, `${options.id}.image-generation`, {
+          requestHeaders: requestOptions.headers,
           maxBytes: resolveInlineImageJsonResponseMaxBytes(maxImages, maxBytes),
           timeoutMs: remainingTimeoutMs,
         });

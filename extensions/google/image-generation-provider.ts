@@ -27,13 +27,13 @@ export const googleImageGenerationProvider: ImageGenerationProvider = {
     const apiKey = await resolveGoogleGenerationApiKey(req, "image-generation");
 
     const model = normalizeGoogleModelId(req.model?.trim() || DEFAULT_GOOGLE_IMAGE_MODEL);
+    const provider = req.cfg?.models?.providers?.google;
     const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
       resolveGoogleGenerativeAiHttpRequestConfig({
         apiKey,
-        baseUrl: req.cfg?.models?.providers?.google?.baseUrl,
-        request: sanitizeConfiguredModelProviderRequest(
-          req.cfg?.models?.providers?.google?.request,
-        ),
+        baseUrl: provider?.baseUrl,
+        providerHeaders: provider?.headers,
+        request: sanitizeConfiguredModelProviderRequest(provider?.request),
         capability: "image",
         transport: "http",
       });

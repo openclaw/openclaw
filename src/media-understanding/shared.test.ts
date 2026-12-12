@@ -37,14 +37,14 @@ it.each([
   ['["job-1"]', 200, false, undefined, ["job-1"]],
   ["[]", 200, true, "response: malformed JSON response", undefined],
   ["{", 200, false, "response: malformed JSON response", undefined],
-  ['{"error":"bad request"}', 400, false, "submission", undefined],
+  ["bad tenant studio", 400, false, "submission (HTTP 400): bad tenant ***", undefined],
 ] as const)(
   "releases the response for %s (%i, object=%s)",
   async (body, status, objectResponse, error, expected) => {
     const release = queueGuardedResponse(new Response(body, { status }));
     const params = {
       url: "https://provider.example/jobs",
-      headers: new Headers({ "Content-Type": "application/json" }),
+      headers: new Headers({ "Content-Type": "application/json", "X-Tenant": "studio" }),
       body: { prompt: "Synthetic submission" },
       fetchFn: fetch,
       errorLabel: "submission",
@@ -239,6 +239,13 @@ describe("provider operation deadlines", () => {
     await vi.advanceTimersByTimeAsync(110);
     await assertion;
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("redacts the headers generated for the poll request", async () => {
+    queueGuardedResponse(new Response("bad tenant studio", { status: 400 }));
+    await expect(
+      poll(fetch, 5000, { headers: () => new Headers({ "X-Tenant": "studio" }) }),
+    ).rejects.toThrow("status failed (HTTP 400): bad tenant ***");
   });
 
   it("retries guarded transient provider status failures while polling", async () => {

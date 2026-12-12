@@ -11,6 +11,7 @@ import {
   resolveProviderHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   asOptionalRecord,
   isRecord,
@@ -35,8 +36,6 @@ type OpenRouterVideoModelCatalogCapabilities = VideoGenerationProviderCapabiliti
   description?: string;
   pricingSkus?: Readonly<Record<string, string>>;
 };
-
-type OpenRouterVideoRequestConfig = Parameters<typeof sanitizeConfiguredModelProviderRequest>[0];
 
 function normalizeNumberArray(value: unknown): number[] {
   // OpenRouter reports "any duration" as -1 for some models; the runtime resolver drops
@@ -145,17 +144,17 @@ function buildOpenRouterVideoModelCapabilities(
 
 async function fetchOpenRouterModels(params: {
   surface: "videos" | "images";
-  baseUrl: string | undefined;
+  provider: ModelProviderConfig | undefined;
   apiKey: string;
-  request: OpenRouterVideoRequestConfig;
   timeoutMs: number;
 }): Promise<unknown[]> {
-  const request = sanitizeConfiguredModelProviderRequest(params.request);
+  const request = sanitizeConfiguredModelProviderRequest(params.provider?.request);
   const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
     resolveProviderHttpRequestConfig({
       provider: "openrouter",
       capability: params.surface === "videos" ? "video" : "image",
-      baseUrl: params.baseUrl,
+      baseUrl: params.provider?.baseUrl,
+      providerHeaders: params.provider?.headers,
       defaultBaseUrl: OPENROUTER_BASE_URL,
       defaultHeaders: { Authorization: `Bearer ${params.apiKey}` },
       request,
@@ -164,7 +163,14 @@ async function fetchOpenRouterModels(params: {
   const label = `OpenRouter ${kind} models request failed`;
   return await getCachedLiveCatalogValue({
     // Reordered equivalent policies may refetch; distinct auth/network policies stay isolated.
-    keyParts: ["openrouter", `${kind}-models`, baseUrl, params.apiKey, request ?? null],
+    keyParts: [
+      "openrouter",
+      `${kind}-models`,
+      baseUrl,
+      params.apiKey,
+      [...headers],
+      request ?? null,
+    ],
     load: async () => {
       const { response, release } = await fetchOpenRouterVideoGet({
         url: `${params.surface}/models`,
@@ -176,8 +182,10 @@ async function fetchOpenRouterModels(params: {
         auditContext: `openrouter-${kind}-models`,
       });
       try {
-        await assertOkOrThrowHttpError(response, label);
-        return await readProviderJsonArrayFieldResponse(response, label, "data");
+        await assertOkOrThrowHttpError(response, label, { requestHeaders: headers });
+        return await readProviderJsonArrayFieldResponse(response, label, "data", {
+          requestHeaders: headers,
+        });
       } finally {
         await release();
       }
@@ -195,9 +203,8 @@ export async function listOpenRouterImageModelCatalog(
   }
   const payload = await fetchOpenRouterModels({
     surface: "images",
-    baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
+    provider: ctx.config.models?.providers?.openrouter,
     apiKey,
-    request: ctx.config.models?.providers?.openrouter?.request,
     timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
   });
   const ids = new Set(
@@ -223,9 +230,8 @@ export async function listOpenRouterVideoModelCatalog(
   }
   const payload = await fetchOpenRouterModels({
     surface: "videos",
-    baseUrl: ctx.config.models?.providers?.openrouter?.baseUrl,
+    provider: ctx.config.models?.providers?.openrouter,
     apiKey,
-    request: ctx.config.models?.providers?.openrouter?.request,
     timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
   });
   const entries: Array<UnifiedModelCatalogEntry<OpenRouterVideoModelCatalogCapabilities>> = [];
@@ -269,9 +275,8 @@ export async function resolveOpenRouterVideoModelCapabilities(
   }
   const payload = await fetchOpenRouterModels({
     surface: "videos",
-    baseUrl: ctx.cfg?.models?.providers?.openrouter?.baseUrl,
+    provider: ctx.cfg?.models?.providers?.openrouter,
     apiKey: auth.apiKey,
-    request: ctx.cfg?.models?.providers?.openrouter?.request,
     timeoutMs: ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
   });
   const model = payload.find(

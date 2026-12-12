@@ -645,10 +645,14 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         auditContext: "fal-image-generate",
       });
       try {
-        await assertOkOrThrowHttpError(response, "fal image generation failed");
+        await assertOkOrThrowHttpError(response, "fal image generation failed", {
+          requestHeaders: headers,
+        });
 
         const payload = parseFalImageGenerationResponse(
-          await readProviderJsonResponse(response, "fal.image-generation"),
+          await readProviderJsonResponse(response, "fal.image-generation", {
+            requestHeaders: headers,
+          }),
         );
         const images: GeneratedImageAsset[] = [];
         for (const entry of payload.images) {

@@ -369,6 +369,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
         resolveGoogleGenerativeAiHttpRequestConfig({
           apiKey: params.apiKey,
           baseUrl: params.baseUrl,
+          providerHeaders: config.baseUrl ? undefined : req.cfg?.models?.providers?.google?.headers,
           request: params.request,
           capability: "audio",
           transport: "http",

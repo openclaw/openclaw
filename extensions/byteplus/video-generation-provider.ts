@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
+  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperationJson,
@@ -40,7 +41,7 @@ type BytePlusTaskResponse = {
   resolution?: unknown;
 };
 
-function isBytePlusTaskComplete(payload: BytePlusTaskResponse): boolean {
+function isBytePlusTaskComplete(payload: BytePlusTaskResponse, headers: Headers): boolean {
   const status = normalizeOptionalString(payload.status);
   switch (status) {
     case "running":
@@ -51,12 +52,20 @@ function isBytePlusTaskComplete(payload: BytePlusTaskResponse): boolean {
     case "failed":
     case "cancelled":
       throw new Error(
-        readBytePlusErrorMessage(payload.error) || "BytePlus video generation failed",
+        redactProviderResponseErrorText(
+          readBytePlusErrorMessage(payload.error) || "BytePlus video generation failed",
+          headers,
+        ),
       );
     case undefined:
       throw new Error("BytePlus video status response missing task status");
     default:
-      throw new Error(`BytePlus video status response returned unknown task status: ${status}`);
+      throw new Error(
+        redactProviderResponseErrorText(
+          `BytePlus video status response returned unknown task status: ${status}`,
+          headers,
+        ),
+      );
   }
 }
 
@@ -215,7 +224,7 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
         pollIntervalMs: POLL_INTERVAL_MS,
         requestFailedMessage: "BytePlus video status request failed",
         timeoutMessage: `BytePlus video generation task ${taskId} did not finish in time`,
-        isComplete: isBytePlusTaskComplete,
+        isComplete: (payload) => isBytePlusTaskComplete(payload, headers),
       });
       const completedContent = completed.content;
       if (completedContent !== undefined && !isRecord(completedContent)) {

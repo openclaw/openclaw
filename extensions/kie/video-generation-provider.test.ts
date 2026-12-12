@@ -147,9 +147,13 @@ it.each<{ error: string; request: Request; data?: unknown }>([
     request: { model: "bytedance/seedance-1.5-pro", prompt: "Hi" },
   },
   {
-    error: "CONTENT_REJECTED): Prompt rejected",
+    error: "CONTENT_REJECTED): Prompt rejected for ***",
     request: {},
-    data: { state: "fail", failCode: "CONTENT_REJECTED", failMsg: "Prompt rejected" },
+    data: {
+      state: "fail",
+      failCode: "CONTENT_REJECTED",
+      failMsg: "Prompt rejected for provider-key",
+    },
   },
   { error: "unknown state: mystery", request: {}, data: { state: "mystery" } },
   {
@@ -163,9 +167,9 @@ it.each<{ error: string; request: Request; data?: unknown }>([
     data: { state: "success", resultJson: '{"resultUrls":[]}' },
   },
   {
-    error: "Record not found for requested model",
+    error: "Record not found for requested model ***",
     request: { inputImages: [{ buffer: Buffer.from("png") }] },
-    data: { code: 422, msg: "Record not found for requested model" },
+    data: { code: 422, msg: "Record not found for requested model provider-key" },
   },
 ])("rejects at the expected request stage: $error", async ({ error, request, data }) => {
   const upload = Boolean(request.inputImages?.[0]?.buffer);

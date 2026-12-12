@@ -1,7 +1,11 @@
 import { expect, it } from "vitest";
 import { readCodexImageGenerationResponse } from "./image-generation-codex-response.js";
 
-const format = { model: "gpt-image-2", mimeType: "image/png", extension: "png" };
+const format = {
+  model: "gpt-image-2",
+  mimeType: "image/png",
+  headers: new Headers({ "X-Tenant": "studio" }),
+};
 function readOutput(output: unknown, streamed: unknown[] = [], fields = {}) {
   const events = [
     ...streamed.map((item) => ({ type: "response.output_item.done", item })),
@@ -53,10 +57,10 @@ it("bounds and sanitizes provider diagnostics without exposing safety metadata",
   const result = readOutput([
     {
       type: "refusal",
-      refusal: `Rejected \u0000request\u202e safety_violations=[private-details] ${"x".repeat(400)} beyond-limit`,
+      refusal: `Rejected \u0000request\u202e safety_violations=[private-details] studio ${"x".repeat(400)} beyond-limit`,
     },
   ]);
-  await expect(result).rejects.toThrow(/Rejected request/);
+  await expect(result).rejects.toThrow(/Rejected request \*\*\*/);
   await expect(result).rejects.not.toThrow(/private-details|beyond-limit|x{257}/);
   for (const control of ["\u0000", "\u202e"]) {
     await expect(result).rejects.not.toThrow(control);
@@ -102,7 +106,7 @@ it.each(["completed", "streamed"])(
     ];
     const result = await readCodexImageGenerationResponse(
       new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")),
-      { model: "gpt-image-2", mimeType: "image/jpeg" },
+      { ...format, mimeType: "image/jpeg" },
     );
     expect(result.images).toEqual([
       {

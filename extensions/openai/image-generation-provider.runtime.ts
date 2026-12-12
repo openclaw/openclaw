@@ -396,6 +396,7 @@ async function generateOpenAICodexImage(params: {
         Authorization: `Bearer ${apiKey}`,
         Accept: "text/event-stream",
       },
+      providerHeaders: codexProviderConfig?.headers,
       request: sanitizeConfiguredModelProviderRequest(codexProviderConfig?.request),
       provider: "openai",
       api: "openai-chatgpt-responses",
@@ -456,9 +457,12 @@ async function generateOpenAICodexImage(params: {
     });
     const { response, release } = requestResult;
     try {
-      await assertOkOrThrowHttpError(response, "OpenAI Codex image generation failed");
+      await assertOkOrThrowHttpError(response, "OpenAI Codex image generation failed", {
+        requestHeaders: headers,
+      });
       return await readCodexImageGenerationResponse(response, {
         model,
+        headers,
         ...resolveOutputMime(req.outputFormat),
       });
     } finally {

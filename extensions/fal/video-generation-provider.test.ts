@@ -205,6 +205,45 @@ describe("fal video generation provider", () => {
     fetchGuardMock.mockReset();
   });
 
+  it("keeps relay headers off upstream queue URLs", async () => {
+    mockCompletedFalVideoJob();
+    const fal = {
+      baseUrl: "https://relay.example",
+      models: [],
+      headers: { "X-Tenant": "studio" },
+      request: { auth: { mode: "authorization-bearer" as const, token: "relay" } },
+    };
+    await generateVideo({ cfg: { models: { providers: { fal } } } });
+    const sent = (i: number) => new Headers(requireFetchGuardCall(i).init?.headers);
+    expect(sent(1).get("x-tenant")).toBe("studio");
+    expect(sent(1).get("authorization")).toBe("Bearer relay");
+    for (const upstream of [sent(2), sent(3)]) {
+      expect(upstream.has("x-tenant")).toBe(false);
+      expect(upstream.has("authorization")).toBe(false);
+    }
+  });
+
+  it("redacts a reflected relay header from queue failures", async () => {
+    mockFalProviderRuntime();
+    const fal = { baseUrl: "https://relay.example", models: [], headers: { "X-Tenant": "studio" } };
+    fetchGuardMock.mockResolvedValueOnce({
+      response: new Response("invalid tenant studio", { status: 400 }),
+      release: vi.fn(),
+    });
+    await expect(generateVideo({ cfg: { models: { providers: { fal } } } })).rejects.toThrow(
+      "invalid tenant ***",
+    );
+  });
+
+  it("rejects an invalid relay before submitting a queue job", async () => {
+    mockFalProviderRuntime();
+    const fal = { baseUrl: "relay.example", models: [], headers: { "X-Tenant": "studio" } };
+    await expect(generateVideo({ cfg: { models: { providers: { fal } } } })).rejects.toThrow(
+      "Invalid fal video URL. Enter a complete URL starting with https:// or http://.",
+    );
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       shape: "top-level video",

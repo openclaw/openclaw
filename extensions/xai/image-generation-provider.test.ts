@@ -27,6 +27,7 @@ async function generate(kind: Kind, baseUrl: string, allowPrivateNetwork?: boole
         baseUrl,
         apiKey: "test-xai-key",
         models: [],
+        headers: { "X-Tenant": "studio", "x-xai-trace": "default" },
         request: { allowPrivateNetwork, headers: { "X-Xai-Trace": "transport-proof" } },
       },
     }),
@@ -97,17 +98,20 @@ it.each(["image", "edit", "video"] as const)(
   async (kind) => {
     await withXaiServer(async (baseUrl, requests) => {
       expect(await generate(kind, baseUrl, true)).toEqual(media);
-      const headers = { authorization: "Bearer test-xai-key" };
+      const headers = {
+        authorization: "Bearer test-xai-key",
+        "x-tenant": "studio",
+        "x-xai-trace": "transport-proof",
+      };
       if (kind !== "video") {
         expect(requests).toMatchObject([
           { url: `/v1/images/${kind === "edit" ? "edits" : "generations"}`, headers },
         ]);
         return;
       }
-      const videoHeaders = { ...headers, "x-xai-trace": "transport-proof" };
       expect(requests).toMatchObject([
-        { method: "POST", url: "/v1/videos/generations", headers: videoHeaders },
-        { method: "GET", url: "/v1/videos/local_request", headers: videoHeaders },
+        { method: "POST", url: "/v1/videos/generations", headers },
+        { method: "GET", url: "/v1/videos/local_request", headers },
         { method: "GET", url: "/media/generated.mp4" },
       ]);
       expect(JSON.parse(requests[0]?.body ?? "{}")).toMatchObject({
@@ -116,6 +120,7 @@ it.each(["image", "edit", "video"] as const)(
       });
       expect(requests[2]?.headers.authorization).toBeUndefined();
       expect(requests[2]?.headers["x-xai-trace"]).toBeUndefined();
+      expect(requests[2]?.headers["x-tenant"]).toBeUndefined();
     });
   },
 );

@@ -134,18 +134,20 @@ it.each([
   ["UNKNOWN", "task was deleted"],
 ])("rejects %s tasks immediately", async (task_status, message) => {
   const taskId = "missing-task";
-  const fetchFn = vi.fn(async () => Response.json({ output: { task_status, message } }));
+  const fetchFn = vi.fn(async () =>
+    Response.json({ output: { task_status, message: message && `${message} for studio` } }),
+  );
   await expect(
     pollTask({
       providerLabel: "Qwen",
       taskId,
-      headers: new Headers(),
+      headers: new Headers({ "X-Tenant": "studio" }),
       timeoutMs: 80,
       fetchFn,
       baseUrl: "https://example.com",
     }),
   ).rejects.toThrow(
-    `Qwen video generation task ${taskId} is unknown or expired${message ? `: ${message}` : ""}`,
+    `Qwen video generation task ${taskId} is unknown or expired${message ? `: ${message} for ***` : ""}`,
   );
   expect(fetchFn).toHaveBeenCalledOnce();
 });

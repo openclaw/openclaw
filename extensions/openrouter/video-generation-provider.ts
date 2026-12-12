@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
+  redactProviderResponseErrorText,
   assertOkOrThrowHttpError,
   createProviderOperationDeadline,
   pollProviderOperation,
@@ -103,13 +104,19 @@ function toImagePart(asset: VideoGenerationSourceAsset): OpenRouterImagePart {
 
 function isOpenRouterVideoJobComplete(
   payload: ReturnType<typeof readOpenRouterVideoResponse>,
+  headers: Headers,
 ): boolean {
   const status = payload.status;
   if (status === "completed") {
     return true;
   }
   if (status === "failed" || status === "cancelled" || status === "expired") {
-    throw new Error(payload.error ?? `OpenRouter video generation ${status}`);
+    throw new Error(
+      redactProviderResponseErrorText(
+        payload.error ?? `OpenRouter video generation ${status}`,
+        headers,
+      ),
+    );
   }
   if (status && ["queued", "pending", "in_progress", "processing", "running"].includes(status)) {
     return false;
@@ -276,7 +283,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         throw new Error("OpenRouter video generation response missing job details");
       }
       let completed = submitted;
-      if (!submitted.status || !isOpenRouterVideoJobComplete(submitted)) {
+      if (!submitted.status || !isOpenRouterVideoJobComplete(submitted, headers)) {
         const pollDeadline = createProviderOperationDeadline({
           timeoutMs: resolveProviderOperationTimeoutMs({
             deadline,
@@ -309,17 +316,19 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
               await assertOkOrThrowHttpError(
                 pollResponse,
                 "OpenRouter video status request failed",
+                { requestHeaders: headers },
               );
               return readOpenRouterVideoResponse(
                 await readProviderJsonObjectResponse(pollResponse, "OpenRouter video generation", {
                   malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE,
+                  requestHeaders: headers,
                 }),
               );
             } finally {
               await releasePoll();
             }
           },
-          isComplete: isOpenRouterVideoJobComplete,
+          isComplete: (payload) => isOpenRouterVideoJobComplete(payload, headers),
         });
       }
       const completedJobId = completed.id ?? jobId;
@@ -353,6 +362,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         await assertOkOrThrowHttpError(
           downloadResponse,
           "OpenRouter generated video download failed",
+          { requestHeaders: headers },
         );
         video = await readGeneratedVideoAsset(downloadResponse, {
           label: "OpenRouter generated video download",

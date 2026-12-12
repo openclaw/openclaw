@@ -196,11 +196,10 @@ it.each([
   await expectGenerationError("Generated music asset contains malformed base64 audio data");
 });
 
-it("shares the configured timeout budget across a no-audio retry", async () => {
-  vi.spyOn(performance, "now")
-    .mockReturnValueOnce(1_000)
-    .mockReturnValueOnce(1_000)
-    .mockReturnValue(2_500);
+it("shares the timeout budget across a no-audio retry", async () => {
+  vi.spyOn(performance, "now").mockImplementation(() =>
+    generateContentMock.mock.calls.length ? 2_500 : 1_000,
+  );
   generateContentMock
     .mockResolvedValueOnce(googleMusicResponse([{ text: "[Verse]\nNeon lights" }], "STOP"))
     .mockResolvedValueOnce(googleMusicAudioResponse("recovered-audio"));

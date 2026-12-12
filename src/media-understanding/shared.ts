@@ -18,8 +18,10 @@ import {
 import {
   buildProviderRequestDispatcherPolicy,
   resolveProviderRequestPolicyConfig,
+  sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { ModelProviderRequestTransportOverrides } from "../agents/provider-request-config.types.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GuardedFetchMode, GuardedFetchResult } from "../infra/net/fetch-guard.js";
 import { fetchWithSsrFGuard, GUARDED_FETCH_MODE } from "../infra/net/fetch-guard.js";
@@ -294,11 +296,10 @@ export async function pollProviderOperationJson<TPayload>(
         guardedOptions: resolveGuardedRequestOptions(params),
       });
       try {
-        return (await readProviderJsonObjectResponse(
-          result.response,
-          params.requestFailedMessage,
-          bodyReadOptions,
-        )) as TPayload;
+        return (await readProviderJsonObjectResponse(result.response, params.requestFailedMessage, {
+          ...bodyReadOptions,
+          requestHeaders: init.headers,
+        })) as TPayload;
       } finally {
         await result.release?.();
       }
@@ -410,6 +411,7 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
   allowPrivateNetwork?: boolean;
   headers?: HeadersInit | ModelRequestHeaders;
   defaultHeaders?: ModelRequestHeaders;
+  providerHeaders?: ModelProviderConfig["headers"];
   request?: ModelProviderRequestTransportOverrides;
   provider?: string;
   api?: string;
@@ -435,7 +437,10 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
     capability: params.capability ?? "other",
     transport: params.transport ?? "http",
     callerHeaders,
-    providerHeaders: params.defaultHeaders,
+    discoveredHeaders: params.defaultHeaders,
+    providerHeaders: params.providerHeaders
+      ? sanitizeConfiguredProviderRequest({ headers: params.providerHeaders })?.headers
+      : undefined,
     precedence: "caller-wins",
     allowPrivateNetwork: params.allowPrivateNetwork,
     api: params.api,
@@ -570,6 +575,7 @@ async function fetchProviderOperation(params: {
       try {
         if (params.requestFailedMessage) {
           await assertOkOrThrowHttpError(result.response, params.requestFailedMessage, {
+            requestHeaders: params.init?.headers,
             bodyTimeoutMs: createProviderOperationTimeoutResolver({
               deadline: requestDeadline,
               defaultTimeoutMs: timeoutMs,
@@ -625,6 +631,7 @@ async function postGuardedRequest(params: GuardedPostRequestParams<BodyInit | un
     if (params.retryStage && isTransientProviderHttpStatus(result.response.status)) {
       try {
         throw await createProviderHttpError(result.response, "provider POST request failed", {
+          requestHeaders: params.headers,
           statusPrefix: "HTTP ",
         });
       } finally {

@@ -6,6 +6,7 @@ import {
 import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
+  redactProviderResponseErrorText,
   assertOkOrThrowHttpError,
   executeProviderOperationWithRetry,
   fetchWithTimeoutGuarded,
@@ -237,7 +238,9 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
               },
             );
             try {
-              await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);
+              await assertOkOrThrowHttpError(result.response, params.requestFailedMessage, {
+                requestHeaders: params.init.headers,
+              });
               return result;
             } catch (error) {
               await result.release();
@@ -274,7 +277,12 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
       const submitError = xaiErrorMessage(submitted);
       const requestId = normalizeOptionalString(submitted.request_id);
       if (!requestId) {
-        throw new Error(submitError ?? "xAI video generation response missing request_id");
+        throw new Error(
+          redactProviderResponseErrorText(
+            submitError ?? "xAI video generation response missing request_id",
+            submitHeaders,
+          ),
+        );
       }
       const pollDeadline = createProviderOperationDeadline({
         timeoutMs: resolveProviderOperationTimeoutMs({
@@ -312,6 +320,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
               "xAI video generation response",
               {
                 malformedResponseError: XAI_VIDEO_MALFORMED_RESPONSE,
+                requestHeaders: headers,
               },
             );
             const video = payload.video;
@@ -331,7 +340,10 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
         getFailureMessage: (payload) => {
           const status = payload.status.toLowerCase();
           return XAI_VIDEO_TERMINAL_FAILURE_STATUSES.has(status)
-            ? (payload.errorMessage ?? `xAI video generation ${status}`)
+            ? redactProviderResponseErrorText(
+                payload.errorMessage ?? `xAI video generation ${status}`,
+                headers,
+              )
             : undefined;
         },
       });

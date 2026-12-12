@@ -108,6 +108,14 @@ it("routes a custom Standard endpoint to its own AIGC host", async () => {
   expectDashscopeVideoTaskPoll(fetchWithTimeoutMock, { baseUrl: aigcBaseUrl });
 });
 
+it("rejects an invalid relay before submitting a Wan job", async () => {
+  const qwen = { baseUrl: "relay.example", models: [], headers: { "X-Tenant": "studio" } };
+  await expect(generateVideo({ cfg: { models: { providers: { qwen } } } })).rejects.toThrow(
+    "Invalid Qwen video URL. Enter a complete URL starting with https:// or http://.",
+  );
+  expect(postJsonRequestMock).not.toHaveBeenCalled();
+});
+
 it("rejects Wan generation through a subscription endpoint", async () => {
   await expect(
     generateVideo({

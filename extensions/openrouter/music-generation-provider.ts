@@ -7,7 +7,11 @@ import type {
 } from "openclaw/plugin-sdk/music-generation";
 import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
-import { assertOkOrThrowHttpError, postJsonRequest } from "openclaw/plugin-sdk/provider-http";
+import {
+  redactProviderResponseErrorText,
+  assertOkOrThrowHttpError,
+  postJsonRequest,
+} from "openclaw/plugin-sdk/provider-http";
 import {
   asOptionalRecord,
   isRecord,
@@ -68,7 +72,7 @@ function readOpenRouterStreamError(part: unknown): string | undefined {
   return normalizeOptionalString(part.error.message) ?? "unknown provider stream error";
 }
 
-async function readOpenRouterAudioStream(response: Response, maxBytes: number) {
+async function readOpenRouterAudioStream(response: Response, maxBytes: number, headers: Headers) {
   if (!response.body) {
     throw new Error("OpenRouter music generation response missing stream body");
   }
@@ -139,7 +143,9 @@ async function readOpenRouterAudioStream(response: Response, maxBytes: number) {
     const payload: unknown = JSON.parse(data);
     const streamError = readOpenRouterStreamError(payload);
     if (streamError) {
-      throw new Error(`OpenRouter music generation failed: ${streamError}`);
+      throw new Error(
+        `OpenRouter music generation failed: ${redactProviderResponseErrorText(streamError, headers, { streamed: true })}`,
+      );
     }
     const audio = readDeltaAudio(payload);
     if (audio?.data) {
@@ -289,10 +295,13 @@ export function buildOpenRouterMusicGenerationProvider(): MusicGenerationProvide
       });
 
       try {
-        await assertOkOrThrowHttpError(response, "OpenRouter music generation failed");
+        await assertOkOrThrowHttpError(response, "OpenRouter music generation failed", {
+          requestHeaders: headers,
+        });
         const streamResult = await readOpenRouterAudioStream(
           response,
           resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
+          headers,
         );
         if (streamResult.audioBuffer.byteLength === 0) {
           throw new Error("OpenRouter music generation response missing audio data");

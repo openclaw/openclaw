@@ -10,6 +10,7 @@ import {
   postJsonResponse,
   postMultipartRequest,
   readProviderJsonResponse,
+  redactProviderResponseErrorText,
   resolveProviderOperationTimeoutMs,
   resolveProviderHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
@@ -82,24 +83,19 @@ function buildPixVerseHeaders(headers: Headers, contentType?: string): Headers {
   return next;
 }
 
-function readPixVerseSuccess<T>(payload: PixVerseEnvelope<T>, label: string): T {
+function readPixVerseSuccess<T>(payload: PixVerseEnvelope<T>, label: string, headers: Headers): T {
   if (!payload || typeof payload !== "object") {
     throw new Error(`${label}: malformed JSON response`);
   }
   const code = asFiniteNumber(payload.ErrCode);
   if (code !== 0) {
     const message = normalizeOptionalString(payload.ErrMsg) ?? `ErrCode ${String(payload.ErrCode)}`;
-    throw new Error(`${label}: ${message}`);
+    throw new Error(`${label}: ${redactProviderResponseErrorText(message, headers)}`);
   }
   if (payload.Resp === undefined || payload.Resp === null) {
     throw new Error(`${label}: response missing Resp`);
   }
   return payload.Resp;
-}
-
-async function readPixVerseJson<T>(response: Response, label: string): Promise<T> {
-  const payload = await readProviderJsonResponse<PixVerseEnvelope<T>>(response, label);
-  return readPixVerseSuccess(payload, label);
 }
 
 function readPixVerseInteger(value: unknown, label: string): number {
@@ -214,6 +210,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         resolveProviderHttpRequestConfig({
           baseUrl: configuredBaseUrl,
           defaultBaseUrl: DEFAULT_PIXVERSE_BASE_URL,
+          providerHeaders: providerConfig?.headers,
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
           defaultHeaders: {
             "API-KEY": auth.apiKey,
@@ -254,11 +251,15 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
           dispatcherPolicy,
         });
         try {
-          await assertOkOrThrowHttpError(upload.response, "PixVerse image upload failed");
-          const uploaded = await readPixVerseJson<{ img_id?: unknown }>(
+          const label = "PixVerse image upload failed";
+          const options = { requestHeaders: uploadHeaders };
+          await assertOkOrThrowHttpError(upload.response, label, options);
+          const payload = await readProviderJsonResponse<PixVerseEnvelope<{ img_id?: unknown }>>(
             upload.response,
-            "PixVerse image upload failed",
+            label,
+            options,
           );
+          const uploaded = readPixVerseSuccess(payload, label, uploadHeaders);
           imageId = readPixVerseInteger(
             uploaded.img_id,
             "PixVerse image upload response missing img_id",
@@ -336,13 +337,17 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         allowPrivateNetwork,
         dispatcherPolicy,
       });
-      const submitted = readPixVerseSuccess(submittedEnvelope, "PixVerse video generation failed");
+      const submitted = readPixVerseSuccess(
+        submittedEnvelope,
+        "PixVerse video generation failed",
+        headers,
+      );
       const videoId = readPixVerseInteger(
         submitted.video_id,
         "PixVerse video generation response missing video_id",
       );
       const readResult = (payload: PixVerseEnvelope<PixVerseVideoResultResponse>) =>
-        readPixVerseSuccess(payload, "PixVerse video status request failed");
+        readPixVerseSuccess(payload, "PixVerse video status request failed", headers);
       const completedEnvelope = await pollProviderOperationJson<
         PixVerseEnvelope<PixVerseVideoResultResponse>
       >({
