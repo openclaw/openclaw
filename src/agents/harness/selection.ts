@@ -138,7 +138,7 @@ export function selectAgentHarnessForPreparedModelProviders(
   );
 }
 
-function selectAgentHarnessDecision(
+export function selectAgentHarnessDecision(
   params: AgentHarnessSelectionDecisionParams,
 ): AgentHarnessSelectionDecision {
   const selection = resolveAgentHarnessSelectionDecision(params);

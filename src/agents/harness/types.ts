@@ -66,6 +66,7 @@ export type AgentHarnessSupport =
   | {
       supported: false;
       reason?: string;
+      disabledInModels?: true;
       /** Lossless host fallback when this harness cannot reproduce the prepared request. */
       fallbackRuntime?: "openclaw";
     };
