@@ -81,14 +81,65 @@ export function unknownItemStatus(item: CodexThreadItem): string | undefined {
   return status === undefined || itemStatuses.has(status) ? undefined : status;
 }
 
-export function auditNativeToolTerminalStatus(item: CodexThreadItem): CodexNativeToolAuditStatus {
+const CODEX_SHELL_SCRIPT =
+  /^[\t ]*(?:[^\s'"]*\/)?(?:bash|sh|zsh)[\t ]+-lc[\t ]+(?:'([^'\r\n]*)'|"([^"\r\n]*)")[\t ]*$/u;
+const PLAIN_SEARCH_SCRIPT =
+  /^[\t ]*(?:[^\s'"|&;<>()`$\\]*\/)?(?:rg|grep)(?:[\t ]+(?:'[^'\r\n]*'|"[^"$`\\\r\n]*"|[^\s'"|&;<>()`$\\]+))*[\t ]*$/u;
+
+function isPlainSearchCommand(command: string): boolean {
+  const wrapped = CODEX_SHELL_SCRIPT.exec(command);
+  const script = wrapped ? (wrapped[1] ?? wrapped[2]) : command;
+  return script !== undefined && PLAIN_SEARCH_SCRIPT.test(script);
+}
+
+function hasReportedOutput(output: unknown): boolean {
+  return typeof output === "string" && output.length > 0;
+}
+
+function reportsNoCommandOutput(
+  item: CodexThreadItem,
+  streamedOutput: string | undefined,
+): boolean {
+  return !hasReportedOutput(item.aggregatedOutput) && !hasReportedOutput(streamedOutput);
+}
+
+export function isConfirmedNoMatchSearchItem(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): boolean {
+  return (
+    item.type === "commandExecution" &&
+    itemStatus(item) === "failed" &&
+    item.exitCode === 1 &&
+    typeof item.command === "string" &&
+    isPlainSearchCommand(item.command) &&
+    reportsNoCommandOutput(item, streamedOutput)
+  );
+}
+
+export function itemTerminalStatus(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): CodexItemStatus {
+  const status = itemStatus(item);
+  return status === "failed" && isConfirmedNoMatchSearchItem(item, streamedOutput)
+    ? "completed"
+    : status;
+}
+
+export function auditNativeToolTerminalStatus(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): CodexNativeToolAuditStatus {
   if (item.type === "imageView" || item.type === "sleep") {
     return "completed";
   }
   const status = itemStatuses.get(readItemString(item, "status") ?? "");
   // A completed notification with a missing, active, or new status does not
   // prove success. Preserve that ambiguity at the durable audit boundary.
-  return status === undefined || status === "running" ? "unknown" : status;
+  return status === undefined || status === "running"
+    ? "unknown"
+    : itemTerminalStatus(item, streamedOutput);
 }
 
 export function auditNativeToolUnfinishedStatus(

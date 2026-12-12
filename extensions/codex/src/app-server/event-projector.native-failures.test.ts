@@ -186,6 +186,113 @@ it.each([
   },
 );
 
+async function observeNativeCommand(
+  item: Record<string, unknown>,
+  options: { streamedOutput?: string } = {},
+) {
+  const params = await createParams();
+  params.observeToolTerminal = createContractToolTerminalObserver(params.runId);
+  const onAgentEvent = vi.fn();
+  params.onAgentEvent = onAgentEvent;
+  const projector = await createProjector(params);
+  await notify(
+    projector,
+    { ...item, status: "inProgress", exitCode: null, aggregatedOutput: null },
+    true,
+  );
+  if (options.streamedOutput !== undefined) {
+    await projector.handleNotification(
+      forCurrentTurn("item/commandExecution/outputDelta", {
+        itemId: item.id,
+        delta: options.streamedOutput,
+      }),
+    );
+  }
+  await notify(projector, item);
+  const attempt = projector.buildResult(buildEmptyToolTelemetry());
+  const payloads = buildContractReplyPayloads({
+    attempt,
+    runParams: {
+      sessionId: params.sessionId,
+      runId: params.runId,
+      workspaceDir: params.workspaceDir,
+      prompt: params.prompt,
+      timeoutMs: params.timeoutMs,
+      config: params.config,
+      provider: params.provider,
+      model: params.modelId,
+    },
+  });
+  return { attempt, payloads, onAgentEvent };
+}
+
+function nativeCommand(script: string, overrides: Record<string, unknown> = {}) {
+  return {
+    ...createNativeCommandItem({ id: "cmd-observed" }),
+    command: script,
+    status: "failed",
+    exitCode: 1,
+    aggregatedOutput: null,
+    ...overrides,
+  };
+}
+
+it.each([
+  ["the pinned app-server's null aggregate", null],
+  ["an empty aggregate", ""],
+])("settles a single plain no-match search with %s as a completed search", async (_label, out) => {
+  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`, {
+    aggregatedOutput: out,
+  });
+  const { attempt, payloads, onAgentEvent } = await observeNativeCommand(item);
+
+  expect(attempt.lastToolError).toBeUndefined();
+  expect(attempt.toolMetas).toEqual([
+    expect.objectContaining({ toolName: "bash", isError: false }),
+  ]);
+  expect(
+    attempt.messagesSnapshot.find(
+      (message) => message.role === "toolResult" && message.toolCallId === item.id,
+    ),
+  ).toMatchObject({ isError: false });
+  expect(payloads).toEqual([]);
+  expect(
+    findAgentEvent(onAgentEvent, { stream: "item", phase: "end", itemId: item.id }).data,
+  ).toMatchObject({ name: "bash", status: "completed" });
+});
+
+it.each([
+  ["a piped search", `/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md | head -5'`],
+  ["a command list", `/bin/bash -lc 'cd /workspace && rg -n silent JOBS.md'`],
+  ["a redirect", `/bin/bash -lc 'grep -n silent JOBS.md > matches.txt'`],
+  ["a substitution", `/bin/bash -lc 'echo $(rg -n silent JOBS.md)'`],
+  ["a non-search program", `/bin/bash -lc 'cat JOBS.md'`],
+  ["an unwrapped command list", "rg -n silent JOBS.md; rm -rf build"],
+])("keeps %s failing", async (_label, script) => {
+  const { attempt } = await observeNativeCommand(nativeCommand(script));
+
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+});
+
+it.each([
+  ["an error exit", { exitCode: 2 }],
+  ["printed output", { aggregatedOutput: "JOBS.md:4:silent\n" }],
+])("keeps a no-output search with %s failing", async (_label, overrides) => {
+  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`, overrides);
+  const { attempt } = await observeNativeCommand(item);
+
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+});
+
+it("keeps a search that only streamed its output failing", async () => {
+  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`);
+  const { attempt } = await observeNativeCommand(item, {
+    streamedOutput: "JOBS.md:4:silent\n",
+  });
+
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+});
+
 it("persists an approval timeout as failed tool evidence without aborting the turn", async () => {
   const afterToolCall = vi.fn();
   initializeGlobalHookRunner(
