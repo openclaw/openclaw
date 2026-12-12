@@ -6,6 +6,8 @@
   "type": "module",
   "dependencies": {
     "@openclaw/fs-safe": "0.28.2",
+    "chrono-node": "2.10.3",
+    "compromise": "14.14.4",
     "dompurify": "3.5.0",
     "marked": "18.3.0",
     "typebox": "1.4.5",

@@ -61,7 +61,9 @@ describe("scribes catalog", () => {
     const memory = setupPrompt(
       scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain(
+      "- Memory sources: saved memories (MEMORY.md and any LanceDB memories for this agent) and the Dreaming diary (DREAMS.md).",
+    );
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
       '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
@@ -698,7 +700,7 @@ describe("scribes state", () => {
       activeConversations: 148,
       memoryFile: { size: 4096 },
       // Composio declares no sign-in the page can read: installed and on is ready.
-      plugins: { composio: "ready", granola: "ready", notion: "ready" },
+      plugins: { composio: "ready", granola: "ready", notion: "ready", "memory-lancedb": "ready" },
     });
     const failing = vi.fn(async () => {
       throw new Error("missing scope");
@@ -715,6 +717,7 @@ describe("plugin readiness", () => {
       if (method === "plugins.inspect") {
         return params?.pluginId === "slack" ||
           params?.pluginId === "composio" ||
+          params?.pluginId === "memory-lancedb" ||
           params?.pluginId === "notion"
           ? { plugin: { installed: true, enabled: true } }
           : answer();
@@ -731,9 +734,10 @@ describe("plugin readiness", () => {
     expect(request).toHaveBeenCalledWith("plugins.inspect", {
       pluginId: scribeById("granola")!.plugin!.id,
     });
-    const { composio, notion, ...others } = detection.plugins ?? {};
+    const { composio, notion, "memory-lancedb": savedMemory, ...others } = detection.plugins ?? {};
     expect(composio).toBe("ready");
     expect(notion).toBe("ready");
+    expect(savedMemory).toBe("ready");
     return Object.keys(others).length ? others : undefined;
   };
 

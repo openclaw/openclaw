@@ -8,6 +8,8 @@ import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
+import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
 import { captureUserMessageExcerptResolver } from "./tools/user-message-excerpt.js";
@@ -93,6 +95,35 @@ export function resolveOpenClawPluginToolInputs(params: {
   if (options?.memoryAudience) {
     assertMemoryAudienceSession(options.memoryAudience, sessionKey);
   }
+  const scribe = options?.toolBindings?.knowledge_scribe;
+  const audience = options?.memoryAudience;
+  const toolBindings = isMemoryScribeSelection(scribe)
+    ? {
+        ...options?.toolBindings,
+        knowledge_memory_import_expects_lancedb:
+          scribe.sources.includes("memory-md") &&
+          hasLanceDbImportSource(resolvedConfig ?? options?.config ?? {}),
+        knowledge_memory_import_context_window: options?.modelContextWindowTokens,
+        ...(scribe.sources.includes("memory-md") &&
+        audience?.kind === "owner-private" &&
+        !options?.sandboxed &&
+        !options?.sandbox?.enabled
+          ? {
+              knowledge_memory_import_lancedb: {
+                read: async (cursor?: string, signal?: AbortSignal) => {
+                  const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
+                  return readLanceDbImportPage(
+                    resolvedConfig ?? options?.config ?? {},
+                    audience.agentId,
+                    cursor,
+                    signal,
+                  );
+                },
+              },
+            }
+          : {}),
+      }
+    : options?.toolBindings;
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey,
     config: resolvedConfig,
@@ -154,7 +185,7 @@ export function resolveOpenClawPluginToolInputs(params: {
         : options?.approvalReviewerDeviceId
           ? [options.approvalReviewerDeviceId]
           : undefined,
-      toolBindings: options?.toolBindings,
+      toolBindings,
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
       activeModel,

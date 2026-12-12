@@ -2,16 +2,92 @@ import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import {
   definePluginEntry,
   buildJsonPluginConfigSchema,
+  type AnyAgentTool,
   type OpenClawPluginToolFactory,
+  type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
+import { Check } from "typebox/value";
 import { contract } from "./contract.js";
-import { hasMemorySourceSelection } from "./memory-import-sources.js";
+import {
+  importClaimDates,
+  MemoryImportProgressInput,
+  SelectedMemoryImportProgressInput,
+} from "./memory-import-progress-contract.js";
+import {
+  hasMemorySourceSelection,
+  MemoryImportInputError,
+  rejectMemoryImportInput,
+} from "./memory-import-sources.js";
+import { schemaErrors } from "./model.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
 
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
+
+function prepareMemoryImportInput(input: unknown, savedMemories: boolean) {
+  if (!isRecord(input)) {
+    return input;
+  }
+  if (savedMemories && input.operation === "check" && !Object.hasOwn(input, "file")) {
+    return { ...input, file: { path: "workspace" } };
+  }
+  const result = input.result;
+  if (isRecord(result) && Array.isArray(result.items)) {
+    let items: unknown[] | undefined;
+    for (const [index, item] of result.items.entries()) {
+      if (isRecord(item)) {
+        const { item: prepared } = importClaimDates(item);
+        if (prepared !== item) {
+          items ??= [...result.items];
+          items[index] = prepared;
+        }
+      }
+    }
+    if (items) {
+      return { ...input, result: { ...result, items } };
+    }
+  }
+  return input;
+}
+
+function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToolContext) {
+  const execute = tool.execute;
+  const savedMemories = context.toolBindings?.knowledge_memory_import_expects_lancedb === true;
+  if (savedMemories) {
+    tool.parameters = SelectedMemoryImportProgressInput;
+  }
+  const prepare = tool.prepareArguments;
+  tool.prepareArguments = (args) =>
+    prepareMemoryImportInput(prepare ? prepare(args) : args, savedMemories);
+  tool.execute = async (id, raw, signal, onUpdate) => {
+    const input = prepareMemoryImportInput(raw, savedMemories);
+    const schema = savedMemories ? SelectedMemoryImportProgressInput : MemoryImportProgressInput;
+    if (!Check(schema, input)) {
+      const issue = schemaErrors(schema, input)[0];
+      return rejectMemoryImportInput(
+        context,
+        `${issue}. Check the workspace with {"operation":"check"} and follow nextAction. Keep the supported claims.`,
+      );
+    }
+    try {
+      return await execute(id, input, signal, onUpdate);
+    } catch (error) {
+      const observe = context.toolBindings?.knowledge_memory_import_progress;
+      if (
+        input.operation === "check" &&
+        error instanceof Error &&
+        !(error instanceof MemoryImportInputError) &&
+        typeof observe === "function"
+      ) {
+        await observe({ checkFailed: error.message });
+      }
+      throw error;
+    }
+  };
+}
 
 const feature = defineFeaturePlugin({
   contract,
@@ -82,6 +158,12 @@ const entry = definePluginEntry({
             // Grouped-operation policy metadata belongs to the original tool object.
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";
+              if (
+                tool.name === "knowledge_memory_import_progress" &&
+                hasMemorySourceSelection(scribe)
+              ) {
+                bindSelectedMemoryImport(tool, context);
+              }
             }
           }
           return registered;

@@ -10,6 +10,7 @@ import type {
   PluginDoctorStateMigrationContext,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { readMemoryImportPage } from "./api.js";
 import {
   createMemoryLanceDbStateMigrations,
   resolveMemoryLanceDbPluginRoot,
@@ -172,6 +173,36 @@ describe("MemoryDB agent isolation", () => {
     }
   });
 
+  test("imports the agent’s effective-home table without skipping rows deleted behind the cursor", async () => {
+    vi.stubEnv("HOME", path.join(getTmpDir(), "other-home"));
+    vi.stubEnv("OPENCLAW_HOME", getTmpDir());
+    try {
+      const config = migrationParams(undefined, "~/lancedb").config;
+      const source = { config, stateDir: getTmpDir(), pluginRoot: getTmpDir(), agentId: "alpha" };
+      const own = [];
+      for (let i = 0; i < 5; i++) {
+        own.push(
+          await db.store("alpha", entry(i === 0 ? "alpha " + "界".repeat(100_000) : `alpha ${i}`)),
+        );
+      }
+      await db.store("beta", entry("private beta memory"));
+      const rows = own
+        .map(({ id, text, createdAt, category }) => ({ id, text, createdAt, category }))
+        .toSorted((a, b) => a.id.localeCompare(b.id));
+      const cursor = rows[3]!.id;
+      await expect(readMemoryImportPage(source)).resolves.toEqual({
+        entries: rows.slice(0, 4),
+        nextCursor: cursor,
+      });
+      await db.delete("alpha", cursor);
+      await expect(readMemoryImportPage({ ...source, cursor })).resolves.toEqual({
+        entries: rows.slice(4),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("scopes store, search, list, query, delete, and restart reads", async () => {
     const alpha = await db.store("alpha", entry("alpha"));
     await db.store("beta", entry("beta"));
@@ -204,6 +235,9 @@ describe("MemoryDB agent isolation", () => {
 
   test("refuses an unscoped legacy table until doctor migrates it", async () => {
     await createLegacyTable();
+    await expect(
+      readMemoryImportPage({ ...migrationParams(), pluginRoot: getTmpDir(), agentId: "main" }),
+    ).resolves.toEqual({ lanceDbStatus: "migration-required" });
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(db.list("main")).rejects.toThrow(
         'Run "openclaw doctor --fix" to assign legacy rows to the default agent',

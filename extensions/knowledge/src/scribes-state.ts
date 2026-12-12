@@ -571,7 +571,7 @@ async function channelAccount(host: ScribeReader, channel: string) {
  */
 async function pluginReadiness(
   host: ScribeReader,
-  plugin: ScribePlugin,
+  plugin: Pick<ScribePlugin, "id" | "channel">,
 ): Promise<{ readiness?: PluginReadiness; tokens?: AccountTokens }> {
   const result = await host
     .request<{
@@ -614,9 +614,11 @@ const scribePlugins = () =>
     (plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i,
   );
 
+const savedMemoryPlugin = { id: "memory-lancedb" };
+
 // Readiness and account tokens by plugin id, leaving out what could not be read.
 async function detectPlugins(host: ScribeReader) {
-  const plugins = scribePlugins();
+  const plugins: Pick<ScribePlugin, "id" | "channel">[] = [...scribePlugins(), savedMemoryPlugin];
   const states = await Promise.all(plugins.map((plugin) => pluginReadiness(host, plugin)));
   const readiness: Record<string, PluginReadiness> = {};
   const tokens: Record<string, AccountTokens> = {};
@@ -633,7 +635,18 @@ async function detectPlugins(host: ScribeReader) {
 }
 
 /** Facts the Available rows can show honestly. Failed reads leave their fields out. */
-export async function detectSources(host: ScribeReader, agentId: string): Promise<ScribeDetection> {
+export async function detectSources(
+  host: ScribeReader,
+  agentId: string,
+  selected?: ScribeDefinition,
+): Promise<ScribeDetection> {
+  if (selected?.id === "memory") {
+    const { readiness } = await pluginReadiness(host, savedMemoryPlugin);
+    return readiness ? { plugins: { [savedMemoryPlugin.id]: readiness } } : {};
+  }
+  if (selected && !selected.plugin) {
+    return {};
+  }
   const [active, archived, files, plugins] = await Promise.allSettled([
     conversationCount(host, agentId, false),
     conversationCount(host, agentId, true),

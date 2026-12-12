@@ -290,6 +290,12 @@ export default {
       notFound: "Not found in {agent}’s workspace.",
       size: "{size} KB in {agent}’s workspace.",
       hint: "Long-term memory in the workspace.",
+      saved: "Saved memories",
+      savedMissingFile:
+        "No MEMORY.md in {agent}’s workspace. Includes saved LanceDB memories if available.",
+      savedFileSize:
+        "MEMORY.md uses {size} KB in {agent}’s workspace. The import also includes this agent’s saved LanceDB memories.",
+      savedHint: "MEMORY.md and any saved LanceDB memories for this agent.",
       what: "What to bring in",
       daily: "Daily notes",
       datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",

@@ -179,7 +179,7 @@ export function looksLikePromptInjection(text: string): boolean {
 // Legacy label-only rows slip past now that header detection keys on the provenance marker, and the
 // marker-free checks catch only payload/bracket shapes. `doctor --fix` deletes sentinel and fenced rows
 // (memory-lancedb-legacy-envelope-rows); dynamic-label prose survives both, accepted over a reader here.
-function isRecallableMemoryText(text: string): boolean {
+export function isRecallableMemoryText(text: string): boolean {
   return text.trim().length > 0 && !looksLikeEnvelopeSludge(text);
 }
 

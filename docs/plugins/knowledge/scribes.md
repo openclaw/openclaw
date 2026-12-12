@@ -41,7 +41,7 @@ checks.
 | Learn from chat history | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
 | Learn from Granola      | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
 | Learn from Mail         | Once or ongoing | Starting 7 days, 30 days, or today; threads you wrote in                         | `knowledge-source-ingest`       |
-| Learn from Memory       | Once            | `MEMORY.md`, daily notes, and the Dreaming diary (`DREAMS.md`)                   | `knowledge-ingest`              |
+| Learn from Memory       | Once            | `MEMORY.md`, saved LanceDB memories, daily notes, and `DREAMS.md`                | `knowledge-ingest`              |
 | Learn from Notion       | Once or ongoing | Pages you edited, or pages you created; starting 7 days, 30 days, or today       | `knowledge-source-ingest`       |
 | Learn from Slack        | Once or ongoing | Starting 7 days, 30 days, or today; Slack user token; direct messages            | `knowledge-source-ingest`       |
 
@@ -102,6 +102,20 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
+  **Saved memories** also includes the agent’s rows from an installed and allowed
+  [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
+  Doctor migration. If you installed the plugin separately, update it when you update
+  OpenClaw. An older plugin can leave saved memories pending while workspace files
+  finish importing. After updating the plugin, restart the Gateway and run
+  **Learn from Memory** again. The import skips unchanged files it already finished.
+  Knowledge saves each row byte for byte. Each searchable claim cites its private original.
+  A row larger than the [bulk writer’s original-file limit](/plugins/knowledge/local-history)
+  is retained in numbered files whose contents, in order, reproduce the whole row.
+  A lookup can return the relevant passage from a long row. Facts, preferences and decisions
+  keep their kinds. The source attribution includes the row’s saved time. For a dated workspace summary, the Scribe quotes the clause about that event.
+  Knowledge checks the quote, date, precision, and whether it describes an occurrence, deadline, or validity period. If a date is unresolved, the claim keeps the exact source quotation and the import report says so. A time of day alone cannot establish a calendar date. Long IDs and categories
+  may appear as SHA-256 digests in citations. Importance scores and embedding vectors stay
+  in LanceDB.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.

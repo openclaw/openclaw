@@ -383,9 +383,12 @@ it("publishes a daily fact with its own checkpoint and refuses a bare or mismatc
       knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
       knowledge_memory_import_progress: ({
         completion,
+        listedSource,
       }: {
         completion?: { readReceipt?: string };
-      }) => completion?.readReceipt === "read",
+        listedSource?: string;
+      }) =>
+        listedSource === file.path ? { sha256: file.sha256 } : completion?.readReceipt === "read",
     },
   });
   const check = { operation: "check" } as const;

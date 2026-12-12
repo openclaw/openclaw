@@ -309,7 +309,7 @@ const SLACK_DM_WORDS = {
   on: "included.",
 } as const;
 const MEMORY_WORDS: Record<MemorySource, string> = {
-  "memory-md": "MEMORY.md",
+  "memory-md": "saved memories (MEMORY.md and any LanceDB memories for this agent)",
   "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
   dreams: "the Dreaming diary (DREAMS.md)",
 };
@@ -356,7 +356,12 @@ const EACH_RUN = "Each run:";
 // The settings a scribe's work reads: conversations, Granola meetings, Gmail threads, Memory
 // files, Slack channels and how much a scheduled run takes on. Schedules are separate.
 // `amounts: false` leaves them out, as for a consolidation automation on a custom schedule.
-function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
+function workSettings(
+  setup: ScribeSetup,
+  wording = CURRENT_WORDING,
+  amounts = true,
+  memorySourceName = MEMORY_WORDS["memory-md"],
+) {
   const { options } = setup;
   const scheduled = amounts && wording.amounts && setup.mode === "ongoing";
   if ("scope" in options) {
@@ -371,7 +376,9 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
     ];
   }
   if ("sources" in options) {
-    return [`Memory sources: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+    return [
+      `Memory sources: ${listWords(options.sources.map((source) => (source === "memory-md" ? memorySourceName : MEMORY_WORDS[source])))}.`,
+    ];
   }
   if ("sent" in options) {
     return [
@@ -590,8 +597,12 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
  * numbered steps that do the work in this turn. Never includes vault content. An ongoing scribe
  * sends no setup message: the page declares its automation with the run message itself.
  */
-export function setupPrompt(setup: ScribeSetup) {
+export function setupPrompt(setup: ScribeSetup, memorySourceName?: string) {
   const scribe = scribeById(setup.scribe)!;
+  const work =
+    scribe.id === "memory" && memorySourceName !== "MEMORY.md"
+      ? 'Start with knowledge_memory_import_progress using {"operation":"check"}. Follow nextAction and nextCursor for the selected sources. For workspace files, use the returned file reference and cite the passage you read. Leave the originals unchanged.'
+      : (CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id]);
   return [
     `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
     "",
@@ -602,7 +613,7 @@ export function setupPrompt(setup: ScribeSetup) {
       scribe.id === "memory"
         ? "Runs once. Gateway restart recovery continues eligible turns. Nothing is scheduled."
         : "Runs once, now, in this turn. Nothing is scheduled.",
-      ...workSettings(setup),
+      ...workSettings(setup, CURRENT_WORDING, true, memorySourceName),
     ].map((line) => `- ${line}`),
     "",
     "Steps:",
@@ -610,7 +621,7 @@ export function setupPrompt(setup: ScribeSetup) {
       ...(scribe.id === "memory"
         ? []
         : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
-      CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
+      work,
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),
     "",

@@ -40,6 +40,7 @@ import {
 } from "./inspection-contract.js";
 import { MaintenanceStatus } from "./maintenance-contract.js";
 import {
+  DirectMemoryImportProgressInput,
   MemoryImportProgressInput,
   MemoryImportProgressOutput,
 } from "./memory-import-progress-contract.js";
@@ -387,8 +388,9 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
+        "Check selected memory sources. Follow nextAction and nextCursor. Save partial batches or complete a source. Use occurred_at for events and due_at for commitment deadlines.",
       input: MemoryImportProgressInput,
+      direct: { input: DirectMemoryImportProgressInput, output: MemoryImportProgressOutput },
       output: MemoryImportProgressOutput,
       tool: {
         name: "knowledge_memory_import_progress",

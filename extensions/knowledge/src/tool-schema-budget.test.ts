@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
+import { SelectedMemoryImportProgressInput } from "./memory-import-progress-contract.js";
 
 // Every Knowledge tool definition is sent with each model request that loads the plugin's
 // tools. Measured at 86.3k characters after knowledge_scribe_checkpoint joined the
@@ -7,14 +8,17 @@ import { contract } from "./contract.js";
 const TOTAL_MAX_CHARS = 87_000;
 const TOOL_MAX_CHARS = 7_000;
 
-it("agent tool definitions stay within their context budget", () => {
+it.each(["legacy", "selected"])("tool definitions fit the budget (%s)", (mode) => {
   const tools = Object.values(contract.operations).flatMap((operation) =>
     "tool" in operation
       ? [
           JSON.stringify({
             name: operation.tool.name,
             description: operation.description,
-            parameters: operation.input,
+            parameters:
+              operation === contract.operations.memory_import_progress && mode === "selected"
+                ? SelectedMemoryImportProgressInput
+                : operation.input,
           }),
         ]
       : [],

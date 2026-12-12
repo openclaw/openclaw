@@ -7,7 +7,11 @@ import type {
 } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  resolveToolResultBudget,
+  toolResultFitsBudget,
+  truncateUtf16Safe,
+} from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
@@ -22,10 +26,20 @@ import {
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
+  workspaceImportClaimDates,
+  type CheckedMemorySource,
+  type MemoryImportClaim,
+  type MemoryImportItem,
+} from "./memory-import-progress-contract.js";
+import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
+  importLanceDbMemories,
+  listLanceDbImportSources,
   resolveMemoryImportFile,
+  resolveListedMemorySource,
+  rejectMemoryImportInput,
   selectedMemoryFilePage,
   verifyMemoryImportSource,
 } from "./memory-import-sources.js";
@@ -404,43 +418,139 @@ export function createKnowledgeService(
           tool.sandbox?.workspaceDir ??
           (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const selection = tool.toolBindings?.knowledge_scribe;
-        const finishing =
-          input.operation === "complete" || input.operation === "save" ? input : undefined;
-        const decision = finishing?.result;
-        const learning = decision && "items" in decision ? decision : undefined;
-        const reviewReason =
-          decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
+        const savedMemoryImport =
+          tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
         const check = input.operation === "check" ? input : undefined;
+        const target = "file" in input ? input.file : undefined;
+        const dbCheck = check && target?.path === "lancedb";
+        if (input.operation === "import") {
+          if (
+            !hasMemorySourceSelection(selection) ||
+            !selection.sources.includes("memory-md") ||
+            target?.path !== "lancedb" ||
+            target.sha256 ||
+            input.readReceipt !== undefined ||
+            input.result ||
+            input.files ||
+            input.cursor !== undefined
+          ) {
+            return rejectMemoryImportInput(
+              tool,
+              "Import requires the selected saved memories and only the lancedb source.",
+            );
+          }
+          const result = await withStore(
+            context,
+            "write",
+            (runtime, access) => importLanceDbMemories(tool, runtime, access, context.signal),
+            { requiredVisibility: "private" },
+          );
+          const nextAction = typeof observe === "function" ? await observe(result) : undefined;
+          return typeof nextAction === "string" ? { ...result, nextAction } : result;
+        }
+        const reference = check ? undefined : target;
+        const sourcePath = reference?.path;
+        const decision = "result" in input ? input.result : undefined;
+        const batch = decision && "items" in decision ? decision : undefined;
+        const suppliedPassage = batch?.excerpt;
+        const outcomes: readonly MemoryImportItem[] | undefined = batch?.items;
+        const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
+        const learning = claims?.length
+          ? await workspaceImportClaimDates(claims, suppliedPassage ?? "")
+          : undefined;
+        const reviewReason = (
+          decision && "noDurableFacts" in decision && decision.noDurableFacts
+            ? decision.noDurableFacts
+            : claims?.length === 0
+              ? batch?.items[0]?.text
+              : undefined
+        )?.trim();
+        let observedFile: CheckedMemorySource | undefined;
         let requestedFiles = check?.files;
+        if (check && target && target.path !== "workspace") {
+          if (check.files?.length || check.cursor !== undefined) {
+            return rejectMemoryImportInput(
+              tool,
+              "Use the workspace inventory for a list or cursor. To check one source, send only its path.",
+            );
+          }
+          requestedFiles = dbCheck ? undefined : [{ path: target.path }];
+        }
         let dailyInventory: Promise<string[] | undefined> | undefined;
         const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
         assertMemoryImportPathsSelected(
           selection,
-          finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
+          dbCheck
+            ? ["lancedb:"]
+            : sourcePath
+              ? [sourcePath]
+              : (requestedFiles ?? []).map((file) => file.path),
         );
+        if (
+          savedMemoryImport &&
+          (check
+            ? decision
+            : (!decision && (input.operation !== "complete" || sourcePath !== "DREAMS.md")) ||
+              sourcePath === "workspace" ||
+              sourcePath === "lancedb" ||
+              ("files" in input && input.files?.length) ||
+              ("cursor" in input && input.cursor !== undefined))
+        ) {
+          return rejectMemoryImportInput(
+            tool,
+            "A check reads an inventory or file. A write cannot complete without a source outcome. Send save or complete with one displayed file, result.excerpt and result.items.",
+          );
+        }
         const result = await withStore(
           context,
           learning ? "write" : "progress",
           async (runtime, access) => {
             let workspaceCursor: string | undefined;
-            if (check && requestedFiles === undefined) {
+            if (check && !dbCheck && requestedFiles === undefined) {
               const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            if (finishing && decision) {
+            const page = dbCheck
+              ? await listLanceDbImportSources(tool, check.cursor, context.signal)
+              : undefined;
+            if (page) {
+              return page.lanceDbStatus
+                ? { lanceDbStatus: page.lanceDbStatus, completed: [] }
+                : { completed: [] };
+            }
+            const needsListing = Boolean(batch) || savedMemoryImport;
+            const listedSource =
+              sourcePath && needsListing
+                ? await resolveListedMemorySource(sourcePath, observe)
+                : undefined;
+            if (listedSource && reference?.sha256 && reference.sha256 !== listedSource.sha256) {
+              return rejectMemoryImportInput(
+                tool,
+                "The supplied hash differs from the current listing. Check the source again and use its displayed reference.",
+              );
+            }
+            if (needsListing && input.operation === "complete" && !listedSource) {
+              throw new Error("List this workspace source again before completing it.");
+            }
+            const sourceFile: CheckedMemorySource | undefined =
+              listedSource ??
+              (reference && { path: reference.path, sha256: reference.sha256 ?? undefined });
+            observedFile = sourceFile;
+            const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
+            if (sourceFile && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
+                (learning && sourceFile.path === "DREAMS.md")
               ) {
                 throw new Error(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              await verifyMemoryImportSource(
+              observedFile = await verifyMemoryImportSource(
                 tool,
-                finishing.file,
-                learning?.excerpt,
+                sourceFile,
+                suppliedPassage || undefined,
                 context.signal,
               );
             }
@@ -449,10 +559,16 @@ export function createKnowledgeService(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
-              const key = (path: string) =>
-                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
-              if (finishing) {
-                const { path, sha256 } = finishing.file;
+              const key = (path: string) => {
+                return JSON.stringify([
+                  runtime.vaultId,
+                  access.agentId,
+                  scopeKey(access.scope),
+                  path,
+                ]);
+              };
+              if (sourceFile) {
+                const { path, sha256 } = sourceFile;
                 const sourceKey = key(path);
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
@@ -467,13 +583,13 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
-                if (finishing.operation === "complete") {
+                if (input.operation === "complete") {
                   const read: unknown =
                     typeof observe === "function" &&
                     (await observe({
                       completed: [],
-                      requireRead: finishing.file,
-                      completion: finishing,
+                      requireRead: sourceFile,
+                      completion: input,
                       sourceRoot,
                     }));
                   if (read !== true) {
@@ -485,37 +601,84 @@ export function createKnowledgeService(
                           : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
                     };
                   }
+                  if (!decision && hasMemorySourceSelection(selection)) {
+                    await verifyMemoryImportSource(tool, sourceFile, undefined, context.signal);
+                  }
+                }
+                for (const [index, claim] of (learning ?? []).entries()) {
+                  if (!claim.needsClause) {
+                    continue;
+                  }
+                  if (claim.unsupportedTextDate) {
+                    const { value, wording } = claim.unsupportedTextDate;
+                    return {
+                      completed: [],
+                      nextAction: `Item ${index + 1} puts ${value} in its text without a supporting date for that event. Remove that date from this item's text and date fields. Use the undated source wording when supplied. Keep the other facts in separate items, with occurred_at and a verbatim date_clause for each dated event.`,
+                      ...(wording && { excerpt: wording }),
+                    };
+                  }
+                  return {
+                    completed: [],
+                    excerpt: suppliedPassage,
+                    nextAction: `Retry item ${index + 1}. Copy date_clause word for word from the verified excerpt, including the event, its date and any deadline or validity wording. Keep this item's wording if it is supported. If the whole excerpt is its dated clause, copy it unchanged as date_clause. Keep other facts separate and omit dates that belong to another event.`,
+                  };
                 }
                 let counts;
-                if (learning) {
-                  const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
-                  );
-                  const saved = await runtime.client.call("remember", access, {
-                    value: { ...learning, attribution: path, requestId },
-                  });
-                  if (
-                    saved.items.length !== learning.items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
-                  ) {
-                    throw new Error(
-                      `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
-                    );
+                if (learning && suppliedPassage !== undefined) {
+                  let saved = 0;
+                  let alreadyKnown = 0;
+                  const groups = new Map<string, MemoryImportClaim[]>();
+                  for (const {
+                    clause,
+                    item: { date_clause: _clause, ...item },
+                  } of learning) {
+                    const excerpt = clause ?? suppliedPassage;
+                    const group = groups.get(excerpt);
+                    if (group) {
+                      group.push(item);
+                    } else {
+                      groups.set(excerpt, [item]);
+                    }
                   }
-                  const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                  for (const [excerpt, items] of groups) {
+                    const publication = { excerpt, items };
+                    const requestId = publicationRequestId(
+                      canonical(["memory-import", sourceKey, sha256, publication]),
+                    );
+                    const write = await runtime.client.call("remember", access, {
+                      value: { ...publication, attribution: path, requestId },
+                    });
+                    if (
+                      write.items.length !== items.length ||
+                      (write.receipt && write.receipt.state !== "published")
+                    ) {
+                      throw new Error(
+                        `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                      );
+                    }
+                    const inserted = write.items.filter(
+                      (item) => item.status === "inserted",
+                    ).length;
+                    saved += inserted;
+                    alreadyKnown += items.length - inserted;
+                  }
+                  counts = { saved, alreadyKnown };
                 }
-                if (finishing.operation === "save") {
-                  return { completed: [], ...counts };
+                if (!checkpointHash) {
+                  return {
+                    completed: [],
+                    ...counts,
+                    ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
+                  };
                 }
-                await progress.register(sourceKey, finishing.file.sha256);
+                await progress.register(sourceKey, checkpointHash);
                 return {
                   completed: [path],
                   ...counts,
                   ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                 };
               }
-              const files: Array<{ path: string; sha256?: string }> = [];
+              const files: CheckedMemorySource[] = [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
@@ -544,18 +707,61 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        if (typeof observe === "function") {
-          const nextAction: unknown = await observe(
-            { ...result, sourceRoot },
-            input.operation === "complete" ? input.file : undefined,
-            requestedFiles?.map((file) => file.path),
-            listDaily,
-          );
-          if (typeof nextAction === "string" && !("nextAction" in result)) {
-            return { ...result, nextAction };
+        const contextWindow = tool.toolBindings?.knowledge_memory_import_context_window;
+        const budget = resolveToolResultBudget(
+          typeof contextWindow === "number" ? contextWindow : undefined,
+        );
+        if ("nextAction" in result) {
+          return budget && toolResultFitsBudget(JSON.stringify(result), budget)
+            ? result
+            : { completed: result.completed, nextAction: result.nextAction };
+        }
+        const output =
+          savedMemoryImport && "files" in result && result.files
+            ? { ...result, files: result.files.map(({ path }) => ({ path })) }
+            : result;
+        const nextAction =
+          typeof observe === "function"
+            ? await observe(
+                dbCheck
+                  ? { ...result, lanceDbPreview: true }
+                  : check
+                    ? {
+                        ...result,
+                        sourceRoot,
+                        expectsLanceDb: savedMemoryImport,
+                      }
+                    : "saved" in result && learning?.some((claim) => claim.unresolvedDate)
+                      ? { ...result, unresolvedDate: true }
+                      : result,
+                observedFile,
+                requestedFiles?.map((file) => file.path),
+                listDaily,
+              )
+            : undefined;
+        if (
+          input.operation === "save" &&
+          learning &&
+          suppliedPassage !== undefined &&
+          observedFile?.sha256 &&
+          "saved" in result &&
+          savedMemoryImport
+        ) {
+          const next = {
+            ...output,
+            nextAction:
+              "If this was the last batch, add the final page’s readReceipt to nextCall and call knowledge_memory_import_progress. Otherwise continue reading and saving.",
+            nextCall: {
+              operation: "complete" as const,
+              file: { path: observedFile.path },
+              result: { excerpt: suppliedPassage, items: learning.map(({ item }) => item) },
+            },
+          };
+          if (budget && toolResultFitsBudget(JSON.stringify(next), budget)) {
+            return next;
           }
         }
-        return result;
+        return typeof nextAction === "string" ? { ...output, nextAction } : output;
       },
       scribe_checkpoint: (input, context) =>
         context.source !== "tool"

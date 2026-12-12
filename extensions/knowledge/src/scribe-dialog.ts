@@ -420,6 +420,11 @@ function reviewFields(changed: () => void) {
   return { nodes: [often], options: () => ({ schedule }) };
 }
 
+function hasSavedMemoryReader(detection: ScribeDetection) {
+  const reader = detection.plugins?.["memory-lancedb"];
+  return reader !== undefined && reader !== "missing";
+}
+
 // "What to bring in" for the Memory scribe; at least one source is required.
 function memoryFields(detection: ScribeDetection, agentName: string, changed: () => void) {
   const sources = new Set<MemorySource>(["memory-md", "daily-notes"]);
@@ -432,22 +437,37 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
     changed();
   };
   const file = detection.memoryFile;
+  const saved = hasSavedMemoryReader(detection);
   const memoryNote =
     file === null
-      ? t("knowledge.scribeDialog.memory.notFound", { agent: agentName })
+      ? t(
+          saved
+            ? "knowledge.scribeDialog.memory.savedMissingFile"
+            : "knowledge.scribeDialog.memory.notFound",
+          { agent: agentName },
+        )
       : file?.size !== undefined
-        ? t("knowledge.scribeDialog.memory.size", {
-            size: Math.max(1, Math.round(file.size / 1024)).toLocaleString(),
-            agent: agentName,
-          })
-        : t("knowledge.scribeDialog.memory.hint");
+        ? t(
+            saved
+              ? "knowledge.scribeDialog.memory.savedFileSize"
+              : "knowledge.scribeDialog.memory.size",
+            {
+              size: Math.max(1, Math.round(file.size / 1024)).toLocaleString(),
+              agent: agentName,
+            },
+          )
+        : t(
+            saved
+              ? "knowledge.scribeDialog.memory.savedHint"
+              : "knowledge.scribeDialog.memory.hint",
+          );
   const picks = el("fieldset", undefined, "knowledge-choices");
   picks.append(el("legend", t("knowledge.scribeDialog.memory.what")));
   picks.append(
     choice(
       "checkbox",
       "scribe-memory-md",
-      "MEMORY.md",
+      saved ? t("knowledge.scribeDialog.memory.saved") : "MEMORY.md",
       memoryNote,
       false,
       toggle("memory-md"),
@@ -593,7 +613,10 @@ export function openStartDialog(input: StartDialogInput) {
   };
   const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
-    () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
+    () =>
+      mode() === "once"
+        ? setupPrompt(setup(), hasSavedMemoryReader(input.detection) ? undefined : "MEMORY.md")
+        : runPrompt(setup()),
     refresh,
   );
   // A changed choice regenerates the prompt unless it was edited by hand; switching between
