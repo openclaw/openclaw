@@ -537,13 +537,17 @@ export async function createChildSession(
   }
   try {
     const created = options.background
-      ? await scope.sessions.createResult(createParams, { signal: scope.signal }).catch(() => null)
+      ? await scope.sessions.createResult(createParams, { signal: scope.signal })
       : null;
     const key = options.background
       ? created?.key
       : await scope.sessions.create(createParams, { signal: scope.signal });
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       return "stale";
+    }
+    if (created?.initialRun?.status === "rejected") {
+      deps.sessionData.publishSessionMutationError(scope, created.initialRun.error);
+      return "failed";
     }
     if (key && options.background) {
       await scope.sessions.patch(

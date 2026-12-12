@@ -92,6 +92,22 @@ describe("persistent child-session creation", () => {
     expect(h.selectSession).not.toHaveBeenCalled();
   });
 
+  it("keeps the running chat visible when the copy could not take its workflow", async () => {
+    const h = createHarness({ methods: ["sessions.create", "sessions.patch"] });
+    Object.assign(h.scope.sessions, {
+      createResult: async () => ({
+        key: "agent:main:copy",
+        initialRun: { status: "rejected", error: "Could not move the task" },
+      }),
+    });
+    expect(
+      await createChildSession(h.host, sessionRow(1), h.scope, { fork: true, background: true }),
+    ).toBe("failed");
+    expect(h.patch).not.toHaveBeenCalled();
+    expect(h.selectSession).not.toHaveBeenCalled();
+    expect(h.publishSessionMutationError).toHaveBeenCalledWith(h.scope, "Could not move the task");
+  });
+
   it("publishes a create failure without navigating", async () => {
     const h = createHarness({ methods: ["sessions.create"] });
     h.create.mockRejectedValueOnce(new Error("Parent is no longer available"));

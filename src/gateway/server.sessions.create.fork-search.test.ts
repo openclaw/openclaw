@@ -5,9 +5,14 @@ import { expect, onTestFinished, test } from "vitest";
 import type { SessionsSearchResult } from "../../packages/gateway-protocol/src/schema/sessions-search.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
+import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
+import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { registerForkableCliBackend } from "./server.sessions.create.forks.test-support.js";
 import {
   setupSessionCreateTestHarness,
@@ -28,6 +33,43 @@ import {
 } from "./test/server-sessions.test-helpers.js";
 
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
+
+test("sessions.create attaches the running workflow before replying to the fork", async () => {
+  const { dir, storePath } = await createSessionStoreDir();
+  const sessionKey = "agent:main:dashboard:warehouse";
+  const runId = "warehouse-check";
+  const skillFile = path.join(dir, "SKILL.md");
+  await fs.writeFile(skillFile, '---\nmetadata: { "openclaw": { "kind": "workflow" } }\n---\n');
+  await writeSessionStore({ entries: { [sessionKey]: sessionStoreEntry("warehouse") } });
+  await seedSessionTranscript({
+    sessionKey,
+    sessionId: "warehouse",
+    storePath,
+    messages: [{ role: "user", content: "Check stock" }],
+  });
+  const { ws } = await openClient();
+  onTestFinished(() => closeGatewayTestWebSocket(ws));
+  registerAgentRunContext(runId, { sessionKey, projectSessionActive: true });
+  recordRunSkillUsage({ runId, name: "stock", source: "workspace", activation: "read", skillFile });
+  try {
+    const copy = await rpcReq<{ key: string }>(ws, "sessions.create", {
+      parentSessionKey: sessionKey,
+      fork: true,
+      forkFrom: "last-completed",
+      backgroundActiveTurn: true,
+    });
+    expect(copy.ok, JSON.stringify(copy.error)).toBe(true);
+    expect(copy.payload).not.toHaveProperty("runError");
+    const key = requireNonEmptyString(copy.payload?.key, "copy key");
+    expect(getSubagentRunByRunId(runId)?.requesterSessionKey).toBe(key);
+    expect(loadSessionEntry({ sessionKey, storePath })?.spawnedBy).toBe(key);
+  } finally {
+    await resetSubagentRegistryForTests({ persist: false });
+    emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+    clearAgentRunContext(runId);
+    consumeRunSkillUsage(runId);
+  }
+});
 
 test("an explicit API chat fork preserves searchable history larger than its model window", async () => {
   registerForkableCliBackend();

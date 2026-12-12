@@ -694,6 +694,15 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           signal,
         });
         await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
+        if (backgroundTurn) {
+          await registerBackgroundTurn({
+            turn: backgroundTurn,
+            cfg,
+            foregroundSessionKey: session.key,
+            foregroundAgentId: session.agentId,
+            resolveGatewayContext: context.resolveGatewayContext,
+          });
+        }
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
@@ -795,15 +804,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(createdWorktree ? { worktree: createdWorktree } : {}),
     });
     diagnostics?.mark("handlerExit");
-    if (backgroundTurn) {
-      void registerBackgroundTurn({
-        turn: backgroundTurn,
-        cfg,
-        foregroundSessionKey: created.key,
-        foregroundAgentId: created.agentId,
-        resolveGatewayContext: context.resolveGatewayContext,
-      });
-    }
     for (const reason of [freshSession ? "create" : "new", ...(runStarted ? ["send"] : [])]) {
       emitSessionsChanged(context, {
         sessionKey: created.key,
