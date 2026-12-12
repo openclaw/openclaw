@@ -119,7 +119,8 @@ async function listPairingWithFallback(
     );
   } catch (error) {
     signal?.throwIfAborted();
-    const fallback = resolveLocalPairingFallback(opts, error);
+    const fallback = await resolveLocalPairingFallback(opts, error, signal);
+    signal?.throwIfAborted();
     if (!fallback) {
       throw error;
     }
@@ -166,7 +167,7 @@ async function approvePairingWithFallback(
         throw adminError;
       }
     }
-    const fallback = resolveLocalPairingFallback(opts, error);
+    const fallback = await resolveLocalPairingFallback(opts, error);
     if (!fallback) {
       if (isUnknownRequestIdError(error)) {
         return null;
