@@ -164,6 +164,21 @@ describe("CI observation export", () => {
         const launchHash = createHash("sha256")
           .update(readFileSync(path.join(directory, "launch.json")))
           .digest("hex");
+        if (auditOnly) {
+          expect(
+            createCiTestObservationCapture({
+              repositoryRoot: process.cwd(),
+              cacheDirectory,
+              configFiles: [path.join(directory, "companion.config.ts")],
+              configuration,
+              env: {
+                OPENCLAW_VITEST_OBSERVATION_DIR: directory,
+                OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: "1",
+                OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: path.relative(process.cwd(), configFile),
+              },
+            }),
+          ).toBeUndefined();
+        }
         const capture = createCiTestObservationCapture({
           repositoryRoot: process.cwd(),
           cacheDirectory,
@@ -177,6 +192,9 @@ describe("CI observation export", () => {
             OPENCLAW_VITEST_OBSERVATION_DIR: directory,
             OPENCLAW_VITEST_INCLUDE_FILE: includeFile,
             OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY: auditOnly ? "1" : undefined,
+            OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG: auditOnly
+              ? path.relative(process.cwd(), configFile)
+              : undefined,
           },
         });
         expect(capture).toBeDefined();
@@ -570,6 +588,29 @@ describe("CI observation export", () => {
       dependencies: null,
     });
   });
+
+  it.each(["run-fresh", "run-cache-0"])(
+    "keeps compiled %s dependency graphs unknown without losing outcomes",
+    (generation) => {
+      const graph = structuredClone(dependencies);
+      graph.projects.unit.modules.push(
+        `.artifacts/vitest-workers/${generation}/dist/infra/runtime-process-entrypoints.js`,
+      );
+      graph.projects.unit.files[file.file] = [0, 1];
+      const report = collectTestObservations(receipts().join("\n"), context, graph);
+      expect(report.invocations[0]?.files[0]).toMatchObject({
+        complete: true,
+        outcome: "passed",
+        dependencies: null,
+      });
+      // Ordinary source paths in another root are not this compiler's outputs.
+      graph.projects.unit.modules[1] = "src/vitest-workers/worker.ts";
+      expect(
+        collectTestObservations(receipts().join("\n"), context, graph).invocations[0]?.files[0]
+          ?.dependencies,
+      ).toContain("src/vitest-workers/worker.ts");
+    },
+  );
 
   it("rejects duplicate outcomes and unsafe identities", () => {
     const lines = receipts();

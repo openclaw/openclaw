@@ -197,7 +197,7 @@ export function resolveAuthProfileOrderWithMetadata(
 
   // Clear expired windows so profiles become eligible for a half-open probe.
   // Rate-limit counts persist until success to back off repeated failed probes;
-  // other transient failures still receive a fresh counter. See #3604.
+  // other transient failures still receive a fresh counter.
   if (params.readinessMode !== "read-only") {
     clearExpiredCooldowns(store, now);
   }

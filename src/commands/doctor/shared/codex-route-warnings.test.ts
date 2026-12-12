@@ -38,24 +38,12 @@ function expectWarnings(actual: string[], expected: string[][]) {
   });
 }
 
-function expectLosslessWarning(warnings: string[], ...paths: string[]) {
-  expectWarning(
-    warnings,
-    "Legacy Lossless compaction",
-    ...paths,
-    "plugins.slots.contextEngine",
-    "plugins.entries.lossless-claw.config.summaryModel",
-    "Move the Lossless config manually",
-  );
-}
-
 function expectWarning(warnings: string[], ...fragments: string[]) {
   expectWarnings(warnings, [fragments]);
 }
 
 const DISABLED_CODEX_PLUGIN_CONFIG = { entries: { codex: { enabled: false } } };
 const GPT = "openai/gpt-5.5";
-const SUMMARY = "openai/gpt-5.4";
 const CLAUDE = "anthropic/claude-sonnet-4-6";
 const MODEL_CATALOG_METADATA = {
   name: "Test model",
@@ -73,15 +61,11 @@ function maybeRepairCodexRoutes(cfg: OpenClawConfigWithLegacyRoster) {
   return maybeRepairCodexRoutesUnderTest({ cfg });
 }
 
-type Agents = NonNullable<OpenClawConfigWithLegacyRoster["agents"]>;
-function compacting(model: string, compaction: NonNullable<Agents["defaults"]>["compaction"]) {
-  return { model, compaction };
-}
-
 function nativeParams(params: Record<string, unknown>) {
   return { params, agentRuntime: { id: "codex" } };
 }
 
+type Agents = NonNullable<OpenClawConfigWithLegacyRoster["agents"]>;
 type RouteFixture = Omit<OpenClawConfigWithLegacyRoster, "agents" | "models"> & {
   defaults?: Agents["defaults"];
   list?: Agents["list"];
@@ -115,7 +99,7 @@ function computerUseConfig(computerUse: Record<string, unknown>): OpenClawConfig
 }
 
 function openaiProvider(
-  overrides: Partial<NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string]> = {},
+  overrides: Partial<NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string]>,
 ) {
   return { baseUrl: "https://proxy.example.test/v1", models: [], ...overrides };
 }
@@ -146,39 +130,6 @@ function expectAgentRuntime(
 }
 
 describe("collectCodexRouteWarnings", () => {
-  it.each<RouteFixture & { name: string; warning?: string[] }>([
-    {
-      name: "mixed provider-only and summary-model consumers",
-      defaults: compacting(GPT, { provider: "lossless-claw" }),
-      list: [{ id: "fast", ...compacting(GPT, { model: "openai/gpt-5.4-mini" }) }],
-      warning: [
-        "agents.defaults.compaction.provider: lossless-claw",
-        "agents.list.fast.compaction.model: openai/gpt-5.4-mini",
-      ],
-    },
-    {
-      name: "conflicting existing summary model",
-      defaults: compacting(GPT, { model: SUMMARY, provider: "lossless-claw" }),
-      plugins: {
-        entries: { "lossless-claw": { enabled: true, config: { summaryModel: "openai/gpt-5.5" } } },
-      },
-    },
-    {
-      name: "shared summary inherited by a non-Codex agent with a local provider",
-      defaults: compacting(GPT, { model: SUMMARY, provider: "lossless-claw" }),
-      list: [{ id: "worker", ...compacting(CLAUDE, { provider: "custom-summary" }) }],
-    },
-  ])("preserves blocked Lossless configuration: $name", ({ name: _name, warning, ...input }) => {
-    const cfg = fixture(input);
-    const original = structuredClone(cfg);
-    const result = maybeRepairCodexRoutes(cfg);
-    expect(result.changes).toEqual([]);
-    expect(result.cfg).toEqual(original);
-    if (warning) {
-      expectLosslessWarning(result.warnings, ...warning);
-    }
-  });
-
   it.each([false, true])("surfaces Computer Use defaults and opt-ins (opted in=%s)", (optedIn) => {
     const warnings = collectCodexRouteWarnings(
       computerUseConfig({
@@ -241,102 +192,6 @@ describe("collectCodexRouteWarnings", () => {
     expect(second.warnings).toStrictEqual(repaired.warnings);
   });
 
-  it("does not grant Lossless model override policy without a migrated summary model", () => {
-    const result = repairFixture({
-      defaults: compacting(GPT, { provider: "lossless-claw", keepRecentTokens: 10_000 }),
-    });
-
-    expect(result.warnings).toStrictEqual([]);
-    expect(result.cfg.plugins?.slots?.contextEngine).toBe("lossless-claw");
-    expect(result.cfg.plugins?.entries?.["lossless-claw"]).toEqual({ enabled: true, config: {} });
-    expect(result.cfg.agents?.defaults?.compaction).toEqual({ keepRecentTokens: 10_000 });
-  });
-
-  it("migrates numeric string agent ids before treating the path label as an index", () => {
-    const result = repairFixture({
-      list: [
-        { id: "other", model: CLAUDE },
-        {
-          id: "0",
-          ...compacting(GPT, { model: "openai/gpt-5.4-mini", provider: "lossless-claw" }),
-        },
-      ],
-    });
-
-    expect(result.warnings).toStrictEqual([]);
-    expect(result.cfg.agents?.list?.[0]?.compaction).toBeUndefined();
-    expect(result.cfg.agents?.list?.[1]?.compaction).toBeUndefined();
-    expect(result.cfg.plugins?.entries?.["lossless-claw"]?.config).toEqual({
-      summaryModel: "openai/gpt-5.4-mini",
-    });
-  });
-
-  it("does not overwrite a non-Lossless context-engine slot", () => {
-    const result = repairFixture({
-      defaults: compacting(GPT, {
-        model: "openai-codex/gpt-5.4",
-        provider: "lossless-claw",
-      }),
-      plugins: { slots: { contextEngine: "custom-context" } },
-    });
-
-    expect(result.cfg.agents?.defaults?.compaction).toEqual({
-      model: "openai/gpt-5.4",
-      provider: "lossless-claw",
-    });
-    expectModelRuntime(result.cfg.agents?.defaults?.models?.["openai/gpt-5.4"]);
-    expectLosslessWarning(
-      result.warnings,
-      "agents.defaults.compaction.provider: lossless-claw",
-      "agents.defaults.compaction.model: openai/gpt-5.4",
-    );
-  });
-
-  it.each([false, true])(
-    "preserves per-agent Lossless runtime policy when migration is blocked=%s",
-    (blocked) => {
-      const summary = "openai-codex/gpt-5.4-mini";
-      const result = repairFixture({
-        providers: { openai: openaiProvider(blocked ? {} : { agentRuntime: { id: "openclaw" } }) },
-        ...(blocked ? { plugins: { slots: { contextEngine: "custom-context" } } } : {}),
-        defaults: compacting(blocked ? CLAUDE : "openai-codex/gpt-5.5", {
-          model: summary,
-          ...(!blocked ? { provider: "lossless-claw" } : {}),
-        }),
-        list: ["fast", "deep"].map((id) => ({
-          id,
-          model: GPT,
-          models: { [GPT]: { agentRuntime: { id: "codex" } } },
-          compaction: blocked ? { provider: "lossless-claw" } : { model: summary },
-        })),
-      });
-      expect(result.cfg.agents?.defaults?.compaction).toEqual(
-        blocked ? { model: "openai/gpt-5.4-mini" } : undefined,
-      );
-      const agents = result.cfg.agents?.list;
-      expect(agents?.map((agent) => agent.compaction)).toEqual(
-        blocked
-          ? [{ provider: "lossless-claw" }, { provider: "lossless-claw" }]
-          : [undefined, undefined],
-      );
-      expectModelRuntime(agents?.[0]?.models?.["openai/gpt-5.4-mini"]);
-      expectModelRuntime(agents?.[1]?.models?.["openai/gpt-5.4-mini"]);
-      if (blocked) {
-        expectLosslessWarning(
-          result.warnings,
-          "agents.list.fast.compaction.provider: lossless-claw",
-          "agents.defaults.compaction.model: openai/gpt-5.4-mini",
-          "agents.list.deep.compaction.provider: lossless-claw",
-        );
-      } else {
-        expect(result.cfg.plugins?.slots?.contextEngine).toBe("lossless-claw");
-        expect(result.cfg.plugins?.entries?.["lossless-claw"]?.config).toEqual({
-          summaryModel: "openai/gpt-5.4-mini",
-        });
-      }
-    },
-  );
-
   it("keeps blocked namespace refs while repairing an independent namespace", () => {
     const result = repairFixture({
       defaults: { model: "openai-codex/gpt-5.6-sol" },
@@ -355,79 +210,6 @@ describe("collectCodexRouteWarnings", () => {
     );
   });
 
-  it.each([undefined, "custom-summary"])(
-    "preserves the host summary model during Codex repair (provider=%s)",
-    (provider) => {
-      const result = repairFixture({
-        defaults: compacting(GPT, {
-          model: CLAUDE,
-          keepRecentTokens: 10_000,
-          ...(provider ? { provider } : {}),
-        }),
-        plugins: { entries: { codex: { enabled: true } } },
-      });
-
-      expect(result.cfg.agents?.defaults?.compaction).toEqual({
-        model: CLAUDE,
-        keepRecentTokens: 10_000,
-      });
-      expect(result.warnings).toEqual([]);
-      expect(maybeRepairCodexRoutes(result.cfg).changes).toEqual([]);
-    },
-  );
-
-  it("keeps doctor fix hint for agent-specific compaction overrides", () => {
-    const warnings = collectCodexRouteWarnings(
-      fixture({
-        defaults: compacting(CLAUDE, { model: SUMMARY, provider: "custom-summary" }),
-        list: [
-          { id: "codex", ...compacting(GPT, { model: SUMMARY, provider: "agent-summary" }) },
-          { id: "inherited", model: GPT },
-          { id: "worker", model: CLAUDE },
-        ],
-      }),
-    );
-
-    expectWarnings(warnings, [
-      [
-        "Codex runtime ignores compaction.provider",
-        "- agents.defaults.compaction.provider: custom-summary is ignored while this agent uses Codex runtime.",
-        "- Move or remove shared `agents.defaults.compaction.provider` manually; doctor keeps shared defaults while non-Codex agents can inherit them.",
-      ],
-      [
-        "Codex runtime ignores compaction.provider",
-        "- agents.list.codex.compaction.provider: agent-summary is ignored while this agent uses Codex runtime.",
-        "- Run `openclaw doctor --fix`: it removes unsupported Codex compaction overrides.",
-      ],
-    ]);
-  });
-
-  it("does not broaden runtime policy from kept compaction-only refs", () => {
-    const result = repairFixture({
-      defaults: {
-        model: "openai-codex/gpt-5.5",
-        heartbeat: { model: SUMMARY },
-        compaction: { model: "openai-codex/gpt-5.4", provider: "custom-summary" },
-      },
-      providers: {
-        openai: openaiProvider({
-          baseUrl: "https://api.openai.com/v1",
-          agentRuntime: { id: "openclaw" },
-        }),
-      },
-      list: [{ id: "worker", model: CLAUDE }],
-    });
-
-    expect(result.cfg.agents?.defaults?.model).toBe("openai/gpt-5.5");
-    expect(result.cfg.agents?.defaults?.heartbeat?.model).toBe("openai/gpt-5.4");
-    expect(result.cfg.agents?.defaults?.compaction).toEqual({
-      model: "openai/gpt-5.4",
-      provider: "custom-summary",
-    });
-    expect(result.cfg.agents?.defaults?.models?.["openai/gpt-5.4"]).toBeUndefined();
-    expectAgentRuntime(result.cfg, "openclaw");
-  });
-
   it("repairs configured Codex model refs to canonical OpenAI refs with model-scoped Codex runtime", () => {
     const refs = (provider: string): RouteFixture => ({
       defaults: {
@@ -439,7 +221,6 @@ describe("collectCodexRouteWarnings", () => {
         subagents: {
           model: { primary: `${provider}/gpt-5.5`, fallbacks: [`${provider}/gpt-5.4`] },
         },
-        compaction: { model: `${provider}/gpt-5.4` },
         models: { [`${provider}/gpt-5.5`]: { alias: "codex" } },
       },
       channels: { modelByChannel: { telegram: { default: `${provider}/gpt-5.4` } } },

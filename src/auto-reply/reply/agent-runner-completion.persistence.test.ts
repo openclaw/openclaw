@@ -382,3 +382,32 @@ it("rechecks the live reply operation at the final commit boundary", async () =>
   expect(beforeCommit).toHaveBeenCalledOnce();
   expect(fixture.read()).toEqual(before);
 });
+
+it.each(["ordinary", "followup"] as const)(
+  "persists a stale Access repair for the next %s turn",
+  async (lane) => {
+    const fixture = await createFixture();
+    const model = "synthetic-access-model";
+    const entry = await fixture.patch({
+      providerOverride: "openai",
+      modelOverride: model,
+      modelProvider: "openai",
+      model,
+      cyberAccessProgram: "daybreak_blue",
+    });
+    fixture.context.activeSessionEntry = entry;
+    fixture.context.followupRun.run.provider = "openai";
+    fixture.context.followupRun.run.model = model;
+    fixture.context.followupRun.run.cyberAccessProgram = "daybreak_blue";
+    fixture.context.execution.resolved = { provider: "openai", model };
+    if (fixture.turn.session.kind === "session") {
+      fixture.turn.session.publish(entry);
+    }
+    await fixture.account(lane, {
+      model,
+      cyberAccessProgram: "standard",
+      cyberAccessProgramRepair: { previous: "daybreak_blue", program: "standard" },
+    });
+    expect(fixture.read()?.cyberAccessProgram).toBe("standard");
+  },
+);

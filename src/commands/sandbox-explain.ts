@@ -18,8 +18,10 @@ import { buildSandboxFsMounts } from "../agents/sandbox/fs-paths.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import { resolveSandboxToolPolicyForAgent } from "../agents/sandbox/tool-policy.js";
+import { iterateSandboxBindRefusals } from "../agents/sandbox/validate-sandbox-security.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { normalizeAnyChannelId, normalizeChatChannelId } from "../channels/registry.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey, resolveSessionStorePathCore } from "../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -57,7 +59,7 @@ export async function sandboxExplainCommand(
   const requestedSession = opts.session?.trim();
   const requestedAgent = opts.agent?.trim();
   if (opts.agent !== undefined && !requestedAgent) {
-    throw new Error("--agent must not be blank");
+    throwExpectedCliError("--agent must not be blank");
   }
   const requestedAgentId = requestedAgent ? normalizeAgentId(requestedAgent) : undefined;
   if (requestedAgentId) {
@@ -84,7 +86,7 @@ export async function sandboxExplainCommand(
   const storePath = resolveSessionStorePathCore(cfg.session?.store, {
     agentId: resolvedAgentId,
   });
-  // CLI reads must not join the Gateway's writable SQLite lifecycle (#101290).
+  // CLI reads must not join the Gateway's writable SQLite lifecycle.
   const sessionEntry = await readSessionEntryReadOnlyInWorker({
     agentId: resolvedAgentId,
     sessionKey,
@@ -151,6 +153,19 @@ export async function sandboxExplainCommand(
   const workspaceSource = sessionIsSandboxed ? workspaceLayout.workspaceSource : "direct";
   const usesLocalContainerMounts =
     sandboxCfg.backend.toLowerCase() === "docker" || sandboxCfg.backend.toLowerCase() === "podman";
+  const refusedBinds =
+    sessionIsSandboxed && usesLocalContainerMounts
+      ? [
+          ...iterateSandboxBindRefusals(
+            {
+              ...sandboxCfg.docker,
+              allowedSourceRoots: [workspaceLayout.workspaceDir, workspaceLayout.agentWorkspaceDir],
+            },
+            sandboxCfg.backend,
+          ),
+        ]
+      : [];
+  const refusedBindSpecs = new Set(refusedBinds.map(({ bind }) => bind));
   const workspaceMounts =
     sessionIsSandboxed && usesLocalContainerMounts && sandboxWorkdir
       ? buildSandboxFsMounts({
@@ -160,7 +175,10 @@ export async function sandboxExplainCommand(
           workspaceAccess: sandboxCfg.workspaceAccess,
           containerName: "",
           containerWorkdir: sandboxWorkdir,
-          docker: sandboxCfg.docker,
+          docker: {
+            ...sandboxCfg.docker,
+            binds: sandboxCfg.docker.binds?.filter((bind) => !refusedBindSpecs.has(bind)),
+          },
         })
       : [];
 
@@ -262,6 +280,7 @@ export async function sandboxExplainCommand(
       effectiveHostWorkspaceRoot,
       runtimeWorkdir,
       workspaceMounts,
+      refusedBinds,
       workspaceSource,
       sessionIsSandboxed,
       tools: {
@@ -323,6 +342,12 @@ export async function sandboxExplainCommand(
           mount.writable ? "rw" : "ro",
         )} ${key(terminalText`(${mount.source})`)}`,
       );
+    }
+  }
+  if (payload.sandbox.refusedBinds.length > 0) {
+    lines.push(`  ${err("Refused bind mounts:")}`);
+    for (const { message } of payload.sandbox.refusedBinds) {
+      lines.push(`    - ${value(message)}`);
     }
   }
   lines.push(

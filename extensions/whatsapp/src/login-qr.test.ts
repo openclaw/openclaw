@@ -1,8 +1,10 @@
 import { setImmediate as waitForNextTask, setTimeout as waitMs } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WhatsAppAccountConfig } from "./account-types.js";
 import { getActiveWebListener } from "./active-listener.js";
-import { startWebLoginWithQr, waitForWebLogin } from "./login-qr.js";
+import { recordQrLinkedOwner, startWebLoginWithQr, waitForWebLogin } from "./login-qr.js";
 import { renderQrPngDataUrl } from "./qr-image.js";
 import {
   createWaSocket,
@@ -30,6 +32,20 @@ vi.mock("./session.js", async () => {
   };
 });
 
+const configWrites = vi.hoisted(() => ({
+  current: {} as OpenClawConfig,
+  written: [] as OpenClawConfig[],
+}));
+
+vi.mock("openclaw/plugin-sdk/config-mutation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/config-mutation")>()),
+  mutateConfigFile: async (params: { mutate: (draft: OpenClawConfig) => unknown }) => {
+    const draft = structuredClone(configWrites.current);
+    await params.mutate(draft);
+    configWrites.written.push(draft);
+  },
+}));
+
 vi.mock("./active-listener.js", () => ({
   getActiveWebListener: vi.fn(() => null),
 }));
@@ -46,7 +62,11 @@ const waitForWaConnectionMock = vi.mocked(waitForWaConnection);
 const logoutWebMock = vi.mocked(logoutWeb);
 const renderQrPngDataUrlMock = vi.mocked(renderQrPngDataUrl);
 const linkedResult = { connected: true, message: "✅ Linked! WhatsApp is ready." };
-const noActiveResult = { connected: false, message: "No active WhatsApp login in progress." };
+const noActiveResult = {
+  connected: false,
+  code: "qr-expired",
+  message: "No active WhatsApp login in progress.",
+};
 const refreshedQrMessage = "QR refreshed. Scan the latest code in WhatsApp → Linked Devices.";
 const cleanupFailureMessage =
   "WhatsApp login failed: existing auth could not be cleared. Remove or fix the configured WhatsApp auth directory, then retry login.";
@@ -282,11 +302,11 @@ describe("login-qr", () => {
 
     vi.useFakeTimers();
     vi.setSystemTime(Date.now() + 3 * 60_000 + 1);
-    await expectLoginFailure(
-      waitForWebLogin({ timeoutMs: 1000, accountId }),
-      "The login QR expired. Ask me to generate a new one.",
-      true,
-    );
+    await expect(waitForWebLogin({ timeoutMs: 1000, accountId })).resolves.toEqual({
+      connected: false,
+      code: "qr-expired",
+      message: "The login QR expired. Ask me to generate a new one.",
+    });
     await expect(operationGuard?.()).rejects.toThrow("WhatsApp login is no longer active");
   });
 
@@ -408,10 +428,50 @@ describe("login-qr", () => {
     logoutWebMock.mockClear();
     getActiveWebListenerMock.mockReturnValue({} as never);
     await expect(startQr(accountId)).resolves.toEqual({
+      connected: true,
       message: "WhatsApp is already linked (+15551234567). Say “relink” if you want a fresh QR.",
     });
     expect(createWaSocketMock).toHaveBeenCalledOnce();
     expect(logoutWebMock).not.toHaveBeenCalled();
+  });
+
+  // The one-question setup cannot ask for the owner's number; the link supplies it.
+  it.each<{ name: string; account: WhatsAppAccountConfig; expected?: string[] }>([
+    {
+      name: "adds the linked number to a personal phone's allowlist once",
+      account: { selfChatMode: true, dmPolicy: "allowlist", allowFrom: ["+15550000001"] },
+      // Stored the way the terminal setup stores a typed number.
+      expected: ["+15550000001", "15551234567"],
+    },
+    {
+      name: "leaves an allowlist that already names the linked number",
+      account: { selfChatMode: true, dmPolicy: "allowlist", allowFrom: ["+15551234567"] },
+    },
+    {
+      name: "leaves a separate number's access alone",
+      account: { selfChatMode: false, dmPolicy: "pairing" },
+    },
+  ])("$name when the channel starts after a QR link", async ({ account, expected }) => {
+    const cfg: OpenClawConfig = { channels: { whatsapp: { accounts: { [accountId]: account } } } };
+    configWrites.current = cfg;
+    configWrites.written = [];
+    const owner = { cfg, accountId, e164: "+15551234567" };
+    // A start that no QR link preceded is not a link.
+    await recordQrLinkedOwner(owner);
+    const login = Promise.withResolvers<void>();
+    waitForWaConnectionMock.mockReturnValueOnce(login.promise);
+    authExists(false, true, true);
+    const start = await scanQr(accountId);
+    const waiting = waitForQr(start.qrDataUrl, accountId);
+    login.resolve();
+    await expect(waiting).resolves.toEqual(linkedResult);
+
+    await recordQrLinkedOwner(owner);
+    await recordQrLinkedOwner(owner);
+
+    expect(
+      configWrites.written.map((next) => next.channels?.whatsapp?.accounts?.[accountId]?.allowFrom),
+    ).toEqual(expected ? [expected] : []);
   });
 
   it("caps oversized wait timeouts to a timer-safe delay", async () => {
@@ -423,6 +483,7 @@ describe("login-qr", () => {
     await vi.advanceTimersByTimeAsync(MAX_TIMER_TIMEOUT_MS);
     await expect(resultPromise).resolves.toEqual({
       connected: false,
+      code: "wait-timeout",
       message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
     });
   });
@@ -444,6 +505,7 @@ describe("login-qr", () => {
       await vi.advanceTimersByTimeAsync(2000);
       expect(settled).toHaveBeenCalledWith({
         connected: false,
+        code: "wait-timeout",
         message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
       });
     } finally {
@@ -570,6 +632,7 @@ describe("login-qr", () => {
 
       await expect(waiter).resolves.toEqual({
         connected: false,
+        code: "qr-expired",
         message: "Login ended without a connection.",
       });
     } finally {

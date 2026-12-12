@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/config.js";
 import type { ModelProviderConfig } from "../../../config/types.models.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import * as pluginEnable from "../../../plugins/enable.js";
 import type { ProviderAuthMethod } from "../../../plugins/types.js";
 import "../../../system-agent/setup-inference-credentials.js";
@@ -163,7 +164,10 @@ describe("applyNonInteractivePluginProviderChoice", () => {
         expect(ensureModelSelectionRuntimePlugins).not.toHaveBeenCalled();
         expect(baseConfig).toEqual(original);
         baseConfig = expectDefined(
-          migrateLegacyConfig(baseConfig, { sourceConfigBeforeMigrations: baseConfig }).config,
+          migrateLegacyConfig(baseConfig, {
+            sourceConfigBeforeMigrations: baseConfig,
+            pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+          }).config,
           "migrated config",
         );
       }

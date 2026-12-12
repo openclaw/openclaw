@@ -34,7 +34,7 @@ function identifiedClient(profileId: string, scopes: string[] = ["operator.read"
   };
 }
 
-test("sessions.preview widens past filtered tool rows within the requested text budget", async () => {
+test("sessions.preview widens past filtered tool rows and internal notices within the requested text budget", async () => {
   const { storePath } = await createSessionStoreDir();
   const sessionId = "sess-preview";
   await writeSessionStore({ entries: { "agent:main:main": sessionStoreEntry(sessionId) } });
@@ -51,6 +51,16 @@ test("sessions.preview widens past filtered tool rows within the requested text 
           content: `tool ${index}`,
         })),
         { role: "assistant", content: "Forecast ready" },
+        {
+          role: "user",
+          content: "Exec completed (job-1, code 0) :: private output",
+          provenance: { kind: "internal_system", sourceTool: "exec" },
+        },
+        {
+          role: "user",
+          content: "private child settlement",
+          provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+        },
       ].map((message) => ({ message })),
     },
   );

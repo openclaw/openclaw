@@ -22,12 +22,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 
 internal enum class ChatRealtimeTalkLaunch {
   RequestPermission,
@@ -93,13 +95,14 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
       },
     )
   }
+  val scope = rememberCoroutineScope()
   val requestMicPermission =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      if (!granted) return@rememberLauncherForActivityResult
-      if (currentTalkSetup.requiresSetup) {
-        showSetupMessage()
-      } else {
-        viewModel.setTalkModeEnabled(true)
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+      // An empty result is a canceled prompt. Only an explicit denial can offer Settings.
+      when (result[Manifest.permission.RECORD_AUDIO]) {
+        true -> if (currentTalkSetup.requiresSetup) showSetupMessage() else viewModel.setTalkModeEnabled(true)
+        false -> scope.launch { viewModel.showSettingsForPermanentDenials(result) }
+        null -> Unit
       }
     }
 
@@ -110,7 +113,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
         requiresSetup = talkSetupReadiness.launch.requiresSetup,
       )
     ) {
-      ChatRealtimeTalkLaunch.RequestPermission -> requestMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+      ChatRealtimeTalkLaunch.RequestPermission -> requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
       ChatRealtimeTalkLaunch.ShowSetupMessage -> showSetupMessage()
       ChatRealtimeTalkLaunch.StartTalk -> viewModel.setTalkModeEnabled(true)
     }

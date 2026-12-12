@@ -73,22 +73,23 @@ describe("gateway config tool routing", () => {
     },
   );
 
-  it.each([{ gatewayUrl: "ws://127.0.0.1:18789" }])(
-    "preserves explicit transport options %j",
-    async (overrides) => {
-      await runAsCaller(() => read("config.get", { ...overrides, timeoutMs: 2345 }));
+  it("keeps config reads on the hosted Gateway when arguments name another Gateway", async () => {
+    await runAsCaller(() =>
+      read("config.get", {
+        gatewayUrl: "ws://127.0.0.1:18789",
+        gatewayToken: "model-supplied-token",
+        timeoutMs: 2345,
+      }),
+    );
 
-      expect(callGateway).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          url: overrides.gatewayUrl,
-          token: undefined,
-          timeoutMs: 2345,
-          scopes: ["operator.read"],
-        }),
-      );
-      expect(handleGatewayRequest).not.toHaveBeenCalled();
-    },
-  );
+    expect(handleGatewayRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        req: expect.objectContaining({ method: "config.get" }),
+        context,
+      }),
+    );
+    expect(callGateway).not.toHaveBeenCalled();
+  });
 
   it("preserves schema misses from the in-process router", async () => {
     handleGatewayRequest.mockImplementationOnce(async ({ respond }) => {

@@ -1,9 +1,7 @@
 import {
   type CachePointBlock,
   CacheTTL,
-  BedrockRuntimeClient,
-  type BedrockRuntimeClientConfig,
-  BedrockRuntimeServiceException,
+  type BedrockRuntimeClient,
   type ContentBlock,
   type ContentBlockDeltaEvent,
   type ContentBlockStartEvent,
@@ -19,8 +17,8 @@ import {
   type ToolConfiguration,
   ToolResultStatus,
 } from "@aws-sdk/client-bedrock-runtime";
-import { NodeHttpHandler } from "@smithy/node-http-handler";
 import type { DocumentType } from "@smithy/types";
+import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   adjustMaxTokensForThinking,
@@ -28,7 +26,6 @@ import {
   buildBaseOptions,
   calculateCost,
   clampReasoning,
-  createHttpProxyAgentsForTarget,
   createToolArgumentPreviewSchedule,
   hasRuntimeContextMarker,
   parseStreamingJson,
@@ -56,9 +53,12 @@ import {
   requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import type { ConverseProxyTransportFactory } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   applyAnthropicRefusal,
+  applyAnthropicThinkingBindingControls,
   createDeferredEventBuffer,
   notifyLlmRequestActivity,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -73,11 +73,9 @@ import {
   notifyProviderHttpMetadata,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
-import {
-  asOptionalRecord,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveBedrockRuntimeAuth } from "./aws-credential-refresh.js";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createBedrockStreamClient, getConfiguredBedrockRegion } from "./bedrock-client.js";
+import { formatBedrockError, readBedrockRejectedEarlierItem } from "./bedrock-error.js";
 import {
   resolveBedrockCachePoint,
   resolveBedrockCacheRetention,
@@ -86,8 +84,8 @@ import {
 } from "./bedrock-options.js";
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
-  isClaude5BedrockModel,
-  resolveBedrockClaudeThinkingProfile,
+  isAmazonErgoModel,
+  resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -129,18 +127,20 @@ function resolveAdaptiveBedrockMaxTokens(
   return OPENCLAW_FALLBACK_MODEL_MAX_TOKENS.has(model.maxTokens) ? undefined : model.maxTokens;
 }
 
-const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> = (
-  model,
-  context,
-  options = {},
-) => {
+function streamBedrock(
+  model: Model<"bedrock-converse-stream">,
+  context: Context,
+  options: BedrockOptions = {},
+  transport?: ConverseProxyTransportFactory,
+) {
   const stream = new AssistantMessageEventStream();
 
   void (async () => {
     const output = buildAssistantMessage({
       model: { api: "bedrock-converse-stream", provider: model.provider, id: model.id },
       content: [],
-      usage: createEmptyTransportUsage(),
+      // A stream without a metadata event measured nothing; handleMetadata replaces this.
+      usage: { ...createEmptyTransportUsage(), contextUsage: { state: "unavailable" } },
       stopReason: "stop",
     });
 
@@ -148,7 +148,7 @@ const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
     const fable5 = resolveClaudeFable5ModelIdentity(model) !== undefined;
     // Claude classifiers may refuse after partial output. Hold every event until
     // messageStop proves the response is safe to expose.
-    const refusalBuffer = isClaude5BedrockModel(model)
+    const refusalBuffer = usesClaude5RequestContract(model)
       ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
       : undefined;
     const eventSink = refusalBuffer ?? stream;
@@ -358,58 +358,17 @@ const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
       }
     }
 
-    const config: BedrockRuntimeClientConfig = {
-      profile: options.profile,
-      ...resolveBedrockRuntimeAuth(options.bearerToken),
-    };
-    const configuredRegion = getConfiguredBedrockRegion(options);
-    const requestRegion = options.region || getBedrockModelArnRegion(model.id) || configuredRegion;
-    const hasConfiguredProfile = hasConfiguredBedrockProfile(options);
-    const endpointRegion = getStandardBedrockEndpointRegion(model.baseUrl);
-    const useExplicitEndpoint = !endpointRegion || (!requestRegion && !hasConfiguredProfile);
-
-    // Only pin standard AWS Bedrock runtime endpoints when no region/profile is configured.
-    // This preserves custom endpoints (VPC/proxy) from #3402 without forcing built-in
-    // catalog defaults such as us-east-1 to override AWS_REGION/AWS_PROFILE.
-    if (useExplicitEndpoint) {
-      config.endpoint = model.baseUrl;
-    }
-
-    // Region resolution: explicit option > model ARN > env vars > SDK default chain.
-    // When AWS_PROFILE is set, leave region undefined so the SDK can resolve it.
-    if (requestRegion) {
-      config.region = requestRegion;
-    } else if (endpointRegion && useExplicitEndpoint) {
-      config.region = endpointRegion;
-    } else if (!hasConfiguredProfile) {
-      config.region = "us-east-1";
-    }
-
-    const proxyAgents = createHttpProxyAgentsForTarget(model.baseUrl);
-    if (proxyAgents) {
-      // Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
-      // on `http2` module and has no support for http agent.
-      // Use NodeHttpHandler to support HTTP(S) proxy agents.
-      config.requestHandler = new NodeHttpHandler(proxyAgents);
-    } else if (process.env.AWS_BEDROCK_FORCE_HTTP1 === "1") {
-      // Some custom endpoints require HTTP/1.1 instead of HTTP/2
-      config.requestHandler = new NodeHttpHandler();
-    }
-
     let client: BedrockRuntimeClient | undefined;
+    let sentMessages = 0;
     try {
       options.signal?.throwIfAborted();
-      client = new BedrockRuntimeClient(config);
+      client = await createBedrockStreamClient(model, options, transport);
       const cachePolicy = resolveBedrockPromptCachePolicy(model);
       const cacheRetention = resolveBedrockCacheRetention(cachePolicy, options.cacheRetention);
       const cachePoint = resolveBedrockCachePoint(cachePolicy, cacheRetention);
       const additionalModelRequestFields = buildAdditionalModelRequestFields(model, options);
-      const thinking = (additionalModelRequestFields as Record<string, unknown> | undefined)
-        ?.thinking;
-      const sendsAdaptiveThinking =
-        thinking !== null &&
-        typeof thinking === "object" &&
-        (thinking as { type?: unknown }).type === "adaptive";
+      const thinking = asOptionalRecord(asOptionalRecord(additionalModelRequestFields)?.thinking);
+      const sendsAdaptiveThinking = thinking?.type === "adaptive";
       const toolConfig = convertToolConfig(
         context.tools,
         fable5 || sendsAdaptiveThinking
@@ -430,13 +389,14 @@ const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
         },
         toolConfig,
         additionalModelRequestFields,
-        ...(isClaude5BedrockModel(model)
+        ...(usesClaude5RequestContract(model)
           ? { additionalModelResponseFieldPaths: ["/stop_details"] }
           : {}),
         ...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
       };
       const nextCommandInput = await applyProviderPayloadHook(options, commandInput, model);
       commandInput = nextCommandInput as typeof commandInput;
+      sentMessages = commandInput.messages?.length ?? 0;
       const command = new ConverseStreamCommand(commandInput);
 
       const response = await client.send(command, { abortSignal: options.signal });
@@ -554,6 +514,13 @@ const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
           }
           // Keep the name-prefixed message that downstream matchers rely on.
           output.errorMessage = formatBedrockError(error);
+          const rejectedEarlierItem =
+            output.stopReason === "error"
+              ? readBedrockRejectedEarlierItem(output.errorMessage, sentMessages)
+              : undefined;
+          if (rejectedEarlierItem) {
+            output.rejectedEarlierItem = rejectedEarlierItem;
+          }
         },
       });
     } finally {
@@ -563,36 +530,36 @@ const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
   })();
 
   return stream;
-};
-
-/**
- * Human-readable prefixes for Bedrock SDK exception names.
- * The downstream retry logic in agent-session matches patterns like
- * `server.?error` and `service.?unavailable`, so we preserve the legacy
- * prefix format rather than using the raw SDK exception name.
- */
-const BEDROCK_ERROR_PREFIXES: Record<string, string> = {
-  InternalServerException: "Internal server error",
-  ModelStreamErrorException: "Model stream error",
-  ValidationException: "Validation error",
-  ThrottlingException: "Throttling error",
-  ServiceUnavailableException: "Service unavailable",
-};
-
-function formatBedrockError(error: unknown): string {
-  const message = error instanceof Error ? error.message : JSON.stringify(error);
-  if (error instanceof BedrockRuntimeServiceException) {
-    const prefix = BEDROCK_ERROR_PREFIXES[error.name] ?? error.name;
-    return `${prefix}: ${message}`;
-  }
-  return message;
 }
 
 export const streamSimpleBedrock: StreamFunction<"bedrock-converse-stream", SimpleStreamOptions> = (
   model,
   context,
   options,
-) => {
+) => streamSimpleBedrockWithTransport(model, context, options);
+
+/** Same native machinery, with one explicit caller-owned serialized HTTP transport. */
+export function createConverseStreamFn(transport: ConverseProxyTransportFactory): StreamFn {
+  return (model, context, options) => {
+    if (model.api !== "bedrock-converse-stream") {
+      throw new Error("Converse transport requires the bedrock-converse-stream API");
+    }
+    return streamSimpleBedrockWithTransport(
+      // SAFETY: The API check above narrows the generic model to the native Converse model contract.
+      model as Model<"bedrock-converse-stream">,
+      context,
+      options,
+      transport,
+    );
+  };
+}
+
+function streamSimpleBedrockWithTransport(
+  model: Model<"bedrock-converse-stream">,
+  context: Context,
+  options?: SimpleStreamOptions,
+  transport?: ConverseProxyTransportFactory,
+) {
   const base: BedrockOptions = {
     ...options,
     ...buildBaseOptions(model, options, undefined),
@@ -601,7 +568,7 @@ export const streamSimpleBedrock: StreamFunction<"bedrock-converse-stream", Simp
     base.maxTokens = resolveAdaptiveBedrockMaxTokens(model, base.maxTokens);
     base.reasoning = options?.reasoning;
     base.thinkingBudgets = options?.thinkingBudgets;
-    return streamBedrock(model, context, base);
+    return streamBedrock(model, context, base, transport);
   }
   if (!options?.reasoning || options.reasoning === "off") {
     base.reasoning =
@@ -613,7 +580,7 @@ export const streamSimpleBedrock: StreamFunction<"bedrock-converse-stream", Simp
     if (base.reasoning === "high" || supportsAdaptiveThinking(model)) {
       base.maxTokens = resolveAdaptiveBedrockMaxTokens(model, base.maxTokens);
     }
-    return streamBedrock(model, context, base);
+    return streamBedrock(model, context, base, transport);
   }
 
   base.reasoning = options.reasoning;
@@ -640,23 +607,7 @@ export const streamSimpleBedrock: StreamFunction<"bedrock-converse-stream", Simp
       }
     }
   }
-  return streamBedrock(model, context, base);
-};
-
-function resolveClaudeProfileNameModelId(modelName?: string): string | undefined {
-  const normalized =
-    modelName
-      ?.trim()
-      .toLowerCase()
-      .replace(/[\s_.:]+/g, "-") ?? "";
-  if (!normalized.includes("claude")) {
-    return undefined;
-  }
-  const family =
-    /(?:fable-5|mythos-(?:5|preview)|opus-(?:5|4-(?:6|7|8))|sonnet-(?:5|4-6))(?:$|-)/.exec(
-      normalized,
-    )?.[0];
-  return family ? `claude-${family.replace(/-$/, "")}` : undefined;
+  return streamBedrock(model, context, base, transport);
 }
 
 function isClaudeMythosPreviewModelId(modelId?: string): boolean {
@@ -670,30 +621,22 @@ function isClaudeMythosPreviewModelId(modelId?: string): boolean {
 
 /** Check canonical metadata and profile names for adaptive Claude support. */
 function supportsAdaptiveThinking(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
   return (
     supportsClaudeAdaptiveThinking(model) ||
-    supportsClaudeAdaptiveThinking({ id: profileModelId }) ||
     isClaudeMythosPreviewModelId(resolveClaudeModelIdentity(model))
   );
 }
 
 function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
   return (
     requiresClaudeMandatoryAdaptiveThinking(model) ||
-    requiresClaudeMandatoryAdaptiveThinking({ id: profileModelId }) ||
     isClaudeMythosPreviewModelId(resolveClaudeModelIdentity(model)) ||
-    resolveClaudeSonnet5ModelIdentity(model) !== undefined ||
-    resolveClaudeSonnet5ModelIdentity({ id: profileModelId }) !== undefined
+    resolveClaudeSonnet5ModelIdentity(model) !== undefined
   );
 }
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
-  const defaultLevel =
-    resolveBedrockClaudeThinkingProfile(model.id, model.params).defaultLevel ??
-    resolveBedrockClaudeThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "")
-      .defaultLevel;
+  const defaultLevel = resolveBedrockThinkingProfile(model.id, model.params).defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":
@@ -709,19 +652,11 @@ function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">
 }
 
 function supportsNativeXhighEffort(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
-  return (
-    supportsClaudeNativeXhighEffort(model) ||
-    supportsClaudeNativeXhighEffort({ id: profileModelId })
-  );
+  return supportsClaudeNativeXhighEffort(model);
 }
 
 function supportsNativeMaxEffort(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
-  return (
-    supportsBedrockNativeMaxEffort(model.id, model.params) ||
-    supportsBedrockNativeMaxEffort(profileModelId ?? "")
-  );
+  return supportsBedrockNativeMaxEffort(model.id, model.params);
 }
 
 function mapThinkingLevelToEffort(
@@ -982,10 +917,10 @@ function convertMessages(
 
         const toolResults = group.map((resultMessage) => createBedrockToolResult(resultMessage));
 
-        // GPT-5.6 Sol accepts user images but rejects images nested in tool results.
-        // Keep all tool outputs contiguous before labeled images, without rewriting history.
+        // Only Claude keeps tool-result images nested; other routes reject or do not document them.
+        // Keep tool outputs contiguous before labeled images, without rewriting history.
         const attachedImages: ContentBlock[] = [];
-        const userContent: ContentBlock[] = model.id.includes("openai.gpt-5.6-sol")
+        const userContent: ContentBlock[] = !isAnthropicClaudeModel(model)
           ? toolResults.map((block): ContentBlock => {
               const images: ContentBlock[] = [];
               const content = (block.toolResult.content ?? []).filter((part) => {
@@ -1071,40 +1006,6 @@ function convertToolConfig(
   return { tools: bedrockTools, toolChoice: bedrockToolChoice };
 }
 
-function getBedrockModelArnRegion(modelId: string): string | undefined {
-  return /^arn:aws(?:-[a-z0-9-]+)?:bedrock:([a-z0-9-]+):/.exec(modelId)?.[1];
-}
-
-function getConfiguredBedrockRegion(options: BedrockOptions): string | undefined {
-  if (typeof process === "undefined") {
-    return options.region;
-  }
-
-  return (
-    options.region ||
-    normalizeOptionalString(process.env.AWS_REGION) ||
-    normalizeOptionalString(process.env.AWS_DEFAULT_REGION)
-  );
-}
-
-function hasConfiguredBedrockProfile(options: BedrockOptions): boolean {
-  if (options.profile) {
-    return true;
-  }
-  if (typeof process === "undefined") {
-    return false;
-  }
-
-  return Boolean(process.env.AWS_PROFILE);
-}
-
-function getStandardBedrockEndpointRegion(baseUrl: string | undefined): string | undefined {
-  const hostname = baseUrl ? URL.parse(baseUrl)?.hostname : undefined;
-  return hostname
-    ?.toLowerCase()
-    .match(/^bedrock-runtime(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/)?.[1];
-}
-
 function isGovCloudBedrockTarget(
   model: Model<"bedrock-converse-stream">,
   options: BedrockOptions,
@@ -1122,6 +1023,13 @@ function buildAdditionalModelRequestFields(
   model: Model<"bedrock-converse-stream">,
   options: BedrockOptions,
 ): DocumentType | undefined {
+  if (isAmazonErgoModel(model)) {
+    const effort = options.reasoning;
+    // Ergo always reasons; lower unsupported off/minimal requests, never send "none".
+    return effort
+      ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
+      : undefined;
+  }
   // Mandatory-adaptive Claude routes preserve the public `off` control by
   // lowering effort instead of silently falling back to the route's default.
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
@@ -1147,14 +1055,17 @@ function buildAdditionalModelRequestFields(
   if (isAnthropicClaudeModel(model)) {
     // GovCloud Bedrock currently rejects the Claude thinking.display field.
     // Omit it there until the GovCloud Converse schema catches up.
-    const display = isGovCloudBedrockTarget(model, options)
-      ? undefined
-      : (options.thinkingDisplay ?? "summarized");
+    const govCloud = isGovCloudBedrockTarget(model, options);
+    const display = govCloud ? undefined : (options.thinkingDisplay ?? "summarized");
     if (supportsAdaptiveThinking(model)) {
-      return {
+      const fields = {
         thinking: { type: "adaptive", ...(display !== undefined ? { display } : {}) },
         output_config: { effort: mapThinkingLevelToEffort(model, reasoning) },
       };
+      // Same controls as direct API-key requests; GovCloud keeps rejection recovery for the
+      // same schema lag as display.
+      const binding = govCloud ? undefined : applyAnthropicThinkingBindingControls(fields, "");
+      return binding ? { ...fields, anthropic_beta: binding["anthropic-beta"].split(",") } : fields;
     }
     const defaultBudgets: Record<ThinkingLevel, number> = {
       minimal: 1024,
@@ -1216,5 +1127,3 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   }
   return bytes;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -22,6 +22,7 @@ import {
   systemAgentRuntimeFailureGuidance,
   systemAgentTerminalFailureGuidance,
 } from "./inference-run-errors.js";
+import type { SystemAgentOperation } from "./operation-types.js";
 import type { SystemAgentProposalRef } from "./operator-approval.js";
 import { createSystemAgentUserTurnRecorder } from "./user-turn-transcript.js";
 import {
@@ -48,6 +49,8 @@ type SystemAgentTurnReply = {
   text: string;
   /** Interactive handoff the tool requested; the host chat executes it. */
   directive?: SystemAgentTurnDirective;
+  /** Direct-chat proposal this turn newly staged; the host shows its exact description. */
+  stagedProposal?: SystemAgentOperation;
 };
 
 export type SystemAgentTurnRunner = (params: {
@@ -66,6 +69,8 @@ export type SystemAgentSession = {
   verifiedInference: SystemAgentVerifiedInferenceBinding;
   /** Host-owned pending-proposal fingerprint; see system-agent-tool.ts. */
   proposalRef: SystemAgentProposalRef;
+  /** Latest host Template output for embedded/native continuation; never authority. */
+  templateResult?: string;
   /** Native CLI continuity, bound to the exact configured model/auth owner route. */
   cliSession?: {
     routeKey: string;
@@ -91,6 +96,7 @@ export function createSystemAgentSession(
 export async function cleanupSystemAgentSession(session: SystemAgentSession): Promise<void> {
   delete session.cliSession;
   delete session.sessionManager;
+  delete session.templateResult;
 }
 
 type SystemAgentTurnParams = Parameters<SystemAgentTurnRunner>[0];
@@ -301,6 +307,7 @@ export async function runSystemAgentTurn(
   // Directives are per-turn: the tool records at most one interactive handoff
   // and the engine executes it after the reply.
   const directiveRef: { current?: SystemAgentTurnDirective } = {};
+  const proposalBefore = params.session.proposalRef.current;
   const systemAgentTool = {
     agentId: plan.agentId,
     surface: params.surface,
@@ -400,9 +407,13 @@ export async function runSystemAgentTurn(
     if (!text) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
+    const proposal = params.session.proposalRef;
     return {
       text,
       ...(directiveRef.current ? { directive: directiveRef.current } : {}),
+      ...(!params.operatorApprovalOnly && proposal.current !== proposalBefore && proposal.operation
+        ? { stagedProposal: proposal.operation }
+        : {}),
     };
   } catch (error) {
     // A failed run may have registered a proposal or returned a CLI session id

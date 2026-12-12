@@ -1,4 +1,5 @@
 import {
+  getCronFeedback,
   loadCronJobsPage,
   loadCronScopeStats,
   loadCronStatus,
@@ -6,6 +7,7 @@ import {
 } from "../../lib/cron/index.ts";
 import type { CronState } from "../../lib/cron/types.ts";
 import type { GatewayMethodOperatorScope } from "../../lib/gateway-methods.ts";
+import { showToast } from "../../lib/toast.ts";
 
 export type AgentCronRead = {
   scope: CronState;
@@ -129,16 +131,23 @@ export function createAgentCronPresenter(deps: {
     const scope = deps.currentState();
     if (
       !deps.canCall("cron.run", "operator.admin") ||
-      scope.cronBusy ||
+      scope.cronMutations.size > 0 ||
       !scope.cronJobs.some((job) => job.id === jobId)
     ) {
       return undefined;
     }
     command = status = summary = null;
-    const admitted = read((current) => runCronJob(current, jobId, "force"));
+    const lifetime = retirement;
+    const admitted = read((current) =>
+      runCronJob(current, jobId, (message) => {
+        if (retirement === lifetime && deps.currentState() === scope) {
+          showToast({ severity: "error", message });
+        }
+      }),
+    );
     const receipt = {
       ...admitted,
-      completion: admitted.completion.then(() => scope.cronError ?? undefined),
+      completion: admitted.completion.then(() => getCronFeedback(scope, "cronError") ?? undefined),
     };
     const settle = () => {
       if (deps.currentState() === scope) {

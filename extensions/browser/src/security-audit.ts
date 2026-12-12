@@ -79,7 +79,7 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
           ctx.config.gateway?.auth?.password,
           ctx.config.secrets?.defaults,
         )));
-  if (!tokenConfigured && !passwordConfigured) {
+  if (explicitAuthMode !== "trusted-proxy" && !tokenConfigured && !passwordConfigured) {
     findings.push({
       checkId: "browser.control_no_auth",
       severity: "critical" as const,

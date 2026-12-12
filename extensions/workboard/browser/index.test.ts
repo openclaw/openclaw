@@ -169,13 +169,18 @@ it("keeps catalog navigation ordered and disambiguates names only while boards s
   connection.canWrite = false;
   expect(operationsNavigation.actions?.map(({ id }) => id)).toEqual(["pin"]);
   connection.canWrite = true;
+  boards = [{ ...operations, total: 1, active: 0, archived: 1 }, sessions];
+  await change();
+  expect(operationsNavigation.actions?.map(({ id }) => id)).toEqual(["pin"]);
+  boards = [operations, sessions];
   register.mockClear();
   await change();
   expect(register).not.toHaveBeenCalled();
+  expect(operationsNavigation.actions?.map(({ id }) => id)).toEqual(["pin", "delete"]);
 
   await showBoards(
     [sessions, { ...operations, name: "Alpha", icon: "kanban", color: "green" }],
-    ["Alpha (sessions)", "Alpha (cards)"],
+    ["Alpha (Sessions)", "Alpha (Cards)"],
   );
   expect(boardNavigation().map(({ id }) => id)).toEqual(["board-sessions", "board-ops"]);
   expect(navigation("ops").icon).toBe("kanban");
@@ -237,7 +242,7 @@ it.each(["open", "another board", "hidden"] as const)(
     expect(document.querySelector("[data-test-dialog]")).toBeNull();
     if (presentation === "open") {
       expect(host.navigation.openPage).toHaveBeenCalledExactlyOnceWith(
-        { id: "workboard", path: [] },
+        { id: "workboard", path: ["other"] },
         { replace: true, preserveSearch: true },
       );
     } else {
@@ -251,7 +256,13 @@ it("keeps a board and its pin when deletion is canceled, refused, or fails", asy
   const operations = makeBoard("ops", { name: "Operations" });
   request.mockImplementation(async (method: string) => {
     if (method === "workboard.boards.delete") {
-      throw new Error("board still has cards; archive it or move/delete the cards first.");
+      throw Object.assign(
+        new Error("board still has cards; archive it or move/delete the cards first."),
+        {
+          code: "workboard_error",
+          gatewayCode: "workboard_error",
+        },
+      );
     }
     return { cards: [], boards: [operations] };
   });
@@ -261,12 +272,14 @@ it("keeps a board and its pin when deletion is canceled, refused, or fails", asy
   clickDialog(false);
   await cancel;
   const pending = action.run();
-  connection.canWrite = false;
-  clickDialog(true);
-  await vi.advanceTimersByTimeAsync(0);
-  expectError("Connect with write access");
-  expect(deleteCalls()).toHaveLength(0);
-  connection.canWrite = true;
+  for (const prerequisite of ["connected", "canWrite"] as const) {
+    connection[prerequisite] = false;
+    clickDialog(true);
+    await tick();
+    expectError("Couldn’t delete this board. Connect to the Gateway with write access.");
+    expect(deleteCalls()).toHaveLength(0);
+    connection[prerequisite] = true;
+  }
   clickDialog(true);
   await vi.advanceTimersByTimeAsync(0);
   expectError("board still has cards");
@@ -291,9 +304,62 @@ it("keeps a board and its pin when deletion is canceled, refused, or fails", asy
   expect(registrations.has("navigation/board-ops")).toBe(true);
   expect(host.ui.unpinNavigation).not.toHaveBeenCalled();
   expect(host.navigation.openPage).not.toHaveBeenCalled();
+  expect(host.ui.showToast).not.toHaveBeenCalled();
   clickDialog(false);
   await pending;
 });
+
+it.each([false, true])(
+  "toasts only the marked refusal from an open confirmation (closed: %s)",
+  async (closed) => {
+    const { host, registrations } = fixture;
+    const deletion = createDeferred<unknown>();
+    request.mockImplementation(async (method: string) =>
+      method === "workboard.boards.delete"
+        ? deletion.promise
+        : { boards: [makeBoard("ops", { name: "Operations" })] },
+    );
+    await activate();
+    const pending = deleteAction().run();
+    expect(deleteCalls()).toHaveLength(0);
+    clickDialog(true);
+    expect(deleteCalls()).toEqual([["workboard.boards.delete", { id: "ops" }]]);
+    if (closed) {
+      fixture.dispose();
+      await pending;
+    }
+    deletion.reject(
+      Object.assign(
+        new Error("board still has cards; archive it or move/delete the cards first."),
+        {
+          code: "workboard_error",
+          gatewayCode: "workboard_error",
+          details: { type: "workboard_board_not_empty" },
+        },
+      ),
+    );
+    await tick();
+    expect(document.querySelector("[role=alert]")).toBeNull();
+    expect(host.ui.unpinNavigation).not.toHaveBeenCalled();
+    expect(host.navigation.openPage).not.toHaveBeenCalled();
+    if (closed) {
+      expect(host.ui.showToast).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-test-dialog]")).toBeNull();
+      return;
+    }
+    expect(host.ui.showToast).toHaveBeenCalledExactlyOnceWith({
+      message:
+        "Couldn’t delete “Operations”: board still has cards; archive it or move/delete the cards first.",
+      severity: "error",
+      placement: "action",
+    });
+    expect(registrations.has("navigation/board-ops")).toBe(true);
+    expect(dialogButton(true).disabled).toBe(false);
+    clickDialog(false);
+    await pending;
+    expect(deleteCalls()).toHaveLength(1);
+  },
+);
 
 it("disambiguates a created board and its sibling before pinning through a stale catalog completion", async () => {
   const { host, registrations } = fixture;
@@ -344,8 +410,8 @@ it("disambiguates a created board and its sibling before pinning through a stale
   form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.advanceTimersByTimeAsync(0);
   expect(host.ui.pinNavigation).toHaveBeenCalledExactlyOnceWith("board-created");
-  expect(pinnedNavigation).toMatchObject(navigationItem("created", "Created (cards)", "rocket"));
-  expect(siblingAtPin).toMatchObject({ label: "Created (sessions)" });
+  expect(pinnedNavigation).toMatchObject(navigationItem("created", "Created (Cards)", "rocket"));
+  expect(siblingAtPin).toMatchObject({ label: "Created (Sessions)" });
 
   stale.resolve({ cards: [], boards: [existing] });
   await vi.advanceTimersByTimeAsync(0);

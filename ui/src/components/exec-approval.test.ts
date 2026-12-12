@@ -288,6 +288,15 @@ describe("openclaw-exec-approval", () => {
     },
   );
 
+  it("allows the creator's exact request by keyboard without broad approvals", async () => {
+    const { onDecision, modal } = await renderOpenedApproval(
+      createExecRequest({ canDecide: true }),
+      { canGrant: false },
+    );
+    modal.dispatchEvent(chord("Enter"));
+    expect(onDecision).toHaveBeenCalledWith("approval-1", "allow-once");
+  });
+
   it("keeps the displayed approval pinned when an older request arrives", async () => {
     const newer = createExecRequest({ id: "approval-newer", createdAtMs: 2_000 });
     const older = createExecRequest({ id: "approval-older", createdAtMs: 1_000 });
@@ -390,5 +399,18 @@ describe("openclaw-exec-approval", () => {
     await rendered.approval.updateComplete;
 
     expect(container.querySelector("openclaw-modal-dialog")).toBeNull();
+  });
+
+  it("returns focus to the supplied opener when focus moved before the dialog mounted", async () => {
+    const { approval } = await renderApproval();
+    const opener = container.appendChild(document.createElement("button"));
+    const laterFocus = container.appendChild(document.createElement("input"));
+    laterFocus.focus();
+
+    approval.show({ opener, pane: null });
+    const { dialog } = await getRenderedModalDialog(container);
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+
+    expect(document.activeElement).toBe(opener);
   });
 });

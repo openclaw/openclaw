@@ -39,6 +39,7 @@ export async function sendMcpAppNewConversation(
         agentId,
         message: turn.text,
         attachments: buildChatApiAttachments(turn.attachments),
+        widgetPrompt: true,
       },
       { signal },
     );
@@ -50,7 +51,7 @@ export async function sendMcpAppNewConversation(
       client,
       agentId,
       result,
-      turn,
+      turn: { ...turn, widgetPrompt: true },
       navigation: new StartedSessionNavigation(),
       instant: undefined,
       isCurrent: current,

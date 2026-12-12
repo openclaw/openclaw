@@ -1,6 +1,9 @@
 import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { forceKillChildProcessTree } from "../process/child-process-tree.js";
+import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
+import type { ManagedHandoffParentStore } from "./update-managed-service-handoff-worker.js";
 
 // The private admission pipe must not change the installed CLI's stdin lifetime.
 const HANDOFF_COMMAND_RUNNER_SCRIPT = String.raw`
@@ -266,7 +269,15 @@ async function runOwnedUpdateCommand(phase, commandArgv, timeoutMs, cwd = params
     clearInterval(leaseWatch);
     clearTimeout(admissionDeadline);
     if (params.action !== "triage" && !bindManagedUpdateLeaseToProcess(process.pid, runnerIdentity)) {
-      throw new Error("managed update command lease binding was lost");
+      // A killed updater can leave the candidate worker it bound still holding this run's
+      // child lease. Join that worker within the recovery budget, then reclaim the claim.
+      const deadline = performance.now() + params.recoveryTimeoutMs;
+      while (phase === "update" && !terminationRequested && performance.now() < deadline &&
+        hasManagedUpdateLease() && leaseStore.hasUnsettledChildren(managedUpdateLease)) await sleep(250);
+      if (phase !== "update" || !bindManagedUpdateLeaseToProcess(process.pid, runnerIdentity)) {
+        throw new Error("managed update command lease binding was lost");
+      }
+      appendLog("managed update command child lease settled after the updater exited");
     }
     if (exit.error) throw exit.error;
     appendLog(
@@ -320,6 +331,28 @@ export type HandoffChild = ChildProcess & {
   stdin: NonNullable<ChildProcess["stdin"]>;
   stdout: NonNullable<ChildProcess["stdout"]>;
 };
+
+export async function resolveHandoffLauncherStartIdentity(
+  child: HandoffChild,
+  store: Pick<ManagedHandoffParentStore, "processIdentity">,
+): Promise<string> {
+  // Failed spawn handles are not processes and must never be signalled.
+  if (!child.pid) {
+    await once(child, "spawn");
+  }
+  try {
+    const identity = child.pid
+      ? (await store.processIdentity(child.pid, child.spawnargs)).startIdentity
+      : null;
+    if (identity === null) {
+      throw new Error("managed update handoff process start identity is unavailable");
+    }
+    return identity;
+  } catch (error) {
+    forceKillChildProcessTree(child);
+    throw error;
+  }
+}
 
 export function unrefHandoffPipe(pipe: HandoffChild["stdin"] | HandoffChild["stdout"]): void {
   if ("unref" in pipe && typeof pipe.unref === "function") {
@@ -386,12 +419,16 @@ export function waitForHandoffResponse(
     // The canonical updater owns activation/finalization budgets. Once closed,
     // the parent joins its helper instead of inventing a shorter shutdown timer.
     if (command !== "closed") {
-      cancelTimeout = scheduleAbsoluteDeadline(Date.now() + timeoutMs, () => {
-        const phase = command ? "respond" : "signal readiness";
-        onOutputError(
-          new Error(`managed update handoff did not ${phase} within ${timeoutMs / 1000} seconds`),
-        );
-      });
+      cancelTimeout = scheduleAbsoluteDeadline(
+        monotonicDeadlineAfter(timeoutMs),
+        () => {
+          const phase = command ? "respond" : "signal readiness";
+          onOutputError(
+            new Error(`managed update handoff did not ${phase} within ${timeoutMs / 1000} seconds`),
+          );
+        },
+        monotonicNow,
+      );
     }
     if (settled) {
       return;

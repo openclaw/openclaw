@@ -186,19 +186,19 @@ describe("sandbox explain command", () => {
       restoreActivePluginRegistrySnapshot(previousRegistry);
     }
   });
-
   it.each([
     [
-      "unknown",
       "nope-agent",
       'Unknown agent id "nope-agent". Run openclaw agents list to see configured agents.',
     ],
-    ["blank", "", "--agent must not be blank"],
-  ])("rejects an explicit %s agent", async (_label, agent, message) => {
+    [" ", "--agent must not be blank"],
+  ])("rejects an explicit agent %j", async (agent, message) => {
     mockCfg = config({ mode: "off" }, { main: {} });
-    await expect(explain({ agent })).rejects.toThrow(message);
+    await expect(explain({ agent })).rejects.toMatchObject({
+      message,
+      name: agent.trim() ? "Error" : "ExpectedCliError",
+    });
   });
-
   it("reads a missing session without creating or registering an agent database", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-readonly" }, async (state) => {
       const agentDatabasePath = path.join(state.agentDir("readonly"), "openclaw-agent.sqlite");
@@ -242,6 +242,69 @@ describe("sandbox explain command", () => {
     expect(sandbox.workspaceMounts).toEqual([
       { hostRoot: workspace, containerRoot: "/workspace", writable: true, source: "workspace" },
     ]);
+  });
+
+  it("separates refused binds from mounts and uses effective per-agent flags", async () => {
+    const outside = "/srv/shared/reference:/reference:ro";
+    const reserved = `${workspace}/data:/workspace/data:ro`;
+    mockCfg = config(
+      { mode: "all", workspaceAccess: "rw", docker: { binds: [outside] } },
+      { builder: { workspace, sandbox: { docker: { binds: [reserved] } } } },
+    );
+    const { sandbox } = await explain({ agent: "builder" });
+    expect(sandbox.refusedBinds).toEqual([
+      expect.objectContaining({
+        bind: outside,
+        message: expect.stringContaining(
+          "agents.defaults.sandbox.docker.dangerouslyAllowExternalBindSources",
+        ),
+      }),
+      expect.objectContaining({
+        bind: reserved,
+        message: expect.stringContaining(
+          "agents.entries.builder.sandbox.docker.dangerouslyAllowReservedContainerTargets",
+        ),
+      }),
+    ]);
+    expect(sandbox.workspaceMounts.map((mount: { source: string }) => mount.source)).toEqual([
+      "workspace",
+    ]);
+
+    mockCfg = config(
+      { mode: "all", workspaceAccess: "rw", docker: { binds: [outside] } },
+      {
+        builder: {
+          workspace,
+          sandbox: { docker: { binds: [reserved], dangerouslyAllowExternalBindSources: true } },
+        },
+      },
+    );
+    const { sandbox: overridden } = await explain({ agent: "builder" });
+    expect(overridden.refusedBinds).toEqual([expect.objectContaining({ bind: reserved })]);
+    expect(overridden.workspaceMounts).toContainEqual(
+      expect.objectContaining({ containerRoot: "/reference" }),
+    );
+  });
+
+  it("lists a bind that would shadow Podman's init as refused instead of mounted", async () => {
+    const bind = `${workspace}/runtime:/run:ro`;
+    mockCfg = config(
+      {
+        mode: "all",
+        backend: "podman",
+        workspaceAccess: "rw",
+        docker: { binds: [bind], dangerouslyAllowReservedContainerTargets: true },
+      },
+      { builder: { workspace } },
+    );
+
+    const { sandbox } = await explain({ agent: "builder" });
+    expect(sandbox.refusedBinds).toEqual([
+      expect.objectContaining({ bind, message: expect.stringContaining("/run/podman-init") }),
+    ]);
+    expect(sandbox.workspaceMounts).not.toContainEqual(
+      expect.objectContaining({ containerRoot: "/run" }),
+    );
   });
 
   it("reports guest-isolated workspaces and the effective writable-access cap", async () => {

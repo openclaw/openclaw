@@ -2,6 +2,7 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
+import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 /** Shared inbound message context types used by prompt templating and reply dispatch. */
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { DmScope, ReplyToMode } from "../config/types.base.js";
@@ -13,7 +14,7 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { CommandTurnContext } from "./command-turn-context.js";
 import type { CommandArgs } from "./commands-args.types.js";
 import type { GroupThreadMentionFacts } from "./group-thread.types.js";
-import type { HistoryEntry } from "./reply/history.types.js";
+import type { HistoryEntry, HistoryStructuredContextEntry } from "./reply/history.types.js";
 import type { ReplyThreadingPolicy } from "./types.js";
 
 /** Valid message channels for routing. */
@@ -41,11 +42,7 @@ type StickerContextMetadata = {
   isVideo?: boolean;
 } & Record<string, unknown>;
 
-export type ChannelStructuredContextEntry = {
-  label: string;
-  source?: string;
-  type?: string;
-  payload: unknown;
+export type ChannelStructuredContextEntry = HistoryStructuredContextEntry & {
   /** Keeps this provider-owned window independent of bounded canonical transcript enrichment. */
   sessionTranscriptMode?: "preserve";
   /** Internal exact-id hints for canonical transcript/live-cache deduplication. */
@@ -238,6 +235,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ThreadStarterBody?: string;
   /** Full thread history when starting a new thread session. */
   ThreadHistoryBody?: string;
+  ThreadHistoryBodyForReusedSession?: { sessionKey: string; body: string };
   IsFirstThreadTurn?: boolean;
   ThreadLabel?: string;
   /** @deprecated Use `media?.[0]?.path`. */
@@ -283,6 +281,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   Transcript?: string;
   MediaUnderstanding?: MediaUnderstandingOutput[];
   MediaUnderstandingDecisions?: MediaUnderstandingDecision[];
+  /** Prepared transcript text without model-only attachment notices; keeps later link enrichment. */
+  MediaUnderstandingTranscriptText?: string;
   LinkUnderstanding?: string[];
   Prompt?: string;
   MaxChars?: number;
@@ -320,6 +320,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;
+  SenderTimeZone?: string | null;
   /** Trusted in-process creation provenance; never populated from channel payloads. */
   SessionCreation?: {
     skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
@@ -376,12 +377,18 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   CommandInterpretationSuppressed?: boolean;
   CommandTargetSessionKey?: string;
   /**
+   * Pending messages from this sender that the channel dropped from its own inbound batch for this
+   * Stop command, before dispatch. The Stop reply counts them as cancelled queued messages.
+   */
+  CommandCancelledQueuedCount?: number;
+  /**
    * Internal flag: command handling prepared trailing prompt text for ACP dispatch.
    * Used for `/new <prompt>` and `/reset <prompt>` on ACP-bound sessions.
    */
   AcpDispatchTailAfterReset?: boolean;
   /** Gateway client scopes when the message originates from the gateway. */
   GatewayClientScopes?: string[];
+  TurnGrant?: TurnGrant;
   /** Gateway client capabilities when the message originates from the gateway. */
   GatewayClientCaps?: string[];
   /** Server-bound requesting browser; never sourced from message text or rendered into prompts. */

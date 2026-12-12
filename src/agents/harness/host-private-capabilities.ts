@@ -47,7 +47,7 @@ const sharedGatewayOwnerSources = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
-/** Only the Gateway authentication owner records a shared browser source. */
+/** Only the Gateway authentication owner records a shared UI source. */
 export function bindSharedGatewayOwnerRunAuthority(authority: AdmittedRunOperatorAuthority): void {
   if (authority.source) {
     sharedGatewayOwnerSources.add(authority.source);
@@ -93,6 +93,8 @@ export type AgentHarnessTtsProvenanceTransfer = <T extends object>(
 export type PreparedQuestionCallerRead = {
   reads: readonly SessionEntryWorkerRead[];
   prepareCurrent: () => Promise<void>;
+  /** Shipped synchronous dispatcher callbacks only; never invoke from a worker grant. */
+  assertLegacyCurrent?: () => void;
   assertPrepared: (reads: readonly PreparedSessionEntryWorkerRead[]) => void;
   /** Retain owner-held policy facts; final checks never acquire a durable reader. */
   retainCurrent: () => { assertCurrent: () => void; release: () => void };
@@ -158,6 +160,7 @@ export function bindQuestionDispatchGuard(
   };
   const capability = readQuestionDispatchCapability(authority?.assertCurrent);
   const callerRead = capability?.callerRead;
+  const assertCallerLegacyCurrent = callerRead?.assertLegacyCurrent;
   bindQuestionDispatchCapability(
     assertCurrent,
     {
@@ -166,6 +169,7 @@ export function bindQuestionDispatchGuard(
       callerRead: callerRead && {
         reads: callerRead.reads,
         prepareCurrent: prepareCurrent!,
+        assertLegacyCurrent: assertCallerLegacyCurrent && (() => guard(assertCallerLegacyCurrent)),
         assertPrepared: (reads: Parameters<PreparedQuestionCallerRead["assertPrepared"]>[0]) =>
           guard(() => callerRead.assertPrepared(reads)),
         retainCurrent: () => {
@@ -218,7 +222,11 @@ export type ReplyToolAuthorityCaller =
 export type ReplyToolAuthorityCallerBinding = {
   assertCurrent(): void;
   /** Classify continuation before compatibility, retaining the selected live owner. */
-  continuationKind?: "verified-profile" | "shared-owner" | "owner-guidance";
+  continuationKind?:
+    | "verified-profile"
+    | "shared-owner"
+    | "owner-guidance"
+    | "completion-requester";
   allowPendingUserInputAnswer?: false;
   joinObservation?: ReplyMessageJoinObservation;
   prepare(): Promise<PreparedQuestionCallerRead | undefined>;
@@ -361,6 +369,7 @@ function assertQuestionCompatibilityCurrent(
   fallback: () => void,
 ) {
   assertActive();
+  callerRead?.assertLegacyCurrent?.();
   const retained = callerRead?.retainCurrent();
   try {
     if (retained) {
@@ -413,6 +422,7 @@ export async function prepareQuestionInputAuthority(authority: QuestionInputAuth
     ? {
         reads: captured.reads.flatMap((read) => read.reads),
         prepareCurrent,
+        assertLegacyCurrent: assertLegacyReads,
         assertPrepared: (reads) => {
           assertActive();
           let offset = 0;
@@ -505,6 +515,7 @@ export type PreparedQuestionAnswerAuthority = Readonly<{
   sessionKey: string;
   /** Host-admitted viewer identity, never a transport sender label. */
   requesterProfileId?: string;
+  questionAnswerPrincipalKey?: string | null;
   assertActive: () => void;
   assertCaller: (caller: ReplyToolAuthorityOverlay) => void;
   prepareCaller?: (
@@ -525,6 +536,7 @@ const questionAnswerCapabilities = new WeakMap<
 export function createAgentQuestionAnswerAuthority(params: {
   sessionKey: string;
   requesterProfileId?: string;
+  questionAnswerPrincipalKey?: string | null;
   fingerprint: string | undefined;
   project: (caller: ReplyToolAuthorityOverlay) => string | undefined;
   prepareCaller?: PreparedQuestionAnswerAuthority["prepareCaller"];
@@ -534,6 +546,7 @@ export function createAgentQuestionAnswerAuthority(params: {
   return Object.freeze({
     sessionKey: params.sessionKey.trim(),
     requesterProfileId: params.requesterProfileId,
+    questionAnswerPrincipalKey: params.questionAnswerPrincipalKey,
     assertActive: params.assertActive,
     admitTranscriptAnswer: params.admitTranscriptAnswer,
     prepareCaller: params.prepareCaller,

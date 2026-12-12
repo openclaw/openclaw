@@ -12,7 +12,7 @@ import { requestDevicePairingInWorker } from "./device-pairing-core.kernel.js";
 import { requestDevicePairingMutationAdmission } from "./device-pairing-mutation.worker.js";
 import { loadDevicePairingStateForMutation } from "./device-pairing-state.kernel.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
-import { resolveRoleTokenScopes } from "./device-pairing-token-utils.js";
+import { deviceAuthTokenForWire, resolveRoleTokenScopes } from "./device-pairing-token-utils.js";
 import type { PairedDevice } from "./device-pairing.types.js";
 import {
   executeSqliteQuerySync,
@@ -241,7 +241,7 @@ export function collectBrowserPairRequestInWorker(
   }
   return {
     status: "approved" as const,
-    deviceToken: token.token,
+    deviceToken: deviceAuthTokenForWire(token),
     role: OPERATOR_ROLE,
     scopes: token.scopes,
     expiresAtMs: row.expires_at_ms,

@@ -39,7 +39,15 @@ vi.mock("../../logger.js", async (original) => ({
   ...(await original<typeof import("../../logger.js")>()),
   logWarn: logWarnMock,
 }));
-vi.mock("node:dns/promises", { spy: true });
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: vi.fn(actual.lookup),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 vi.mock("node:net", async (original) => ({
   ...(await original<typeof import("node:net")>()),
   getDefaultAutoSelectFamily: () => true,
@@ -223,6 +231,17 @@ describe("guarded fetch policy", () => {
     "rejects %s before dispatch",
     (_name, options, error) => rejectBeforeFetch(options, error),
   );
+
+  it("follows same-origin redirects until a same-origin request leaves its origin", async () => {
+    const fetchImpl = fetchSequence(
+      redirectResponse("/catalog"),
+      redirectResponse("https://other.example/models"),
+    );
+    await expect(guardedRequest(fetchImpl, { init: { mode: "same-origin" } })).rejects.toThrow(
+      "Cross-origin redirect refused",
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 
   it("does not carry exact-origin trust across a redirect to another private port", async () => {
     const fetchImpl = vi.fn().mockResolvedValueOnce(redirectResponse("http://127.0.0.1:11435/"));
@@ -553,6 +572,29 @@ describe("proxy routing and trust", () => {
       expect(proxyAgentCtor).toHaveBeenCalledTimes(proxy ? 1 : 0);
       expect(fetchImpl).toHaveBeenCalledOnce();
       expectDispatch(proxy ? proxyAgentCtor : agentCtor, "https://public.example", "/resource");
+      await result.release();
+    },
+  );
+
+  it.each(["trusted_env_proxy", "configured"] as const)(
+    "uses the scoped upstream proxy on each %s hop without opening the relay",
+    async (mode) => {
+      clearProxyEnv();
+      vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7799");
+      installRuntime();
+      const lookupFn = createPublicLookup();
+      const fetchImpl = redirectFetch("https://cdn.example/asset");
+      const result = await guardedRequest(fetchImpl, {
+        lookupFn,
+        ...(mode === "configured" ? { dispatcherPolicy: { mode: "env-proxy" } } : { mode }),
+        proxyEnv: { HTTPS_PROXY: "http://upstream.example.test:8080" },
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(proxyAgentCtor).toHaveBeenCalledTimes(2);
+      for (const [options] of proxyAgentCtor.mock.calls) {
+        expect(options).toMatchObject({ uri: "http://upstream.example.test:8080" });
+      }
+      expect(lookupFn).toHaveBeenCalledTimes(mode === "configured" ? 2 : 0);
       await result.release();
     },
   );

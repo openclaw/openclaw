@@ -15,6 +15,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -112,3 +113,15 @@ it.each([true, false])(
     expect(getChatAttachmentDataUrl(attachment) !== null).toBe(isAnnotation);
   },
 );
+
+it("shows plugin page context as a chip even when its title looks like pasted text", async () => {
+  const attachment = createChatWorkContextAttachment({ page: "board", title: "pasted-text-1.txt" });
+  onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
+  const container = renderChatView({ attachments: [attachment] });
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-selection-annotations__label")?.textContent).toBe(
+      "pasted-text-1.txt",
+    ),
+  );
+  expect(container.querySelector(".chat-attachment-text-action")).toBeNull();
+});

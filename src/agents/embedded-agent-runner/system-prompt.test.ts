@@ -74,29 +74,41 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       skillsPrompt:
         "<available_skills>\n  <skill>\n    <name>publish</name>\n    <location>/skills/publish/SKILL.md</location>\n  </skill>\n</available_skills>",
     });
-    expect(prompt).toContain("read exact <location>");
-    expect(prompt).toContain(
-      "## Execution Bias\n- Actionable request: act now. Explicit skill workflow gates override this bias; user instructions, prior authorization, safety, and tool policy remain authoritative.",
-    );
+    expect(prompt).toContain("read exact `<location>`");
+    const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
+    expect(executionBias).toContain("Do the requested work once");
+    expect(executionBias).toContain("Keep reads and reviews read-only");
+    for (const boundary of [
+      "user instructions",
+      "prior authorization",
+      "skill gates",
+      "safety",
+      "tool policy",
+    ]) {
+      expect(executionBias).toContain(boundary);
+    }
   });
 
-  it.each(["available", "source-reply-only", "absent"] as const)(
+  it.each(["available", "source-reply-only", "not-callable", "absent"] as const)(
     "advertises ClawHub from the actual %s message tool schema",
     async (surface) => {
       const message = createStubTool("message");
       message.parameters = Type.Object({
         message: Type.Optional(Type.String()),
-        ...(surface === "available" ? { clawhub: Type.Object({ query: Type.String() }) } : {}),
+        ...(surface === "available" || surface === "not-callable"
+          ? { clawhub: Type.Object({ query: Type.String() }) }
+          : {}),
       });
       const prompt = await buildConfiguredAgentSystemPrompt({
         ...fixedEmbeddedPromptInputs(),
         runtimeInfo: { ...fixedEmbeddedPromptInputs().runtimeInfo, channel: "webchat" },
         tools: surface === "absent" ? [] : [message],
+        capabilityToolNames: surface === "not-callable" || surface === "absent" ? [] : ["message"],
       });
 
-      expect(
-        prompt.includes("For explicit plugin/skill search/install or missing capability"),
-      ).toBe(surface === "available");
+      expect(prompt.includes("follow the ClawHub skill when available")).toBe(
+        surface === "available",
+      );
       expect(prompt.includes('message(action="send", clawhub={query:"capability"})')).toBe(
         surface === "available",
       );
@@ -113,7 +125,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
 
     expect(prompt).toContain("## Embedded Stable\n\nStable provider guidance.");
-    expect(prompt).toContain("Working directory: /tmp/task-repo (tools and deliverables).");
+    expect(prompt).toContain(
+      "Working directory: /tmp/task-repo (tools, deliverables, and relative reply file paths; write other files as absolute paths).",
+    );
     expect(prompt).toContain("Agent workspace: /tmp/openclaw");
   });
 
@@ -147,12 +161,8 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [sessions],
       });
 
-      expect(prompt.includes('"spin up a new task"')).toBe(surface === "create");
+      // The trigger stays in the prompt; sessions_create's description carries the details.
       expect(prompt.includes("`sessions_create`")).toBe(surface === "create");
-      if (surface === "create") {
-        expect(prompt).toContain("omit it to create an idle session");
-        expect(prompt).toContain("no completion event or yield expectation");
-      }
       expect(prompt).not.toContain("## Delegation");
     },
   );
@@ -190,7 +200,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
 
     expect(prompt).not.toContain("tools.fs.workspaceOnly ON");
-    expect(prompt).not.toContain("Keep TMPDIR, TMP, and TEMP at their inherited system paths");
+    expect(prompt).not.toContain(
+      "Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch",
+    );
   });
 
   it("forwards the subagent prompt surface to embedded prompt rendering", async () => {
@@ -209,7 +221,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(prompt).not.toContain("Do not poll `subagents list` / `sessions_list` in a loop");
     expect(prompt).toContain("Subagent-only command guidance.");
     expect(prompt).toContain("## Promised Work");
-    expect(prompt).toContain("Progress such as `running` is not completion.");
+    expect(prompt).toContain(
+      "Arrange follow-up for background or delegated work and report the result.",
+    );
     expect(prompt.match(/## Promised Work/g)).toHaveLength(1);
   });
 
@@ -232,14 +246,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const prompt = await buildConfiguredAgentSystemPrompt(params);
 
     expect(prompt).not.toContain("Active exec sessions");
-    expect(prompt).toContain("Before input: process log");
+    expect(prompt).toContain("Before sending input to a background command");
     expect(prompt).toContain("waitingForInput/stdinWritable");
-    expect(prompt).toContain("process list");
+    expect(prompt).toMatch(/`?process`? list/);
 
     const restrictedPrompt = await buildConfiguredAgentSystemPrompt({ ...params, tools: [] });
     expect(restrictedPrompt).not.toContain("Active exec sessions");
-    expect(restrictedPrompt).not.toContain("process log");
-    expect(restrictedPrompt).not.toContain("process list");
+    expect(restrictedPrompt).not.toMatch(/`?process`? (?:log|list)/);
   });
 
   it.each([
@@ -266,7 +279,9 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt.includes("tools.fs.workspaceOnly ON"), name).toBe(restricted);
     expect(
-      prompt.includes("Keep TMPDIR, TMP, and TEMP at their inherited system paths"),
+      prompt.includes(
+        "Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch",
+      ),
       name,
     ).toBe(restricted);
     expect(prompt).toContain("Fixture stable provider guidance.");

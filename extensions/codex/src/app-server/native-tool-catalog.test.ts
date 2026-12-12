@@ -28,6 +28,7 @@ describe("parseCodexNativeToolCatalog", () => {
     null,
     {},
     { id: "other" },
+    { id: threadId, dynamic_tools: [{ ...tool, outputSchema: {} }] },
     ...[{}, [null]].map((dynamic_tools) => ({ id: threadId, dynamic_tools })),
   ])("rejects invalid metadata %j", (metadata) => {
     expect(() => parseCodexNativeToolCatalog(metadata, threadId)).toThrow(

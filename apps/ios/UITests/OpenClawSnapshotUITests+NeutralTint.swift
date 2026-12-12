@@ -1,0 +1,52 @@
+import UIKit
+import XCTest
+
+extension OpenClawSnapshotUITests {
+    /// A toolbar button that names no color uses primary ink. The app's default tint used to be the brand red,
+    /// so Done and the primary fix in the Connection problem sheet, and Done in the session Dashboard, were red.
+    func testSheetToolbarButtonsUseNeutralInk() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "neutral-tint")
+        let sheets = [("connection-problem", "Connection problem"), ("session-dashboard", "Dashboard")]
+        for appearance in ["light", "dark"] {
+            for (fixture, title) in sheets {
+                self.launchApp(for: target, appearance: appearance, additionalArguments: [
+                    "--openclaw-root-sheet-fixture", fixture,
+                ])
+                let app = try XCTUnwrap(self.app)
+                let bar = app.navigationBars[title]
+                XCTAssertTrue(bar.waitForExistence(timeout: 8), "The \(title) sheet did not open")
+                XCTAssertTrue(bar.buttons["Done"].waitForExistence(timeout: 3))
+                self.attachScreenshot(named: "\(fixture)-\(appearance)")
+                let buttons = bar.buttons.allElementsBoundByIndex.filter(\.isHittable)
+                if fixture == "connection-problem" {
+                    XCTAssertEqual(buttons.count, 2, "Expected the primary fix and Done")
+                }
+                for button in buttons {
+                    let red = try Self.redPixelCount(in: button.screenshot().image)
+                    XCTAssertLessThan(red, 3, "\(title) › \(button.label) is red in \(appearance)")
+                }
+            }
+        }
+    }
+
+    /// Pixels whose red channel leads both others by a wide margin: red text or fill, not gray antialiasing.
+    static func redPixelCount(in image: UIImage) throws -> Int {
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let width = cgImage.width, height = cgImage.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(CGContext(
+                data: bytes.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return stride(from: 0, to: pixels.count, by: 4).count { offset in
+            Int(pixels[offset]) - max(Int(pixels[offset + 1]), Int(pixels[offset + 2])) > 45
+        }
+    }
+}

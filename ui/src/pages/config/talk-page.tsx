@@ -4,21 +4,24 @@
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
-import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { UserFacingError } from "../../lib/format-error.ts";
+import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
+import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectMutableSource, projectOwner } from "../../lib/reactive/projection.ts";
+import { showToast } from "../../lib/toast.ts";
+import { TalkAgentSettings, TalkLiveTuning, TalkSplitVoice } from "./talk-curated-fields.tsx";
 import type { VoiceWakeEditorState } from "./talk-device.tsx";
 import {
   resolveTalkModelFamilySettings,
   resolveTalkRealtimeSelection,
+  talkSchemaHasKey,
   talkProviderRejectsTransport,
 } from "./talk-schema.ts";
 import { TalkTranscriptionSection } from "./talk-transcription.tsx";
@@ -87,7 +90,11 @@ class VoiceWakeSettingsOwner {
   private voiceWakeTimer: ReturnType<typeof setTimeout> | undefined;
   private voiceWakeWrite: VoiceWakeWrite | null = null;
   private voiceWakeRead: { promise: Promise<void>; pending: boolean } | null = null;
-  private voiceWakeCompletion: (Deferred & { pending: boolean }) | null = null;
+  private voiceWakeCompletion: {
+    promise: Promise<void>;
+    resolve: () => void;
+    pending: boolean;
+  } | null = null;
   private render?: () => void;
 
   constructor(private readonly gateway: ApplicationContext["gateway"]) {
@@ -107,26 +114,24 @@ class VoiceWakeSettingsOwner {
     return this.voiceWakeCompletion;
   }
 
+  get canRetry() {
+    return this.connection?.connected ?? false;
+  }
+
   private beginWrite() {
     if (!this.voiceWakeCompletion?.pending) {
-      this.voiceWakeCompletion = { ...createDeferredCore(), pending: true };
-      // Navigation can leave the owner draining writes without a mounted presenter.
-      void this.voiceWakeCompletion.promise.catch(() => {});
+      this.voiceWakeCompletion = { ...Promise.withResolvers<void>(), pending: true };
     }
     return this.voiceWakeCompletion.promise;
   }
 
-  private settleWrite(error?: Error) {
+  private settleWrite() {
     const completion = this.voiceWakeCompletion;
     if (!completion?.pending) {
       return;
     }
     completion.pending = false;
-    if (error) {
-      completion.reject(error);
-    } else {
-      completion.resolve();
-    }
+    completion.resolve();
   }
 
   private update(nextState: VoiceWakeEditorState) {
@@ -138,11 +143,7 @@ class VoiceWakeSettingsOwner {
     this.render = notify;
     this.sync();
     const connection = this.connection;
-    if (
-      connection?.connected &&
-      !this.voiceWakeRead?.pending &&
-      (this.state.kind !== "ready" || this.state.phase === "saved")
-    ) {
+    if (connection?.connected && (this.state.kind !== "ready" || this.state.phase === "saved")) {
       this.loadVoiceWake(connection);
     }
     return () => {
@@ -158,15 +159,21 @@ class VoiceWakeSettingsOwner {
     }
   }
 
+  refresh() {
+    return (
+      this.connection !== null &&
+      this.state.kind === "unavailable" &&
+      this.loadVoiceWake(this.connection)
+    );
+  }
+
   retry() {
-    if (this.state.kind === "ready") {
-      const completion = this.beginWrite();
-      void this.saveVoiceWake();
-      return completion;
-    } else if (this.connection) {
-      this.loadVoiceWake(this.connection);
+    if (!this.canRetry || this.state.kind !== "ready" || this.state.phase !== "failed") {
+      return undefined;
     }
-    return undefined;
+    const completion = this.beginWrite();
+    void this.saveVoiceWake();
+    return completion;
   }
 
   private sync() {
@@ -181,8 +188,9 @@ class VoiceWakeSettingsOwner {
     }
     clearTimeout(this.voiceWakeTimer);
     this.voiceWakeTimer = undefined;
-    if (this.voiceWakeWrite) {
-      this.voiceWakeWrite.next = null;
+    const interruptedWrite = this.voiceWakeWrite;
+    if (interruptedWrite) {
+      interruptedWrite.next = null;
       this.voiceWakeWrite = null;
     }
     // A reconnect changes request ownership, not draft ownership. A different
@@ -195,13 +203,25 @@ class VoiceWakeSettingsOwner {
         : null;
     this.connection = connection;
     this.voiceWakeRead = null;
-    this.settleWrite(
-      draft ? new Error(t("configPage.deviceTalk.triggerWordsDisconnected")) : undefined,
-    );
+    this.settleWrite();
     if (!draft) {
       this.voiceWakeCompletion = null;
     }
-    this.update(draft ? { ...draft, phase: "pending" } : { kind: "unavailable" });
+    this.update(
+      draft
+        ? {
+            kind: "ready",
+            text: draft.text,
+            phase: "failed",
+            error:
+              draft.phase === "failed"
+                ? draft.error
+                : interruptedWrite?.text === draft.text
+                  ? t("configPage.deviceTalk.triggerWordsSaveFailed")
+                  : t("configPage.deviceTalk.triggerWordsDisconnected"),
+          }
+        : { kind: "unavailable" },
+    );
     if (client && connected && !draft && this.render) {
       this.loadVoiceWake(connection);
     }
@@ -209,8 +229,8 @@ class VoiceWakeSettingsOwner {
 
   private loadVoiceWake(connection: CatalogConnection) {
     const client = connection.client;
-    if (!client || !connection.connected) {
-      return;
+    if (!client || !connection.connected || this.voiceWakeRead?.pending) {
+      return false;
     }
     this.value = { kind: "unavailable" };
     const read = { promise: this.readVoiceWake(client, connection), pending: true };
@@ -218,14 +238,14 @@ class VoiceWakeSettingsOwner {
     this.render?.();
     // The Gateway owner retains this receipt while no route is mounted; the mounted
     // async memo observes the same rejection through its error boundary.
-    void read.promise.then(
-      () => {
-        read.pending = false;
-      },
-      () => {
-        read.pending = false;
-      },
-    );
+    const settle = () => {
+      read.pending = false;
+      if (this.voiceWakeRead === read) {
+        this.render?.();
+      }
+    };
+    void read.promise.then(settle, settle);
+    return true;
   }
 
   private async readVoiceWake(client: GatewayClient, connection: CatalogConnection): Promise<void> {
@@ -278,8 +298,13 @@ class VoiceWakeSettingsOwner {
       return;
     }
     if (!connection?.client || !connection.connected) {
-      this.settleWrite(new Error(t("configPage.deviceTalk.triggerWordsDisconnected")));
-      this.update({ ...currentState, phase: "pending" });
+      this.settleWrite();
+      this.update({
+        kind: "ready",
+        text: currentState.text,
+        phase: "failed",
+        error: t("configPage.deviceTalk.triggerWordsDisconnected"),
+      });
       return;
     }
     if (this.voiceWakeWrite?.connection === connection) {
@@ -289,7 +314,7 @@ class VoiceWakeSettingsOwner {
     }
     const write: VoiceWakeWrite = { connection, text: currentState.text, next: currentState.text };
     this.voiceWakeWrite = write;
-    let writeError: Error | undefined;
+    let writeError: string | undefined;
     // The editor remains writable. Coalesce elapsed debounces into one queued
     // write, and drain a navigation flush against the same captured Gateway.
     while (write.next !== null) {
@@ -297,7 +322,7 @@ class VoiceWakeSettingsOwner {
       write.next = null;
       const draft = this.state;
       if (this.connection === connection && draft.kind === "ready" && draft.text === write.text) {
-        this.update({ ...draft, phase: "saving" });
+        this.update({ kind: "ready", text: draft.text, phase: "saving" });
       }
       try {
         const result = await connection.client.request<{ triggers: string[] }>("voicewake.set", {
@@ -319,14 +344,15 @@ class VoiceWakeSettingsOwner {
         }
       } catch (error) {
         const reason = gatewayFailureReason(error);
-        writeError = new UserFacingError(
-          reason
-            ? t("configPage.deviceTalk.triggerWordsError", { error: reason })
-            : t("configPage.deviceTalk.triggerWordsSaveFailed"),
-          { cause: error },
-        );
+        // Only a Gateway error reply supplies a rejection reason. A transport
+        // failure may leave the write unconfirmed; do not describe it as rejected.
+        writeError = reason
+          ? formatUiError(
+              new UserFacingError(t("configPage.deviceTalk.triggerWordsError", { error: reason })),
+            )
+          : t("configPage.deviceTalk.triggerWordsSaveFailed");
         if (this.connection === connection && this.state.kind === "ready") {
-          this.update({ ...this.state, phase: "pending" });
+          this.update({ kind: "ready", text: this.state.text, phase: "pending" });
         }
       }
     }
@@ -337,7 +363,13 @@ class VoiceWakeSettingsOwner {
         this.state.kind === "ready" &&
         (this.state.phase === "saved" || this.state.text === write.text)
       ) {
-        this.settleWrite(writeError);
+        this.settleWrite();
+        if (writeError) {
+          this.update({ kind: "ready", text: this.state.text, phase: "failed", error: writeError });
+          if (this.render) {
+            showToast({ severity: "error", message: writeError });
+          }
+        }
       }
     }
   }
@@ -356,7 +388,11 @@ export type TalkSettingsPageProps = {
   presentationRetired: () => Promise<void>;
   configObject?: Record<string, unknown>;
   mutationDisabled?: boolean;
+  /** False for read-scope callers, whose config.get omits Talk config. */
+  settingsDisclosed?: boolean;
   buildEditor?: () => JSX.Element;
+  /** The Gateway's config schema; names which Talk keys this Gateway accepts. */
+  schema?: unknown;
 };
 
 function createTalkSettings(context: ApplicationContext, props: TalkSettingsPageProps) {
@@ -372,6 +408,10 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   const catalogScope = createMemo(() => catalogSource.read().connection);
   const [modelDefaultResetIntent, setModelDefaultResetIntent] =
     createSignal<ModelDefaultResetIntent | null>(null);
+  /** Providers Settings → Models can add a key for; undefined until Models answers. */
+  const [modelKeyProviders, setModelKeyProviders] = createSignal<readonly string[] | undefined>(
+    undefined,
+  );
   /** `undefined` = baseline not yet observed; `null` = no public revision token. */
   let lastCatalogConfigRevision: string | null | undefined;
 
@@ -400,6 +440,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       return;
     }
     catalogState.connection = connection;
+    setModelKeyProviders(undefined);
     catalogState.value = { kind: client && connected ? "loading" : "unavailable" };
     if (!client || !connected) {
       catalogState.read = catalogState.value;
@@ -410,6 +451,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function loadCatalog(client: GatewayClient, connection: CatalogConnection) {
+    loadModelKeyProviders(client, connection);
     const read = (async (): Promise<TalkCatalogState> => {
       const result = await client.request<TalkCatalogResult>("talk.catalog", {});
       return {
@@ -418,6 +460,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
         activeProvider: result.realtime.activeProvider ?? null,
         providers: result.realtime.providers,
         transcription: result.transcription,
+        speech: result.speech,
       };
     })();
     catalogState.read = read;
@@ -442,6 +485,30 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
         // Errored renders raw configured values; mutation policy has no provider facts.
         catalogSource.publish();
       },
+    );
+  }
+
+  /**
+   * Media-only providers (Deepgram, ElevenLabs) have no Models entry, so the
+   * voice-notes key hint links to Models only for providers it lists. Read on
+   * its own: the Talk catalog never waits for Models.
+   */
+  function loadModelKeyProviders(client: GatewayClient, connection: CatalogConnection) {
+    const agentId = context.gateway.snapshot.assistantAgentId;
+    if (!agentId) {
+      return;
+    }
+    void loadModelAuthStatus(client, { agentId }).then(
+      (modelAuth) => {
+        if (catalogState.connection === connection && modelAuth.providerCapabilities) {
+          setModelKeyProviders(
+            modelAuth.providerCapabilities.map(({ provider }) =>
+              canonicalModelAuthProviderId(provider),
+            ),
+          );
+        }
+      },
+      () => {},
     );
   }
 
@@ -644,6 +711,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalog,
     catalogScope,
     modelDefaultResetIntent,
+    modelKeyProviders,
     changeModel,
     changeVoice,
     changeProvider,
@@ -672,13 +740,10 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
   // Only a new read receipt starts async work; draft and write updates stay synchronous.
   const voiceWakeRequest = createMemo(() => voiceWakeState.read().readReceipt);
   const voiceWakeRead = createMemo(async () => voiceWakeRequest()?.promise);
-  const voiceWakeReceipt = createMemo(() => voiceWakeState.read().writeReceipt);
-  const voiceWakeResult = createMemo(async () => voiceWakeReceipt()?.promise);
   const [voiceWakeSaving, setVoiceWakeSaving] = createOptimistic(false);
   const presentVoiceWakeWrite = action(function* (completion: Promise<void>) {
     setVoiceWakeSaving(true);
-    // The receipt's async read owns errors; this action owns only the saving affordance.
-    yield completion.catch(() => {});
+    yield completion;
   });
   let presentedVoiceWakeWrite: Promise<void> | undefined;
   const presentWrite = (start: () => Promise<void> | undefined) => {
@@ -712,24 +777,37 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
           get scope() {
             return voiceWakeRequest();
           },
+          readPending: voiceWakeState.read().readReceipt?.pending ?? false,
           saving: voiceWakeSaving(),
-          readWriteResult: () => voiceWakeResult(),
-          onInput: (text) => presentWrite(() => voiceWake.edit(text)),
+          canRetry: voiceWakeState.read().canRetry,
           onRetry: () => presentWrite(() => voiceWake.retry()),
+          onInput: (text) => presentWrite(() => voiceWake.edit(text)),
+          onRefresh: () => voiceWake.refresh(),
         }}
         selection={resolveTalkRealtimeSelection(props.configObject ?? {})}
         catalog={settings.catalog()}
         catalogScope={settings.catalogScope()}
         modelDefaultPending={settings.modelDefaultResetIntent() !== null}
         configBusy={configBusy()}
+        settingsDisclosed={props.settingsDisclosed}
+        agentSettings={<TalkAgentSettings config={props.configObject} disabled={configBusy()} />}
+        liveTuning={<TalkLiveTuning config={props.configObject} disabled={configBusy()} />}
+        splitVoice={(catalog) => (
+          <TalkSplitVoice config={props.configObject} disabled={configBusy()} catalog={catalog()} />
+        )}
+        onModeChange={(mode) => context.runtimeConfig.patchForm(["talk", "realtime", "mode"], mode)}
         onProviderChange={(providerId) => settings.changeProvider(providerId)}
         onModelChange={(model) => settings.changeModel(model)}
         onVoiceChange={(voice) => settings.changeVoice(voice)}
-        transcription={(catalog) => (
+        transcription={(catalog, parts) => (
           <TalkTranscriptionSection
             configObject={props.configObject ?? {}}
             catalog={transcriptionCatalog(catalog())}
+            modelKeyProviders={settings.modelKeyProviders()}
             configBusy={configBusy()}
+            showTalkRows={parts.talk}
+            showVoiceNotes={parts.voiceNotes}
+            providerWritable={talkSchemaHasKey(props.schema, ["talk", "transcription", "provider"])}
           />
         )}
         editor={props.buildEditor?.()}

@@ -531,7 +531,7 @@ export function registerPluginRetainedWorkReloadTests(
     }
   });
   it("refuses a live borrowed turn before effects and permits its closed context to reload", async () => {
-    // #151706: the requesting turn holds the plugin even between its callbacks.
+    // The requesting turn holds the plugin even between its callbacks.
     let allowEffects = false;
     const prepareConfigEffects = vi.fn(() => {
       if (!allowEffects) {

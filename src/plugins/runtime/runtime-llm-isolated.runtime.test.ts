@@ -1,10 +1,8 @@
 // Isolated runtime.llm.complete tests cover zero-tool dispatch and policy enforcement.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as modelsConfigState from "../../agents/models-config-state.js";
-import {
-  PreparedModelRuntimeInitialRunAdmissionError,
-  PreparedModelRuntimeOwnerNotPublishedError,
-} from "../../agents/prepared-model-runtime.errors.js";
+import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../../config/types.plugins.js";
 import {
@@ -109,6 +107,43 @@ describe("runtime.llm.complete isolated agent runtime", () => {
     hoisted.runIsolatedCompletion.mockReset();
     primeCompletionMocks();
   });
+
+  it.each([
+    { request: {}, model: "gpt-5.5" },
+    { request: { useUtilityModel: true }, model: "gpt-5.4-nano" },
+  ])(
+    "routes isolated completion to $model without override authority",
+    async ({ request, model }) => {
+      hoisted.resolveSimpleCompletionSelectionForAgent.mockImplementationOnce(
+        resolveSimpleCompletionSelectionForAgent,
+      );
+      const llm = createRuntimeLlm({
+        getConfig: () => ({
+          agents: {
+            defaults: { ...cfg.agents.defaults, utilityModel: "openai/gpt-5.4-mini" },
+            entries: { main: { utilityModel: "openai/gpt-5.4-nano" } },
+          },
+        }),
+        authority: { allowComplete: true },
+      });
+
+      await llm.complete(isolatedRequest(request));
+
+      expectSingleCallFirstArg(hoisted.runIsolatedCompletion, { provider: "openai", model });
+    },
+  );
+
+  it.each([undefined, { mode: "isolated-agent-runtime" } as const])(
+    "rejects combining an explicit model with utility routing (execution: %j)",
+    async (execution) => {
+      const llm = authorizedLlm();
+      const request = isolatedRequest({ model: "openai/gpt-5.5", useUtilityModel: true });
+
+      await expect(llm.complete({ ...request, execution })).rejects.toThrow(TypeError);
+      expect(hoisted.acquireSimpleCompletionModelForAgent).not.toHaveBeenCalled();
+      expect(hoisted.runIsolatedCompletion).not.toHaveBeenCalled();
+    },
+  );
 
   it("routes authorized isolated completion through the configured agent runtime", async () => {
     const outputSchema = {
@@ -267,6 +302,13 @@ describe("runtime.llm.complete isolated agent runtime", () => {
         ...(tiered
           ? {
               tieredPricing: [
+                {
+                  input: 1,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  range: [0, 200_000] as [number, number],
+                },
                 { input: 2, output: 0, cacheRead: 0, cacheWrite: 0, range: [200_000] as [number] },
               ],
             }
@@ -562,10 +604,9 @@ describe("runtime.llm.complete isolated agent runtime", () => {
   });
 
   it("codes isolated reload admission refusals as lifecycle failures", async () => {
-    const refusal = new PreparedModelRuntimeInitialRunAdmissionError(
-      new PreparedModelRuntimeOwnerNotPublishedError("Model runtime replacement is in progress", {
-        admissionBlocked: true,
-      }),
+    const refusal = new PreparedModelRuntimeOwnerNotPublishedError(
+      "Model runtime replacement is in progress",
+      { admissionBlocked: true },
     );
     hoisted.runIsolatedCompletion.mockRejectedValueOnce(refusal);
     const llm = authorizedLlm();

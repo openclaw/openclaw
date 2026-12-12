@@ -10,7 +10,7 @@ import type {
 } from "../config/sessions/combined-store.types.js";
 import type { SessionEntrySummary } from "../config/sessions/session-accessor.types.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
-import { projectionLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
@@ -21,10 +21,12 @@ import {
 } from "../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import type { createSessionMembershipProjection } from "./session-membership-projection.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { readSessionRowEntry as readStoredSessionRowEntry } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
+import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 
 /** Inodes can be reused after deletion; aliases share only the same file generation. */
 function findStoreGeneration(
@@ -92,21 +94,23 @@ export function createSessionRowFactsReadiness(
       return change;
     },
     needsPreparation: () => categories.size > 0,
+    /** Prepare the categories pending at this call; later ones wait for the next caller. */
     async prepare(this: void) {
-      const queries: records.Lookup[] = [];
-      for (const id of categories) {
-        const row = rows.get(id)!;
-        queries.push({ agentId: row.agentId, key: row.key, storePath: row.storeTarget.storePath });
-        if (queries.length === MAX_SESSION_ROW_FACTS_KEYS) {
-          break;
+      const pending = [...categories];
+      for (let start = 0; start < pending.length; start += MAX_SESSION_ROW_FACTS_KEYS) {
+        const queries = pending.slice(start, start + MAX_SESSION_ROW_FACTS_KEYS).flatMap((id) => {
+          const row = categories.has(id) ? rows.get(id) : undefined;
+          return row
+            ? [{ agentId: row.agentId, key: row.key, storePath: row.storeTarget.storePath }]
+            : [];
+        });
+        if (queries.length > 0) {
+          await withReadySessionRows(
+            owner(),
+            () => queries,
+            () => undefined,
+          );
         }
-      }
-      if (queries.length > 0) {
-        await withReadySessionRows(
-          owner(),
-          () => queries,
-          () => undefined,
-        );
       }
     },
     clear() {
@@ -130,43 +134,45 @@ export function createSessionRowMembershipReadAccess(params: {
   prepareRowFacts: () => Promise<void>;
 }) {
   const { membership } = params;
-  const needsMembershipFactsPreparation = () =>
-    params.isActive() && (params.topologyDirty() || membership.needsPreparation);
+  const hasMembership = (storePath: string, key: string, identity: string) =>
+    readSessionMemberProfile(identity, membership.membership(storePath, key)).present;
   const needsMembershipPreparation = () =>
-    needsMembershipFactsPreparation() || (params.isActive() && params.needsRowFactsPreparation());
+    params.isActive() &&
+    (params.topologyDirty() || membership.needsPreparation || params.needsRowFactsPreparation());
+  /** Await the current topology and membership reads once; later changes reach the next read. */
   async function prepareMembershipFacts() {
-    do {
-      if (params.isActive() && params.topologyDirty()) {
-        await params.runInOwner(params.topology);
-      }
-      if (!params.isActive()) {
-        return;
-      }
-      if (params.topologyDirty()) {
-        continue;
-      }
+    if (params.isActive() && params.topologyDirty()) {
+      await params.runInOwner(params.topology);
+    }
+    if (params.isActive() && !params.topologyDirty()) {
       await params.runInOwner(() => membership.prepare());
-    } while (needsMembershipFactsPreparation());
+    }
   }
-  const sharingTarget = (query: records.Lookup) => {
+  const sharingTarget = (
+    query: records.Lookup,
+  ): (SessionSharingTarget & { generation: records.Row["generation"] }) | null => {
     if (!params.isActive() || params.topologyDirty() || isIncognitoSessionKey(query.key)) {
       return null;
     }
-    const row = params.lookup(query);
-    const entry = row?.sharingEntry;
-    return row && entry
+    return toSharingTarget(params.lookup(query));
+  };
+  const toSharingTarget = (
+    row: records.Row | undefined,
+  ): (SessionSharingTarget & { generation: records.Row["generation"] }) | null =>
+    row?.sharingEntry
       ? {
           agentId: row.agentId,
           generation: row.generation,
           canonicalKey: row.key,
-          entry,
+          entry: row.sharingEntry,
           storeKey: row.key,
           storeKeys: [row.key],
           storePath: row.storeTarget.storePath,
+          hasMembership,
         }
       : null;
-  };
   return {
+    onMembershipChange: membership.onMembershipChange,
     readMembership(query: records.Lookup) {
       if (!params.isActive()) {
         return undefined;
@@ -200,17 +206,15 @@ export function createSessionRowMembershipReadAccess(params: {
     },
     prepareMembershipFacts,
     async prepareMembership() {
-      do {
-        await prepareMembershipFacts();
-        if (!params.isActive()) {
-          return;
-        }
+      await prepareMembershipFacts();
+      if (params.isActive()) {
         await params.runInOwner(params.prepareRowFacts);
-      } while (needsMembershipPreparation());
+      }
     },
     needsMembershipPreparation,
     sessionGroupTargets() {
-      if (!params.isActive() || params.topologyDirty() || membership.needsPreparation) {
+      // Serve published membership; invalidations during this request reach the next one.
+      if (!params.isActive() || params.topologyDirty()) {
         throw new Error("Session group membership changed; prepare current facts before reading");
       }
       return membership.groupTargets();
@@ -224,38 +228,21 @@ export function createSessionRowMembershipReadAccess(params: {
       if (params.topologyDirty()) {
         return { status: "pending" as const };
       }
-      const target = sharingTarget(query);
+      const row = params.lookup(query);
+      const target = toSharingTarget(row);
       if (!target) {
         return { status: "missing" as const };
       }
-      if (
-        params.lookup(query)?.unresolvedDatabaseFacts === "category" ||
+      return row?.unresolvedDatabaseFacts === "category" ||
         !membership.ready(target.storePath, target.storeKey)
-      ) {
-        return { status: "pending" as const };
-      }
-      return { status: "ready" as const, target };
+        ? { status: "pending" as const }
+        : { status: "ready" as const, target };
     },
-    hasMembership: (storePath: string, key: string, identity: string) =>
-      membership.membership(storePath, key)?.includes(identity) ?? false,
-    needsExactMembershipPreparation(
-      this: void,
-      queries: (config: OpenClawConfig) => readonly records.Lookup[],
-    ) {
-      if (params.topologyDirty()) {
-        return true;
-      }
-      if (!membership.needsPreparation) {
-        return false;
-      }
-      return queries(params.owner().state.cfg).some((query) => {
-        if (isIncognitoSessionKey(query.key)) {
-          return false;
-        }
-        const row = params.lookup(query);
-        return row !== undefined && !membership.ready(row.storeTarget.storePath, row.key);
-      });
-    },
+    memberAccess: (storePath: string, key: string, identity: string) =>
+      readSessionMemberProfile(identity, membership.membership(storePath, key), (id) =>
+        membership.access(storePath, key, id),
+      ).access,
+    hasMembership,
   };
 }
 
@@ -430,7 +417,7 @@ export function createSessionRowEntryReadAccess(
                 scopes!,
               );
             },
-            projectionLane,
+            sessionStoreLane,
           );
         },
         updateMembership() {

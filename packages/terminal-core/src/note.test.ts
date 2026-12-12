@@ -36,6 +36,26 @@ describe("wrapNoteMessage", () => {
     expect(wrapNoteMessage(input, { maxWidth: 30 })).toBe(expected);
   });
 
+  it("counts literal spaces at the workspace summary wrap boundary", () => {
+    const seed = 0x4199080d;
+    let state = seed;
+    const next = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 16;
+    const names = ["design", "release", "archive", "planning"];
+
+    for (let example = 0; example < 24; example++) {
+      const left = `Workspace: ~/projects/${names[next() % names.length]}-${next()}`;
+      const right = `${names[next() % names.length]}-${next()}/notes`;
+      const input = left + " ".repeat(2 + (next() % 6)) + right;
+      const fit = input.length;
+
+      // One column short, the words fit only if the literal gap is collapsed.
+      expect(
+        [fit - 1, fit].map((maxWidth) => wrapNoteMessage(input, { maxWidth })),
+        `seed=${seed.toString(16)}, widths=${fit - 1}/${fit}, input=${JSON.stringify(input)}`,
+      ).toEqual([`${left}\n${right}`, input]);
+    }
+  });
+
   it("preserves long file-like underscore tokens for copy safety", () => {
     const input =
       "administrators_authorized_keys_with_extra_suffix_and_more_to_exceed_the_note_width";

@@ -21,7 +21,9 @@ export function admitWorktreeRunLeaseInDatabase(
   params: WorktreeRunLeaseRowInput,
 ): void {
   if (params.observed) {
-    assertWorktreeRegistryPredicates(db, [{ kind: "binding", record: params.observed }]);
+    assertWorktreeRegistryPredicates(db, [
+      { kind: params.exclusive ? "binding" : "live-binding", record: params.observed },
+    ]);
   }
   const k = getNodeSqliteKysely<Pick<DB, "worktrees" | "state_leases">>(db);
   const scope = worktreeRunLeaseScope(params.worktreeId);
@@ -77,7 +79,7 @@ function readCurrentWorktreeRunState(db: EngineConnection, worktreeId: string) {
   const state = collectLiveRunLeases(db, k, worktreeRunLeaseScope(worktreeId));
   const { removingToken } = state;
   if (removingToken !== undefined) {
-    throw new Error(`managed worktree was removed: ${worktreePath}`);
+    throw new Error(`managed worktree removal is in progress: ${worktreePath}`);
   }
   return state;
 }

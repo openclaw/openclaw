@@ -17,6 +17,7 @@ export type LivePayloadOptions = {
   controlUiVisible?: boolean;
   dropIfSlow?: boolean;
   liveText?: GatewayBroadcastOpts["liveText"];
+  notificationRun?: GatewayBroadcastOpts["notificationRun"];
 };
 
 export function createAgentTextDelivery({

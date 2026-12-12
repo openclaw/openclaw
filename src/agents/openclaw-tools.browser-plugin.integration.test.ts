@@ -21,7 +21,6 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
-import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import type { OpenClawPluginToolDelivery } from "../plugins/tool-types.js";
 import type { resolvePluginTools } from "../plugins/tools.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-vars.js";
@@ -31,10 +30,8 @@ import {
   createOutboundTestPlugin,
   createTestRegistry,
 } from "../test-utils/channel-plugins.js";
-import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
 import { createOpenClawTools, createOpenClawToolsAsync } from "./openclaw-tools.js";
-import { prepareOwnedPluginLoadContext } from "./prepared-model-runtime.plugin-context.js";
 import { jsonResult } from "./tools/common.js";
 
 const hoisted = vi.hoisted(() => ({ resolvePluginTools: vi.fn<typeof resolvePluginTools>() }));
@@ -328,7 +325,7 @@ describe("createOpenClawTools browser plugin integration", () => {
     expect(resolveTools({ ...deliveryOptions, config: {} }).context.delivery).toBeUndefined();
   });
 
-  it("does not expose CLI message-only authority to plugin delivery", async () => {
+  it("forwards loopback turn delivery and nativeChannelId only on loopback", async () => {
     const caller = { ...identity, runId: "cli-message-only", sessionId: "session-cli" };
     const token = mintTurn({
       ...caller,
@@ -337,18 +334,45 @@ describe("createOpenClawTools browser plugin integration", () => {
     });
     const cfg: OpenClawConfig = { tools: { allow: ["message"] } };
     setRuntimeConfigSnapshot(cfg);
-    setActivePluginRegistry(createEmptyPluginRegistry());
-    await resolveGatewayScopedTools({
+    installChannel(telegramPlugin(), ["work"]);
+    const base = {
       ...caller,
       cfg,
-      surface: "loopback",
       messageProvider: "telegram",
       accountId: "work",
       currentChannelId: "123",
+      nativeChannelId: "native-123",
       senderIsOwner: false,
       messageActionTurnCapability: token,
+    } as const;
+    await resolveGatewayScopedTools({
+      ...base,
+      surface: "loopback",
+      currentThreadTs: "77",
+      messageActionTurnCapability: undefined,
     });
-    expect(firstResolvePluginToolsParams().context.delivery).toBeUndefined();
+    const projected = firstResolvePluginToolsParams().context;
+    expect(projected.deliveryContext?.threadId).toBe("77");
+    expect(projected.delivery).toBeUndefined();
+
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
+    expect(firstResolvePluginToolsParams().context).toMatchObject({
+      nativeChannelId: "native-123",
+      delivery: { send: expect.any(Function) },
+    });
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "http" });
+    const httpCtx = firstResolvePluginToolsParams().context;
+    expect(httpCtx.nativeChannelId).toBeUndefined();
+    expect(httpCtx.delivery).toBeUndefined();
+
+    revokeMessageActionTurnCapability(token);
+    hoisted.resolvePluginTools.mockClear();
+    await resolveGatewayScopedTools({ ...base, surface: "loopback" });
+    const revoked = firstResolvePluginToolsParams().context;
+    expect(revoked.nativeChannelId).toBe("native-123");
+    expect(revoked.delivery).toBeUndefined();
   });
 
   it.each(["scheduled", "delivery-only"] as const)(
@@ -405,39 +429,6 @@ describe("createOpenClawTools browser plugin integration", () => {
       messageActionTurnCapability: token,
     });
     expect(firstResolvePluginToolsParams().context.delivery).toBeUndefined();
-  });
-
-  it("forwards lifecycle-prepared plugin facts to plugin resolution", () => {
-    const config: OpenClawConfig = { plugins: { enabled: true } };
-    const pluginRegistry = createEmptyPluginRegistry();
-    const metadataSnapshot = createPluginMetadataSnapshotFixture();
-    prepareOwnedPluginLoadContext(
-      { config, workspaceDir: "/tmp" },
-      process.env,
-      pluginRegistry,
-      metadataSnapshot,
-    );
-    const loadContext = getPluginRuntimeLoadContext(pluginRegistry);
-    expectDefined(loadContext, "expected prepared plugin load context");
-    const params = resolveTools({
-      config,
-      workspaceDir: "/tmp",
-      preparedModelRuntime: {
-        ...createEmptyPreparedModelRuntimeFixture({
-          agentDir: "/tmp/agent",
-          config,
-          metadataSnapshot,
-          createStores: vi.fn(),
-        }),
-        workspaceDir: "/tmp",
-        pluginRegistry,
-      },
-    });
-    expect(params.preparedRuntime).toEqual({
-      loadContext,
-      metadataSnapshot,
-      registry: pluginRegistry,
-    });
   });
 
   it.each(["environment", "profile", "plugin"] as const)(
