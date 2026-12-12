@@ -325,7 +325,7 @@ describe("buildDeveloperInstructions UI presentation guidance", () => {
 describe("buildDeveloperInstructions Gateway shell routing", () => {
   const routing = "Codex's native shell does not receive OpenClaw Secret Store values";
 
-  it("names the deferred gateway_exec route for credentialed commands", () => {
+  it("limits retries through deferred gateway_exec after a possible partial write", () => {
     const instructions = render(
       {},
       { dynamicTools: [namespace([tool("gateway_exec", {}, true)])] },
@@ -333,7 +333,7 @@ describe("buildDeveloperInstructions Gateway shell routing", () => {
 
     expect(instructions).toContain(routing);
     expect(instructions).toContain(
-      "Run a command that needs a stored credential with `openclaw.gateway_exec`, and rerun there any command that reports a credential or environment variable missing in native shell.",
+      "Run a command that needs a stored credential with `openclaw.gateway_exec`. If native shell reports a missing credential or environment variable, retry there only if the command is safe to repeat or you confirm it had no side effects. Otherwise check what already happened and complete only the remaining work.",
     );
   });
 
