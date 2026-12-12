@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk/core";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   deliverTextOrMediaReply,
   isReasoningReplyPayload,
@@ -17,9 +18,8 @@ type MarkdownTableMode = Parameters<PluginRuntime["channel"]["text"]["convertMar
 
 /**
  * Result of `deliverMattermostReplyPayload`. Inbound delivery adapters use this
- * to distinguish a successful visible send from an intentionally suppressed
- * reasoning payload from a substantive payload that ended up sending nothing
- * (the silent-completion symptom in #80501).
+ * to distinguish three cases: a successful visible send, an intentionally
+ * suppressed reasoning payload, and a substantive payload that sent nothing.
  */
 export type MattermostReplyDeliveryOutcome = "reasoning_skipped" | "empty" | "text" | "media";
 
@@ -61,6 +61,7 @@ export async function deliverMattermostReplyPayload(params: {
     text: params.core.channel.text.convertMarkdownTables(presentation.text, params.tableMode),
   });
   const mediaLocalRoots = getAgentScopedMediaLocalRoots(params.cfg, params.agentId);
+  const mediaAccess = resolveOutboundMediaAccessForConfig(params.cfg);
   const chunkMode = params.core.channel.text.resolveChunkMode(
     params.cfg,
     "mattermost",
@@ -74,7 +75,7 @@ export async function deliverMattermostReplyPayload(params: {
     const result = await params.sendMessage(`channel:${params.channelId}`, text, {
       cfg: params.cfg,
       accountId: params.accountId,
-      ...(mediaUrl ? { mediaUrl, mediaLocalRoots } : {}),
+      ...(mediaUrl ? { mediaUrl, mediaLocalRoots, mediaAccess } : {}),
       // Local media must upload successfully instead of silently posting only its caption.
       ...(requiresMattermostMediaUpload(mediaUrl) ? { requireMediaUpload: true } : {}),
       ...(accepted.size === 0 && reply.mediaUrls.length < 2 && presentation.buttons.length

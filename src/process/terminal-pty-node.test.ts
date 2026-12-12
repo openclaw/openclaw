@@ -4,14 +4,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mjs";
 import { waitForDead } from "../../test/helpers/process-wait.js";
-import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { resolveTestBunSourceArgs } from "../test-utils/bun-process.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 import { runWithSpawnBroker } from "./spawn-broker/context.js";
@@ -60,6 +67,42 @@ afterEach(() => {
 const createBroker = useSpawnBrokerTestFixture(afterEach);
 
 describe.runIf(process.platform !== "win32")("Node-owned terminal PTY", () => {
+  it("refuses the real PTY after retirement during final asynchronous preparation", async ({
+    signal,
+  }) => {
+    const directory = tempDirs.make("openclaw-pty-preparation-");
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    let current = true;
+    const broker = supportsSpawnBrokerCommandTransport() ? await createBroker() : undefined;
+    const starting = runWithSpawnBroker(broker, () =>
+      spawnNodeTerminalPty(
+        { ...defaults, cwd: directory, args: ["-c", "touch started"] },
+        () => {
+          if (!current) {
+            throw new Error("PTY owner retired");
+          }
+        },
+        undefined,
+        async () => {
+          entered.resolve();
+          await release.promise;
+        },
+      ),
+    );
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(entered.promise, starting, "final PTY preparation"),
+        signal,
+      );
+      current = false;
+    } finally {
+      release.resolve();
+    }
+    await expect(starting).rejects.toThrow("PTY owner retired");
+    expect(fs.existsSync(path.join(directory, "started"))).toBe(false);
+  });
+
   it.skipIf(!supportsSpawnBrokerCommandTransport()).for(["startup", "running"] as const)(
     "settles terminal %s after losing the real spawn broker",
     async (phase, { signal }) => {
@@ -220,6 +263,56 @@ describe.runIf(process.platform !== "win32")("Node-owned terminal PTY", () => {
     handle.resume();
     await done;
     expect(state.output).toBe(payload);
+  });
+
+  it("holds standalone Bun output behind a paused host without losing bytes", async () => {
+    const directory = tempDirs.make("openclaw-pty-standalone-");
+    const payload = "x".repeat(2 * 1024 * 1024);
+    const file = path.join(directory, "output.txt");
+    fs.writeFileSync(file, payload);
+    const image = path.join(directory, "image.mjs");
+    fs.writeFileSync(
+      image,
+      `globalThis.__openclawStandaloneRootUrl = ${JSON.stringify(pathToFileURL(`${directory}/`).href)};`,
+    );
+    const child = spawn(
+      requirePinnedBun(),
+      [
+        ...resolveTestBunSourceArgs(process.cwd()),
+        "--preload",
+        image,
+        fileURLToPath(resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.terminalPty)),
+      ],
+      { stdio: ["ignore", "pipe", "pipe", "ipc"], serialization: "json" },
+    );
+    const closed = once(child, "close");
+    const events: TerminalPtyEvent[] = [];
+    const ready = createDeferredCore();
+    child.once("close", () => ready.reject(new Error("Terminal helper closed before ready")));
+    child.on("message", (raw: unknown) => {
+      const message = raw as TerminalPtyEvent;
+      events.push(message);
+      if (message.type === "boot") {
+        child.send({ type: "start", params: { ...defaults, file: "/bin/cat", args: [file] } });
+      } else {
+        ready.resolve();
+      }
+    });
+    try {
+      await ready.promise;
+      await delay(250);
+      expect(events).toEqual([{ type: "boot" }, { type: "ready", pid: expect.any(Number) }]);
+      let output = "";
+      child.stdout?.setEncoding("utf8").on("data", (data: string) => {
+        output += data;
+      });
+      await closed;
+      expect(output).toBe(payload);
+      expect(events.at(-1)).toEqual({ type: "exit", exitCode: 0 });
+    } finally {
+      child.kill("SIGKILL");
+      await closed;
+    }
   });
 
   it("reaps the PTY and background job on host disconnect", async ({ signal }) => {

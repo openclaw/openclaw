@@ -399,6 +399,96 @@ NODE
   [[ "$fresh_version" == "$UPDATE_EXPECT_VERSION" ]]
 }
 
+# Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
+# candidate; the next Gateway start activates it. Require the same update run
+# to settle, then check an ordinary restart before returning the container to idle.
+activate_prepared_update() {
+  local run_id="$1" expected_build="$2"
+  local gateway_token
+  gateway_token="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
+  local gateway_log gateway_pid gateway_port status_json settled=""
+  gateway_log="$(mktemp)"
+  gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
+  echo "==> Activate prepared release with one Gateway start (run $run_id)"
+  OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
+    >"$gateway_log" 2>&1 &
+  gateway_pid=$!
+  local attempt
+  for attempt in $(seq 1 150); do
+    if ! kill -0 "$gateway_pid" 2>/dev/null; then
+      echo "ERROR: Gateway exited before the prepared update settled" >&2
+      cat "$gateway_log" >&2
+      return 1
+    fi
+    status_json="$(OPENCLAW_GATEWAY_PORT="$gateway_port" OPENCLAW_GATEWAY_TOKEN="$gateway_token" \
+      OPENCLAW_ALLOW_ROOT=1 openclaw update status --json 2>/dev/null || true)"
+    settled="$(
+      RUN_ID="$run_id" EXPECTED_BUILD="$expected_build" EXPECTED_VERSION="$UPDATE_EXPECT_VERSION" \
+        STATUS_JSON="$status_json" node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+let lastRun, releaseStatus;
+try { ({ lastRun, releaseStatus } = JSON.parse(process.env.STATUS_JSON)); } catch {}
+if (lastRun?.runId === process.env.RUN_ID && lastRun.phase === "finished") {
+  if (lastRun.status !== "succeeded") {
+    process.stdout.write(String(lastRun.status));
+  } else if (releaseStatus?.gateway?.kind === "responding") {
+    const { selectedRelease, gateway } = releaseStatus;
+    const { EXPECTED_BUILD, EXPECTED_VERSION } = process.env;
+    process.stdout.write(
+      selectedRelease?.build === EXPECTED_BUILD && selectedRelease.version === EXPECTED_VERSION &&
+      gateway.buildId === EXPECTED_BUILD && gateway.version === EXPECTED_VERSION
+        ? "succeeded" : "selected or serving build did not match prepared candidate",
+    );
+  }
+  process.exit(0);
+}
+// The launcher restores the baseline before its Gateway records the failure.
+let trial;
+try {
+  trial = JSON.parse(fs.readFileSync(path.join(require("node:os").homedir(), ".openclaw/git-install/releases/.trial"), "utf8"));
+} catch {}
+if (trial?.runId === process.env.RUN_ID && trial.phase === "rolled-back") {
+  process.stdout.write(`trial rolled back: ${trial.outcome?.reason ?? "unknown"}`);
+}'
+    )"
+    [[ -z "$settled" ]] || break
+    sleep 2
+  done
+  kill -TERM "$gateway_pid" 2>/dev/null || true
+  wait "$gateway_pid" 2>/dev/null || true
+  if [[ "$settled" != "succeeded" ]]; then
+    echo "ERROR: prepared update $run_id did not settle as succeeded (got ${settled:-no terminal run})" >&2
+    cat "$gateway_log" >&2
+    return 1
+  fi
+  echo "==> Restart activated release without a pending trial"
+  gateway_port="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close();})')"
+  OPENCLAW_ALLOW_ROOT=1 openclaw gateway run --allow-unconfigured --bind loopback --port "$gateway_port" \
+    >"$gateway_log" 2>&1 &
+  gateway_pid=$!
+  local ready=0
+  for attempt in $(seq 1 150); do
+    if ! kill -0 "$gateway_pid" 2>/dev/null; then
+      break
+    fi
+    if curl -fsS --max-time 5 "http://127.0.0.1:$gateway_port/readyz" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  kill -TERM "$gateway_pid" 2>/dev/null || true
+  wait "$gateway_pid" 2>/dev/null || true
+  if [[ "$ready" != "1" ]]; then
+    echo "ERROR: activated release did not become ready on its next start" >&2
+    cat "$gateway_log" >&2
+    return 1
+  fi
+  rm -f "$gateway_log"
+  echo "==> Prepared update $run_id activated and settled"
+}
+
 run_update_candidate() {
   local UPDATE_BASELINE_VERSION="$1"
   local expected_outcome="$2"
@@ -408,10 +498,19 @@ run_update_candidate() {
   local update_stderr_file
   local update_stderr
   update_stderr_file="$(mktemp)"
+  local package_root build_info installed_build_before prepared_run_file
+  prepared_run_file="$(mktemp)"
+  package_root="$(quiet_npm root -g)/$PACKAGE_NAME"
+  if [[ -f "$package_root/.openclaw-launcher" ]]; then
+    package_root="$HOME/.openclaw/git-install/openclaw"
+  fi
+  build_info="$package_root/dist/build-info.json"
+  installed_build_before="$(node -p 'require(process.argv[1]).buildId' "$build_info" 2>/dev/null || true)"
   set +e
   UPDATE_JSON="$(
     run_with_heartbeat "openclaw update" \
       env npm_config_omit=optional NPM_CONFIG_OMIT=optional OPENCLAW_ALLOW_ROOT=1 \
+      OPENCLAW_UPDATE_PACKAGE_SPEC="$UPDATE_TAG_URL" \
       openclaw update --channel stable --tag "$UPDATE_TAG_URL" --yes --json "$@" 2>"$update_stderr_file"
   )"
   update_status=$?
@@ -436,6 +535,9 @@ run_update_candidate() {
     UPDATE_BASELINE_VERSION="$UPDATE_BASELINE_VERSION" \
     UPDATE_EXPECT_OUTCOME="$expected_outcome" \
     UPDATE_TAG_URL="$UPDATE_TAG_URL" \
+    BUILD_INFO="$build_info" \
+    INSTALLED_BUILD_BEFORE="$installed_build_before" \
+    PREPARED_RUN_FILE="$prepared_run_file" \
     node - <<'NODE'
 function parseFirstJsonObject(raw) {
   const start = raw.indexOf("{");
@@ -482,6 +584,86 @@ if (!["applied", "already-current"].includes(expectedOutcome)) {
   throw new Error(`unknown expected update outcome ${expectedOutcome}`);
 }
 const noOp = expectedOutcome === "already-current";
+function verifyInstalledBuild(expectedBuild = process.env.INSTALLED_BUILD_BEFORE) {
+  const fs = require("node:fs");
+  const before = String(process.env.INSTALLED_BUILD_BEFORE || "");
+  const after = JSON.parse(fs.readFileSync(String(process.env.BUILD_INFO || ""), "utf8")).buildId;
+  if (!before || before !== expectedBuild || after !== before) {
+    throw new Error(`already-current update changed or omitted installed build identity: ${before} -> ${after}`);
+  }
+}
+
+// A CLI result can wrap the run record and still carry its own runId.
+const wrappedRun = noOp && Object.hasOwn(payload, "run");
+if (wrappedRun) {
+  const run = payload.run;
+  if (typeof payload.runId !== "string" || !payload.runId || run?.runId !== payload.runId) {
+    throw new Error("unexpected wrapped update run identity");
+  }
+  if (run.phase !== "finished" || run.status !== "skipped" || run.reason !== "already-current") {
+    throw new Error("expected terminal skipped already-current update run");
+  }
+  if (!expectedUrl || run.target?.tag !== expectedUrl || run.target.version !== expectedVersion ||
+      run.target.channel !== "stable" || run.target.kind !== "package") {
+    throw new Error("unexpected wrapped update run target");
+  }
+  if (run.before?.version !== baselineVersion || run.after?.version !== expectedVersion ||
+      run.before.buildId !== payload.before?.buildId || run.after.buildId !== payload.after?.buildId) {
+    throw new Error("wrapped update run versions or builds disagree with CLI result");
+  }
+  // The wrapped ledger marks its validation phase skipped on the no-op path.
+  if (!Array.isArray(run.steps) || run.steps.some((step) =>
+    typeof step?.step !== "string" ||
+    ["activating", "restarting", "package-swap", "global install swap"].includes(step.step) ||
+    (step.step === "validating" && step.status !== "skipped")
+  )) {
+    throw new Error("wrapped update run had malformed steps or validated or activated a release");
+  }
+} else if (noOp && typeof payload.runId === "string") {
+  // Release-aware updaters (src/update) can report the bare update run record.
+  if (payload.phase !== "finished" || payload.status !== "skipped" || payload.reason !== "already-current") {
+    throw new Error(
+      `expected skipped already-current update record, got ${JSON.stringify([payload.status, payload.reason, payload.phase])}`,
+    );
+  }
+  if ((payload.before?.version ?? null) !== baselineVersion || payload.target?.version !== expectedVersion) {
+    throw new Error(`unexpected update record versions ${JSON.stringify([payload.before, payload.target])}`);
+  }
+  const recordSteps = Array.isArray(payload.steps) ? payload.steps : [];
+  if (!recordSteps.some((step) => step?.step === "prepare:pack" && step.status === "completed")) {
+    throw new Error("already-current update record did not stage the requested artifact");
+  }
+  if (recordSteps.some((step) => ["validating", "activating"].includes(step?.step))) {
+    throw new Error("already-current update record validated or activated a release");
+  }
+  if (typeof payload.before?.buildId !== "string" || !payload.before.buildId) {
+    throw new Error("already-current update record omitted the serving build identity");
+  }
+  verifyInstalledBuild(payload.before.buildId);
+  console.log("Verified already-current no-op: artifact staged, installed build unchanged, no activation");
+  process.exit(0);
+}
+if (!noOp && typeof payload.runId === "string" && payload.phase === "activating" &&
+    payload.status === "running") {
+  if ((payload.before?.version ?? null) !== baselineVersion || payload.after?.version !== expectedVersion ||
+      payload.target?.version !== expectedVersion) {
+    throw new Error(`unexpected prepared update versions ${JSON.stringify([payload.before, payload.after, payload.target])}`);
+  }
+  const recordSteps = Array.isArray(payload.steps) ? payload.steps : [];
+  for (const name of ["staging", "validating"]) {
+    if (!recordSteps.some((step) => step?.step === name && step.status === "completed")) {
+      throw new Error(`prepared update did not complete ${name}`);
+    }
+  }
+  if (typeof payload.after.buildId !== "string" || !payload.after.buildId) {
+    throw new Error("prepared update omitted candidate build identity");
+  }
+  require("node:fs").writeFileSync(
+    String(process.env.PREPARED_RUN_FILE || ""), [payload.runId, payload.after.buildId].join("\t"),
+  );
+  console.log("Verified prepared update: candidate staged and validated, activation pending");
+  process.exit(0);
+}
 const legacySameVersionApply = noOp && allowLegacySameVersionApply && payload.status === "ok";
 const expectedStatus = noOp && !legacySameVersionApply ? "skipped" : "ok";
 if (payload.status !== expectedStatus) {
@@ -511,7 +693,9 @@ if (!updateStep) {
 if (Number(updateStep.exitCode ?? 1) !== 0) {
   throw new Error(`package install step failed: ${JSON.stringify(updateStep)}`);
 }
-if (typeof updateStep.command !== "string" || !updateStep.command.includes(expectedUrl)) {
+if (typeof updateStep.command !== "string" || !(wrappedRun
+  ? updateStep.command.split(/\s+/).includes(expectedUrl)
+  : updateStep.command.includes(expectedUrl))) {
   throw new Error(`package install step missing expected tgz URL: ${JSON.stringify(updateStep)}`);
 }
 if (noOp && !legacySameVersionApply) {
@@ -524,6 +708,9 @@ if (noOp && !legacySameVersionApply) {
   if (cleanupSteps.length > 1 || cleanupSteps.some((step) => Number(step.exitCode ?? 1) !== 0) ||
       steps.some((step) => !allowedNoOpSteps.has(step?.name))) {
     throw new Error("already-current update performed unexpected activation or maintenance steps");
+  }
+  if (wrappedRun) {
+    verifyInstalledBuild(payload.before.buildId);
   }
   console.log("Verified already-current no-op: package staged, installed build unchanged, no activation");
   process.exit(0);
@@ -546,6 +733,13 @@ if (!doctorSucceeded && !doctorWasAdvisory) {
   throw new Error(`openclaw doctor step failed: ${JSON.stringify(doctorStep)}`);
 }
 NODE
+
+  local prepared_run_id prepared_build_id
+  IFS=$'\t' read -r prepared_run_id prepared_build_id < "$prepared_run_file" || true
+  rm -f "$prepared_run_file"
+  if [[ -n "$prepared_run_id" ]]; then
+    activate_prepared_update "$prepared_run_id" "$prepared_build_id"
+  fi
 
   echo "==> Verify updated version"
   print_install_audit "updated install"

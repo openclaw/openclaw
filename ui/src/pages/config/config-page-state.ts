@@ -1,6 +1,5 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, createStore, onSettled } from "solid-js";
-import type * as Push from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { titleForRoute } from "../../app-navigation.ts";
@@ -12,6 +11,7 @@ import {
   normalizeTextScale,
   UI_APPEARANCE_DEFAULTS,
 } from "../../app/settings.ts";
+import type { WebPushPreferencesResult as PushPreferences } from "../../app/web-push.runtime.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
   SIDEBAR_HIDDEN_SESSION_CATALOGS_CHANGED_EVENT,
@@ -29,7 +29,6 @@ import {
 } from "../../lib/config/config-secret-fields.ts";
 import {
   currentConfigRead,
-  currentDisplayConfig,
   currentDisplayRuntimeConfig,
 } from "../../lib/config/config-state-model.ts";
 import { modelSettingPrimary, readModelSetting } from "../../lib/model-setting.ts";
@@ -37,11 +36,10 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
-import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { createAppearanceCatalogs } from "./appearance-catalogs.ts";
 import { createConfigPageModels } from "./config-page-models.ts";
 import { createConfigPagePreferences } from "./config-page-preferences.ts";
-import { isAppearanceDataTarget, loadConfigPageReads } from "./config-page-reads.ts";
+import { hasConfigPageDisplay, isAppearanceDataTarget } from "./config-page-reads.ts";
 import {
   configSectionKeysForPage,
   configSelectionFromSearch,
@@ -78,7 +76,6 @@ const EMPTY_SESSION_CATALOG_LABELS: ReadonlyMap<string, string> = new Map();
 export function createConfigPage(
   context: ApplicationContext,
   route: () => { pageId: ConfigPageId; routeData: ConfigRouteData | null },
-  host: () => HTMLElement,
 ) {
   const agents = projectOwner(context.agents, (owner) => owner.state);
   const identities = projectOwner(context.agentIdentity, (owner) => owner);
@@ -103,7 +100,6 @@ export function createConfigPage(
   const schema = createMemo(() => visibleConfigSchema(rawSchema(), openclawIdEnabled()));
   const invalidate = () => {
     publish((value) => value + 1);
-    onSettled(afterCommit);
   };
   const [presentation, setPresentation] = createStore<{
     formModes: Partial<Record<ConfigPageId, View.ConfigFormMode>>;
@@ -171,8 +167,6 @@ export function createConfigPage(
   const countdown = useVisiblePoll(1_000, invalidate);
   let routeInitialized = false;
   let normalizedMemoryLocation = "";
-  let targetBlockId: string | null = null;
-  let scrollFrame: number | null = null;
 
   function nowMs() {
     revision();
@@ -252,15 +246,9 @@ export function createConfigPage(
     setPresentation((draft) => {
       draft.selections[pageId] = selection;
     });
-    if (scrollFrame !== null) {
-      cancelAnimationFrame(scrollFrame);
-      scrollFrame = null;
-    }
-    targetBlockId =
+    const targetBlockId =
       routeData?.targetBlockId ?? configTargetIdFromHash(globalThis.location?.hash ?? "");
-    if (pageId === "appearance" && isAppearanceDataTarget(targetBlockId)) {
-      appearanceDataRequested = true;
-    }
+    appearanceDataRequested ||= pageId === "appearance" && isAppearanceDataTarget(targetBlockId);
     synchronize();
     invalidate();
     routeListeners.publish();
@@ -331,12 +319,10 @@ export function createConfigPage(
   }
 
   function requestAppearanceData() {
-    if (pageId !== "appearance" || appearanceDataRequested) {
-      return;
+    if (pageId === "appearance" && !appearanceDataRequested) {
+      appearanceDataRequested = true;
+      refresh();
     }
-    appearanceDataRequested = true;
-    synchronize();
-    invalidate();
   }
 
   function requestAppearanceImport() {
@@ -346,22 +332,6 @@ export function createConfigPage(
     appearanceImportRequested = true;
     synchronize();
     invalidate();
-  }
-
-  function afterCommit() {
-    if (!connected || !targetBlockId || scrollFrame !== null) {
-      return;
-    }
-    scrollFrame = requestAnimationFrame(() => {
-      scrollFrame = null;
-      // Settings routes share one live page; keep the document's ID lookup scoped to it.
-      const target = targetBlockId ? host().ownerDocument.getElementById(targetBlockId) : null;
-      if (!target || !host().contains(target)) {
-        return;
-      }
-      target.scrollIntoView?.({ behavior: resolveScrollBehavior(), block: "start" });
-      targetBlockId = null;
-    });
   }
 
   function synchronizeRuntimeConfig(runtimeConfig: ApplicationContext["runtimeConfig"]) {
@@ -375,11 +345,23 @@ export function createConfigPage(
       resetConfigViewState();
     }
     const selection = presentation.selections[pageId] ?? defaultConfigSelection(pageId);
-    loadConfigPageReads(runtimeConfig, pageId, selection.activeSection, {
-      data: appearanceDataRequested,
-      importer: appearanceImportRequested,
-      sourceChanged,
-    });
+    const config = runtimeConfig.state;
+    const displayReady = hasConfigPageDisplay(runtimeConfig, pageId, selection.activeSection);
+    if (
+      (!displayReady || appearanceDataRequested || appearanceImportRequested) &&
+      (sourceChanged ||
+        (!config.configSnapshot && !config.configLoading && !currentConfigRead(config)))
+    ) {
+      void runtimeConfig.ensureLoaded().catch(() => undefined);
+    }
+    if (
+      pageId !== "updates" &&
+      (!displayReady || appearanceDataRequested) &&
+      !config.configSchema &&
+      !runtimeConfig.schemaRead
+    ) {
+      void runtimeConfig.ensureSchemaLoaded().catch(() => undefined);
+    }
   }
 
   function resetConfigViewState() {
@@ -431,7 +413,14 @@ export function createConfigPage(
       issues: configState.configIssues,
       loading: configState.configLoading,
       configLoaded: configState.configSnapshot !== null,
-      appearanceDisplayReady: currentDisplayConfig(configState) !== null,
+      // config.get sends the settings document only to operator.admin; other readers get the
+      // Gateway's public display projection, whose absent values are undisclosed, not unset.
+      configReadAccess: !context.gateway.snapshot.hello
+        ? ("pending" as const)
+        : hasOperatorAdminAccess(context.gateway.snapshot.hello.auth)
+          ? ("available" as const)
+          : ("denied" as const),
+      appearanceDataRequested,
       onAppearanceDataNeeded: requestAppearanceData,
       configRecoveryError: configState.configRecoveryError,
       configRead: currentConfigRead(configState)?.completion.promise ?? null,
@@ -625,7 +614,6 @@ export function createConfigPage(
         ...mediaDevices.microphone,
         selectedDeviceId: settings().realtimeTalkInputDeviceId ?? "",
       },
-      composerHoldToRecord: settings().composerHoldToRecord !== false,
       onMicrophoneRefresh: () => void mediaDeviceOwner.refresh("microphone", true),
       onMicrophoneSelect: (deviceId: string) =>
         preferences.apply({ realtimeTalkInputDeviceId: deviceId.trim() || undefined }),
@@ -651,13 +639,15 @@ export function createConfigPage(
       onNativeNotificationsSendTest: () => context.nativeNotifications?.sendTest(),
       // Downstream equality checks need a new value for the mutable owner snapshot.
       webPush: { ...webPush.read() },
+      notificationAgents: { ...agents.read() },
+      onNotificationAgentsLoad: () => void context.agents.ensureList(),
       onWebPushSubscribe: () => context.webPush.run({ kind: "enable" }),
       onWebPushUnsubscribe: () => context.webPush.run({ kind: "disable" }),
       onWebPushTest: () => context.webPush.run({ kind: "test" }),
-      onWebPushSetUserPreferences: (nextPreferences: Push.WebPushNotificationPreferences) =>
-        context.webPush.run({ kind: "set", scope: "user", preferences: nextPreferences }),
-      onWebPushSetDevicePreferences: (nextPreferences: Push.WebPushDevicePreferences) =>
-        context.webPush.run({ kind: "set", scope: "device", preferences: nextPreferences }),
+      onWebPushSetUserPreferences: (value: PushPreferences["user"], field?: "agentIds") =>
+        context.webPush.run({ kind: "set", scope: "user", preferences: value, field }),
+      onWebPushSetDevicePreferences: (value: PushPreferences["device"], field?: "agentIds") =>
+        context.webPush.run({ kind: "set", scope: "device", preferences: value, field }),
     };
   }
   const refresh = () => {
@@ -704,10 +694,6 @@ export function createConfigPage(
       mediaDeviceOwner.retire();
       countdown.stop();
       abortRequests();
-      if (scrollFrame !== null) {
-        cancelAnimationFrame(scrollFrame);
-        scrollFrame = null;
-      }
       runtimeConfigSource = null;
       resetConfigViewState();
     };

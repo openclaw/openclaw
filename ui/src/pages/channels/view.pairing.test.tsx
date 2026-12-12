@@ -9,6 +9,7 @@ import {
 } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { updatePickers, openPicker, choosePickerValue } from "../../test-helpers/select-picker.ts";
+import { formatPairingApprovalNotice, pairingLinkLabel } from "./pairing-link.ts";
 import {
   pairingAccount as personal,
   pairingRequest as request,
@@ -96,7 +97,7 @@ it("hides cached sender data without pairing access", () => {
   expect(container.textContent).not.toContain("Alice");
 });
 
-it("renders notice and error feedback as status rows without nested callouts", () => {
+it("renders acknowledged changes as status rows without nested callouts", () => {
   const noticeProps = createProps({ pairingNotice: "Request approved" });
   const noticeContainer = renderInto(noticeProps);
   const noticeSelector = '.channels-pairing-feedback[role="status"]';
@@ -111,12 +112,6 @@ it("renders notice and error feedback as status rows without nested callouts", (
   noticeProps.pairingNotice = null;
   renderChannelView(renderChannelPairingQueue, noticeProps, noticeContainer);
   expect(noticeContainer.querySelector(noticeSelector)).toBeNull();
-
-  const errorContainer = renderInto(createProps({ channels: { pairingError: "Approval failed" } }));
-  const error = errorContainer.querySelector('.channels-pairing-feedback[role="alert"]');
-
-  expect(error?.textContent).toContain("Approval failed");
-  expect(errorContainer.querySelector(".callout")).toBeNull();
 });
 
 it("uses the channel picker and clears the account filter when the channel changes", async () => {
@@ -176,7 +171,13 @@ it.each(["approve", "dismiss"] as const)(
     );
     const channels = createChannelCapability(gateway);
     const props = createProps({
-      pairingPrompt: { kind, request, notify: false, bootstrapCommandOwner: false },
+      pairingPrompt: {
+        kind,
+        request,
+        notify: false,
+        bootstrapCommandOwner: false,
+        linkProfileId: null,
+      },
     });
     props.channels = channels.state;
     channels.state.pairingSnapshot = pairingSnapshot();
@@ -209,15 +210,14 @@ it.each(["approve", "dismiss"] as const)(
       );
       expect(buttons.every((button) => button.disabled)).toBe(true);
       held.reject(new Error("Request failed"));
-      await mutation;
+      await expect(mutation).rejects.toThrow("Request failed");
       renderChannelView(view, props, container);
       expect(confirm.textContent?.trim()).toBe(kind === "approve" ? "Approve" : "Dismiss");
       expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Approve", "Dismiss"]);
       expect(buttons.every((button) => !button.disabled)).toBe(true);
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Request failed");
     } finally {
       held.resolve({});
-      await mutation;
+      await mutation.catch(() => undefined);
       channels.dispose();
     }
   },
@@ -231,6 +231,7 @@ it("shows explicit notification and first-owner choices for an admin", () => {
         request,
         notify: false,
         bootstrapCommandOwner: false,
+        linkProfileId: null,
       },
     }),
     renderChannelPairingPrompt,
@@ -263,4 +264,64 @@ it("links a channel account detail back to the filtered request queue", () => {
   expect(container.querySelector("button")).toBe(button);
   expect(container.textContent).toContain("No pending requests");
   expect(container.textContent).not.toContain("1 pending");
+});
+
+it("lets an admin link the approved sender to themselves or another person", async () => {
+  const onPairingPromptChange = vi.fn();
+  const container = renderInto(
+    createProps({
+      pairingPrompt: {
+        kind: "approve",
+        request,
+        notify: false,
+        bootstrapCommandOwner: false,
+        linkProfileId: null,
+      },
+      pairingLinkTargets: {
+        selfProfileId: "ada",
+        people: [
+          { id: "grace", label: "Grace" },
+          { id: "ada", label: "Ada" },
+        ],
+      },
+      onPairingPromptChange,
+    }),
+    renderChannelPairingPrompt,
+  );
+  await updatePickers(container);
+  const picker = container.querySelector<SelectPicker>("openclaw-select-picker")!;
+  await openPicker(picker);
+  expect(
+    [...picker.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => [
+      option.dataset.value,
+      option.textContent?.trim(),
+    ]),
+  ).toEqual([
+    ["", "Don’t link"],
+    ["ada", "This is me (Ada)"],
+    ["grace", "Grace"],
+  ]);
+  await choosePickerValue(picker, "grace");
+  expect(onPairingPromptChange).toHaveBeenCalledWith({ linkProfileId: "grace" });
+});
+
+it("names the linked person and keeps approval visible when the link fails", () => {
+  const profiles = [
+    { id: "ada", displayName: "Ada", githubIdentity: null, emails: [], mergedInto: null },
+  ] as never;
+  const approved = {
+    requestId: request.requestId,
+    senderId: request.senderId,
+    notification: "not-requested",
+    commandOwnerBootstrap: "not-requested",
+  } as const;
+  expect(
+    formatPairingApprovalNotice(
+      { ...approved, identityLink: "linked" },
+      pairingLinkLabel(profiles, "ada"),
+    ),
+  ).toBe("DM access approved. Linked to Ada.");
+  expect(formatPairingApprovalNotice({ ...approved, identityLink: "linked-elsewhere" }, "")).toBe(
+    "DM access approved. This sender is already linked to another person. Unlink it from that person first.",
+  );
 });

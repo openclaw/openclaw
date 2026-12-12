@@ -3,6 +3,10 @@ import { z } from "zod";
 import { normalizeTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
 import { buildCloudflareAccessHeaders } from "../../packages/gateway-client/src/cloudflare-access.js";
 import {
+  formatUnixGatewayUrl,
+  unixWebSocketOptions,
+} from "../../packages/gateway-client/src/unix-target.js";
+import {
   GatewayWebSocketTransportConfigurationError,
   resolveGatewayWebSocketTransport,
 } from "../../packages/gateway-client/src/websocket-transport.js";
@@ -105,8 +109,8 @@ export function resolveWorkerConnectionTarget(
   if (endpoint.kind === "unix") {
     registerSecretValueForRedaction(endpoint.socketPath);
     return {
-      url: `ws+unix:${endpoint.socketPath}:${endpoint.path ?? "/"}`,
-      options: {},
+      url: formatUnixGatewayUrl(endpoint.socketPath, endpoint.path),
+      options: unixWebSocketOptions(endpoint.socketPath),
     };
   }
   if (endpoint.cloudflareAccess && new URL(endpoint.url).protocol !== "wss:") {

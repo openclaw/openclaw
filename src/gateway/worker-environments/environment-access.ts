@@ -13,22 +13,42 @@ import type { DesktopObserveRequester } from "../desktop/observe-requester.js";
 import { StaleWorkerBuildError, type ExpectedWorkerBuild } from "./admission.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import { workerInferenceMetadata } from "./inference-placement.js";
+import { getNodeBundleTunnelDeviceId } from "./node-carrier-binding.js";
 import type { WorkerNodeDesktopCarrier } from "./node-desktop-carrier.js";
 import type { NodeWorkerTunnelManager } from "./node-worker-tunnel.js";
+import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
+import type { WorkerProviderRepositorySource } from "./provider-project-preparation.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
 import type { WorkerDesktopLaunchResult, WorkerDesktopObserveResult } from "./service-contract.js";
+import { requireWorkerProfile } from "./service-validation.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 import {
   joinWorkerTunnelStops,
   type WorkerTunnelRequest,
   type WorkerTunnelStopReason,
+  type WorkerTunnelStatus,
 } from "./tunnel-contract.js";
 import type { WorkerTunnelHandle, WorkerTunnelManager } from "./tunnel.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
+
+// Keep the persisted discriminated record named instead of expanding it in every service method.
+type WorkerEnvironmentProjection = WorkerEnvironmentRecord & {
+  startStatus?: WorkerEnvironmentStartStatus;
+  inference?: "worker";
+  preparation:
+    | WorkerEnvironmentRecord["preparation"]
+    | (NonNullable<WorkerEnvironmentRecord["preparation"]> & {
+        project: { label?: string; baseCommit: string };
+      });
+  error?: string;
+  desktopAvailable: boolean;
+  desktopApps: Array<"browser" | "terminal">;
+  tunnelStatus: WorkerTunnelStatus;
+};
 
 const TUNNEL_START_TIMEOUT_MS = 3 * 60_000;
 // Allow one normal 30-second node command to settle, then one native close command.
@@ -102,11 +122,14 @@ export function createWorkerEnvironmentTransportLifecycle(options: {
 type WorkerEnvironmentAccessOptions = {
   readStartStatus: (record: WorkerEnvironmentRecord) => WorkerEnvironmentStartStatus | undefined;
   store: WorkerEnvironmentStore;
-  getCleanupError: (record: WorkerEnvironmentRecord) => string | undefined;
   getConfig: () => OpenClawConfig;
   projectNamespace?: string;
   prepareCurrentBundle: () => Promise<ExpectedWorkerBuild>;
   bindPreparedWorkspace?: WorkerProviderLifecycleInputOptions["bindPreparedWorkspace"];
+  getPreparedRepositorySource?: (
+    profileId: string,
+    intent: WorkerProviderPreparedIntent,
+  ) => WorkerProviderRepositorySource | undefined;
   tunnelManager?: WorkerTunnelManager;
   nodeTunnelManager?: WorkerEnvironmentNodeTunnel;
   nodeDesktopCarrier?: WorkerNodeDesktopCarrier;
@@ -134,7 +157,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     if (options.getConfig().cloudWorkers?.desktop !== true) {
       throw serviceError(
         "invalid_state",
-        `worker desktop ${operation} is disabled; enable the Desktop lab in Control UI Settings -> Labs (config: cloudWorkers.desktop)`,
+        `worker desktop ${operation} is disabled; enable the Desktop lab under Settings -> Labs in the OpenClaw app (config: cloudWorkers.desktop)`,
       );
     }
     if (policy.signal.aborted) {
@@ -194,8 +217,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     throw serviceError("invalid_state", "Worker environment has no desktop transport");
   };
 
-  const project = (record: WorkerEnvironmentRecord) => {
-    const cleanupError = options.getCleanupError(record);
+  const project = (record: WorkerEnvironmentRecord): WorkerEnvironmentProjection => {
     const desktopAvailable =
       options.getConfig().cloudWorkers?.desktop === true &&
       ["ready", "idle", "attached"].includes(record.state) &&
@@ -231,7 +253,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       record.lastError
         ? { error: boundedError(record.lastError) }
         : {}),
-      ...(cleanupError ? { error: cleanupError } : {}),
       desktopAvailable,
       desktopApps: desktopAvailable
         ? (record.desktop?.apps?.map((app) => app.id).toSorted() ?? [])
@@ -273,10 +294,11 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     request: Parameters<NonNullable<WorkerEnvironmentAccessOptions["bindPreparedWorkspace"]>>[0] & {
       readNativeCredential?: GitHubCredentialReader;
       retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
+      admittedIntent?: WorkerProviderPreparedIntent;
     },
   ) => {
     // Repository admission belongs to this host owner, not the node transport payload.
-    const { readNativeCredential, retainCredentialCleanup, ...binding } = request;
+    const { readNativeCredential, retainCredentialCleanup, admittedIntent, ...binding } = request;
     const bind = options.bindPreparedWorkspace;
     const assertCurrent = () => {
       request.signal?.throwIfAborted();
@@ -302,26 +324,39 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       throw new Error("Prepared workspace node transport is unavailable");
     }
     const projectSnapshot = readWorkerProjectSnapshot(record.profileSnapshot.project);
-    let repository: Awaited<ReturnType<typeof prepareRepositoryWorkerProjectSource>> | undefined;
+    let repository: WorkerProviderRepositorySource | undefined;
+    let admittedRepository: WorkerProviderRepositorySource | undefined;
     if (projectSnapshot && "source" in projectSnapshot) {
       if (!options.projectNamespace) {
         throw new Error("Prepared repository namespace is unavailable");
       }
-      // A ready hit and resumed initial binding must prove current source access too;
-      // a snapshot is reusable content, never a substitute for repository authority.
-      repository = await prepareRepositoryWorkerProjectSource({
-        expected: projectSnapshot,
-        readNativeCredential,
-        retainCredentialCleanup,
-        namespace: options.projectNamespace,
-        getConfig: options.getConfig,
-        assertCurrent,
-        signal: request.signal,
-        knownRecipe: () => ({
-          setupRecipe: preparation.setupRecipe,
-          recipe: preparation.recipe,
-        }),
-      });
+      // A live dispatch already admitted this user's source before claiming capacity.
+      // Recovery has no live intent and must admit the persisted source anew.
+      admittedRepository = admittedIntent
+        ? options.getPreparedRepositorySource?.(record.profileId, admittedIntent)
+        : undefined;
+      if (
+        admittedRepository &&
+        (admittedRepository.project.key !== projectSnapshot.key ||
+          admittedRepository.project.baseCommit !== projectSnapshot.baseCommit)
+      ) {
+        throw new Error("Prepared repository differs from dispatch admission; retry dispatch.");
+      }
+      repository =
+        admittedRepository ??
+        (await prepareRepositoryWorkerProjectSource({
+          expected: projectSnapshot,
+          readNativeCredential,
+          retainCredentialCleanup,
+          namespace: options.projectNamespace,
+          getConfig: options.getConfig,
+          assertCurrent,
+          signal: request.signal,
+          knownRecipe: () => ({
+            setupRecipe: preparation.setupRecipe,
+            recipe: preparation.recipe,
+          }),
+        }));
     }
     const assertBindingCurrent = () => {
       assertCurrent();
@@ -330,9 +365,23 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     assertBindingCurrent();
     const prepared = await bind({ ...binding, assertCurrent: assertBindingCurrent });
     assertBindingCurrent();
-    await repository?.revalidate(request.signal);
+    if (!admittedRepository) {
+      await repository?.revalidate(request.signal);
+    }
     assertBindingCurrent();
-    return { ...prepared, assertCurrent: assertBindingCurrent };
+    const snapshotId =
+      prepared.verifiedInitialState && record.leaseId && projectSnapshot
+        ? await providerFor(record.providerId).resolvePreparedRepositorySnapshot?.(
+            record.leaseId,
+            projectSnapshot.baseCommit,
+          )
+        : undefined;
+    assertBindingCurrent();
+    return {
+      ...prepared,
+      ...(snapshotId ? { checkpointSnapshot: { providerId: record.providerId, snapshotId } } : {}),
+      assertCurrent: assertBindingCurrent,
+    };
   };
 
   const startTunnel = async (request: WorkerTunnelRequest): Promise<WorkerTunnelHandle> => {
@@ -382,12 +431,8 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
         throw new StaleWorkerBuildError();
       }
       request.authorize?.();
-      const nodeDeviceId = record.nodeDeviceId;
-      const nodeBundle =
-        typeof nodeDeviceId === "string" &&
-        !record.sshEndpoint &&
-        record.bootstrapReceipt.installKind === "bundle";
-      if (nodeBundle) {
+      const nodeDeviceId = getNodeBundleTunnelDeviceId(record);
+      if (nodeDeviceId !== undefined) {
         const sessionId = record.attachedSessionIds[0];
         if (
           !nodeTunnels ||
@@ -529,10 +574,10 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     };
   };
 
-  const launchDesktopApp = async (request: {
-    environmentId: string;
-    app: "browser" | "terminal";
-  }): Promise<WorkerDesktopLaunchResult> => {
+  const launchDesktopApp = async (
+    request: { environmentId: string; app: "browser" | "terminal" },
+    authorize?: () => void,
+  ): Promise<WorkerDesktopLaunchResult> => {
     const stopping = options.isStopping();
     const policy = desktopPolicy;
     const assertPolicy = () => requireDesktopPolicy("launch", policy);
@@ -556,6 +601,8 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     const { startup, launchEpoch } = await withLock(request.environmentId, async () => {
       const { app, record, leaseId } = requireLaunchable();
       const transport = desktopTransport(record, leaseId);
+      // Queued launches need current request authority; admitted launches may finish.
+      authorize?.();
       return {
         launchEpoch: record.ownerEpoch,
         startup:
@@ -631,6 +678,15 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
   };
 
   return {
+    resolveExecMemoryBoundary: (environmentId: string) => {
+      const record = store.get(environmentId);
+      if (!record?.leaseId || record.sharedHost !== false) {
+        return undefined;
+      }
+      return options
+        .resolveProvider(record.providerId)
+        ?.resolveExecMemoryBoundary?.(requireWorkerProfile(record.profileSnapshot.settings));
+    },
     bindPreparedWorkspace,
     get: (environmentId: string) => {
       const record = store.get(environmentId);
@@ -638,6 +694,10 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     },
     launchDesktopApp,
     list: () => store.list().map(project),
+    listForDisplay: () => {
+      const inventory = store.listForDisplay();
+      return { ...inventory, environments: inventory.environments.map(project) };
+    },
     observeDesktop,
     project,
     reconcileDesktopPolicy,

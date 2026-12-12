@@ -3,11 +3,7 @@ import type { ClawHubPackageObservation } from "./lib/plugin-clawhub-release.ts"
 import type { observeNpmPackage } from "./lib/plugin-npm-release.ts";
 export const FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "1";
 export const FULL_RELEASE_PUBLICATION_ADMISSION_CONTRACT: "1";
-export type ValidationPurpose =
-  | "publish"
-  | "diagnostic"
-  | "main-qualification"
-  | "postpublish-confidence";
+export type ValidationPurpose = "publish" | "main-qualification" | "postpublish-confidence";
 export interface PublicationSelection {
   route: "normal" | "prepared" | "extended-stable";
   npmDistTag: "beta" | "latest" | "extended-stable";
@@ -17,6 +13,10 @@ export interface PublicationSelection {
   windowsNodeTag?: string;
   windowsNodeInstallerDigests?: Record<string, string>;
 }
+export function validatePublicationVersionSelection(
+  version: string,
+  selection: PublicationSelection,
+): NonNullable<ReturnType<typeof import("./lib/release-version.mjs").parseReleaseVersion>>;
 export interface PublicationIntent {
   validationPurpose: ValidationPurpose;
   publicationSelection: PublicationSelection | null;
@@ -27,6 +27,8 @@ export interface PublicationDispatchEnvelope extends PublicationIntent {
   laneInputs?: {
     extension_test_exclude_patterns_json?: string;
     qualification_baselines_json?: string;
+    publication_artifact_source_json?: string;
+    preflight_first?: string;
   };
 }
 export interface PublicationSourceRequest extends PublicationIntent {
@@ -64,6 +66,9 @@ export function publicationIntentInputs(intent: PublicationIntent): {
   publicationSelectionJson: string;
 };
 export function decodePublicationDispatchEnvelope(raw: unknown): PublicationDispatchEnvelope;
+export function dispatchEnvelopeFromInputs(
+  inputs: Record<string, unknown>,
+): PublicationDispatchEnvelope;
 export function normalizePublicationLaneInputs(
   value: unknown,
 ): NonNullable<PublicationDispatchEnvelope["laneInputs"]>;

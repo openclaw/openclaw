@@ -6,10 +6,9 @@ import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { runCrabboxProcess } from "./crabbox-process.js";
-import { crabboxExecutionError, type CrabboxCommandRunner } from "./crabbox-worker-command.js";
+import type { CrabboxCommandRunner } from "./crabbox-worker-command.js";
 
-export const CRABBOX_MIN_VERSION = "0.82.0";
-export const CRABBOX_NONBLOCKING_CAPTURE_VERSION = "0.79.0";
+export const CRABBOX_MIN_VERSION = "0.85.1";
 const RELEASE_URL = `https://github.com/openclaw/crabbox/releases/download/v${CRABBOX_MIN_VERSION}`;
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 // Gateway startup contention can delay an otherwise healthy executable probe.
@@ -29,7 +28,7 @@ type CrabboxVersionProbe =
   | { status: "outdated"; version: string }
   | { status: "indeterminate"; reason: string };
 
-export function isCrabboxVersionAtLeast(version: string, minimum: string): boolean {
+function isCrabboxVersionAtLeast(version: string, minimum: string): boolean {
   const [currentMatch, minimumMatch] = [version, minimum].map((value) =>
     /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.exec(value),
   );
@@ -60,6 +59,8 @@ export async function probeCrabboxVersion(
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
+    signal?.throwIfAborted();
+    const { crabboxExecutionError } = await import("./crabbox-worker-command.js");
     signal?.throwIfAborted();
     return {
       status: "indeterminate",

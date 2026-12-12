@@ -25,21 +25,29 @@ function row(id: string, extra: Record<string, unknown> = {}) {
 }
 
 describe(CHECK_ID, () => {
-  it.each([4096, 8192])("reports a row pinned to the former default %i", async (saved) => {
-    const findings = await detect({
-      custom: { baseUrl: "http://llm.example/v1", models: [row("big", { maxTokens: saved })] },
-    });
-    expect(findings).toEqual([
-      expect.objectContaining({
-        checkId: CHECK_ID,
-        severity: "info",
-        target: "custom",
-        path: "models.providers.custom.models",
-      }),
-    ]);
-    expect(findings[0]?.message).toContain(`big (${saved})`);
-    expect(findings[0]?.message).toContain("up to 32768 tokens");
-  });
+  it.each([4096, 8192])(
+    "reports matching saved caps on a 128k window without promising an increase (%i)",
+    async (saved) => {
+      const findings = await detect({
+        custom: {
+          baseUrl: "http://llm.example/v1",
+          models: [row("big", { maxTokens: saved, contextWindow: 128_000 })],
+        },
+      });
+      expect(findings).toEqual([
+        expect.objectContaining({
+          checkId: CHECK_ID,
+          severity: "info",
+          target: "custom",
+          path: "models.providers.custom.models",
+        }),
+      ]);
+      expect(findings[0]?.message).toContain(`big (${saved})`);
+      expect(findings[0]?.message).toContain("up to 32768 tokens");
+      expect(findings[0]?.message).toContain("may leave the output cap unchanged or lower it");
+      expect(findings[0]?.message).not.toContain("capped lower than new setups");
+    },
+  );
 
   it("uses the context-sized default when the row has a small window", async () => {
     const findings = await detect({
@@ -55,6 +63,28 @@ describe(CHECK_ID, () => {
       },
     });
     expect(findings[0]?.message).toContain("up to 8192 tokens");
+  });
+
+  it("reports a saved cap just below half the served context", async () => {
+    const findings = await detect({
+      local: { models: [row("near-half", { maxTokens: 4096, contextWindow: 8193 })] },
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("near-half (4096)");
+  });
+
+  it.each([
+    { contextWindow: 8192, contextTokens: 8192 },
+    { contextWindow: 8192 },
+    { contextWindow: 128_000, contextTokens: 8192 },
+    { contextWindow: 8192, contextTokens: 128_000 },
+    { contextWindow: 8191 },
+  ])("stays quiet for a cap at least half the served context (%j)", async (context) => {
+    expect(
+      await detect({
+        "llama-cpp": { models: [row("glm-ocr-q8_0", { maxTokens: 4096, ...context })] },
+      }),
+    ).toEqual([]);
   });
 
   it.each([

@@ -127,7 +127,7 @@ it("reads extension profile metadata without creating a debugger client or tab a
   const state = makeBrowserServerState({ profile });
   const bridge = new ExtensionRelayBridge();
   onTestFinished(() => bridge.dispose());
-  const socket = { send: vi.fn(), close: vi.fn() };
+  const socket = { bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
   bridge.attachExtensionSocket(socket).onMessage(
     JSON.stringify({
       type: "hello",

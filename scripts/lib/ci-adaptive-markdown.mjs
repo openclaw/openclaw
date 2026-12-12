@@ -1,10 +1,6 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
-import {
-  getChangedPathFacts,
-  isTestLineAllocationPath,
-  isTestOnlyPath,
-} from "./changed-path-facts.mjs";
+import { getChangedPathFacts, isTestOnlyPath } from "./changed-path-facts.mjs";
 
 /**
  * Omit only reviewed, unchanged inputs from the conventional directory fallback.
@@ -47,10 +43,7 @@ export function createAdaptiveMarkdownFilter(
     changedPaths.some(isMarkdownSource) &&
     changedPaths.every(
       (file) =>
-        isMarkdownSource(file) ||
-        isTestLineAllocationPath(file) ||
-        isProductionCompanion(file) ||
-        isIndependentCompanion(file),
+        isMarkdownSource(file) || isProductionCompanion(file) || isIndependentCompanion(file),
     );
   const commonUnchanged =
     eligible && fingerprint(qualification.common) === qualification.commonHash;

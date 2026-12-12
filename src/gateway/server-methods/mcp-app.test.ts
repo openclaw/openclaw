@@ -1,7 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayErrorDetailCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { buildSandboxHostDocument } from "../../agents/sandbox-host.js";
+import { setOpenClawIdClawOriginResolver } from "../openclaw-id/claw-origin.js";
 
 const mocks = vi.hoisted(() => ({
   scopedRead: vi.fn(),
@@ -60,12 +62,14 @@ import {
 } from "../../agents/mcp-app-model-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { McpServerConfig } from "../../config/types.mcp.js";
+import type * as SessionResourceToolPolicy from "../session-resource-tool-policy.js";
 
 const policyEntry: SessionEntry = { sessionId: "session-1", updatedAt: 1 };
 let policyServer: McpServerConfig | undefined;
 import type { McpAppPrepareToolCall } from "../../agents/mcp-ui-resource.js";
 import { resolveMcpAppAllowedToolNames } from "../mcp-app-operations.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import type { RemoteControlUiIngressContext } from "../server/client-identity-types.js";
@@ -103,6 +107,7 @@ async function invoke(
   scopes: string[] = ["operator.write"],
   profileId?: string,
   remoteControlUiIngress?: RemoteControlUiIngressContext,
+  openclawIdTunnel = false,
 ) {
   const respond = vi.fn();
   const cfg = {
@@ -114,10 +119,11 @@ async function invoke(
     "mcpAppHandlers[method] test invariant",
   )({
     respond,
-    params,
+    ...gatewayHandlerRequest(method, params),
     client: {
       connect: { scopes },
       remoteControlUiIngress,
+      browserOrigin: { openclawIdTunnel },
       ...(profileId ? { authenticatedUserProfile: { profileId } } : {}),
     },
     context: {
@@ -257,7 +263,7 @@ describe("MCP App gateway bridge", () => {
     const respond = vi.fn();
     try {
       await mcpAppHandlers["mcp.app.view"]!({
-        params,
+        ...gatewayHandlerRequest("mcp.app.view", params),
         respond,
         client: {
           ...owner.client,
@@ -376,6 +382,36 @@ describe("MCP App gateway bridge", () => {
       gate.resolve();
       expect((await pending).mock.calls[0]?.[0]).toBe(false);
       expect(active.callTool).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { policy: "coding profile", tools: { profile: "coding" }, allowed: true },
+    { policy: "bundle-mcp deny", tools: { profile: "full", deny: ["bundle-mcp"] }, allowed: false },
+    {
+      policy: "group:plugins deny",
+      tools: { profile: "full", deny: ["group:plugins"] },
+      allowed: false,
+    },
+  ])(
+    "follows the agent's $policy for model-view tool calls like chat does",
+    async ({ tools, allowed }) => {
+      const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+        "../session-resource-tool-policy.js",
+      );
+      mocks.resolveSessionResourceToolPolicy.mockImplementation(
+        policy.resolveSessionResourceToolPolicy,
+      );
+      const active = runtime();
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      const response = await invoke(
+        "mcp.app.callTool",
+        { sessionKey: "agent:main:main", viewId: "cv_app", toolName: "shared" },
+        true,
+        { agents: { entries: { main: { tools } } } },
+      );
+      expect(response.mock.calls[0]?.[0]).toBe(allowed);
+      expect(active.callTool).toHaveBeenCalledTimes(allowed ? 1 : 0);
     },
   );
 
@@ -540,6 +576,35 @@ describe("MCP App gateway bridge", () => {
       sandboxUrl: "mcp-app-sandbox",
       sandboxOrigin: "https://apps.example.com",
     });
+  });
+
+  it("bootstraps only linked tunnel MCP views without changing other connections", async () => {
+    const params = { sessionKey: "agent:main:main", viewId: "cv_app" };
+    const direct = (await invoke("mcp.app.view", params)).mock.calls[0]![1];
+    const tunnelView = async () =>
+      (
+        await invoke(
+          "mcp.app.view",
+          params,
+          true,
+          {},
+          ["operator.write"],
+          undefined,
+          undefined,
+          true,
+        )
+      ).mock.calls[0]![1];
+    expect(await tunnelView()).toEqual(direct);
+    setOpenClawIdClawOriginResolver(() => "https://studio-k7x2q.crabd.xyz");
+    onTestFinished(() => setOpenClawIdClawOriginResolver(undefined));
+    expect(await tunnelView()).toEqual({
+      ...direct,
+      sandboxUrl:
+        "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz/mcp-app-sandbox?claw=studio-k7x2q&cspv=1",
+      sandboxOrigin: "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz",
+      sandboxShellHtml: buildSandboxHostDocument().html,
+    });
+    expect((await invoke("mcp.app.view", params)).mock.calls[0]![1]).toEqual(direct);
   });
 
   it("does not reuse a live bare-key view owned by another agent", async () => {

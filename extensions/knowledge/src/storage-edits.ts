@@ -15,8 +15,9 @@ import {
 } from "./evidence-reconciliation-contract.js";
 import { prepareEvidenceRevision } from "./evidence-reconciliation.js";
 import { parseYaml } from "./files.js";
+import { hashMatches } from "./hash-fence.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
-import { linkTargets, mergeRedirects } from "./merge.js";
+import { changeAliases, linkTargets, mergeRedirects } from "./merge.js";
 import { approvedRecall, Envelope, type LoadedRecord, type Recall } from "./model.js";
 import {
   AnnotateInput,
@@ -76,7 +77,7 @@ export class StorageEdits extends StoragePublication {
         !previous.valid ||
         previous.kind !== "page" ||
         previous.lifecycle !== "active" ||
-        previous.hash !== input.expectedHash ||
+        !hashMatches(previous.hash, input.expectedHash) ||
         previous.revision !== input.expectedRevision
       ) {
         throw new Error("Body edit conflict: target unavailable or changed.");
@@ -152,7 +153,7 @@ export class StorageEdits extends StoragePublication {
           !found.valid ||
           found.kind !== "page" ||
           found.lifecycle !== "active" ||
-          found.hash !== fence.expectedHash ||
+          !hashMatches(found.hash, fence.expectedHash) ||
           found.revision !== fence.expectedRevision ||
           !current.some((r) => r.id === found.id)
         ) {
@@ -458,14 +459,18 @@ export class StorageEdits extends StoragePublication {
     );
   }
   async annotate(input: AnnotateInput, access: VaultAccess, actor: string): Promise<Receipt> {
+    const annotations = input?.annotations ?? {};
     if (
       !Check(AnnotateInput, input) ||
       !input.reason.trim() ||
-      (!Object.keys(input.annotations).length &&
+      (!Object.keys(annotations).length &&
         !input.addEvidence?.length &&
-        input.entities === undefined)
+        input.entities === undefined &&
+        input.aliases === undefined)
     ) {
-      throw new Error("Invalid annotation input.");
+      throw new Error(
+        "Invalid annotation input. Pass entities, aliases and addEvidence as top-level fields beside annotations, not inside it.",
+      );
     }
     access.assertCurrent();
     if (!this.config.writesEnabled) {
@@ -490,22 +495,23 @@ export class StorageEdits extends StoragePublication {
         previous = matches.length === 1 ? matches[0] : undefined;
       if (
         !previous ||
-        previous.hash !== input.expectedHash ||
+        !hashMatches(previous.hash, input.expectedHash) ||
         previous.revision !== input.expectedRevision
       ) {
         throw new Error("Annotation conflict: target unavailable or changed.");
       }
       if (
         previous.lifecycle !== "active" &&
-        (Object.keys(input.annotations).some((k) => k !== "record_class") ||
+        (Object.keys(annotations).some((k) => k !== "record_class") ||
           input.addEvidence?.length ||
-          input.entities !== undefined)
+          input.entities !== undefined ||
+          input.aliases !== undefined)
       ) {
         throw new Error("Only fixture classification may annotate historical records.");
       }
       const metadata: Envelope = {
         ...previous.metadata,
-        ...input.annotations,
+        ...annotations,
         revision: previous.revision + 1,
         updated_at: new Date().toISOString(),
       };
@@ -533,6 +539,17 @@ export class StorageEdits extends StoragePublication {
           delete metadata.entities;
         }
       }
+      const aliases = input.aliases && changeAliases(previous, input.aliases, data.records);
+      if (input.aliases && !aliases && !Object.keys(annotations).length && !input.addEvidence) {
+        throw new Error("Aliases unchanged. No publication accepted.");
+      }
+      if (aliases) {
+        if (aliases.length) {
+          metadata.aliases = aliases;
+        } else {
+          delete metadata.aliases;
+        }
+      }
       const extra = [...(input.addEvidence ?? []), ...annotationEvidence(metadata)];
       for (const evidence of extra) {
         inspectEvidence(path.join(this.config.root, scope), evidence);
@@ -555,7 +572,7 @@ export class StorageEdits extends StoragePublication {
       for (const key of [
         "revision",
         "updated_at",
-        ...Object.keys(input.annotations),
+        ...Object.keys(annotations),
         ...(extra.length ? ["evidence"] : []),
       ]) {
         doc.set(
@@ -570,6 +587,13 @@ export class StorageEdits extends StoragePublication {
         doc.set("entities", doc.createNode(input.entities));
       } else if (input.entities) {
         doc.delete("entities");
+      }
+      if (aliases) {
+        if (metadata.aliases) {
+          doc.set("aliases", doc.createNode(metadata.aliases));
+        } else {
+          doc.delete("aliases");
+        }
       }
       doc.set("annotation_change", {
         reason: input.reason,
@@ -634,7 +658,7 @@ export class StorageEdits extends StoragePublication {
       );
       if (
         !previous ||
-        previous.hash !== input.expectedHash ||
+        !hashMatches(previous.hash, input.expectedHash) ||
         previous.revision !== input.expectedRevision
       ) {
         throw new Error(

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show, useContext } from "solid-js";
+import { createMemo, createSignal, lazy, Show, useContext } from "solid-js";
 import type { PluginInlineViewBlock } from "../../../src/shared/plugin-inline-view.js";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -6,7 +6,19 @@ import { createIntersectionObserver, createResizeObserver } from "../lib/reactiv
 import { sharedPluginsProjection } from "../lib/reactive/shared-application-projections.ts";
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import { CustomPluginUiDisabled } from "./control-ui-disabled.solid.tsx";
-import { PluginContribution } from "./control-ui-view.solid.tsx";
+import { PluginView } from "./control-ui-view.solid.tsx";
+
+const NativeTemplateReview = lazy(() => import("../pages/templates/creator-inline-review.tsx"), {
+  export: "TemplateCreatorInlineReview",
+});
+
+// The plugin bridge owns retry; its default content is shown only while the mount has failed.
+function summaryFallback(summary: string) {
+  return (target: HTMLElement) => {
+    const text = target.appendChild(document.createTextNode(summary));
+    return () => text.remove();
+  };
+}
 
 /** Rows own only a small placeholder offscreen, never a parked plugin/component cache. */
 export function PluginInlineView(props: {
@@ -37,6 +49,11 @@ export function PluginInlineView(props: {
       }
     },
   );
+  const nativeTemplate = () =>
+    props.block.pluginId === "openclaw" &&
+    props.block.viewId === "template-review" &&
+    props.block.version === 1 &&
+    props.block.toolName === "screen";
   const key = () => props.block.pluginId + "/" + props.block.viewId + "@" + props.block.version;
   const status = createMemo(() => {
     const owner = runtime?.read();
@@ -50,6 +67,7 @@ export function PluginInlineView(props: {
   const notice = () => (
     <div class="card" role="status">
       <strong>{runtime?.read().inlineViewLabel(key()) ?? props.block.viewId}</strong>
+      <p>{props.block.summary}</p>
       <p class="muted">
         {t(status() === "loading" ? "pluginUi.inlineLoading" : "pluginUi.inlineUnavailable")}
       </p>
@@ -59,6 +77,8 @@ export function PluginInlineView(props: {
   return (
     <div
       class="chat-plugin-inline-view"
+      role="group"
+      aria-label={props.block.summary}
       data-plugin-inline-view={props.block.toolCallId}
       ref={(element) => {
         root = element;
@@ -66,18 +86,30 @@ export function PluginInlineView(props: {
       style={{ "min-height": active() ? undefined : height() + "px" }}
     >
       <Show when={active()}>
-        <Show when={status() === "ok"} fallback={notice()}>
-          <PluginContribution
-            kind="inlineViews"
-            contributionKey={key()}
-            props={{
-              payload: props.block.payload,
-              toolCallId: props.block.toolCallId,
-              toolName: props.block.toolName,
-              sessionKey: props.sessionKey,
-              agentId: props.agentId,
-            }}
-            fallback={notice}
+        <Show
+          when={nativeTemplate() && app}
+          fallback={
+            <Show when={status() === "ok"} fallback={notice()}>
+              <PluginView
+                mountDefaultView={summaryFallback(props.block.summary)}
+                kind="inlineViews"
+                contributionKey={key()}
+                props={{
+                  payload: props.block.payload,
+                  toolCallId: props.block.toolCallId,
+                  toolName: props.block.toolName,
+                  sessionKey: props.sessionKey,
+                  agentId: props.agentId,
+                }}
+              />
+            </Show>
+          }
+        >
+          <NativeTemplateReview
+            context={app!}
+            payload={props.block.payload}
+            sessionKey={props.sessionKey}
+            agentId={props.agentId}
           />
         </Show>
       </Show>

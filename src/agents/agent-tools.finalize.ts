@@ -1,8 +1,6 @@
 import {
-  isStrictOpenAIJsonSchemaCompatible,
-  normalizeOpenAIStrictToolParameters,
+  getPublishedRuntimeToolInputSchema,
   normalizeToolParameterSchema,
-  prepareAnthropicInputSchema,
   publishRuntimeToolInputSchema,
 } from "@openclaw/ai/internal/tool-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -21,13 +19,10 @@ import { rewrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call
 import { applyToolAvailabilityDescriptions } from "./agent-tools.deferred-followup.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 
-type PreparedSchema = { parameters: AnyAgentTool["parameters"] };
-type PublishedSchema = { parameters: Record<string, unknown>; prewarmed: Set<string> };
-
 function createSchemaMemo() {
   return {
-    normalized: new WeakMap<object, Map<string, PreparedSchema>>(),
-    published: new WeakMap<object, PublishedSchema>(),
+    normalized: new WeakMap<object, Map<string, AnyAgentTool["parameters"]>>(),
+    published: new WeakMap<object, AnyAgentTool["parameters"]>(),
   };
 }
 
@@ -86,36 +81,26 @@ function publishParameters(
   memo: ReturnType<typeof createSchemaMemo>,
   parameters: AnyAgentTool["parameters"],
   name: string,
-): PublishedSchema | undefined {
+): AnyAgentTool["parameters"] {
+  if (getPublishedRuntimeToolInputSchema(parameters)) {
+    return parameters;
+  }
   const cached = memo.published.get(parameters);
   if (cached) {
     return cached;
   }
   const projected = publishRuntimeToolInputSchema(parameters, `${name}.parameters`, name);
-  // Invalid schemas remain with the existing runtime quarantine owner.
   if (projected.violations.length > 0 || !isRecord(projected.schema)) {
-    return undefined;
+    return parameters;
   }
-  const published = { parameters: projected.schema, prewarmed: new Set<string>() };
-  memo.published.set(parameters, published);
-  memo.published.set(published.parameters, published);
-  return published;
-}
-
-function prewarmOpenAISchema(parameters: AnyAgentTool["parameters"], compat?: ModelCompatConfig) {
-  for (const strict of [false, true]) {
-    if (strict && !isStrictOpenAIJsonSchemaCompatible(parameters)) {
-      continue;
-    }
-    normalizeOpenAIStrictToolParameters(parameters, strict, compat);
-  }
+  memo.published.set(parameters, projected.schema);
+  return projected.schema;
 }
 
 type FinalizeAgentToolsOptions = {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
   preparedModelRuntime?: { metadataSnapshot: PluginMetadataSnapshot };
-  registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
   modelProvider?: string;
   modelId?: string;
   modelApi?: string;
@@ -144,33 +129,31 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
     options.modelApi,
     options.modelCompat,
   ]);
-  const prepared = options.tools.map((tool): PreparedSchema => {
+  const normalized = options.tools.map((tool) => {
     if (!tool.parameters || typeof tool.parameters !== "object") {
-      return { parameters: tool.parameters };
+      return bindToolParameterSchema(tool, tool.parameters);
     }
     let variants = memo.normalized.get(tool.parameters);
     if (!variants) {
       variants = new Map();
       memo.normalized.set(tool.parameters, variants);
     }
-    let entry = variants.get(key);
-    if (!entry) {
-      entry = {
-        parameters: normalizeToolParameterSchema(tool.parameters, {
+    let parameters = variants.get(key);
+    if (parameters === undefined) {
+      parameters = publishParameters(
+        memo,
+        normalizeToolParameterSchema(tool.parameters, {
           modelProvider: options.modelProvider,
           modelId: options.modelId,
           modelCompat: options.modelCompat,
           toolName: tool.name,
         }),
-      };
-      variants.set(key, entry);
+        tool.name,
+      );
+      variants.set(key, parameters);
     }
-    return entry;
+    return bindToolParameterSchema(tool, parameters);
   });
-  const normalized = options.tools.map((tool, index) =>
-    // SAFETY: Preparation preserves the tool array's positions.
-    bindToolParameterSchema(tool, prepared[index]!.parameters),
-  );
   options.recordToolPrepStage?.("schema-normalization");
   const hookOptions = {
     emitDiagnostics: options.emitBeforeToolCallDiagnostics,
@@ -197,51 +180,13 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   options.recordToolPrepStage?.("abort-wrappers");
   const finalized = applyToolAvailabilityDescriptions(withAbort);
   options.recordToolPrepStage?.("deferred-followup-descriptions");
-  if (finalized.length === 0) {
-    return finalized;
-  }
-  // Settlement retains metadata only, never executable closures or the plugin snapshot.
-  const pending = finalized.map(({ name, parameters, outputSchema }, index) => ({
-    name,
-    parameters,
-    outputSchema,
-    // SAFETY: Hook and availability wrappers preserve the tool array's positions.
-    prepared: prepared[index]!,
-  }));
-  const { modelApi, modelCompat, registerRunCleanup } = options;
-  const publish = () => {
-    for (const entry of pending) {
-      const normalizedSchema = publishParameters(memo, entry.prepared.parameters, entry.name);
-      if (normalizedSchema) {
-        entry.prepared.parameters = normalizedSchema.parameters;
-      }
-      const published = publishParameters(memo, entry.parameters, entry.name);
-      if (entry.outputSchema) {
-        publishParameters(memo, entry.outputSchema, entry.name);
-      }
-      if (!published || published.prewarmed.has(key)) {
-        continue;
-      }
-      if (!modelApi || modelApi === "openai-responses" || modelApi === "openai-completions") {
-        prewarmOpenAISchema(published.parameters, modelCompat);
-      } else if (modelApi === "anthropic-messages") {
-        prepareAnthropicInputSchema(published.parameters);
-      }
-      published.prewarmed.add(key);
-    }
-  };
-  if (registerRunCleanup) {
-    registerRunCleanup(async () => publish());
-  } else {
-    publish();
-  }
   return finalized.map((tool, index) => {
     // Positions are preserved across normalization, wrapping, and availability, so the
     // input tool still carries the provider-neutral contract for this position.
     const canonicalParameters = options.tools[index]?.parameters ?? tool.parameters;
-    const parameters = memo.published.get(tool.parameters)?.parameters ?? tool.parameters;
+    const parameters = publishParameters(memo, tool.parameters, tool.name);
     const outputSchema = tool.outputSchema
-      ? (memo.published.get(tool.outputSchema)?.parameters ?? tool.outputSchema)
+      ? publishParameters(memo, tool.outputSchema, tool.name)
       : undefined;
     const projected =
       parameters === tool.parameters && outputSchema === tool.outputSchema

@@ -218,6 +218,17 @@ export const toolContext = (
   },
 });
 
+export function withUserMessage(context: ReturnType<typeof toolContext>, message: string) {
+  return {
+    ...context,
+    tool: {
+      ...context.tool,
+      resolveUserMessageExcerpt: (excerpt: string) =>
+        message.includes(excerpt) ? excerpt : undefined,
+    },
+  };
+}
+
 /** Operator session-action context. */
 export const operatorContext = (
   api: OpenClawPluginApi,
@@ -289,9 +300,9 @@ export function childEvalArgs(source: string): string[] {
       loader.push(arg, value);
     }
   });
-  const hooks = `import { registerHooks } from "node:module";
+  const hooks = `import nodeModule from "node:module";
     const sdk = ${JSON.stringify(sdkUrls())};
-    registerHooks({ resolve(specifier, context, next) {
+    nodeModule.registerHooks({ resolve(specifier, context, next) {
       const url = sdk[specifier];
       return url ? { url, shortCircuit: true } : next(specifier, context);
     } });`;

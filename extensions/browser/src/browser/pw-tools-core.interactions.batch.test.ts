@@ -19,7 +19,7 @@ function createPage() {
       isClosed: vi.fn(() => closed),
       keyboard: { press: vi.fn(async () => {}), insertText: vi.fn(async () => {}) },
       mainFrame: vi.fn(() => mainFrame),
-      mouse: { click: vi.fn(async () => {}) },
+      mouse: { click: vi.fn(async () => {}), up: vi.fn(async () => {}) },
       on: vi.fn(events.on.bind(events)),
       off: vi.fn(events.off.bind(events)),
       url: vi.fn(() => currentUrl),
@@ -89,7 +89,7 @@ vi.mock("./pw-session-connection.js", () => ({
 
 const { executeActViaPlaywright } = await import("./pw-tools-core.interactions.execution.js");
 
-const target = { cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
 const click = { kind: "click", ref: "1" } as const;
 const hover = { kind: "hover", ref: "2" } as const;
 const type = { kind: "type", ref: "1", text: "value" } as const;
@@ -106,7 +106,7 @@ function batch(
   {
     stopOnError,
     ...options
-  }: Omit<Parameters<typeof executeActViaPlaywright>[0], "cdpUrl" | "action"> & {
+  }: Omit<Parameters<typeof executeActViaPlaywright>[0], "cdpUrl" | "action" | "cdpPolicy"> & {
     stopOnError?: boolean;
   } = {},
 ) {
@@ -131,6 +131,28 @@ describe("executeActViaPlaywright batches", () => {
     expect(drainDownloads).toHaveBeenCalledOnce();
     expect(disposeDownloads).toHaveBeenCalledOnce();
     expect(cleanupDialogAbort).toHaveBeenCalledOnce();
+  });
+
+  it("releases a failed drag before the next action without hiding its error", async () => {
+    let pressed = false;
+    locator.dragTo.mockImplementationOnce(async () => {
+      pressed = true;
+      throw new Error("drop target disappeared");
+    });
+    page.mouse.up.mockImplementationOnce(async () => {
+      pressed = false;
+    });
+    locator.hover.mockImplementationOnce(async () => {
+      if (pressed) {
+        throw new Error("still dragging");
+      }
+    });
+
+    const result = await batch([{ kind: "drag", startRef: "1", endRef: "2" }, hover], {
+      stopOnError: false,
+    });
+
+    expect(result.results).toEqual([{ ok: false, error: "drop target disappeared" }, { ok: true }]);
   });
 
   it("does not expose pasted text when native insertion fails", async () => {
@@ -211,7 +233,8 @@ describe("executeActViaPlaywright batches", () => {
         onPolicyDenied: expect.any(Function),
       });
       expect(assertPageNavigationCompletedSafely).toHaveBeenLastCalledWith({
-        ...target,
+        cdpUrl: target.cdpUrl,
+        targetId: target.targetId,
         ...guard,
         response: null,
       });
@@ -272,5 +295,37 @@ describe("executeActViaPlaywright batches", () => {
     }
     expect(locator.hover).not.toHaveBeenCalled();
     expect(page.keyboard.press).not.toHaveBeenCalled();
+  });
+
+  it("filters retained dialog details from an interrupted action", async () => {
+    const permitted = {
+      id: "d1",
+      type: "alert",
+      message: "allowed dialog",
+      openedAt: "1",
+      observationSource: ["https://93.184.215.14"],
+    };
+    const blocked = {
+      id: "d2",
+      type: "alert",
+      message: "denied dialog",
+      openedAt: "2",
+      observationSource: ["http://127.0.0.1:8080"],
+    };
+    locator.fill.mockRejectedValueOnce(
+      new BrowserObservedDialogBlockedError({
+        dialogs: { pending: [blocked], recent: [permitted] },
+      }),
+    );
+    expect(await batch([type], { ssrfPolicy: {} })).toEqual({
+      targetId: "tab-1",
+      blockedByDialog: true,
+      browserState: {
+        dialogs: {
+          pending: [],
+          recent: [{ id: "d1", type: "alert", message: "allowed dialog", openedAt: "1" }],
+        },
+      },
+    });
   });
 });

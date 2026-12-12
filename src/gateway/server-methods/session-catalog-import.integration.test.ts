@@ -13,7 +13,8 @@ import {
 } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import * as transcriptRuntime from "../../plugin-sdk/session-transcript-runtime.js";
+import * as transcriptLock from "../../plugin-sdk/session-transcript-lock-runtime.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -238,7 +239,7 @@ async function createCatalog(restricted: boolean) {
   const transcriptFor = async (sessionKey: string) => {
     const stored = loadSessionEntryReadOnly(entryRef(sessionKey));
     return stored
-      ? transcriptRuntime.readVisibleSessionTranscriptMessageEntries({
+      ? readVisibleSessionTranscriptMessageEntries({
           agentId: "main",
           sessionKey,
           sessionId: stored.sessionId,
@@ -378,7 +379,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
       const stored = await fixture.transcript();
       expect(stored[1]?.message).toMatchObject({
-        content: [{ type: "text", text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT") }],
+        content: [{ type: "text", text: "Tool result\n\nfailure" }],
       });
       const display = projectChatDisplayMessagesWithState(
         stored.map(({ message, entryId }) =>
@@ -504,7 +505,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       const first = await fixture.transcript();
       expect(first).toHaveLength(3);
       expect(JSON.stringify(first)).toContain("Synthetic imported question");
-      expect(JSON.stringify(first)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(JSON.stringify(first)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect(fixture.entry()?.displayName).toBe("Preserved investigation");
       fixture.locator.displayName = "Changed source title";
       await fixture.expectImport(false, 0);
@@ -614,7 +615,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       });
       const transcript = JSON.stringify(await fixture.transcriptFor(sessionKey));
       expect(transcript).toContain("Synthetic imported question");
-      expect(transcript).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(transcript).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect((await listSessionStateEventsSince(sessionKey, "main", 0)).events).toEqual(
         expect.arrayContaining([expect.objectContaining({ kind: "adopted" })]),
       );
@@ -693,8 +694,8 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
         { id: "later-2", type: "agentMessage", text: "Revoked later reply" },
       );
       let revoked = false;
-      const withWrite = transcriptRuntime.withSessionTranscriptWrite;
-      vi.spyOn(transcriptRuntime, "withSessionTranscriptWrite").mockImplementation((params, run) =>
+      const withWrite = transcriptLock.withSessionTranscriptWrite;
+      vi.spyOn(transcriptLock, "withSessionTranscriptWrite").mockImplementation((params, run) =>
         withWrite(params, (transcript) =>
           run({
             ...transcript,
