@@ -442,7 +442,9 @@ beforeAll(async () => {
         models: { [provider.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
       },
       entries: {
-        main: {},
+        main: sessionOrchestrator
+          ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
+          : {},
         research: { tools: { deny: ["message"] } },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },

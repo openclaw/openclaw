@@ -86,7 +86,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       } else if (step === "RESTRICTED") {
         expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
       }
-      if (step === "OPEN") {
+      if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
       }
       if (step === "CHECK") {
@@ -117,6 +117,15 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
     },
   );
   await gateway.client.request("sessions.create", { key: restricted, agentId: "deployment" });
+  const manual = await gateway.client.request<{ key: string; runId: string }>("sessions.create", {
+    agentId: "main",
+    message: `${marker}_MANUAL`,
+  });
+  expect(await waitForProofRun(manual.runId)).toMatchObject({ status: "ok" });
+  const direct = loadSessionEntry({ sessionKey: manual.key, agentId: "main" });
+  expect(direct?.permissionMode).toBe("read-only");
+  expect(tools.get("MANUAL")).toContain("read");
+  expect(tools.get("MANUAL")).not.toContain("write");
   await start(orchestrator, `${marker}_CREATE`);
   const created = results.get("CREATE");
   expect(created).toMatchObject({ runStarted: true, runId: expect.any(String) });
@@ -134,6 +143,10 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   expect(worker?.parentSessionKey).toBeUndefined();
   expect(tools.get("CREATE")).not.toContain("message");
   expect(tools.get("OPEN")).toContain("message");
+  expect({ mode: worker?.permissionMode, tools: tools.get("OPEN")?.toSorted() }).toEqual({
+    mode: direct?.permissionMode,
+    tools: tools.get("MANUAL")?.toSorted(),
+  });
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
   await start(restricted, `${marker}_RESTRICTED`);

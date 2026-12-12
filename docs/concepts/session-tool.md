@@ -138,16 +138,29 @@ at startup. This includes agents installed with Template Add that have no such r
 openclaw gateway run --dangerously-allow-sessions-as-user research
 ```
 
-As an administrator, open a new chat with that agent and ask it to start work.
-On your direct requests in a chat you created, `sessions_create` starts a top-level
-session as you by default. The worker uses its own tools, permissions, and model
-defaults. The agent can include a `message` or use the returned `sessionKey`
-with `sessions_send` to send the brief later.
+As an administrator, start from a top-level chat you created with that agent.
+It must have no parent or spawning session. A new chat opened from another
+conversation can still have a parent. To create a chat without one, run
+this command and open the chat identified by the returned `key`.
+
+```sh
+openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
+```
+
+Ask the agent directly to start work. On eligible requests, `sessions_create`
+starts a top-level session as you by default. The worker uses its own tools,
+model and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults)
+from the first message. The agent can include a `message` or use the returned
+`sessionKey` with `sessions_send` to send the brief later.
+
+If your coordinator plugin relies on a parent link for follow-ups or restart
+recovery, leave the startup option off until the plugin can track workers by
+the returned `sessionKey` and `sessionId`. With the option on, use `asUser: false`
+for calls that still need a parent link.
 
 Use `asUser: true` to require this permission and receive an error when it is
-unavailable. Omit `user` when acting as the owner. Use `asUser: false` to inherit
-the requesting chat's limits. If someone steers the agent while it works, ordinary
-session creation inherits the chat's limits and an explicit `asUser: true` request
+unavailable. Omit `user` when acting as the owner. If someone steers the agent
+while it works, ordinary creation follows the usual delegation rules and an explicit `asUser: true` request
 is refused. Messages from other sessions cannot grant this permission. Leave out
 the flag when starting the Gateway to turn it off.
 
