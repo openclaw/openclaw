@@ -547,8 +547,8 @@ class OnboardingHandler(SwitchHandler):
                 return
             self.reply(200, asset.read_bytes(), mimetypes.guess_type(asset.name)[0] or "application/octet-stream")
         elif not self.headers.get("Upgrade") and parsed.path in (
-            "/fixture/", "/fixture/custodian", "/fixture/settings/model-setup",
-            "/fixture/settings/device/permissions", "/fixture/chat/custodian",
+            "/fixture/", "/fixture/settings/model-providers", "/fixture/settings/model-setup",
+            "/fixture/settings/device/permissions", "/fixture/chat/main",
         ):
             self.server.document_requests.append({"path": parsed.path, "query": parse_qs(parsed.query)})
             self.server.loads["primary"] += 1
@@ -633,7 +633,7 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
             print("PASS: automatic startup falls back with its error and manual installation remains retryable", flush=True)
             return
 
-        wait("Custodian chat", "heading")
+        wait("Models", "heading")
         wait("Using Synthetic provider (fixture/model) on This computer", "heading")
         self.chrome.until(lambda: any(r.get("capabilityAtBoot") and r.get("currentGateway") == {
             "name": "This computer", "kind": "local",
@@ -642,12 +642,12 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
         if not installed["entry"].endswith("/package/node_modules/openclaw/openclaw.mjs"):
             raise RuntimeError("The native installer did not select the staged CLI")
         if not self.document_requests or self.document_requests[0] != {
-            "path": "/fixture/custodian", "query": {"onboarding": ["1"]},
+            "path": "/fixture/settings/model-providers", "query": {"firstRun": ["1"]},
         }:
             raise RuntimeError(f"Native onboarding did not preserve the canonical base: {self.document_requests!r}")
         self.config_hash = self.primary_hash()
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "onboarding window")
-        self.chrome.record("fresh launch installs locally and opens custodian without setup input", True)
+        self.chrome.record("fresh launch installs locally and opens Models without setup input", True)
         self.capture("automatic-first-run")
         click("Review permissions")
         wait("Native permissions", "heading")
@@ -655,7 +655,7 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
             raise RuntimeError("Native permissions left the selected Gateway base path")
         self.capture("card-permissions")
         click("Open chat", role="link")
-        wait("Custodian chat", "heading")
+        wait("Home chat", "heading")
         click("Show unavailable provider", role="link")
         wait("Couldn’t connect your AI", "heading")
         self.capture("card-unavailable")
@@ -665,7 +665,7 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
             raise RuntimeError("Native AI setup left the selected Gateway base path")
         self.chrome.record("landed setup card opens permissions and AI setup on the selected Gateway", True)
         click("Open chat", role="link")
-        wait("Custodian chat", "heading")
+        wait("Home chat", "heading")
         wait("Using Synthetic provider (fixture/model) on This computer", "heading")
         click("Maximize window")
         self.chrome.until(lambda: "_NET_WM_STATE_MAXIMIZED_HORZ" in self.chrome.state(main),
@@ -682,7 +682,7 @@ class GatewayOnboardingFixture(GatewaySwitchFixture):
         before_reload = len(self.document_requests)
         click("Reload chat")
         self.chrome.until(lambda: len(self.document_requests) > before_reload and
-                          self.document_requests[-1]["path"] == "/fixture/chat/custodian", "chat document reload")
+                          self.document_requests[-1]["path"] == "/fixture/chat/main", "chat document reload")
         wait("Using Synthetic provider (fixture/model) on This computer", "heading")
         click("Use a different Gateway")
         wait("Manage Gateways", "heading")

@@ -1,7 +1,6 @@
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
-import type { CustodianAlert } from "./custodian-alert-contract.ts";
 import type { IconName } from "./icon-data.ts";
 import type {
   SidebarAttentionDismissal,
@@ -29,7 +28,6 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   arrivedAtMs?: number;
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
-    | { kind: "askCustodian"; alert: CustodianAlert }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdBrowserApproval"; remote: boolean; label: string };
   inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };

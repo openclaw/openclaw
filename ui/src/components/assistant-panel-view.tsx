@@ -2,7 +2,6 @@ import {
   createMemo,
   createSignal,
   Errored,
-  For,
   lazy,
   Loading,
   onSettled,
@@ -23,7 +22,6 @@ import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
-import { askBrandLabel } from "./theme-brand-label.ts";
 
 // Reuse the resolved renderer across context-only remounts of the same host.
 const Content = lazy(() => import("./assistant-panel-content-solid.tsx"), {
@@ -100,14 +98,7 @@ export function AssistantPanelView(props: {
             </a>
           ) : (
             <>
-              <openclaw-mascot
-                mood={
-                  state().destination() === "custodian" && state().props.store?.sending
-                    ? "thinking"
-                    : "idle"
-                }
-                prop:size={16}
-              />
+              <openclaw-mascot mood="idle" prop:size={16} />
               {session() ? (
                 <button
                   type="button"
@@ -118,23 +109,15 @@ export function AssistantPanelView(props: {
                   {session()?.label}
                 </button>
               ) : undefined}
-              <For each={["home", "custodian"] as const}>
-                {(destination) => (
-                  <>
-                    {" "}
-                    {state().availableFor(destination) ? (
-                      <button
-                        type="button"
-                        class="assistant-panel-tab"
-                        aria-pressed={state().destination() === destination ? "true" : "false"}
-                        onClick={() => state().openDestination(destination)}
-                      >
-                        {destination === "home" ? t("assistantPanel.home") : askBrandLabel(t)}
-                      </button>
-                    ) : undefined}{" "}
-                  </>
-                )}
-              </For>
+              <Show when={state().availableFor("home")}>
+                <button
+                  type="button"
+                  class="assistant-panel-tab"
+                  onClick={() => state().openDestination("home")}
+                >
+                  {t("assistantPanel.home")}
+                </button>
+              </Show>
             </>
           )}
         </div>
@@ -236,8 +219,6 @@ export function AssistantPanelView(props: {
                   pageRouteId={state().props.pageRouteId}
                   pageSessionKey={state().props.pageSessionKey}
                   pageAgentId={state().props.pageAgentId}
-                  store={state().props.store}
-                  onStore={(store) => state().acceptStore(store)}
                 />
               </Loading>
             </Errored>

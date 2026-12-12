@@ -91,7 +91,7 @@ suite.define(() => {
       await page.locator(".model-setup__recovery").waitFor();
       expect(await gateway.getRequests(rpc.verify)).toHaveLength(0);
       await button(page, "Verify & use selected model").click();
-      await expect.poll(() => new URL(page.url()).pathname).toBe("/custodian");
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/main");
       await expectRequestCounts(gateway, { [rpc.auth]: 1, [rpc.activate]: 0, [rpc.verify]: 1 });
     });
   });
@@ -193,7 +193,7 @@ suite.define(() => {
           latencyMs: 31,
         });
         await destination.getByRole("button", { name: "Verify & use selected model" }).click();
-        await expect.poll(() => new URL(destination.url()).pathname).toBe("/custodian");
+        await expect.poll(() => new URL(destination.url()).pathname).toBe("/chat/main");
         if (restart === "reconnect") {
           expect(await gateway.getRequests(rpc.activate)).toHaveLength(2);
           const connections = await gateway.getRequests("connect");
@@ -203,11 +203,7 @@ suite.define(() => {
         } else {
           expect(await reconnectedGateway.getRequests(rpc.activate)).toHaveLength(0);
         }
-        await destination.getByText(onboardingWelcome.reply, { exact: true }).waitFor();
-        const welcomeRequest = await reconnectedGateway.waitForRequest("openclaw.chat");
-        expect(welcomeRequest.params).toMatchObject({ welcomeVariant: "onboarding" });
-        await destination.locator(".custodian__header--minimal").waitFor();
-        expect(new URL(destination.url()).searchParams.get("onboarding")).toBe("1");
+        expect(await reconnectedGateway.getRequests("openclaw.chat")).toHaveLength(0);
       });
     },
   );
@@ -290,9 +286,9 @@ suite.define(() => {
         await gateway.setMethodResponse(rpc.detect, detection(modelRef));
         await gateway.closeLatest(1012, "activation refresh restart");
         await gateway.waitForRequest(rpc.verify);
-        await expect.poll(() => new URL(page.url()).pathname).toBe("/custodian");
-        expect(new URL(page.url()).searchParams.get("onboarding")).toBe("1");
-        await page.getByText(onboardingWelcome.reply, { exact: true }).waitFor();
+        await expect.poll(() => new URL(page.url()).pathname).toBe("/chat/main");
+        expect(new URL(page.url()).searchParams.has("onboarding")).toBe(false);
+        expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
         expect(await gateway.getRequests(rpc.activate)).toHaveLength(
           entry === "provider sign-in" ? 0 : 1,
         );

@@ -25,7 +25,6 @@ import {
 import { SidebarUpdateCard } from "./sidebar-update-card.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { ViewerAvatar } from "./solid/viewer-facepile.tsx";
-import { askBrandLabel } from "./theme-brand-label.ts";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
 
@@ -275,13 +274,11 @@ export function SidebarIssueItem(props: {
   });
   const visibleFacts = createMemo(() => {
     const action = props.item.action;
-    return action.kind === "askCustodian"
-      ? action.alert.facts.filter((fact) => fact !== props.item.label)
-      : action.kind === "openClawIdBrowserApproval"
-        ? props.item.detail.split("\n")
-        : action.kind === "openClawIdRecovery"
-          ? [props.item.detail]
-          : [];
+    return action.kind === "openClawIdBrowserApproval"
+      ? props.item.detail.split("\n")
+      : action.kind === "openClawIdRecovery"
+        ? [props.item.detail]
+        : [];
   });
   return (
     <Show
@@ -336,7 +333,7 @@ export function SidebarIssueItem(props: {
                 {props.item.action.kind === "openClawIdRecovery" ||
                 props.item.action.kind === "openClawIdBrowserApproval"
                   ? props.item.action.label
-                  : askBrandLabel()}
+                  : t("common.open")}
               </button>
             </div>
           </div>

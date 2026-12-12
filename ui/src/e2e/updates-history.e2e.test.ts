@@ -405,7 +405,7 @@ suite.define(() => {
       expect(await current.textContent()).not.toMatch(/prepare:install|install-failed/u);
       await shot(page, "updates-failed-1280");
     });
-    // A plugin failure leads with Ask OpenClaw: a retry runs into the same plugin.
+    // A plugin failure leads with View logs: a retry runs into the same plugin.
     const pluginRun = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e06", {
       trigger: "control-ui",
       status: "failed",
@@ -461,7 +461,7 @@ suite.define(() => {
       await expect
         .poll(() => current.locator(".updates-event__body").first().textContent())
         .toContain("The acme-widgets plugin didn’t load in the new version.");
-      const ask = current.getByRole("button", { name: "Ask OpenClaw", exact: true });
+      const ask = current.getByRole("button", { name: "View logs", exact: true });
       await expect.poll(() => ask.getAttribute("class")).toContain("primary");
       expect(
         await current

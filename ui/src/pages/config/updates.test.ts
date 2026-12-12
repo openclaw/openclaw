@@ -755,7 +755,7 @@ describe("renderUpdates", () => {
   );
 
   it.each([
-    { cause: "plugin-failed", primary: "Ask OpenClaw", text: "The discord plugin didn’t load" },
+    { cause: "plugin-failed", primary: "View logs", text: "The discord plugin didn’t load" },
     { cause: "network", primary: "Retry update", text: "OpenClaw couldn’t download the update." },
   ] as const)("leads a $cause failure with $primary", ({ cause, primary, text: sentence }) => {
     const run = createUpdateRunFixture({

@@ -55,7 +55,6 @@ import "../styles/settings.css";
 import { GatewayStatus } from "./solid/gateway-status.tsx";
 import { IconButton } from "./solid/icon-button.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { ThemeBrandingIcon } from "./theme-brand-icon.tsx";
 
 registerRouteSubtitlesEnglish();
 
@@ -189,9 +188,7 @@ function SettingsNavigationItem(props: {
       onClick={(event) => handleNavigationClick(event, navigate)}
     >
       <span class="settings-sidebar__item-icon" aria-hidden="true">
-        <Show when={props.routeId === "custodian"} fallback={<Icon name={icon()} />}>
-          <ThemeBrandingIcon branding={props.branding} />
-        </Show>
+        <Icon name={icon()} />
       </span>
       <span class="settings-sidebar__item-label">
         {

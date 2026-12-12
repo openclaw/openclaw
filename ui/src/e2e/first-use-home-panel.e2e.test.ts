@@ -113,20 +113,7 @@ suite.define(() => {
         const useModel = await openSetup(page);
         await expectClosed(page, dock);
         await useModel.click();
-        await waitForControlUiRoute(page, {
-          pathname: "/custodian",
-          routeId: "custodian",
-          search: "?onboarding=1",
-        });
-        const setupChat = page.locator("openclaw-custodian-page");
-        await setupChat.getByText(SETUP_REPLY).first().waitFor();
-        await expectClosed(page, dock);
-
-        // A real setup turn makes leaving setup eligible to minimize Ask OpenClaw.
-        await setupChat.locator("textarea").fill("Thanks");
-        await setupChat.locator("textarea").press("Enter");
-        await expect.poll(() => setupChat.getByText(SETUP_REPLY).count()).toBe(2);
-        await setupChat.getByRole("button", { name: "Exit setup", exact: true }).click();
+        expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
         await waitForControlUiRoute(page, { pathname: "/chat/main", routeId: "chat" });
 
         const composer = page.locator(".agent-chat__composer-combobox textarea");

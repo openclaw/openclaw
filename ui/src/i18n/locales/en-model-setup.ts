@@ -98,11 +98,9 @@ const enModelSetup = {
       configured: "Setup & utility model",
       verified: "{modelRef} replied. This model is ready for setup and lightweight tasks.",
       model: "Utility model",
-      choosePrimary:
-        "Choose a primary model below for other sessions. Your setup agent stays available.",
+      choosePrimary: "Choose a primary model for chat.",
       primaryReady:
         "This model handles setup and lightweight tasks. Other sessions use your primary model.",
-      openAssistant: "Open setup agent",
       repair: "Recheck & repair",
     },
     failure: {

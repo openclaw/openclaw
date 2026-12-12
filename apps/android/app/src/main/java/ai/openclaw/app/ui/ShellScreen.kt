@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.ui.design.ClawIcons
+
 import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayChannelsSummary
@@ -358,6 +360,10 @@ fun ShellScreen(
                 onOpenSidebar = openSidebar,
                 onRouteChange = nav::openSettingsRouteFromHome,
                 onBack = nav::back,
+                onOpenHome = {
+                  viewModel.switchChatSession(viewModel.mainSessionKey.value)
+                  nav.selectTab(Tab.Chat)
+                },
                 onOpenCommand = { commandOpen = true },
               )
             }
@@ -1254,6 +1260,7 @@ private fun SettingsShellScreen(
   onRouteChange: (SettingsRoute) -> Unit,
   onBack: () -> Unit,
   onOpenCommand: () -> Unit,
+  onOpenHome: () -> Unit,
 ) {
   // Detail destinations own their own refreshes; opening an operational page must
   // not start all of the Settings Home subscriptions and requests.
@@ -1367,11 +1374,11 @@ private fun SettingsShellScreen(
       item {
         ClawPanel(contentPadding = PaddingValues(horizontal = ClawTheme.spacing.xs)) {
           SettingsListRow(
-            title = SettingsRoute.SystemAgent.title,
-            value = nativeText("Setup, status, and repair"),
-            icon = SettingsRoute.SystemAgent.icon,
+            title = nativeText("Talk to your agent"),
+            value = nativeText("Your work, setup, and integrations in one conversation"),
+            icon = ClawIcons.Chat,
             iconTint = ClawTheme.colors.accent,
-            onClick = { onRouteChange(SettingsRoute.SystemAgent) },
+            onClick = onOpenHome,
           )
         }
       }

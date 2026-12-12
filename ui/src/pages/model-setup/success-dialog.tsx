@@ -33,7 +33,7 @@ export function ModelSetupSuccessDialog(
     });
   const actionLabel = () =>
     utility()
-      ? t("modelSetup.utility.openAssistant")
+      ? t("modelSetup.discovery.returnToModels")
       : props.embedded
         ? t("modelSetup.discovery.returnToModels")
         : props.firstRun
@@ -112,7 +112,7 @@ export function ModelSetupSuccessDialog(
               class="btn primary"
               autofocus
               onClick={() =>
-                (utility() ? (props.onOpenSetupAssistant ?? props.onOpenChat) : props.onOpenChat)()
+                (utility() ? (props.onOpenModels ?? props.onOpenChat) : props.onOpenChat)()
               }
             >
               {props.embedded && !utility() ? undefined : <Icon name="messageSquare" />}{" "}

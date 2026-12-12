@@ -76,6 +76,9 @@ export function createContext() {
   const runtimeConfig = createRuntimeConfigCapability(gateway);
   const context = {
     gateway,
+    agents: {
+      state: { agentsList: { defaultId: "main", mainKey: "main", agents: [{ id: "main" }] } },
+    },
     agentSelection: selection(),
     settingsAgentSelection: selection(),
     basePath: "/openclaw",

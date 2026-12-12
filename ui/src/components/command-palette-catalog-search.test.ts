@@ -16,7 +16,6 @@ it("opens meeting transcripts from search without querying agent chat history", 
     sessionItems: [],
     catalogItems: [],
     desktopAvailable: false,
-    custodianAvailable: false,
   });
   expectItem(items, { label: "Meetings", action: "nav:meetings" });
 });
@@ -68,7 +67,6 @@ it("lists named commands, sessions, archived sessions, loose matches, then messa
       setting("Voice"),
     ],
     desktopAvailable: false,
-    custodianAvailable: false,
   });
   expect(items.map((item) => `${item.category}:${item.label}`)).toEqual([
     "settings:Voice",
@@ -103,7 +101,6 @@ it("keeps a named setting before the catalog cap excludes loose matches", () => 
     sessionItems: [],
     catalogItems,
     desktopAvailable: false,
-    custodianAvailable: false,
   });
   expect(items[0]?.id).toBe("named");
   expect(items.filter((item) => catalogItems.some(({ id }) => id === item.id))).toHaveLength(10);

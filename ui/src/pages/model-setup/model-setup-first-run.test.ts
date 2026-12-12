@@ -107,7 +107,10 @@ describe("ModelSetupPage first-run inference", () => {
           },
         ],
       ]);
-      expect(context.navigate).toHaveBeenCalledWith("custodian", { search: "?onboarding=1" });
+      expect(context.navigate).toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+      );
     });
   });
 
@@ -208,7 +211,10 @@ describe("ModelSetupPage first-run inference", () => {
             "openclaw.setup.detect",
             "openclaw.setup.verify",
           ]);
-          expect(context.navigate).toHaveBeenCalledWith("custodian", { search: "?onboarding=1" });
+          expect(context.navigate).toHaveBeenCalledWith(
+            "chat",
+            expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+          );
         });
         expect(context.navigate).not.toHaveBeenCalledWith("chat");
         activation.resolve(activated(expected, { gatewayRestartRequired: true }));
@@ -477,9 +483,10 @@ describe("ModelSetupPage first-run application recovery", () => {
         "openclaw.setup.detect",
         "openclaw.setup.activate.start",
       ]);
-      expect(relaunched.context.navigate).toHaveBeenCalledWith("custodian", {
-        search: "?onboarding=1",
-      });
+      expect(relaunched.context.navigate).toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+      );
     });
     expect(original.request).toHaveBeenCalledOnce();
   });
@@ -540,7 +547,10 @@ describe("ModelSetupPage first-run application recovery", () => {
 
     await waitForFast(() => {
       expect(activationCount).toBe(2);
-      expect(context.navigate).toHaveBeenCalledWith("custodian", { search: "?onboarding=1" });
+      expect(context.navigate).toHaveBeenCalledWith(
+        "chat",
+        expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+      );
     });
     resolveFirstActivation?.(activated("openai/new", { gatewayRestartRequired: true }));
   });

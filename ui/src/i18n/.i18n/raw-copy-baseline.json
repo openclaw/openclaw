@@ -1202,7 +1202,7 @@
       "count": 1,
       "kind": "html-text",
       "name": "text",
-      "path": "ui/src/pages/custodian/custodian-setup-card.tsx",
+      "path": "ui/src/pages/model-setup/automatic-setup-card.tsx",
       "text": "openclaw onboard"
     },
     {

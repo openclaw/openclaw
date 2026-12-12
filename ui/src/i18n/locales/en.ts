@@ -388,6 +388,7 @@ const startupEnglish = {
     connect: "Connect",
     connected: "Connected",
     refresh: "Refresh",
+    open: "Open",
     retry: "Retry",
     helpFor: "Help for {section}",
     staleData: "Showing last known data.",
@@ -899,7 +900,7 @@ const startupEnglish = {
     back: "Back",
     forward: "Forward",
     settings: "Settings",
-    askOpenClaw: "Ask OpenClaw",
+    askOpenClaw: "Ask your agent",
     askBrand: "Ask {brand}",
     settingsGroupPreferences: "Preferences",
     settingsGroupDevice: "This Mac",
@@ -1102,6 +1103,10 @@ const startupEnglish = {
     dockRight: "Dock assistant sidebar at right",
     expand: "Expand assistant sidebar",
     collapse: "Collapse assistant sidebar",
+  },
+  systemHistory: {
+    title: "System history",
+    description: "Read-only configuration changes and earlier setup conversations.",
   },
   custodian: {
     title: {},

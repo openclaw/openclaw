@@ -15,9 +15,13 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createContext, mountPage } from "./test-helpers/page.test-support.ts";
 import type { TestModelSetupPage } from "./test-helpers/solid-page.test-support.tsx";
 
-const onboarding = { search: "?onboarding=1" };
 export const waitForOnboarding = (context: Pick<ApplicationContext, "navigate">) =>
-  waitForFast(() => expect(context.navigate).toHaveBeenCalledWith("custodian", onboarding));
+  waitForFast(() =>
+    expect(context.navigate).toHaveBeenCalledWith(
+      "chat",
+      expect.objectContaining({ pathname: expect.stringContaining("/chat/") }),
+    ),
+  );
 
 export const missingWizardError = () =>
   new GatewayRequestError({
