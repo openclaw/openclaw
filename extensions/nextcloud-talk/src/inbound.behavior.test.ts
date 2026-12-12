@@ -810,3 +810,30 @@ describe("nextcloud-talk inbound behavior", () => {
     });
   });
 });
+
+it("does not fall back to global mention patterns when the routed agent opts out with an empty list", async () => {
+  // ClawSweeper review finding (P2): with requireMention: true, an agent whose
+  // config scope explicitly defines groupChat.mentionPatterns: [] must NOT be
+  // woken by a global text pattern. The old code retried with the unrouted
+  // global pattern set whenever the scoped build returned no regexes, so the
+  // global list overrode an explicit opt-out. The fix uses the scoped result
+  // alone (the shared resolver already applies global patterns when the agent
+  // defines none), so the gate here proves: exactly ONE build call and no
+  // dispatch on the pattern miss.
+  mocks.roomKind.mockResolvedValue("group");
+  const mentions = {
+    buildMentionRegexes: vi.fn(() => []),
+    matchesMentionPatterns: vi.fn(() => false),
+  };
+  const core = createPluginRuntimeMock({ channel: { mentions } });
+  setNextcloudTalkRuntime(core);
+  installPairingController(vi.fn(async () => []));
+  await inbound({
+    account: createAccount({
+      groupAllowFrom: ["user-1"],
+      rooms: { "room-1": { requireMention: true } },
+    }),
+  });
+  expect(mentions.buildMentionRegexes).toHaveBeenCalledTimes(1);
+  expect(core.channel.inbound.dispatch).not.toHaveBeenCalled();
+});

@@ -182,12 +182,7 @@ function parseNextcloudTalkFileSharedActivity(
   const text = message.trim() === "{file}" ? "" : message;
   // Only referenced user placeholders contribute to mention gating. Actor and
   // file metadata may contain the bot name without addressing the bot.
-  const mentionText = text.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
-    const parameter = Object.hasOwn(parameters, key) ? parameters[key] : undefined;
-    return isRecord(parameter) && parameter.type === "user" && typeof parameter.name === "string"
-      ? `@${parameter.name}`
-      : placeholder;
-  });
+  const mentionText = substituteUserMentionPlaceholders(text, parameters);
   const attachment = parseFileAttachment(parameters.file);
   return attachment
     ? { text, mentionText, attachment }
@@ -239,6 +234,57 @@ const NextcloudTalkWebhookPayloadSchema = z.object({
   }),
 });
 
+/**
+ * Resolve Talk rich-mention placeholders in a plain chat message.
+ *
+ * Talk delivers native @-mentions as `{mention-userN}` placeholders whose display
+ * names live in the rich-object `parameters` map. File-share activities already get
+ * this treatment; plain `Create` messages did not, so a message that was ONLY a
+ * native user tag arrived as `{mention-user1}` with no literal `@Name` anywhere in
+ * the text - invisible to text-pattern mention gating. This mirrors the file-share
+ * resolution: parse `object.content` as the rich JSON envelope and replace every
+ * `{key}` placeholder with `@<display-name>` when the parameter is a user.
+ * Returns undefined when the content is not such a rich JSON object.
+ */
+/**
+ * ONE shared substitution rule for BOTH message paths (plain chat `Create` and
+ * file-share captions/`Activity`): a placeholder is replaced with `@Name` if and
+ * only if its key exists and its parameter is a user-typed entry with a string
+ * name. Everything else (actor tags, file metadata, unknown placeholders) stays
+ * as the literal placeholder so it cannot contribute a mention. Keeping the
+ * substitution in a single function guarantees the two paths can never drift
+ * on how rich-user tags are handled (ClawSweeper review finding, P2).
+ */
+function substituteUserMentionPlaceholders(
+  text: string,
+  parameters: Record<string, unknown> | null,
+): string {
+  return text.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
+    const parameter = parameters && Object.hasOwn(parameters, key) ? parameters[key] : undefined;
+    return isRecord(parameter) && parameter.type === "user" && typeof parameter.name === "string"
+      ? `@${parameter.name}`
+      : placeholder;
+  });
+}
+
+function resolveMentionTextFromContent(content: string): string | undefined {
+  if (!content.startsWith("{")) {
+    return undefined;
+  }
+  let contentRecord: Record<string, unknown>;
+  try {
+    contentRecord = JSON.parse(content) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const parameters = isRecord(contentRecord.parameters) ? contentRecord.parameters : null;
+  if (!parameters) {
+    return undefined;
+  }
+  const message = typeof contentRecord.message === "string" ? contentRecord.message : "";
+  return substituteUserMentionPlaceholders(message, parameters);
+}
+
 export function parseClaimedMessage(payload: NextcloudTalkIngressPayload, claimedId: string) {
   const rawEnvelope = parseRawObject(payload.rawEvent);
   const result = NextcloudTalkWebhookPayloadSchema.safeParse(rawEnvelope);
@@ -265,7 +311,14 @@ export function parseClaimedMessage(payload: NextcloudTalkIngressPayload, claime
     senderId: webhook.actor.id,
     senderName: webhook.actor.name,
     text: fileShare ? fileShare.text : webhook.object.content || webhook.object.name,
-    ...(fileShare ? { mentionText: fileShare.mentionText } : {}),
+    // Prefer the file-share resolution; for plain chat messages fall back to
+    // resolving native mention placeholders out of the content.
+    ...(() => {
+      const mentionText = fileShare
+        ? fileShare.mentionText
+        : resolveMentionTextFromContent(webhook.object.content);
+      return mentionText ? { mentionText } : {};
+    })(),
     mediaType: webhook.object.mediaType || "text/plain",
     timestamp: payload.receivedAt,
     // Activity Streams does not distinguish Talk room kinds. Runtime lookup refines this.
