@@ -60,6 +60,13 @@ export const TemplatesCatalogSearchResultSchema = closedObject({
   ),
 });
 
+const TemplateIntervalScheduleSchema = closedObject({ everyMs: Type.Integer({ minimum: 1 }) });
+const catalogAutomationFields = {
+  name: NonEmptyString,
+  enabled: Type.Boolean(),
+  message: NonEmptyString,
+};
+
 const TemplatesCatalogContentsSchema = closedObject({
   personalityMarkdown: Type.Optional(
     Type.String({ maxLength: MAX_TEMPLATE_INLINE_PERSONALITY_BYTES }),
@@ -107,13 +114,14 @@ const TemplatesCatalogContentsSchema = closedObject({
     ]),
   ),
   automations: Type.Array(
-    closedObject({
-      name: NonEmptyString,
-      enabled: Type.Boolean(),
-      schedule: NonEmptyString,
-      timezone: NonEmptyString,
-      message: NonEmptyString,
-    }),
+    Type.Union([
+      closedObject({
+        ...catalogAutomationFields,
+        schedule: NonEmptyString,
+        timezone: NonEmptyString,
+      }),
+      closedObject({ ...catalogAutomationFields, schedule: TemplateIntervalScheduleSchema }),
+    ]),
   ),
 });
 
@@ -485,7 +493,7 @@ const TemplateScheduledDeclarationSchema = closedObject({
   enabled: Type.Boolean(),
   schedule: Type.Union([
     closedObject({ cron: NonEmptyString, timezone: NonEmptyString }),
-    closedObject({ everyMs: Type.Integer({ minimum: 1 }) }),
+    TemplateIntervalScheduleSchema,
   ]),
   session: stringLiteralUnion(["main", "isolated"]),
   delivery: stringLiteralUnion(["none", "last-channel", "owner"]),

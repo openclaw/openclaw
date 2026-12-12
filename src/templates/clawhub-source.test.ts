@@ -217,6 +217,137 @@ afterEach(async () => {
 
 describe("public ClawHub Template catalog", () => {
   it.each([
+    { every: "30m", enabled: true },
+    { every: "0m", enabled: false },
+  ])(
+    "includes heartbeat $every with its retained cadence and enabled state",
+    async ({ every, enabled }) => {
+      const manifest = {
+        ...emptyManifest,
+        agent: { ...emptyManifest.agent, heartbeat: { every } },
+      } satisfies TemplateManifest;
+      await fs.writeFile(
+        path.join(fixtureRoot, "CLAW.md"),
+        "---\n" + JSON.stringify(manifest) + "\n---\n",
+      );
+      const detail = await readClawHubTemplateDetail({ packageName, version });
+      expect(detail.scheduledJobs).toBe(1);
+      expect(detail.contents.automations).toEqual([
+        {
+          name: "Proactive check (research-briefing)",
+          enabled,
+          schedule: { everyMs: 1_800_000 },
+          message: expect.any(String),
+        },
+      ]);
+      expect(validateTemplatesCatalogDetailResult({ detail })).toBe(true);
+    },
+  );
+
+  it.each(["bootstrap", "file"] as const)(
+    "includes heartbeat tasks from a %s source alongside declared cron",
+    async (location) => {
+      const manifest = {
+        ...emptyManifest,
+        workspace:
+          location === "bootstrap"
+            ? {
+                bootstrapFiles: { "HEARTBEAT.md": { source: "heartbeat-checklist.md" } },
+                files: [],
+              }
+            : {
+                bootstrapFiles: {},
+                files: [{ source: "heartbeat-checklist.md", path: "HEARTBEAT.md" }],
+              },
+        automations: [
+          {
+            id: "daily",
+            enabled: false,
+            schedule: { cron: "0 9 * * *", timezone: "UTC" },
+            session: "isolated",
+            message: "Prepare a brief.",
+          },
+        ],
+      } satisfies TemplateManifest;
+      await fs.writeFile(
+        path.join(fixtureRoot, "heartbeat-checklist.md"),
+        "# Checklist\nCheck active incidents.\ntasks:\n- name: Summary\n  interval: 15m\n  prompt: Prepare a summary.\n- name: Exact interval\n  interval: 65s\n  prompt: Check the fixture.\n",
+      );
+      await fs.writeFile(
+        path.join(fixtureRoot, "CLAW.md"),
+        "---\n" + JSON.stringify(manifest) + "\n---\n",
+      );
+      const detail = await readClawHubTemplateDetail({ packageName, version });
+      expect(detail.scheduledJobs).toBe(4);
+      expect(detail.contents.automations).toEqual([
+        {
+          name: "Proactive check (research-briefing)",
+          enabled: true,
+          schedule: { everyMs: 1_800_000 },
+          message: expect.any(String),
+        },
+        {
+          name: "Summary",
+          enabled: true,
+          schedule: { everyMs: 900_000 },
+          message: "Prepare a summary.",
+        },
+        {
+          name: "Exact interval",
+          enabled: true,
+          schedule: { everyMs: 65_000 },
+          message: "Check the fixture.",
+        },
+        {
+          name: "daily",
+          enabled: false,
+          schedule: "0 9 * * *",
+          timezone: "UTC",
+          message: "Prepare a brief.",
+        },
+      ]);
+      expect(validateTemplatesCatalogDetailResult({ detail })).toBe(true);
+    },
+  );
+
+  it("includes an empty HEARTBEAT.md without explicit heartbeat settings", async () => {
+    const manifest = {
+      ...emptyManifest,
+      workspace: { bootstrapFiles: {}, files: [{ source: "empty.md", path: "HEARTBEAT.md" }] },
+    } satisfies TemplateManifest;
+    await fs.writeFile(path.join(fixtureRoot, "empty.md"), "");
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      "---\n" + JSON.stringify(manifest) + "\n---\n",
+    );
+    const detail = await readClawHubTemplateDetail({ packageName, version });
+    expect(detail.scheduledJobs).toBe(1);
+    expect(detail.contents.automations[0]).toMatchObject({
+      enabled: true,
+      schedule: { everyMs: 1_800_000 },
+    });
+  });
+
+  it("keeps detail and previews available for a malformed legacy heartbeat checklist", async () => {
+    const manifest = {
+      ...emptyManifest,
+      workspace: { bootstrapFiles: {}, files: [{ source: "legacy.md", path: "HEARTBEAT.md" }] },
+    } satisfies TemplateManifest;
+    const checklist = "tasks:\n- name: Incomplete task\n";
+    await fs.writeFile(path.join(fixtureRoot, "legacy.md"), checklist);
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      "---\n" + JSON.stringify(manifest) + "\n---\n",
+    );
+    const detail = await readClawHubTemplateDetail({ packageName, version });
+    expect(detail.scheduledJobs).toBe(0);
+    expect(detail.contents.automations).toEqual([]);
+    await expect(previewContent("instruction", "HEARTBEAT.md")).resolves.toMatchObject({
+      content: checklist,
+    });
+  });
+
+  it.each([
     { optIn: undefined, marker: true }, // A plain overview ignores an unsolicited certificate.
     { optIn: false, marker: true },
     { optIn: true, marker: undefined }, // Legacy or over-budget registry: only shelves are known.

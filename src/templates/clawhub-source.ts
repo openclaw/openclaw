@@ -22,6 +22,7 @@ import {
 } from "../infra/clawhub-packages.js";
 import { withExtractedArchiveRoot } from "../infra/install-flow.js";
 import { projectTemplateCatalogDependencies } from "./catalog-dependencies.js";
+import { projectClawHubCatalogHeartbeat } from "./clawhub-catalog-automations.js";
 import {
   requirePublicTemplatePackage,
   projectCatalogEntry,
@@ -397,6 +398,7 @@ async function readClawHubTemplateContents(
           verified.snapshot.bundledSources,
         );
         let personalityMarkdown: string | undefined;
+        let heartbeatContent: string | undefined;
         const [describedInstructions, describedSkills] = requestedPreview
           ? [instructions, skills]
           : await Promise.all([
@@ -410,6 +412,9 @@ async function readClawHubTemplateContents(
                     verified,
                     rootDir,
                   });
+                  if (instruction.name === "HEARTBEAT.md") {
+                    heartbeatContent = preview?.content;
+                  }
                   const excerpt = toCatalogExcerpt(preview?.content);
                   if (
                     instruction.name === "SOUL.md" &&
@@ -454,13 +459,20 @@ async function readClawHubTemplateContents(
               instructions: describedInstructions,
               skills: describedSkills,
               integrations,
-              automations: manifest.automations.map((job) => ({
-                name: job.name || job.id,
-                enabled: job.enabled ?? true,
-                schedule: job.schedule.cron,
-                timezone: job.schedule.timezone,
-                message: job.message,
-              })),
+              automations: [
+                ...(!requestedPreview &&
+                (heartbeatContent !== undefined ||
+                  !instructions.some((file) => file.name === "HEARTBEAT.md"))
+                  ? projectClawHubCatalogHeartbeat(manifest, heartbeatContent)
+                  : []),
+                ...manifest.automations.map((job) => ({
+                  name: job.name || job.id,
+                  enabled: job.enabled ?? true,
+                  schedule: job.schedule.cron,
+                  timezone: job.schedule.timezone,
+                  message: job.message,
+                })),
+              ],
             },
             ...(preview ? { preview } : {}),
           },
