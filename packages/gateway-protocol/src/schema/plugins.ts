@@ -626,6 +626,10 @@ const PluginInstallOptions = {
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),
   acknowledgeInstallPolicyWarning: Type.Optional(Type.Literal(true)),
+  /** Dictation effects disclosed alongside this Install button. */
+  acknowledgeDictation: Type.Optional(
+    closedObject({ provider: NonEmptyString, download: Type.Boolean() }),
+  ),
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 };
 

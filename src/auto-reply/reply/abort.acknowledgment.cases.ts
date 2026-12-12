@@ -20,7 +20,7 @@ import type { SessionTarget } from "../../sessions/session-controller.target.js"
 import { captureChannelSessionStop } from "./abort-operation.js";
 import { tryFastAbortFromMessage } from "./abort.js";
 import type { FastAbortRequestParams } from "./abort.types.js";
-import { handleAbortTrigger, handleStopCommand } from "./commands-session-abort.js";
+import { handleStopCommand } from "./commands-session-abort.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { enqueueFollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
@@ -40,7 +40,7 @@ export function registerAbortAcknowledgmentCases({
   sessionKey: string;
   setupStop: () => Promise<StopAcknowledgmentFixture>;
 }) {
-  it.for(["fast", "command", "trigger"] as const)(
+  it.for(["fast", "command"] as const)(
     "%s Stop acknowledges before raw producer settlement and preserves its successor fence",
     async (pathKind, { signal }) => {
       const state = await setupStop();
@@ -96,19 +96,7 @@ export function registerAbortAcknowledgmentCases({
         const stopping =
           pathKind === "fast"
             ? tryFastAbortFromMessage(state)
-            : pathKind === "command"
-              ? handleStopCommand(state.params, true)
-              : handleAbortTrigger(
-                  {
-                    ...state.params,
-                    command: {
-                      ...state.params.command,
-                      rawBodyNormalized: "stop",
-                      commandBodyNormalized: "stop",
-                    },
-                  },
-                  true,
-                );
+            : handleStopCommand(state.params, true);
         expect(await withinTest<Awaited<typeof stopping>>(stopping, signal)).toMatchObject(
           pathKind === "fast"
             ? { handled: true, aborted: true }

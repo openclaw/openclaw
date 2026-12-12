@@ -1283,7 +1283,7 @@ prepared text from the earlier input; the native recorder retains that source
 comparison only for its own lifetime.
 
 Gateway run-lifecycle events use the deterministic entry reducer in the same
-worker commit. Goal pauses and recovery updates derive from the current stored
+worker commit. Recovery updates derive from the current stored
 entry. The commit receipt carries the resulting failure and recovery facts back
 to the Gateway, which publishes runtime changes and appends failure records in
 the existing order. Terminal persistence still completes before reply accounting
@@ -4365,17 +4365,15 @@ separate contract; incognito resets use the memory actor's selected rows. These
 changes require no schema, durability,
 retention, configuration, or update migration.
 
-Durable Goal management commits its current session reread, reducer, receipt replay,
-expiry pruning, and capacity check in the existing agent executor. Prepared sharing
-and target predicates run in that transaction; host grants retain current caller
-authority without rereading the same database. The existing native receipt publishes
-entry facts before releasing FIFO custody, and close joins accepted persistence.
-Receipt insertion checks capacity in the same SQL statement; rejection rolls back
-the Goal and turn without evicting a still-valid retry receipt.
+Durable Goal management commits its current session reread and compare-and-set
+reducer in the existing agent executor. Prepared sharing and target predicates
+run in that transaction; host grants retain current caller authority without
+rereading the same database. Entry facts publish before FIFO custody is released,
+and close joins accepted persistence.
 Incognito Goals use the memory actor. All durable management calls use the writer;
 opaque SDK lifetime guards run through its existing host grants rather than a native
 fallback. Prepared storage predicates must belong to the selected agent store.
-Receipt validity, retry behavior, schemas, retention, and update behavior are unchanged.
+Schemas, retention, and update behavior are unchanged.
 
 Gateway Board operations prepare their physical target once before selecting the memory
 or durable owner. Custom stores resolve registry rows and physical ownership through the
