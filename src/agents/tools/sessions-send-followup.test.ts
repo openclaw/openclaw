@@ -281,6 +281,7 @@ describe("followup retained session authorization", () => {
       prior: undefined,
       bound: false,
       dashboard: false,
+      inactiveBinding: false,
       expected: "run",
     },
     {
@@ -288,6 +289,7 @@ describe("followup retained session authorization", () => {
       prior: "session",
       bound: false,
       dashboard: false,
+      inactiveBinding: false,
       expected: "run",
     },
     {
@@ -295,6 +297,7 @@ describe("followup retained session authorization", () => {
       prior: undefined,
       bound: true,
       dashboard: false,
+      inactiveBinding: false,
       expected: "session",
     },
     {
@@ -302,6 +305,7 @@ describe("followup retained session authorization", () => {
       prior: undefined,
       bound: false,
       dashboard: true,
+      inactiveBinding: false,
       expected: "session",
     },
     {

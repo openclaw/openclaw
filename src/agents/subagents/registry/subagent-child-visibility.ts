@@ -6,8 +6,13 @@ import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
 export async function isSubagentChildVisible(
   childSessionKey: string,
   childAgentId?: string,
-): Promise<boolean> {
-  const bindings = await listSessionBindingsBySessionAsync(childSessionKey);
+): Promise<boolean | undefined> {
+  let bindings;
+  try {
+    bindings = await listSessionBindingsBySessionAsync(childSessionKey);
+  } catch {
+    return undefined;
+  }
   if (bindings.some((binding) => binding.status === "active")) {
     const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
     if (runs.length > 0 && runs.every((run) => run.spawnMode !== "session")) {
@@ -15,5 +20,9 @@ export async function isSubagentChildVisible(
     }
     return true;
   }
-  return isVisibleSpawnedSession(childSessionKey, { cfg: getRuntimeConfig() });
+  try {
+    return isVisibleSpawnedSession(childSessionKey, { cfg: getRuntimeConfig() });
+  } catch {
+    return undefined;
+  }
 }

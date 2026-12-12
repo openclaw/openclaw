@@ -168,7 +168,8 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart",
-    )
+    ) ||
+    runs.every((run) => run.spawnMode === "session")
   ) {
     return undefined;
   }
@@ -183,15 +184,14 @@ function getEndedSubagentTaskScopes(childSessionKey: string, childAgentId?: stri
   };
 }
 
-async function isEndedSubagentTaskVisible(childSessionKey: string, childAgentId?: string) {
+async function isEndedSubagentTaskVisible(
+  childSessionKey: string,
+  childAgentId?: string,
+): Promise<boolean | undefined> {
   if (isDashboardSessionKey(childSessionKey)) {
     return true;
   }
-  try {
-    return await isSubagentChildVisible(childSessionKey, childAgentId);
-  } catch {
-    return false;
-  }
+  return isSubagentChildVisible(childSessionKey, childAgentId);
 }
 
 /**
@@ -214,7 +214,8 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
       continue;
     }
     void runWithGatewayDetachedWorkContinuation(async () => {
-      if (await isEndedSubagentTaskVisible(childSessionKey, childAgentId)) {
+      const visible = await isEndedSubagentTaskVisible(childSessionKey, childAgentId);
+      if (visible !== false) {
         return;
       }
       await stopSessionExecProcesses(
@@ -240,7 +241,7 @@ export async function describeEndedSubagentCommands(
   if (!ended) {
     return undefined;
   }
-  if (await isEndedSubagentTaskVisible(childSessionKey, childAgentId)) {
+  if ((await isEndedSubagentTaskVisible(childSessionKey, childAgentId)) !== false) {
     return undefined;
   }
   return describeEndedTaskCommands(ended.scopes, ended.endedAt);
