@@ -175,49 +175,57 @@ it("reopens a trimmed cache boundary before its single automatic fill", async ()
 
 it.each([
   { cold: false, height: 501 },
+  { cold: true, height: 501 },
   { cold: true, height: 400 },
-])("keeps earlier messages for reader intent (cold $cold)", async ({ cold, height }) => {
-  const { pane, state, thread, request, setHeight, evaluate } = setup();
-  const pagination = { hasMore: true as const, olderCursor: "older-2", totalMessages: 4 };
-  if (cold) {
-    state.currentSessionId = null;
-    state.chatMessages = [];
-    request.mockResolvedValueOnce({
-      ...pagination,
-      messages: [nativeHistoryMessage(3), nativeHistoryMessage(4)],
-      sessionId: "current",
-    });
-    await loadChatHistory(state, { startup: true, deferBranches: true });
-    expect(request.mock.calls[0]?.[1]).toMatchObject({ limit: 8 });
-    vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
-    request.mockClear();
-  } else {
-    state.chatHistoryPagination = { ...pagination };
-  }
-  request.mockResolvedValue({
-    ...page(1, 3, false),
-    sessionId: state.currentSessionId ?? undefined,
-  });
-  setHeight(height);
-  const geometryReads = vi.spyOn(thread, "scrollHeight", "get");
-  vi.useFakeTimers();
-  try {
-    await evaluate();
-    expect(request).not.toHaveBeenCalled();
-    expect(state.chatHistoryPagination).toEqual(pagination);
+])(
+  "fills a short opening once and otherwise waits for reader intent (cold $cold, height $height)",
+  async ({ cold, height }) => {
+    const { pane, state, thread, request, setHeight, evaluate } = setup();
+    const pagination = { hasMore: true as const, olderCursor: "older-2", totalMessages: 4 };
     if (cold) {
-      expect(geometryReads).not.toHaveBeenCalled();
+      state.currentSessionId = null;
+      state.chatMessages = [];
+      request.mockResolvedValueOnce({
+        ...pagination,
+        messages: [nativeHistoryMessage(3), nativeHistoryMessage(4)],
+        sessionId: "current",
+      });
+      await loadChatHistory(state, { startup: true, deferBranches: true });
+      expect(request.mock.calls[0]?.[1]).toMatchObject({ limit: 8 });
+      vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
+      request.mockClear();
+    } else {
+      state.chatHistoryPagination = { ...pagination };
     }
-    thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
-    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, shiftKey: true }));
-    expect(request).not.toHaveBeenCalled();
-    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
-    expect(request).toHaveBeenCalledOnce();
-    await pane.loadOlderMessages();
-    expect(request).toHaveBeenCalledOnce();
-    expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
-  } finally {
-    pane.resetOlderMessagesViewport();
-    vi.useRealTimers();
-  }
-});
+    request.mockResolvedValue({
+      ...page(1, 3, false),
+      sessionId: state.currentSessionId ?? undefined,
+    });
+    setHeight(height);
+    vi.useFakeTimers();
+    try {
+      await evaluate();
+      if (height <= thread.clientHeight) {
+        expect(request.mock.calls.map(([, params]) => params)).toMatchObject([
+          { cursor: "older-2", limit: 16, maxBytes: 256 * 1024, toolResultMaxChars: 512 },
+        ]);
+        await evaluate();
+        expect(request).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(request).not.toHaveBeenCalled();
+      expect(state.chatHistoryPagination).toEqual(pagination);
+      thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
+      thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, shiftKey: true }));
+      expect(request).not.toHaveBeenCalled();
+      thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      expect(request).toHaveBeenCalledOnce();
+      await pane.loadOlderMessages();
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
+    } finally {
+      pane.resetOlderMessagesViewport();
+      vi.useRealTimers();
+    }
+  },
+);

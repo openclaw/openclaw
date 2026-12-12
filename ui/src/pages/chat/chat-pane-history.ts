@@ -269,9 +269,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         // The scroll owner's observed offset also covers restored/programmatic positions.
         // A native clamp back to zero re-enters the ordinary viewport-fill path.
         (this.transcript.observedScrollTop ?? 0) >= 1 ||
-        (!catalogSession &&
-          chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
-          this.transcript.hasMessageRows) ||
         root.clientHeight <= 0 ||
         root.scrollHeight > root.clientHeight
       ) {
@@ -482,7 +479,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         const requestedCursor = pagination.olderCursor;
         if (!result) {
           this.history.loadingOlder = true;
-          result = (await loadOlderChatHistoryPage(state, selector, read.signal)) ?? null;
+          const compactFill =
+            !readerIntent &&
+            chatHistoryRequests(state).compactOpeningSessionKey === sessionKey &&
+            this.transcript.hasMessageRows;
+          result =
+            (await loadOlderChatHistoryPage(state, selector, read.signal, compactFill)) ?? null;
         }
         if (!isCurrent()) {
           return false;
