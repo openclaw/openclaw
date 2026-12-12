@@ -39,6 +39,7 @@ import {
   getApiKeyForModelCore,
   type ResolvedProviderAuth,
 } from "./model-auth.js";
+import { applyAccountModelServiceTiers } from "./model-catalog-service-tiers.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
@@ -345,7 +346,13 @@ async function prepareModelWithCredentialsCore(
         errorMessage: "Simple completion auth attempts could not be resolved.",
       });
       auth = resolvedAuth.auth;
-      resolvedModel = resolvedAuth.model;
+      resolvedModel = await applyAccountModelServiceTiers({
+        model: resolvedAuth.model,
+        runtime: context.preparedModelRuntime,
+        profileId: auth.profileId,
+        credential: auth.profileId ? authStore?.profiles[auth.profileId] : undefined,
+        route: resolvedAuth.plan.modelRoute,
+      });
       if (authStore) {
         params.onAuthProfiles?.(authStore, [
           ...new Set(
