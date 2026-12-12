@@ -5,11 +5,17 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { getReplyFromConfig as getSdkReply } from "../../plugin-sdk/reply-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { getReplyFromConfig } from "./get-reply.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import {
+  prepareReplySourceInput,
+  releaseReplyInputLane,
+  retireUnadoptedReplySource,
+} from "./reply-source-binding.js";
 
 const preparation = vi.hoisted(() => ({
   hold: undefined as (() => Promise<void>) | undefined,
@@ -36,7 +42,7 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   })),
 }));
 
-it("preserves a queued successor when interrupt input is canceled during runtime preparation", async () => {
+async function setupReply(mode: "interrupt" | "followup") {
   const state = await createOpenClawTestState({
     label: "cancelled-interrupt",
     env: { OPENCLAW_TEST_FAST: "0" },
@@ -57,11 +63,38 @@ it("preserves a queued successor when interrupt input is canceled during runtime
       },
     },
     plugins: { enabled: false },
-    messages: { queue: { mode: "interrupt" } },
+    messages: { queue: { mode } },
   });
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
+  return cfg;
+}
 
+it("returns the direct SDK reply while a cost report is pending", async () => {
+  const cfg = await setupReply("followup");
+  const message = (body: string) =>
+    finalizeInboundContext({
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      SessionKey: "agent:main:dashboard:pending-cost",
+      Body: body,
+    });
+  const cost = await prepareReplySourceInput(message("/usage cost"), cfg, undefined);
+  try {
+    releaseReplyInputLane(cost.options);
+    expect(cost.input?.phase).toBe("replying");
+    const reply = await getSdkReply(message("What is next?"), undefined, cfg);
+    expect(Array.isArray(reply) ? reply[0] : reply).toMatchObject({
+      text: "Synthetic provider result",
+    });
+  } finally {
+    retireUnadoptedReplySource(cost.input);
+  }
+});
+
+it("preserves a queued successor when interrupt input is canceled during runtime preparation", async () => {
+  const cfg = await setupReply("interrupt");
   const sessionKey = "agent:main:dashboard:cancelled-interrupt";
   const queuedCancellation = new AbortController();
   const admission = {
