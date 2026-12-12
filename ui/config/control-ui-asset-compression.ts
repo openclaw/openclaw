@@ -29,7 +29,9 @@ export function createControlUiBudgetNormalizer(assetNames: Iterable<string>) {
   }
   return (source: string) => {
     const revisions = new Set<string>();
-    for (const match of source.matchAll(/["'`]plugins\/[\w.%~-]+\/([a-f0-9]{64})\//gu)) {
+    for (const match of source.matchAll(
+      /["'`](?:\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/[\w.%~-]+\/([a-f0-9]{64})\//gu,
+    )) {
       revisions.add(match[1]!);
     }
     return source.replace(/[\w.-]+/gu, (name) =>
