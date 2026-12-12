@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as gitExec from "../../infra/git-exec.js";
+import { createCommandResult } from "../../test-utils/process-result.js";
 import * as shared from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 import { prepareUpdateCommand } from "./update-command-run.js";
@@ -135,5 +137,60 @@ it.each(["a".repeat(40), "A".repeat(64)])(
       "installation admission",
     );
     expect(discover).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["sha1", "sha256"] as const)(
+  "requires the full commit for a %s checkout before preview or update admission",
+  async (format) => {
+    const home = dirs.make("git-full-pin-");
+    const root = path.join(home, "source");
+    fs.mkdirSync(root);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+    git("init", "--quiet", "--initial-branch=main", `--object-format=${format}`);
+    git("config", "user.name", "OpenClaw Test");
+    git("config", "user.email", "test@openclaw.invalid");
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"openclaw","version":"2026.9.1"}');
+    git("add", "package.json");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "fixture");
+    const sha = git("rev-parse", "HEAD");
+    const mismatched = format === "sha256" ? sha.slice(0, 40) : sha + "a".repeat(24);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, "openclaw.json"));
+    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
+    vi.stubEnv("OPENCLAW_UPDATE_RUN_HANDOFF", undefined);
+    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
+    vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
+    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+    for (const dryRun of [true, false]) {
+      await expect(
+        prepareUpdateCommand({ sha: mismatched, dryRun, restart: false }),
+      ).rejects.toThrow(`--sha requires a full ${sha.length}-character`);
+      expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+    }
+    await expect(
+      prepareUpdateCommand({ sha, dryRun: true, restart: false }),
+    ).resolves.toMatchObject({
+      discoveredRoot: root,
+      installKind: "git",
+    });
+    expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+    if (format === "sha256") {
+      const execute = gitExec.executeGitCommand;
+      vi.spyOn(gitExec, "executeGitCommand").mockImplementation((root, args, options) =>
+        args.includes("--show-object-format")
+          ? Promise.resolve({
+              ...createCommandResult({ stdout: "unknown-format\n" }),
+              timeoutMs: options?.timeoutMs ?? 5000,
+            })
+          : execute(root, args, options),
+      );
+      await expect(prepareUpdateCommand({ sha, dryRun: true })).rejects.toThrow(
+        "Could not determine the Git object format",
+      );
+      expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+    }
   },
 );

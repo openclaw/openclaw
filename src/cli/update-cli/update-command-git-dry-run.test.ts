@@ -72,39 +72,55 @@ async function inspectFailure(root: string): Promise<{ code: string; message: st
   };
 }
 
-it("previews and selects the published Git tag, even when main has advanced", async () => {
-  const { checkout, source } = createGitFixture(tempDirs.make("update-git-pin-"));
-  const tag = "v2026.9.1";
-  const sha = git(source, "rev-parse", "HEAD");
-  git(source, "tag", "-a", tag, "-m", "release");
-  commitFile(
-    source,
-    "package.json",
-    JSON.stringify({ version: "2026.9.2", engines: { node: ">=26" } }),
-  );
-  git(source, "push", "origin", "main", `refs/tags/${tag}`);
-  git(checkout, "fetch", "--no-tags", "origin");
-  const linked = path.join(path.dirname(checkout), "invoking");
-  const localTag = git(checkout, "rev-parse", "origin/main");
-  git(checkout, "tag", tag, localTag);
-  git(checkout, "remote", "add", "alternate", checkout);
-  git(checkout, "config", "extensions.worktreeConfig", "true");
-  git(checkout, "worktree", "add", "--detach", linked);
-  git(linked, "config", "--worktree", "branch.main.remote", "alternate");
-  const target = { kind: "git", checkout: linked, tag, channel: "dev" } as const;
-  await expect(
-    inspectGitDryRunTargetSchemaVersions({
-      root: linked,
-      channel: "dev",
-      releaseTag: tag,
-      timeoutMs: 5000,
-    }),
-  ).resolves.toMatchObject({ nodeEngine: null });
-  await expect(resolveTarget(target)).resolves.toMatchObject({ sha, version: "2026.9.1" });
-  expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
-  git(source, "push", "origin", `:refs/tags/${tag}`);
-  await expect(resolveTarget(target)).rejects.toThrow(tag);
-});
+it.each(["tag", "stable", "beta"] as const)(
+  "previews the common checkout release for %s despite a linked-worktree remote override",
+  async (mode) => {
+    const { checkout, source } = createGitFixture(tempDirs.make("update-git-pin-"));
+    const tag = "v2026.9.1";
+    const sha = git(source, "rev-parse", "HEAD");
+    git(source, "tag", "-a", tag, "-m", "release");
+    commitFile(
+      source,
+      "package.json",
+      JSON.stringify({ version: "2026.9.2", engines: { node: ">=26" } }),
+    );
+    git(source, "push", "origin", "main", `refs/tags/${tag}`);
+    git(checkout, "fetch", "--no-tags", "origin");
+    const linked = path.join(path.dirname(checkout), "invoking");
+    const localTag = git(checkout, "rev-parse", "origin/main");
+    git(checkout, "tag", tag, localTag);
+    git(checkout, "remote", "add", "alternate", checkout);
+    git(checkout, "config", "extensions.worktreeConfig", "true");
+    git(checkout, "worktree", "add", "--detach", linked);
+    git(linked, "config", "--worktree", "branch.main.remote", "alternate");
+    const target =
+      mode === "tag"
+        ? ({ kind: "git", checkout: linked, tag, channel: "dev" } as const)
+        : ({ kind: "git", checkout, channel: mode } as const);
+    const refs = git(checkout, "show-ref");
+    await expect(
+      inspectGitDryRunTargetSchemaVersions({
+        root: linked,
+        ...(mode === "tag"
+          ? {
+              channel: "dev" as const,
+              releaseTag: tag,
+              devTarget: { mode: "detached" as const, ref: localTag },
+            }
+          : { channel: mode }),
+        timeoutMs: 5000,
+      }),
+    ).resolves.toMatchObject({ nodeEngine: null });
+    expect(git(checkout, "show-ref")).toBe(refs);
+    expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
+    await expect(resolveTarget(target)).resolves.toMatchObject({ sha, version: "2026.9.1" });
+    if (mode === "tag") {
+      expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
+      git(source, "push", "origin", `:refs/tags/${tag}`);
+      await expect(resolveTarget(target)).rejects.toThrow(tag);
+    }
+  },
+);
 
 it("distinguishes a stale cached ref from an unreachable remote during a dry-run", async () => {
   const { checkout, source } = createGitFixture(tempDirs.make("update-git-dry-run-"));
@@ -319,7 +335,7 @@ it.each([
     const stateEntries = fs.readdirSync(prefix);
     const historicalRun = createUpdateRunRecordFixture("historical-run", {
       phase: "finished",
-      status: "ok",
+      status: "succeeded",
       before: { version: "2026.8.1" },
     });
     vi.spyOn(databaseEngine, "getScopedDatabaseEngineSelection").mockReturnValue({

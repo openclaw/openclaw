@@ -17,6 +17,14 @@ const DEV_COMMIT_LIMIT = 5;
 const DEV_COMMIT_SUBJECT_MAX_LENGTH = 120;
 const DEV_COMMIT_LOG_MAX_OUTPUT_BYTES = 8 * 1024;
 
+/** Git's storage format determines whether an object ID is complete. */
+export async function readGitObjectIdLength(
+  readGit: (...args: string[]) => Promise<string | null>,
+): Promise<40 | 64 | null> {
+  const format = await readGit("rev-parse", "--show-object-format");
+  return format === "sha256" ? 64 : format === "sha1" ? 40 : null;
+}
+
 /** Select source authority before requiring its local tracking ref to exist. */
 export async function readGitUpdateFetchTarget(
   readGit: (...args: string[]) => Promise<string | null>,
@@ -199,8 +207,7 @@ export async function readGitRefFetchTarget(
   if (unique.length === 1 && isFullGitObjectId(unique[0]!.mergeRef)) {
     // Git recognizes exact object sources only in the repository’s object format.
     // They need no advertised name; fetch still verifies object availability.
-    const format = await readGit("rev-parse", "--show-object-format");
-    const hexLength = format === "sha256" ? 64 : format === "sha1" ? 40 : null;
+    const hexLength = await readGitObjectIdLength(readGit);
     if (unique[0]!.mergeRef.length === hexLength) {
       return unique[0] ?? null;
     }

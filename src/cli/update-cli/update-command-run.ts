@@ -16,6 +16,7 @@ import {
   formatExternalSupervisorUpdateRequired,
   isGatewayExternallySupervised,
 } from "../../infra/gateway-supervision.js";
+import { executeGitCommand } from "../../infra/git-exec.js";
 import { readInstallOwner } from "../../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { settlePendingPackageActivation } from "../../infra/package-update-activation.js";
@@ -27,6 +28,7 @@ import {
 import { isFullGitObjectId, readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { normalizeUpdateFailureResult } from "../../infra/update-failure-result.js";
+import { readGitObjectIdLength } from "../../infra/update-git-metadata.js";
 import {
   resolveUpdateInstallRoot,
   updateInstallRootsMatch,
@@ -575,6 +577,23 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   }
   if (opts.sha !== undefined && installKind !== "git") {
     throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
+  }
+  if (opts.sha !== undefined) {
+    const length = await readGitObjectIdLength(async (...args) => {
+      const result = await executeGitCommand(discoveredRoot, args, {
+        timeoutMs: timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+        operation: "update.inspect",
+      });
+      return result.code === 0 ? result.stdout.trim() : null;
+    });
+    if (length === null) {
+      throw new Error(
+        "Could not determine the Git object format. Check the checkout and retry --sha.",
+      );
+    }
+    if (opts.sha.length !== length) {
+      throw new Error(`--sha requires a full ${length}-character commit ID for this Git checkout.`);
+    }
   }
   if (!postCoreUpdateResume && opts.dryRun !== true && isGatewayExternallySupervised()) {
     throw new Error(formatExternalSupervisorUpdateRequired());

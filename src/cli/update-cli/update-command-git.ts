@@ -177,15 +177,17 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
       env: { ...options.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
     });
   try {
-    const root = params.releaseTag
-      ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
-      : params.root;
+    // Releases belong to the common checkout; dev previews retain the invoking branch.
+    const root =
+      params.releaseTag || params.channel === "stable" || params.channel === "beta"
+        ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
+        : params.root;
     let revision: string | null = null;
     if (params.channel === "extended-stable") {
       return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
     }
     const tagChannel = params.releaseTag ? "stable" : params.channel;
-    if (params.devTarget) {
+    if (params.devTarget && !params.releaseTag) {
       const selected = resolveDevUpdateTargetRevision(params.devTarget);
       if (!isFullGitObjectId(selected)) {
         return {
