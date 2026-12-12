@@ -135,6 +135,8 @@ type Series = {
   compaction?: { settings: CompactionSettings; contextWindow: number };
   /** A person started the last turn, so an ordinary ping is eligible without the summary. */
   interactive: boolean;
+  /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
+  copiedChat: boolean;
 };
 
 // Omit tool result bodies: the plan reads usage and timestamps only.
@@ -363,12 +365,11 @@ async function readPlan(
   );
   // A copied chat fork's turns replay its own working-context projection, which a prewarm
   // cannot rebuild, so a ping would write a different prefix.
-  if (
-    switchView &&
+  const copiedChat =
     entry.forkSource !== undefined &&
     entry.forkSource.entryId === undefined &&
-    isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth)
-  ) {
+    isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
+  if (switchView && copiedChat) {
     return "copied chat fork with a switch view";
   }
   let compaction: Series["compaction"];
@@ -408,6 +409,7 @@ async function readPlan(
     promptTokens,
     ...(compaction ? { compaction } : {}),
     interactive,
+    copiedChat,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
@@ -732,6 +734,10 @@ async function processCandidate(
   }
   // A summary still held for another model is the switched route's view prefix: this route
   // keeps pinging, and summarizes only once that summary is gone.
+  // An automation session pings only on the way to its own summary.
+  if (series.compaction && !series.interactive && held && !heldForSelected) {
+    return undefined;
+  }
   let summarize =
     series.pings >= IDLE_COMPACTION_PINGS && !(held && !heldForSelected)
       ? series.compaction
@@ -809,8 +815,9 @@ async function processCandidate(
       })
     : await ping();
   // The full source can show a switch view the bounded plan missed: an interactive session
-  // pings instead; an automation-driven one was eligible only for the summary.
-  if (summarize && !outcome.ok && outcome.switchView && series.interactive) {
+  // pings instead; an automation-driven one was eligible only for the summary, and a copied
+  // chat's view cannot be rebuilt.
+  if (summarize && !outcome.ok && outcome.switchView && series.interactive && !series.copiedChat) {
     summarize = undefined;
     outcome = await ping();
   }

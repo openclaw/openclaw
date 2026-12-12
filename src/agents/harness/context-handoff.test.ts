@@ -533,4 +533,19 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
     checkpoint: () => ({ ...checkpoint, firstKeptEntryId: "missing" }),
   })!;
   expect(JSON.stringify(unrelated.messages)).not.toContain("CHECKPOINT");
+  // A summary too large for the view would drop both itself and the history it covers: the
+  // view selects from the history instead, and the goal survives.
+  const oversized = selectSwitchView({
+    messages: history,
+    pendingStart: history.length,
+    route: B,
+    maxBytes: 20_000,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    checkpoint: () => ({ ...checkpoint, summary: `CHECKPOINT ${"x".repeat(24_000)}` }),
+  })!;
+  expect(JSON.stringify(oversized.messages)).not.toContain("CHECKPOINT");
+  expect(JSON.stringify(oversized.messages)).toContain("GOAL: ship the handoff");
 });

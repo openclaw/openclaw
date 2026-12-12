@@ -566,6 +566,25 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "none",
     },
+    // Another model's held summary suppresses this automation session's own summary.
+    {
+      name: "a large automation session switched away from its held summary's model",
+      promptTokens: 160_000,
+      pings: 2,
+      automation: true,
+      heldOther: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
+    // The full source refuses the summary, and the copied chat still gets no ping.
+    {
+      name: "a copied chat another model answered before the planning window",
+      promptTokens: 160_000,
+      pings: 2,
+      copiedFork: true,
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      slot: "none",
+    },
     // A prewarm cannot rebuild a copied chat's working-context projection.
     {
       name: "a copied chat another model answered earlier",

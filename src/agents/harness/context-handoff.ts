@@ -463,44 +463,49 @@ export function selectSwitchView(params: {
     return undefined;
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
-  const checkpoint = params.checkpoint?.();
-  const kept = checkpoint
-    ? messages.findIndex(
-        (message, index) =>
-          index >= first &&
-          index < historyEnd &&
-          message.role !== "toolResult" &&
-          !insidePair(index) &&
-          params.entryId(message) === checkpoint.firstKeptEntryId,
-      )
-    : -1;
-  const sourceStart = kept >= 0 ? kept : first;
-  // Whole groups: a user row, or a reply with the tool results and rows that follow it; a
-  // group also runs on until every call in it has its result.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const items: HandoffItem<AgentMessage[]>[] = [];
-  for (let index = sourceStart; index < historyEnd; index++) {
-    const message = messages[index]!;
-    const group = items.at(-1);
-    const stubbed = stubHandoffToolResult(message, params.entryId(message), historyTool);
-    const id = params.entryId(message);
-    if (group && ((message.role !== "user" && message.role !== "assistant") || insidePair(index))) {
-      group.value.push(stubbed);
-      group.bytes += replayMessageBytes(stubbed);
-      group.count = (group.count ?? 1) + 1;
-      group.ids = id ? [...(group.ids ?? []), id] : group.ids;
-      continue;
-    }
-    items.push({
-      value: [stubbed],
-      role: message.role,
-      bytes: replayMessageBytes(stubbed),
-      ids: id ? [id] : [],
-    });
-  }
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
-  const summaryMessage: AgentMessage | undefined =
-    checkpoint && sourceStart > first
+  const select = (
+    checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
+  ) => {
+    const kept = checkpoint
+      ? messages.findIndex(
+          (message, index) =>
+            index >= first &&
+            index < historyEnd &&
+            message.role !== "toolResult" &&
+            !insidePair(index) &&
+            params.entryId(message) === checkpoint.firstKeptEntryId,
+        )
+      : -1;
+    const sourceStart = kept >= 0 ? kept : first;
+    // Whole groups: a user row, or a reply with the tool results and rows that follow it; a
+    // group also runs on until every call in it has its result.
+    const items: HandoffItem<AgentMessage[]>[] = [];
+    for (let index = sourceStart; index < historyEnd; index++) {
+      const message = messages[index]!;
+      const group = items.at(-1);
+      const stubbed = stubHandoffToolResult(message, params.entryId(message), historyTool);
+      const id = params.entryId(message);
+      if (
+        group &&
+        ((message.role !== "user" && message.role !== "assistant") || insidePair(index))
+      ) {
+        group.value.push(stubbed);
+        group.bytes += replayMessageBytes(stubbed);
+        group.count = (group.count ?? 1) + 1;
+        group.ids = id ? [...(group.ids ?? []), id] : group.ids;
+        continue;
+      }
+      items.push({
+        value: [stubbed],
+        role: message.role,
+        bytes: replayMessageBytes(stubbed),
+        ids: id ? [id] : [],
+      });
+    }
+    const replacing = checkpoint !== undefined && sourceStart > first;
+    const summaryMessage: AgentMessage | undefined = replacing
       ? {
           role: "compactionSummary",
           summary: checkpoint.summary,
@@ -510,21 +515,28 @@ export function selectSwitchView(params: {
       : hasSummary
         ? messages[0]!
         : undefined;
-  const summary = summaryMessage && {
-    value: [summaryMessage],
-    role: "compactionSummary",
-    bytes: replayMessageBytes(summaryMessage),
+    const summary = summaryMessage && {
+      value: [summaryMessage],
+      role: "compactionSummary",
+      bytes: replayMessageBytes(summaryMessage),
+    };
+    const selection = selectHandoff({
+      items,
+      summary,
+      maxBytes,
+      pointer: {
+        ...pointerFacts,
+        historyTool,
+        previousModel: previousHandoffModel(messages.slice(first, historyEnd)),
+      },
+    });
+    // A checkpoint that cannot be packed would drop both the history it covers and itself.
+    return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
+      ? undefined
+      : selection;
   };
-  const selection = selectHandoff({
-    items,
-    summary,
-    maxBytes,
-    pointer: {
-      ...pointerFacts,
-      historyTool,
-      previousModel: previousHandoffModel(messages.slice(first, historyEnd)),
-    },
-  });
+  const checkpoint = params.checkpoint?.();
+  const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   return {
     messages: [
       ...(selection.pointer
