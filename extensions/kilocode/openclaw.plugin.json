@@ -1,12 +1,16 @@
 {
   "id": "kilocode",
-  "categories": ["models"],
+  "categories": [
+    "models"
+  ],
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "managesOwnAvailability": true,
-  "providers": ["kilocode"],
+  "providers": [
+    "kilocode"
+  ],
   "providerNames": {
     "kilocode": "Kilo Gateway"
   },
@@ -29,7 +33,9 @@
     "providers": [
       {
         "id": "kilocode",
-        "envVars": ["KILOCODE_API_KEY"]
+        "envVars": [
+          "KILOCODE_API_KEY"
+        ]
       }
     ]
   },
@@ -43,11 +49,25 @@
       "choiceHint": "API key (OpenRouter-compatible)",
       "groupId": "kilocode",
       "groupLabel": "Kilo Gateway",
-      "groupHint": "API key (OpenRouter-compatible)",
+      "groupHint": "Sign in or use an API key",
       "optionKey": "kilocodeApiKey",
       "cliFlag": "--kilocode-api-key",
       "cliOption": "--kilocode-api-key <key>",
       "cliDescription": "Kilo Gateway API key"
+    },
+    {
+      "provider": "kilocode",
+      "method": "oauth",
+      "choiceId": "kilocode-oauth",
+      "choiceLabel": "Sign in to Kilo Gateway",
+      "choiceHint": "Browser sign-in or a one-time code",
+      "groupId": "kilocode",
+      "groupLabel": "Kilo Gateway",
+      "groupHint": "Sign in or use an API key",
+      "appGuidedAuth": "device-code",
+      "credentialOnly": true,
+      "channelLogin": {},
+      "docsUrl": "https://kilo.ai/docs/gateway/oauth"
     }
   ],
   "configSchema": {
@@ -74,7 +94,10 @@
             "id": "kilo-auto/balanced",
             "name": "Auto Balanced",
             "reasoning": true,
-            "input": ["text", "image"],
+            "input": [
+              "text",
+              "image"
+            ],
             "cost": {
               "input": 0.325,
               "output": 1.95,
