@@ -112,8 +112,13 @@ Inbound events that exhaust their retry policy remain in the shared state databa
 
 ```bash
 openclaw channels dead-letters list --channel telegram --account default
-openclaw channels dead-letters list --channel telegram --account default --json
+openclaw channels dead-letters list --channel telegram --account default --limit 250 --json
 ```
+
+`list` shows the oldest failures first and returns at most 100 events by default.
+If `openclaw health` reports more failures for that account, a recent event may
+not appear in the default list. Raise `--limit` to a positive integer large
+enough to include it. The same limit applies to text and JSON output.
 
 The text view shows event ids, failure reasons, attempt counts, and failure ages. JSON output also includes the retained payload, metadata, lane, and attempt timestamps for diagnostics.
 
