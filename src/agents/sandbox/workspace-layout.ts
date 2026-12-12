@@ -168,7 +168,23 @@ export async function ensureSandboxWorkspaceLayout(
   let mountPlan: SandboxMountPlan | undefined;
   if (temporarySkillsDir) {
     const prepareProtectedPlan = async (skillsDir: string) => {
-      await prepareSources(skillsDir);
+      try {
+        await prepareSources(skillsDir);
+      } catch (error) {
+        // A writable Docker bind can still deny mkdir. fs-safe wraps that errno as path-alias.
+        if (
+          reusableSkills &&
+          error instanceof Error &&
+          hasErrnoCode(error, "path-alias") &&
+          (hasErrnoCode(error.cause, "EACCES") ||
+            hasErrnoCode(error.cause, "EPERM") ||
+            hasErrnoCode(error.cause, "EROFS"))
+        ) {
+          assertCurrent?.();
+          return undefined;
+        }
+        throw error;
+      }
       const plan = await prepareSandboxMounts(
         {
           ...mountSources(skillsDir),

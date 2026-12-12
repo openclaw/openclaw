@@ -662,6 +662,36 @@ describe("resolveSandboxContext", () => {
     15_000,
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "uses private skills when the local operator directory denies creation",
+    async () => {
+      const workspaceDir = await createSandboxFixtureDir("exec-workspace");
+      const stateDir = await createSandboxFixtureDir("exec-state");
+      const scratch = await createSandboxFixtureDir("exec-temp");
+      const parent = path.join(stateDir, "sandbox");
+      await fs.mkdir(parent, { mode: 0o555 });
+      await using lifetime = new AsyncDisposableStack();
+      pinRuntimePaths({ ...process.env, OPENCLAW_STATE_DIR: scratch }, { stateDir, lifetime });
+      try {
+        const layout = await prepareTemporaryLayout(workspaceDir);
+        expect(layout.skillsWorkspaceDir).toContain(scratch);
+        expect(layout.temporarySkills?.mountPlan.binds).toContainEqual(
+          expect.stringContaining(
+            `${layout.skillsWorkspaceDir}/skills:/job/.openclaw/sandbox-skills/skills:ro,`,
+          ),
+        );
+        expect(await fs.readdir(parent)).toEqual([]);
+        await expect(
+          prepareTemporaryLayout(workspaceDir, undefined, [`${scratch}:/extra:rw`]),
+        ).rejects.toThrow("cannot protect the temporary sandbox skills");
+      } finally {
+        pinRuntimePaths();
+        await fs.chmod(parent, 0o755);
+      }
+    },
+    15_000,
+  );
+
   it("holds temporary skills through execution and releases the empty mount for retry", async () => {
     const workspaceDir = await createSandboxFixtureDir("exec-workspace");
     const reusableSandboxStateDir = await createSandboxFixtureDir("exec-state");
