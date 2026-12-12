@@ -20,6 +20,10 @@ import {
   resolveEffectiveEnableState,
 } from "../../../plugins/config-state.js";
 import {
+  resolveActivePluginInstallRoots,
+  withPluginInstallRoots,
+} from "../../../plugins/install-root-context.js";
+import {
   attachPluginInstallTransaction,
   copyPluginInstallTransactionRequest,
   resolvePluginInstallTransactionRequest,
@@ -429,58 +433,63 @@ async function repairMissingPluginInstallsWithLease(
         }
       }
     }
-    const updateResult = await updateNpmInstalledPlugins(
-      copyPluginInstallTransactionRequest(params, {
-        config: {
-          ...params.cfg,
-          plugins: {
-            ...params.cfg.plugins,
-            installs: repairRecords,
+    const updateResult = await withPluginInstallRoots(resolveActivePluginInstallRoots(env), () =>
+      updateNpmInstalledPlugins(
+        copyPluginInstallTransactionRequest(params, {
+          config: {
+            ...params.cfg,
+            plugins: {
+              ...params.cfg.plugins,
+              installs: repairRecords,
+            },
           },
-        },
-        pluginIds: missingRecordedPluginIds,
-        timeoutMs: params.timeoutMs,
-        workTimeoutMs: params.workTimeoutMs,
-        npmInstallSpecOverrides: Object.fromEntries(
-          Object.entries(cohortSpecs).filter(
-            ([pluginId]) => driftedPluginIds.has(pluginId) && !newerRecordedPluginIds.has(pluginId),
+          pluginIds: missingRecordedPluginIds,
+          timeoutMs: params.timeoutMs,
+          workTimeoutMs: params.workTimeoutMs,
+          npmInstallSpecOverrides: Object.fromEntries(
+            Object.entries(cohortSpecs).filter(
+              ([pluginId]) =>
+                driftedPluginIds.has(pluginId) && !newerRecordedPluginIds.has(pluginId),
+            ),
           ),
-        ),
-        versionBoundPluginIds: new Set(
-          missingRecordedPlugins
-            .filter(
-              ([pluginId, record]) =>
-                (updateChannel === "stable" || updateChannel === "extended-stable") &&
-                params.pluginIds.has(pluginId) &&
-                VERSION_BOUND_RUNTIME_PLUGIN_IDS.has(pluginId) &&
-                ((record.source === "npm" && Boolean(cohortSpecs[pluginId])) ||
-                  Boolean(
-                    resolveTrustedSourceLinkedOfficialClawHubInstall({ pluginId, record }),
-                  )) &&
-                !newerRecordedPluginIds.has(pluginId) &&
-                (installedPluginIdsWithStaleVersionBoundRuntimePackages.has(pluginId) ||
-                  isPayloadMissing(env, record.installPath)),
-            )
-            .map(([pluginId]) => pluginId),
-        ),
-        retainOnUnavailable: true,
-        skipDisabledPlugins: true,
-        updateChannel,
-        coreVersion,
-        logger: {
-          terminalLinks: false,
-          warn: (message) => {
-            if (isClawHubReviewNotice(message)) {
-              notices.push(stripAnsi(message));
-              return;
-            }
-            warn(message);
+          versionBoundPluginIds: new Set(
+            missingRecordedPlugins
+              .filter(
+                ([pluginId, record]) =>
+                  (updateChannel === "stable" || updateChannel === "extended-stable") &&
+                  params.pluginIds.has(pluginId) &&
+                  VERSION_BOUND_RUNTIME_PLUGIN_IDS.has(pluginId) &&
+                  ((record.source === "npm" && Boolean(cohortSpecs[pluginId])) ||
+                    Boolean(
+                      resolveTrustedSourceLinkedOfficialClawHubInstall({ pluginId, record }),
+                    )) &&
+                  !newerRecordedPluginIds.has(pluginId) &&
+                  (installedPluginIdsWithStaleVersionBoundRuntimePackages.has(pluginId) ||
+                    isPayloadMissing(env, record.installPath)),
+              )
+              .map(([pluginId]) => pluginId),
+          ),
+          retainOnUnavailable: true,
+          skipDisabledPlugins: true,
+          updateChannel,
+          coreVersion,
+          logger: {
+            terminalLinks: false,
+            warn: (message) => {
+              if (isClawHubReviewNotice(message)) {
+                notices.push(stripAnsi(message));
+                return;
+              }
+              warn(message);
+            },
+            error: (message) => warn(message),
           },
-          error: (message) => warn(message),
-        },
-        ...(params.onCapabilityConsent ? { onCapabilityConsent: params.onCapabilityConsent } : {}),
-        beforePersistentEffect: params.beforePersistentEffect,
-      }),
+          ...(params.onCapabilityConsent
+            ? { onCapabilityConsent: params.onCapabilityConsent }
+            : {}),
+          beforePersistentEffect: params.beforePersistentEffect,
+        }),
+      ),
     );
     for (const outcome of updateResult.outcomes) {
       if (outcome.status === "unchanged" && outcome.code === "plugin-target-unavailable") {
