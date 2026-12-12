@@ -296,6 +296,70 @@ function commandSequence(): CommandInput[] {
   ];
 }
 
+it.each(
+  [false, true, undefined].flatMap((toolProgress) =>
+    [false, true].map((reasoningGate) => ({ toolProgress, reasoningGate })),
+  ),
+)(
+  "separates reasoning around prepared work (tools=$toolProgress, reasoning=$reasoningGate)",
+  async ({ toolProgress, reasoningGate }) => {
+    const before = "Checking the input before running the operation";
+    const after = "Comparing the results";
+    const progress = createChannelProgressDraftCompositor({
+      active: true,
+      mode: "progress",
+      seed: "reasoning-boundary",
+      preparedItems: true,
+      showWorkStatus: true,
+      reasoningGate,
+      entry: { streaming: { progress: { toolProgress, maxLineChars: before.length + 2 } } },
+    });
+    await progress.pushReasoningProgress(before, { snapshot: true });
+    await progress.pushItemEvent({
+      itemId: "tool:read-1",
+      kind: "tool",
+      name: "read",
+      phase: "start",
+      status: "running",
+    });
+    await progress.pushReasoningProgress(`${before}\n\n${after}`, { snapshot: true });
+    expect(progress.getSnapshot().lines).toEqual([
+      ...(reasoningGate ? [`_${before}_`] : []),
+      ...(toolProgress === false ? [] : [expect.objectContaining({ label: "Read" })]),
+      ...(reasoningGate ? [`_${after}_`] : []),
+    ]);
+  },
+);
+
+it("keeps completed edit stats without storing named work rows when tool progress is disabled", async () => {
+  const progress = createChannelProgressDraftCompositor({
+    active: true,
+    mode: "progress",
+    seed: "quiet-edit",
+    entry: { streaming: { progress: { toolProgress: false, label: "working" } } },
+    preparedItems: true,
+    showWorkStatus: true,
+  });
+  const edit = { toolCallId: "edit-1", name: "edit" };
+  await progress.pushToolEvent({
+    ...edit,
+    phase: "start",
+    args: { path: "example.txt", oldText: "one", newText: "two\nthree" },
+  });
+  expect(progress.getSnapshot().diffStat).toBeUndefined();
+  await progress.pushItemEvent({
+    ...edit,
+    itemId: "tool:edit-1",
+    kind: "tool",
+    phase: "end",
+    status: "completed",
+  });
+  expect(progress.getSnapshot()).toMatchObject({
+    lines: [],
+    diffStat: { files: 1, added: 2, removed: 1 },
+  });
+});
+
 it("keeps one command row through failed terminal delivery", async () => {
   const commandText = "`run tests`";
   const detail = `pty · elevated · ${commandText}`;

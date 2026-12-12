@@ -356,7 +356,20 @@ describe("Telegram progress custody and delivery outcomes through HTTP", () => {
       expect(calls.some((call) => call.fields.text === waitingText)).toBe(false);
 
       draft?.push(childEvent("Delegated verification", "child"));
-      await eventually(() => texts()[0]).toContain("Delegated verification");
+      if (toolProgress) {
+        await eventually(() => texts()[0]).toContain("Delegated verification");
+      } else {
+        draft?.push({
+          kind: "model-wait",
+          itemId: "wait",
+          phase: "start",
+          progressText: "Waiting for a response",
+        });
+        await eventually(() => texts()[0]).toContain("Waiting for a response");
+        expect(
+          calls.some((call) => String(call.fields.text).includes("Delegated verification")),
+        ).toBe(false);
+      }
       draft?.retire();
       await eventually(() => [...visibleMessages.keys()]).toEqual([]);
       expect(deletedIds()).toEqual([progressMessageId]);
