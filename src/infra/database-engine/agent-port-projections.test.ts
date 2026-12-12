@@ -1,7 +1,15 @@
 import type { Client } from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as transcriptFts from "../../config/sessions/session-transcript-fts.js";
 import { readTranscriptNavigation } from "../../config/sessions/session-transcript-navigation.js";
-import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
+import {
+  createTranscriptEventInserter,
+  TRANSCRIPT_INSERT_BATCH_SIZE,
+} from "../../config/sessions/transcript-payload.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
+import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import { admitSqliteSchema } from "../sqlite-schema-facts.js";
+import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { rebuildAgentPortProjections } from "./agent-port-projections.js";
 
 type Recorded = { sql: string; values: readonly unknown[] };
@@ -219,4 +227,86 @@ describe("rebuildAgentPortProjections on PostgreSQL", () => {
     expect(writes.flatMap(({ values }) => values)).toContain("root");
     expect(writes.flatMap(({ values }) => values)).not.toContain("legacy-custom");
   });
+});
+
+function prepareBackupFixture(db: ReturnType<typeof openNodeSqliteDatabase>, texts: string[]) {
+  db.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+  admitSqliteSchema(db);
+  db.prepare(
+    "INSERT INTO session_nodes (session_key,current_session_id,entry_json,updated_at) VALUES ('session','session','{}',1)",
+  ).run();
+  db.prepare(
+    "INSERT INTO session_windows (session_id,session_key,created_at,updated_at) VALUES ('session','session',1,1)",
+  ).run();
+  const insert = createTranscriptEventInserter(db, "session");
+  runSqliteImmediateTransactionSync(db, () => {
+    for (const [seq, event] of transcriptEvents(texts.length).entries()) {
+      const message = JSON.parse(event.event_json);
+      message.message.content = texts[seq];
+      insert({ seq, eventJson: JSON.stringify(message), createdAt: seq });
+    }
+  });
+}
+
+it("commits paired SQLite backup search rows in bounded batches and retains oversized text", async () => {
+  using db = openNodeSqliteDatabase(":memory:");
+  const texts = [
+    ...Array.from({ length: TRANSCRIPT_INSERT_BATCH_SIZE }, (_, i) => String(i)),
+    "界".repeat(64 * 1024),
+    "界".repeat(64 * 1024),
+    "x".repeat(300 * 1024),
+    "needle",
+    "tail",
+  ];
+  prepareBackupFixture(db, texts);
+  const create = transcriptFts.createSessionTranscriptFtsInserter;
+  const batches: number[] = [];
+  const spy = vi
+    .spyOn(transcriptFts, "createSessionTranscriptFtsInserter")
+    .mockImplementation((connection, sessionId) => {
+      const insert = create(connection, sessionId);
+      return (rows) => {
+        expect(db.isTransaction).toBe(true);
+        batches.push(rows.length);
+        insert(rows);
+      };
+    });
+  try {
+    await rebuildAgentPortProjections({ engine: "sqlite", db });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(batches).toEqual([TRANSCRIPT_INSERT_BATCH_SIZE, 1, 1, 1, 2]);
+  const rows = db
+    .prepare(
+      "SELECT r.message_id, f.text FROM session_transcript_fts_rows r JOIN session_transcript_fts f ON f.rowid=r.id AND f.message_id=r.message_id ORDER BY r.id",
+    )
+    .all();
+  expect(rows).toEqual(texts.map((text, i) => ({ message_id: "m-" + i, text })));
+});
+
+it("rolls back SQLite backup identities and search content on a failed batch", async () => {
+  using db = openNodeSqliteDatabase(":memory:");
+  prepareBackupFixture(db, ["first", "second"]);
+  const create = transcriptFts.createSessionTranscriptFtsInserter;
+  const spy = vi
+    .spyOn(transcriptFts, "createSessionTranscriptFtsInserter")
+    .mockImplementation((connection, sessionId) => {
+      const insert = create(connection, sessionId);
+      return (rows) => {
+        insert(rows);
+        throw new Error("backup write failed");
+      };
+    });
+  try {
+    await expect(rebuildAgentPortProjections({ engine: "sqlite", db })).rejects.toThrow(
+      "backup write failed",
+    );
+  } finally {
+    spy.mockRestore();
+  }
+  expect(db.prepare("SELECT count(*) AS n FROM session_transcript_fts_rows").get()).toEqual({
+    n: 0,
+  });
+  expect(db.prepare("SELECT count(*) AS n FROM session_transcript_fts").get()).toEqual({ n: 0 });
 });
