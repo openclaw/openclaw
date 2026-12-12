@@ -20,6 +20,8 @@ type ToolCall = {
   args: Record<string, unknown>;
   title?: string;
   unwrapped?: boolean;
+  envelope?: boolean;
+  awaitingArgs?: boolean;
   started?: boolean;
   startedAt: number;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
@@ -56,7 +58,9 @@ export function createAcpToolCallProjection(params: {
           raw === undefined
             ? {}
             : asOptionalRecord(typeof raw === "string" ? JSON.parse(raw) : raw);
-        return name && names.has(name) && args ? { name, args } : undefined;
+        return name && names.has(name) && args
+          ? { name, args, complete: raw !== undefined }
+          : undefined;
       } catch {
         return undefined;
       }
@@ -64,7 +68,7 @@ export function createAcpToolCallProjection(params: {
     const eager =
       params.openclawToolTitles?.get(ev.title ?? "") ?? (call?.unwrapped ? call.name : undefined);
     return eager && input?.ServerName === undefined
-      ? { name: eager, args: input ?? {} }
+      ? { name: eager, args: input ?? {}, complete: Object.keys(input ?? {}).length > 0 }
       : undefined;
   };
   const finish = async (call: ToolCall, result: NonNullable<ToolCall["result"]>) => {
@@ -139,21 +143,24 @@ export function createAcpToolCallProjection(params: {
         };
         calls.set(call.id, call);
       }
-      if (names.size && !call.result && (!call.unwrapped || !Object.keys(call.args).length)) {
+      if (names.size && !call.result && (!call.unwrapped || call.awaitingArgs)) {
+        if (
+          (event.kind ?? call.transportKind) === "execute" &&
+          rawInput?.ServerName === "openclaw"
+        ) {
+          call.envelope = true;
+        }
         const unwrapped = unwrap(event, rawInput, call);
         if (unwrapped && (!call.unwrapped || call.name === unwrapped.name)) {
           call.name = unwrapped.name;
           call.args = unwrapped.args;
+          call.awaitingArgs = !unwrapped.complete;
           delete call.title;
           call.unwrapped = true;
         }
       }
       const terminal = event.status === "completed" || event.status === "failed";
-      const resolving = call.unwrapped
-        ? !Object.keys(call.args).length
-        : names.size > 0 &&
-          (event.kind ?? call.transportKind) === "execute" &&
-          rawInput?.ServerName === "openclaw";
+      const resolving = call.unwrapped ? call.awaitingArgs : call.envelope;
       if (!call.started && (terminal || !resolving)) {
         await publishStart(call);
       }

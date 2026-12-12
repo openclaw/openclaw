@@ -308,4 +308,38 @@ describe("createAcpToolCallProjection", () => {
       ...pair("call-mismatch", "exec", {}),
     ]);
   });
+  it("starts resolved calls with explicit empty arguments and keeps unresolved envelopes pending", async () => {
+    const { emit, observe, rows } = setup();
+    const starts = () =>
+      emit.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.stream === "tool" && event.data.phase === "start")
+        .map((event) => [event.data.toolCallId, event.data.name, event.data.args]);
+
+    await observe("call-explicit-empty", {
+      status: "in_progress",
+      rawInput: { ServerName: "openclaw", ToolName: "workboard_list", Arguments: {} },
+    });
+    expect(starts()).toEqual([["call-explicit-empty", "workboard_list", {}]]);
+
+    await observe("call-pending", { status: "in_progress", rawInput: { ServerName: "openclaw" } });
+    await observe("call-pending", { kind: undefined, status: "in_progress" });
+    expect(starts()).toHaveLength(1);
+    await observe("call-pending", {
+      kind: undefined,
+      status: "in_progress",
+      rawInput: { ServerName: "openclaw", ToolName: "exec", Arguments: { command: "pwd" } },
+    });
+    expect(starts()).toEqual([
+      ["call-explicit-empty", "workboard_list", {}],
+      ["call-pending", "exec", { command: "pwd" }],
+    ]);
+
+    await observe("call-explicit-empty");
+    await observe("call-pending", { kind: undefined });
+    expect(rows()).toEqual([
+      ...pair("call-explicit-empty", "workboard_list", {}),
+      ...pair("call-pending", "exec", { command: "pwd" }),
+    ]);
+  });
 });
