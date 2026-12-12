@@ -10,6 +10,7 @@ read_when:
   - A scribe shows Failing or Session not found on the Scribes tab
   - A scribe shows New run instructions after you update OpenClaw
   - A scheduled Learn from Slack run fails because the automation has no recorded creator origin
+  - You are writing a plugin that offers a scribe on the Scribes tab
 title: "Knowledge scribes"
 sidebarTitle: "Scribes"
 ---
@@ -512,6 +513,117 @@ identify records that need review. Withdraw out-of-scope claims or correct
 mixed-source claims and their page State after reviewing the evidence. The
 upgrade does not automatically remove checkpoint entries, claims, or evidence.
 See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
+
+## Scribes from other plugins
+
+An enabled plugin can offer its own scribe. Knowledge lists it on the Scribes
+tab with the built-in ones, starts it as an ongoing scribe on the plugin's
+schedule, and manages its automation the same way: Run now, Disable, Change
+schedule, Change settings, and Turn off. Its detail names the plugin whose
+skill it follows.
+
+A plugin offers a scribe as a [plugin recipe](/plugins/manifest#recipes) of
+kind `knowledge.scribe`, version 1, in its `openclaw.plugin.json`. Each time the
+Scribes tab loads, the page calls `plugins.recipes` with
+`{ "kind": "knowledge.scribe" }` and reads each recipe's `spec`. The plugin's
+code doesn't run for this, and the plugin name shown is the manifest `name`.
+
+```json
+{
+  "id": "gbrain-scribe",
+  "name": "GBrain",
+  "recipes": [
+    {
+      "kind": "knowledge.scribe",
+      "version": 1,
+      "id": "gbrain",
+      "spec": {
+        "title": "Learn from GBrain",
+        "skill": "knowledge-gbrain-ingest",
+        "blurb": "Brings the people, projects and decisions in your GBrain pages into Knowledge.",
+        "work": "Follow \"Learn from GBrain\" in the knowledge-gbrain-ingest skill, for the pages in the settings.",
+        "counts": "pages read, imported and left pending",
+        "schedule": "0 * * * *",
+        "tools": ["exec", "knowledge_record"],
+        "settings": [
+          {
+            "id": "since",
+            "label": "Starting from",
+            "line": "GBrain pages",
+            "default": "30d",
+            "choices": [
+              {
+                "value": "30d",
+                "label": "The last 30 days",
+                "words": "changed in the last 30 days"
+              },
+              {
+                "value": "all",
+                "label": "Every page",
+                "words": "every page, whenever it last changed"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+- A scribe is known by the id of the plugin whose manifest offers it and the
+  recipe `id`: a scribe `gbrain` from the plugin `gbrain-scribe` has the
+  declaration key `knowledge:scribe:gbrain-scribe:gbrain`. Two plugins can use
+  the same `id` or `title` without sharing an automation or a conversation, and
+  a supplied scribe never takes over a built-in one.
+- `id`, `skill` and setting ids are lowercase letters, digits and dashes, and
+  can't be a built-in object name such as `constructor`.
+- Knowledge writes the prompt around the plugin's text: the access check,
+  `work`, the settings as `<line>: <words>.` bullets, the closing status line
+  that names `counts`, and the failure rule. The plugin's skill does the work
+  and must end with Knowledge's `Scribe status:` line.
+- `schedule` is required. It is a cron expression the page can put in words:
+  every hour at a minute (`M * * * *`), daily (`M H * * *`), one day a week
+  (`M H * * D`), or weekdays at one or more hours (`M H,H * * 1-5`).
+- `settings` is optional. A scribe has at most 4 settings with 2 to 6 choices
+  each, and at most 64 combinations. Choices in a setting need their own
+  `value` and their own `words`.
+- `tools` is optional: up to 16 exact tool names the skill needs beyond
+  `knowledge_status` and `skills_read`, such as `exec` and the Knowledge tools
+  the skill writes with, such as `knowledge_record`. Tool groups and `*` are
+  not allowed, and each name admits only the tool with that exact name, never
+  a plugin's tools or a related tool such as `apply_patch` for `write`.
+- A scribe with a field Knowledge can't read, `null` included, is left out
+  whole, and a recipe that is not version 1 is ignored.
+- Discovering a scribe grants nothing. **Set up** shows the plugin, the exact
+  tools the scribe can use (**Can use**) and the full run instructions before
+  **Start**. A supplied scribe's automation is limited to exactly
+  `knowledge_status` (the run's access check), `skills_read` (so the run can
+  load its skill) and the recipe's `tools`, and the agent's own tool policy
+  still applies. A built-in scribe's automation
+  records the all-tools cap.
+
+The run message and tool list an automation saves are what later runs follow,
+so the automation is kept when the plugin changes or goes away, though its runs
+still need the plugin:
+
+- When the saved run message or tool list differs from what the plugin's
+  current recipe generates, for any reason, Knowledge keeps them. The scribe's
+  detail shows its saved tools under **Can use**, and **New run instructions
+  available** with **Replace with new…**, whose confirmation lists the new
+  tools. When the saved tools match but were changed outside Knowledge so runs
+  may use more than they list, the same notice says so, and replacing them
+  limits runs to the listed tools again. The run message and tools change only when an administrator chooses
+  it; changing the schedule or settings keeps the saved tools.
+- When the plugin is turned off or removed, its scribe's
+  automation stays and keeps its schedule and run message. The scribe is listed
+  as unavailable, its detail still names its skill and plugin from the
+  automation's description, and it can still be disabled or turned off. Its
+  runs need the plugin to work. When the plugin is back, the scribe is shown
+  and managed as before.
+- Knowledge keeps nothing else about supplied scribes: reloading Knowledge or
+  the plugin, or restarting the Gateway, changes nothing until the page asks
+  again.
 
 ## States
 

@@ -12,15 +12,15 @@ import {
 import { mailFields } from "./scribe-mail-fields.js";
 import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
+import { suppliedFields } from "./scribe-supplied-fields.js";
 import { needsUpgrade, updateScribe } from "./scribes-actions.js";
 import {
   defaultOptions,
   runPrompt,
-  scribeSetup,
+  ongoingSetup,
   settingsSummary,
+  type AnyScribeOptions,
   type ScribeDefinition,
-  type ScribeId,
-  type ScribeOptions,
 } from "./scribes-catalog.js";
 import type { ScribeDetection, ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 import { messageDiff } from "./scribes-updates.js";
@@ -30,14 +30,17 @@ type SettingsDialogInput = {
   scribe: ScribeDefinition;
   detection: ScribeDetection;
   /** The settings the scribe's run message was generated from. */
-  options: ScribeOptions[ScribeId];
+  options: AnyScribeOptions;
   /** Asks for the new settings; a rejection keeps the dialog open with the error. */
-  save: (options: ScribeOptions[ScribeId]) => Promise<void>;
+  save: (options: AnyScribeOptions) => Promise<void>;
 };
 
 // The start dialog's "Which…" choices for a scribe with editable settings, from its settings now.
 function settingsFields(input: SettingsDialogInput, changed: () => void) {
   const { scribe, detection, options } = input;
+  if (scribe.supplied && "choices" in options) {
+    return suppliedFields(scribe, changed, options);
+  }
   if (scribe.id === "conversations" && "scope" in options) {
     return { valid: () => true, ...conversationFields(detection, changed, options) };
   }
@@ -126,14 +129,11 @@ export function settingsValue(
   const { scribe, runMessage } = snapshot;
   const host = ui.s.context.host;
   const value = el("span", undefined, "scribe-status");
-  const options =
-    runMessage?.state === "current" || runMessage?.state === "outdated"
-      ? runMessage.options
-      : undefined;
+  const options = runMessage && "options" in runMessage ? runMessage.options : undefined;
   // The run message keeps the automation's schedule and time zone; only the settings change.
-  const save = (next: ScribeOptions[ScribeId]) =>
+  const save = (next: AnyScribeOptions) =>
     updateScribe(host, snapshot, job, agentId, {
-      runMessage: runPrompt(scribeSetup(scribe.id, "ongoing", next, job.schedule.tz)),
+      runMessage: runPrompt(ongoingSetup(scribe, next, job.schedule.tz)),
     });
   // A turn-created automation is replaced only through Upgrade, which says what changes; a
   // settings save would replace it without that confirmation.
@@ -144,7 +144,7 @@ export function settingsValue(
     return value;
   }
   if (options) {
-    value.append(el("span", settingsSummary(options) ?? ""));
+    value.append(el("span", settingsSummary(options, scribe) ?? ""));
     const change = button(
       "Change…",
       () =>
@@ -169,13 +169,13 @@ export function settingsValue(
     el("span", "Run message edited by hand, so its settings can't be read", "knowledge-muted"),
   );
   if (runMessage?.state === "custom") {
-    const defaults = defaultOptions(scribe.id);
+    const defaults = defaultOptions(scribe);
     const reset = button(
       "Reset…",
       () =>
         openConfirmDialog(
           `Reset the run message for ${scribe.title}?`,
-          `Later runs follow the run message Knowledge generates with the default settings (${settingsSummary(defaults)}). These lines change; the edited message is not kept.`,
+          `Later runs follow the run message Knowledge generates with the default settings (${settingsSummary(defaults, scribe)}). These lines change; the edited message is not kept.`,
           "Reset",
           async () => {
             await save(defaults);
@@ -184,7 +184,7 @@ export function settingsValue(
           },
           messageDiff(
             job.payload?.message ?? "",
-            runPrompt(scribeSetup(scribe.id, "ongoing", defaults, job.schedule.tz)),
+            runPrompt(ongoingSetup(scribe, defaults, job.schedule.tz)),
           ),
         ),
       "knowledge-quiet knowledge-small",

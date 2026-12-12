@@ -12,7 +12,7 @@ export type ScheduleDialogInput = {
   /** The automation's schedule now. */
   schedule: { kind: string; expr?: string; tz?: string };
   /** A schedule in the page's words. */
-  describe: (schedule: CronSchedule) => string;
+  describe: (schedule: { kind: "cron"; expr: string; tz?: string }) => string;
   /** Asks for the new schedule; a rejection keeps the dialog open with the error. */
   save: (schedule: CronSchedule) => Promise<void>;
 };
@@ -33,7 +33,9 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
   const frame = dialogFrame(`Change schedule · ${scribe.title}`, scribeTile(scribe, 28));
   const currentExpr = schedule.kind === "cron" ? schedule.expr?.trim() : undefined;
   const currentTz = schedule.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const offered = SCHEDULE_CHOICES[scribe.id] ?? [];
+  const offered = scribe.supplied?.schedule
+    ? [scribe.supplied.schedule]
+    : (SCHEDULE_CHOICES[scribe.id] ?? []);
   // A custom schedule starts from the current one when it is one time of day.
   const parsed = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(currentExpr ?? "");
   const custom = {
@@ -62,7 +64,7 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
     refresh();
   };
   const rows: [string, string, string][] = offered.map((value) => {
-    const words = scheduleWords(value) ?? value;
+    const words = scheduleWords(value) ?? input.describe({ kind: "cron", expr: value });
     return [
       value,
       `${words[0]!.toUpperCase()}${words.slice(1)}`,

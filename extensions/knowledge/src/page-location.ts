@@ -1,4 +1,4 @@
-import { scribeById } from "./scribes-catalog.js";
+import { SCRIBE_ID } from "./scribes-catalog.js";
 
 /** Public Knowledge page state. The host owns URL encoding and browser history. */
 export type KnowledgeLocation = {
@@ -62,7 +62,7 @@ export function readLocation(params: Readonly<Record<string, string>> = {}): Kno
     vault: text(params.vault, 120),
     tab,
     record: text(params.record, 96),
-    scribe: tab === "scribes" && scribeById(params.scribe ?? "") ? params.scribe! : "",
+    scribe: tab === "scribes" && SCRIBE_ID.test(params.scribe ?? "") ? params.scribe! : "",
     section:
       params.section === "vocab" || params.section === "status" || params.section === "maintenance"
         ? params.section

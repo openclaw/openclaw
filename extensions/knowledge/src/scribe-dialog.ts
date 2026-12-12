@@ -4,6 +4,7 @@ import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
+import { suppliedFields } from "./scribe-supplied-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
   CONVERSATIONS_SCHEDULE,
@@ -13,6 +14,7 @@ import {
   REVIEW_WEEKLY_SCHEDULE,
   runPrompt,
   scribeLabel,
+  ongoingSetup,
   scribeSetup,
   setupPrompt,
   type ConversationScope,
@@ -21,10 +23,9 @@ import {
   type GranolaSince,
   type MemorySource,
   type ReviewSchedule,
+  type AnyScribeOptions,
   type ScribeDefinition,
-  type ScribeId,
   type ScribeMode,
-  type ScribeOptions,
   type ScribePlugin,
   type ScribeSetup,
 } from "./scribes-catalog.js";
@@ -41,12 +42,29 @@ export type StartDialogInput = {
   canAdmin: boolean;
   /** The Control UI's base path, for links to the Plugins page. */
   basePath: string;
+  schedule?: string;
   /**
    * Starts the scribe with its choices and the text shown: a once run's prompt, or an ongoing
    * scribe's run message. A rejection keeps the dialog open with the error.
    */
   start: (setup: ScribeSetup, text: string) => Promise<void>;
 };
+
+export function scribeText(
+  scribe: ScribeDefinition,
+  key: "blurb" | "cadence" | "dialogTitle" | "start" | "submit",
+) {
+  if (!scribe.supplied && !scribe.unavailable) {
+    return t(`knowledge.scribes.catalog.${scribe.id}.${key}`);
+  }
+  if (key === "dialogTitle") {
+    return scribe.title;
+  }
+  if (key === "blurb") {
+    return scribe.supplied?.blurb ?? t("knowledge.scribes.supplied.unavailable");
+  }
+  return t(`knowledge.scribes.supplied.${key}`);
+}
 
 /** Scribe tile: the catalog icon on its tone's wash. */
 export function scribeTile(scribe: ScribeDefinition, size = 36) {
@@ -557,19 +575,16 @@ function promptField(generate: () => string, changed: () => void) {
 /** Open the start dialog for one scribe. Starting is disabled without write access. */
 export function openStartDialog(input: StartDialogInput) {
   const { scribe } = input;
-  const frame = dialogFrame(
-    t(`knowledge.scribes.catalog.${scribe.id}.dialogTitle`),
-    scribeTile(scribe),
-  );
+  const frame = dialogFrame(scribeText(scribe, "dialogTitle"), scribeTile(scribe));
   const effectSlot = el("div");
   const permission = el("p", "", "knowledge-muted");
   let mode: () => ScribeMode = () => scribe.modes[0]!;
-  let options: () => ScribeOptions[ScribeId] = () => defaultOptions(scribe.id);
+  let options: () => AnyScribeOptions = () => defaultOptions(scribe);
   let valid = () => true;
   let pluginReady = true;
   let starting = false;
   const submit = button(
-    t(`knowledge.scribes.catalog.${scribe.id}.submit`),
+    scribeText(scribe, "submit"),
     () => void run(),
     "knowledge-button knowledge-primary",
   );
@@ -579,11 +594,9 @@ export function openStartDialog(input: StartDialogInput) {
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
     submit.disabled = starting || !allowed() || !ready();
-    submit.textContent = t(
-      starting
-        ? "knowledge.scribeDialog.starting"
-        : `knowledge.scribes.catalog.${scribe.id}.submit`,
-    );
+    submit.textContent = starting
+      ? t("knowledge.scribeDialog.starting")
+      : scribeText(scribe, "submit");
     effectSlot.replaceChildren(effectText(input, mode()));
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")
@@ -591,7 +604,10 @@ export function openStartDialog(input: StartDialogInput) {
         ? ""
         : t("knowledge.scribes.needsAdmin");
   };
-  const setup = () => scribeSetup(scribe.id, mode(), options());
+  const setup = () =>
+    mode() === "ongoing"
+      ? ongoingSetup(scribe, options())
+      : scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
     () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
     refresh,
@@ -607,16 +623,19 @@ export function openStartDialog(input: StartDialogInput) {
     prompt.sync();
     refresh();
   };
-  frame.body.append(
-    el("p", t(`knowledge.scribes.catalog.${scribe.id}.blurb`), "scribe-dialog-blurb"),
-  );
+  frame.body.append(el("p", scribeText(scribe, "blurb"), "scribe-dialog-blurb"));
   // A needed plugin that is known not to be ready blocks starting; an unknown state does not.
   const notice = pluginNotice(input);
   if (notice) {
     frame.body.append(notice.node);
     pluginReady = notice.ready;
   }
-  if (scribe.id === "conversations") {
+  if (scribe.supplied) {
+    const fields = suppliedFields(scribe, changed, undefined, input.schedule);
+    frame.body.append(...fields.nodes);
+    mode = fields.mode;
+    options = fields.options;
+  } else if (scribe.id === "conversations") {
     const fields = conversationFields(input.detection, changed);
     frame.body.append(...fields.nodes);
     mode = fields.mode;
@@ -654,6 +673,7 @@ export function openStartDialog(input: StartDialogInput) {
   }
   shownMode = mode();
   prompt.sync();
+  prompt.node.open = Boolean(scribe.supplied);
   frame.body.append(prompt.node, effectSlot, permission);
   // Start once with the prompt shown; keep the dialog and its text when the Gateway rejects it.
   async function run() {
