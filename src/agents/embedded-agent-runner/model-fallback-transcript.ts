@@ -12,6 +12,7 @@ import {
 } from "../../shared/model-fallback-notice.js";
 import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import type { FailoverReason } from "../failover/signal.js";
+import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
 import type { EmbeddedAgentRunEntryParams } from "./run-entry.types.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
@@ -131,6 +132,14 @@ export async function persistModelFallbackTranscriptNotice(
         config: params.selection.cfg,
         assertCurrent,
         idempotencyKey: `model-fallback:${transition}`,
+        // Private completion replies are hidden by the turn projector; its operational
+        // fallback notice must not become a visible orphan in the same parent session.
+        ...(params.privateCompletion === true
+          ? {
+              beforeMessageWrite: ({ message }) =>
+                projectAgentHarnessTranscriptMessageForDisplay({ hidden: true, message }),
+            }
+          : {}),
         text: backup
           ? `This turn was routed back to ${formatInlineCodeSpan(toModel)} instead of using the configured backup ${formatInlineCodeSpan(backup)}.`
           : `Model switched from ${fromModel} to ${toModel}${reason ? ` (${reason})` : ""}.`,

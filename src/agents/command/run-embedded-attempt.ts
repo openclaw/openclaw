@@ -266,6 +266,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       attemptMediaTaskIds = liveSwitchMediaTaskIds;
       const fallbackResult = await runEmbeddedAgentEntry<AgentAttemptResult>({
         preparedRunAdmission: params.preparedRunAdmission,
+        ...(params.opts.privateCompletion === true ? { privateCompletion: true as const } : {}),
         modelResolve: {
           prompt: body,
           images: params.opts.images,
