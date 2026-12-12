@@ -97,7 +97,7 @@ export function editGroupHistory(
   messageId: string,
   body: string,
 ): boolean {
-  const rows = new Set(histories.get(key));
+  const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
   const owner = historyOwners.get(histories);
   for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
     for (const entry of pending()) {
