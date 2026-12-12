@@ -157,6 +157,44 @@ describe("agents set-identity command", () => {
     },
   );
 
+  it("targets --workspace when --identity-file belongs to another agent", async () => {
+    const { root, workspace } = await createIdentityWorkspace();
+    const identityFile = await writeIdentityFile(root, ["- Theme: Customer help"]);
+    const writer = { workspace: root, identity: { name: "Writer" } };
+    setAgents({ entries: { writer, support: { workspace } } });
+
+    const result = await jsonIdentity({ workspace, identityFile, name: "Support Desk" });
+
+    const identity = { name: "Support Desk", theme: "Customer help" };
+    expect(result).toEqual({
+      agentId: "support",
+      identity,
+      workspace: root,
+      storedWorkspace: workspace,
+      identityFile,
+    });
+    expect(writtenAgent("support")).toMatchObject({ workspace, identity });
+    expect(writtenAgent("writer")).toEqual(writer);
+  });
+
+  it.each(["unmatched", "shared"])(
+    "rejects %s workspaces even when --identity-file has a unique owner",
+    async (target) => {
+      const { root, workspace } = await createIdentityWorkspace();
+      const identityFile = await writeIdentityFile(root, ["- Name: Editor"]);
+      const writer = { workspace: root };
+      const shared = target === "shared";
+      setAgents({
+        entries: shared ? { writer, support: { workspace }, ops: { workspace } } : { writer },
+      });
+
+      await expectIdentityCommandFailure(
+        { workspace, identityFile },
+        shared ? /Multiple agents match/ : /No agent workspace matches/,
+      );
+    },
+  );
+
   it("sanitizes identity echoes while preserving stored and JSON values", async () => {
     const name = "Operator\u001B]0;identity-injection\u0007🦞\r\nforged-row\tbadge";
 
