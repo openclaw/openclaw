@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import {
   AcpxRuntime as BaseAcpxRuntime,
@@ -18,14 +20,14 @@ import {
   promptJson,
   withProcessRuntime,
 } from "./runtime-process.test-support.js";
-import { acpxOperationScope } from "./runtime-session-store.js";
+import { acpxOperationScope, createResetAwareSessionStore } from "./runtime-session-store.js";
 import { admissionRetentionEntrypoint } from "./runtime.admission-retention-entrypoint.test-support.js";
 import { AcpxRuntime } from "./runtime.js";
 import {
-  type TestSessionStore,
   makeRuntime,
   makeManagedRuntime,
   makeEmptySessionStore,
+  makeSessionStore,
 } from "./runtime.test-support.js";
 
 type RuntimeHandle = Awaited<ReturnType<AcpxRuntime["ensureSession"]>>;
@@ -52,19 +54,30 @@ async function persistedHandle(runtime: AcpxRuntime) {
 const readContext = (runtime: AcpxRuntime, handle: RuntimeHandle): Promise<unknown> =>
   promptJson(runtime, handle, "show context", "admission-proof");
 
+type Gate = ReturnType<typeof createTestGate>;
+async function atGate(
+  gate: Gate,
+  pending: Parameters<Gate["settle"]>,
+  runtime: AcpxRuntime | undefined,
+  run: () => Promise<void>,
+) {
+  try {
+    await gate.entered;
+    await run();
+  } finally {
+    await gate.settle(...pending);
+    await runtime?.shutdown();
+  }
+}
+
 it("preserves a queued same-key admission when its predecessor fails", async () => {
   await withFixture(async ({ create }) => {
     const launch = createTestGate();
-    const generationIds: number[] = [];
+    let launches = 0;
     const runtime = create({
       processLifecycle: {
         onBeforeSpawn: async () => {
-          const generation = acpxOperationScope.getStore()?.generation;
-          if (!generation) {
-            throw new Error("missing admission owner");
-          }
-          generationIds.push(generation.id);
-          if (generationIds.length === 1) {
+          if (++launches === 1) {
             await launch.hold();
             throw new Error("first launch failed");
           }
@@ -73,15 +86,13 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
     });
     const first = runtime.ensureSession(admissionInput);
     const rejected = expect(first).rejects.toThrow("first launch failed");
-    let second: Promise<RuntimeHandle> | undefined;
-    try {
-      await launch.entered;
-      second = runtime.ensureSession(admissionInput);
+    const pending: Promise<unknown>[] = [first];
+    await atGate(launch, pending, undefined, async () => {
+      const second = runtime.ensureSession(admissionInput);
+      pending.push(second);
       launch.release();
       await rejected;
       const handle = await second;
-      expect(generationIds).toHaveLength(2);
-      expect(generationIds[1]).toBe(generationIds[0]);
       expect(await readContext(runtime, handle)).toMatchObject({
         mcpServers: [
           {
@@ -92,24 +103,333 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
           },
         ],
       });
-    } finally {
-      await launch.settle(first, second);
-    }
+    });
   });
+}, 25_000);
+
+const gatewayServer = (bearer: string) => ({
+  type: "http" as const,
+  name: "openclaw",
+  url: "http://127.0.0.1:1/mcp",
+  headers: [{ name: "Authorization", value: `Bearer ${bearer}` }],
+});
+const userServer = { name: "user-server", command: process.execPath, args: [], env: [] };
+const nativeInput = (mcpServers?: ReturnType<typeof gatewayServer>[]) => ({
+  ...admissionInput,
+  bridgeSession: { ...admissionTarget, native: true, ...(mcpServers ? { mcpServers } : {}) },
+});
+
+it.each(["ensure", "receipt"] as const)(
+  "abandons an unadopted private worker after %s rejects",
+  async (failure) => {
+    const live = new Set<string>();
+    await withProcessRuntime(
+      "acpx-private-admission-failure",
+      async ({ runtime, store }) => {
+        const input = nativeInput([gatewayServer("attached")]);
+        const fault = new Error("rejected private admission");
+        const upstream = vi.spyOn(BaseAcpxRuntime.prototype, "ensureSession");
+        let backendSessionId: string | undefined;
+        let recordId: string | undefined;
+        upstream.mockImplementationOnce(async function (this: BaseAcpxRuntime, request) {
+          upstream.mockRestore();
+          const handle = await this.ensureSession(request);
+          backendSessionId = handle.backendSessionId;
+          recordId = handle.acpxRecordId;
+          if (failure === "ensure") {
+            throw fault;
+          }
+          return handle;
+        });
+        await expect(
+          runtime.ensureSession({
+            ...input,
+            onPreflightRelease: () => {
+              throw fault;
+            },
+          }),
+        ).rejects.toThrow(fault.message);
+        expect(live.size).toBe(0);
+        expect(await store.load(recordId!)).toMatchObject({
+          acpSessionId: backendSessionId,
+          closed: false,
+        });
+        const receive = vi.fn<(release: () => Promise<void>) => void>();
+        const reopened = await runtime.ensureSession({ ...input, onPreflightRelease: receive });
+        expect(reopened.backendSessionId).toBe(backendSessionId);
+        expect(receive).toHaveBeenCalledOnce();
+        await receive.mock.calls[0]![0]();
+      },
+      {
+        processLifecycle: {
+          onSpawned: ({ launchId }) => {
+            live.add(launchId);
+          },
+          onExit: ({ launchId }) => {
+            live.delete(launchId);
+          },
+        },
+      },
+    );
+  },
+  25000,
+);
+
+it("follows this turn's recovered backend ID before prompt delivery and through completion", async () => {
+  await withProcessRuntime(
+    "acpx-owned-reconnect",
+    async ({ runtime: seed, create, directory, store }) => {
+      const initial = await persistedHandle(seed);
+      expect(initial.backendSessionId).toBeTruthy();
+      await fs.rm(path.join(directory, initial.backendSessionId + ".json"));
+      const runtime = create();
+      const handle = await runtime.ensureSession(admissionInput);
+      const prior = { ...handle };
+      expect(handle.backendSessionId).toBe(initial.backendSessionId);
+      const turn = runtime.startTurn({
+        handle,
+        text: "one message",
+        mode: "prompt",
+        requestId: "recovered-turn",
+      });
+      const terminal = turn.result;
+      try {
+        await turn.promptStarted;
+        const saved = await store.load(handle.acpxRecordId!);
+        expect(saved?.lastRequestId).toBe("recovered-turn");
+        expect(handle.lastRequestId).toBe("recovered-turn");
+        expect(saved?.acpSessionId).not.toBe(prior.backendSessionId);
+        expect(handle.backendSessionId).toBe(saved?.acpSessionId);
+        expect(handle.runtimeSessionName).toBe(prior.runtimeSessionName);
+        await runtime.setMode({ handle, mode: "review" });
+        expect(
+          JSON.parse(
+            await fs.readFile(path.join(directory, handle.backendSessionId + ".json"), "utf8"),
+          ).mode,
+        ).toBe("review");
+        await expect(runtime.getStatus({ handle })).resolves.toMatchObject({
+          backendSessionId: saved?.acpSessionId,
+        });
+        await expect(runtime.getStatus({ handle: prior })).rejects.toMatchObject({
+          detailCode: "ACPX_STALE_HANDLE",
+        });
+      } finally {
+        await fs.writeFile(path.join(directory, "prompt-reply-release"), "release");
+        await terminal;
+      }
+      expect(await terminal).toMatchObject({ status: "completed" });
+      expect((await runtime.getStatus({ handle })).backendSessionId).toBe(handle.backendSessionId);
+      expect(
+        JSON.parse(
+          await fs.readFile(path.join(directory, handle.backendSessionId + ".json"), "utf8"),
+        ).history,
+      ).toEqual(["one message"]);
+    },
+    { args: ["--hold-prompt-reply"] },
+  );
+}, 25000);
+
+it.each([
+  ["older", -1, false, false, "previous", false],
+  ["same millisecond, invalidated ID", 0, false, false, "disk", false],
+  ["same millisecond, unknown prior ID", 0, false, false, undefined, false],
+  ["same millisecond, successor ID", 0, false, false, "previous", true],
+  ["later, unknown prior ID", 1, false, false, undefined, true],
+  ["closed", 1, true, false, "previous", false],
+  ["reset pending", 1, false, true, "previous", false],
+  ["invalid date", Number.NaN, false, false, "previous", false],
+] as const)(
+  "reset mark visibility: %s",
+  async (_label, offset, closed, reset, invalidated, visible) => {
+    const { baseStore } = makeManagedRuntime();
+    const record = await baseStore.load();
+    const store = createResetAwareSessionStore(baseStore);
+    const now = Date.parse(record.createdAt);
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    store.markFresh(record.acpxRecordId, invalidated);
+    await baseStore.save({
+      ...record,
+      acpSessionId: "disk",
+      createdAt: Number.isFinite(offset) ? new Date(now + offset).toISOString() : "invalid",
+      closed,
+      acpx: { ...record.acpx, reset_on_next_ensure: reset },
+    });
+    expect((await store.load(record.acpxRecordId))?.acpSessionId).toBe(
+      visible ? "disk" : undefined,
+    );
+    expect(store.isFresh(record.acpxRecordId)).toBe(!visible);
+  },
+);
+
+it("bounds reset marks and keeps refreshed marks until they expire", async () => {
+  const { baseStore } = makeManagedRuntime();
+  const store = createResetAwareSessionStore(baseStore);
+  const record = await baseStore.load();
+  const key = record.acpxRecordId;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.createdAt));
+  store.markFresh(key);
+  for (let i = 1; i < 1024; ++i) {
+    store.markFresh(String(i));
+  }
+  store.markFresh(key);
+  store.markFresh("new");
+  expect(store.isFresh("1")).toBe(false);
+  expect(store.isFresh(key)).toBe(true);
+  clock.mockReturnValue(Date.parse(record.createdAt) + 3_600_001);
+  store.markFresh("recent");
+  expect(store.isFresh(key)).toBe(false);
+  expect((await store.load(key))?.acpSessionId).toBe(record.acpSessionId);
+  expect(store.isFresh("recent")).toBe(true);
+});
+
+it.each(["load", "save"] as const)(
+  "does not clear a concurrent same-millisecond reset during %s",
+  async (operation) => {
+    const { baseStore } = makeManagedRuntime();
+    const record = await baseStore.load();
+    const key = record.acpxRecordId;
+    const store = createResetAwareSessionStore(baseStore);
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.createdAt) - 1);
+    store.markFresh(key);
+    const gate = createTestGate();
+    if (operation === "load") {
+      baseStore.load.mockImplementationOnce(async () => {
+        await gate.hold();
+        return record;
+      });
+    } else {
+      baseStore.save.mockImplementationOnce(async () => {
+        await gate.hold();
+      });
+    }
+    const pending = operation === "load" ? store.load(key) : store.save(record);
+    try {
+      await gate.entered;
+      store.markFresh(key);
+      gate.release();
+      expect(await pending).toBeUndefined();
+      expect(store.isFresh(key)).toBe(true);
+    } finally {
+      await gate.settle(pending);
+    }
+  },
+);
+
+it("reuses a sibling runtime's post-reset persistent record instead of creating a second backend session", async () => {
+  await withProcessRuntime("acpx-sibling-reset", async ({ runtime: first, create, store }) => {
+    const second = create();
+    const original = await first.ensureSession(admissionInput);
+    expect((await second.ensureSession(admissionInput)).backendSessionId).toBe(
+      original.backendSessionId,
+    );
+    const instant = new Date();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let successor: RuntimeHandle;
+    try {
+      vi.setSystemTime(instant);
+      await Promise.all([
+        first.prepareFreshSession(admissionTarget),
+        second.prepareFreshSession(admissionTarget),
+      ]);
+      successor = await first.ensureSession(admissionInput);
+      expect((await store.load(successor.acpxRecordId!))?.createdAt).toBe(instant.toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(successor.backendSessionId).not.toBe(original.backendSessionId);
+    expect((await promptJson(first, successor, "after reset")).history).toEqual(["after reset"]);
+    expect(successor.lastRequestId).toBe("after reset");
+    const recovered = await second.ensureSession(admissionInput);
+    expect(recovered.backendSessionId).toBe(successor.backendSessionId);
+    expect((await promptJson(second, recovered, "sibling turn")).history).toEqual([
+      "after reset",
+      "sibling turn",
+    ]);
+    expect((await store.load(successor.acpxRecordId!))?.acpSessionId).toBe(
+      successor.backendSessionId,
+    );
+  });
+}, 25000);
+
+it("re-attaches a native session with each turn's Gateway tool server", async () => {
+  await withProcessRuntime(
+    "acpx-native-tools",
+    async ({ runtime }) => {
+      const first = await runtime.ensureSession(nativeInput([gatewayServer("turn-1")]));
+      expect(await runtime.advertisesHttpMcp({ handle: first })).toBe(true);
+      expect(await readContext(runtime, first)).toMatchObject({
+        mcpServers: [userServer, gatewayServer("turn-1")],
+      });
+      await runtime.close({
+        handle: first,
+        reason: "native-tools-reattach",
+        discardPersistentState: false,
+      });
+      const second = await runtime.ensureSession(nativeInput([gatewayServer("turn-2")]));
+      expect(await readContext(runtime, second)).toMatchObject({
+        loadedMcpServers: [userServer, gatewayServer("turn-2")],
+      });
+    },
+    {
+      args: ["--http-mcp"],
+      openclawToolsMcpBridgeEnabled: true,
+      mcpServers: [{ ...userServer, name: "openclaw-tools" }, userServer],
+    },
+  );
+}, 25_000);
+
+it("reports no HTTP tool servers for an agent that does not advertise them", async () => {
+  await withFixture(async ({ runtime }) => {
+    const handle = await runtime.ensureSession(nativeInput());
+    expect(await runtime.advertisesHttpMcp({ handle })).toBe(false);
+  });
+}, 25_000);
+
+it("keeps the Gateway's managed tool bridges away when core serves a native session no tools", async () => {
+  await withFixture(async ({ runtime }) => {
+    const handle = await runtime.ensureSession(nativeInput([]));
+    expect(await readContext(runtime, handle)).toMatchObject({ mcpServers: [] });
+  });
+}, 25_000);
+
+it.each([[undefined], [[gatewayServer("turn-1")]]])(
+  "gives a contained session only the Gateway tool server it offers: %j",
+  async (offered) => {
+    await withProcessRuntime(
+      "acpx-contained-tools",
+      async ({ runtime }) => {
+        const input = nativeInput(offered);
+        const handle = await runtime.ensureSession({
+          ...input,
+          bridgeSession: { ...input.bridgeSession, contained: true },
+        });
+        expect(await readContext(runtime, handle)).toMatchObject({ mcpServers: offered ?? [] });
+      },
+      { args: ["--http-mcp"], mcpServers: [{ ...userServer, name: "openclaw" }] },
+    );
+  },
+  25_000,
+);
+
+it("fails the launch when a configured server already uses the Gateway tool server's name", async () => {
+  await withProcessRuntime(
+    "acpx-native-tools-collision",
+    async ({ runtime }) => {
+      await expect(runtime.ensureSession(nativeInput([gatewayServer("turn-1")]))).rejects.toThrow(
+        'The acpx mcpServers setting defines "openclaw"',
+      );
+    },
+    { args: ["--http-mcp"], mcpServers: [{ ...userServer, name: "openclaw" }] },
+  );
 }, 25_000);
 
 it("retains captured stored-record custody when admission later fails", async () => {
   await withFixture(async ({ runtime: initial, create, store }) => {
     const existing = await persistedHandle(initial);
-    const generationIds: number[] = [];
     let loads = 0;
     const runtime = create({
       sessionStore: {
         load: async (key) => {
-          const generation = acpxOperationScope.getStore()?.generation;
-          if (generation) {
-            generationIds.push(generation.id);
-          }
           if (++loads === 2) {
             throw new Error("SDK record lookup failed");
           }
@@ -120,8 +440,6 @@ it("retains captured stored-record custody when admission later fails", async ()
     });
     await expect(runtime.ensureSession(admissionInput)).rejects.toThrow("SDK record lookup failed");
     const handle = await runtime.ensureSession(admissionInput);
-    expect(generationIds.length).toBeGreaterThanOrEqual(4);
-    expect(new Set(generationIds).size).toBe(1);
     expect(handle.backendSessionId).toBe(existing.backendSessionId);
     expect(await readContext(runtime, handle)).toMatchObject({
       sessionId: existing.backendSessionId,
@@ -195,8 +513,7 @@ it("keeps a pending persisted-handle config snapshot through a failed ensure", a
     });
     const operation = runtime.setConfigOption({ handle, key: "tone", value: "brief" });
     void operation.catch(() => {});
-    try {
-      await snapshot.entered;
+    await atGate(snapshot, [operation], undefined, async () => {
       failAdmission = true;
       await expect(runtime.ensureSession(admissionInput)).rejects.toThrow(
         "concurrent admission preparation failed",
@@ -207,9 +524,7 @@ it("keeps a pending persisted-handle config snapshot through a failed ensure", a
         sessionId: handle.backendSessionId,
         tone: "brief",
       });
-    } finally {
-      await snapshot.settle(operation);
-    }
+    });
   });
 }, 25_000);
 
@@ -231,13 +546,7 @@ function makePersistedRuntime(acpxRecordId = resetSessionKey) {
     name: resetSessionKey,
     acpSessionId: "old-session",
   };
-  let persisted = oldRecord;
-  const baseStore = {
-    load: vi.fn<TestSessionStore["load"]>(async () => persisted),
-    save: vi.fn<TestSessionStore["save"]>(async (record) => {
-      persisted = record;
-    }),
-  };
+  const baseStore = makeSessionStore(oldRecord);
   return { ...makeRuntime(baseStore), baseStore, oldRecord };
 }
 
@@ -281,8 +590,7 @@ describe("AcpxRuntime reset generation custody", () => {
     const mode = createHeldCall(() => wrappedStore.save({ ...oldRecord, sessionMode: "stale" }));
     vi.spyOn(delegate, "setMode").mockImplementation(mode.call);
     const pending = runtime.setMode({ handle: resetHandle, mode: "stale" });
-    try {
-      await mode.entered;
+    await atGate(mode, [pending], runtime, async () => {
       await runtime.prepareFreshSession({ sessionKey: resetSessionKey });
       await wrappedStore.save({ ...freshRecord, acpxRecordId: "fresh-record" });
       mode.release();
@@ -290,10 +598,7 @@ describe("AcpxRuntime reset generation custody", () => {
       expect(await baseStore.load(resetSessionKey)).toMatchObject({
         acpSessionId: "fresh-session",
       });
-    } finally {
-      await mode.settle(pending);
-      await runtime.shutdown();
-    }
+    });
   });
 
   it.each(["startup", "control"])(
@@ -321,16 +626,12 @@ describe("AcpxRuntime reset generation custody", () => {
               value: "provider/model",
             });
       const rejected = expect(pending).rejects.toThrow("superseded by reset");
-      try {
-        await rejectedModel.entered;
+      await atGate(rejectedModel, [pending], runtime, async () => {
         await runtime.prepareFreshSession({ sessionKey });
         rejectedModel.release();
         await rejected;
         expect(operation === "startup" ? ensure : control).toHaveBeenCalledOnce();
-      } finally {
-        await rejectedModel.settle(pending);
-        await runtime.shutdown();
-      }
+      });
     },
   );
 
@@ -342,33 +643,26 @@ describe("AcpxRuntime reset generation custody", () => {
       oldRecord.acpx = { reset_on_next_ensure: true };
       await wrappedStore.save(oldRecord);
     });
-    const close = vi.spyOn(delegate, "close").mockImplementation(closingRecord.call);
+    vi.spyOn(delegate, "close").mockImplementation(closingRecord.call);
     const input = {
       handle: resetHandle,
       reason: "new-in-place-reset",
       discardPersistentState: true,
     };
     const closing = runtime.close(input);
-    try {
-      await closingRecord.entered;
-      expect(close).toHaveBeenCalledExactlyOnceWith(input);
+    await atGate(closingRecord, [closing], runtime, async () => {
       expect(await wrappedStore.load(resetSessionKey)).toBeUndefined();
-      expect(baseStore.load).toHaveBeenCalledOnce();
       await runtime.prepareFreshSession({ sessionKey: resetSessionKey });
       await wrappedStore.save(freshRecord);
       closingRecord.release();
       await closing;
-      expect(baseStore.load).toHaveBeenCalledTimes(2);
       expect(await baseStore.load(resetSessionKey)).toMatchObject({
         acpSessionId: "fresh-session",
       });
       expect(await wrappedStore.load(resetSessionKey)).toMatchObject({
         acpSessionId: "fresh-session",
       });
-    } finally {
-      await closingRecord.settle(closing);
-      await runtime.shutdown();
-    }
+    });
   });
 
   it("preserves persisted session ownership after close persistence fails", async () => {
@@ -389,10 +683,10 @@ describe("AcpxRuntime reset generation custody", () => {
     const save = createHeldCall(baseStore.save.getMockImplementation()!);
     baseStore.save.mockImplementationOnce(save.call);
     const firstClose = runtime.close({ handle, reason: "older close" });
-    let secondClose: Promise<void> | undefined;
-    try {
-      await save.entered;
-      secondClose = runtime.close({ handle, reason: "concurrent close" });
+    const pending: Promise<unknown>[] = [firstClose];
+    await atGate(save, pending, undefined, async () => {
+      const secondClose = runtime.close({ handle, reason: "concurrent close" });
+      pending.push(secondClose);
       await runtime.prepareFreshSession(target);
       const successor = ensureFresh(fixture, handle, "successor-session");
       // The storage writer remains serialized, but the retired runtime does
@@ -407,9 +701,7 @@ describe("AcpxRuntime reset generation custody", () => {
       });
       await runtime.close({ handle: next, reason: "final close" });
       await runtime.shutdown();
-    } finally {
-      await save.settle(firstClose, secondClose);
-    }
+    });
   });
   it("keeps ordinary close and reopen off the blocked pre-reset runtime", async () => {
     const {
@@ -453,16 +745,12 @@ describe("AcpxRuntime reset generation custody", () => {
     const close = vi.spyOn(BaseAcpxRuntime.prototype, "close");
     const closing = runtime.close({ handle, reason: "discard", discardPersistentState: true });
     void closing.catch(() => {});
-    try {
-      await snapshot.entered;
+    await atGate(snapshot, [closing], runtime, async () => {
       await runtime.shutdown();
       snapshot.release();
       await expect(closing).rejects.toThrow("ACP runtime is shut down");
       expect(close).not.toHaveBeenCalled();
-    } finally {
-      await snapshot.settle(closing);
-      await runtime.shutdown();
-    }
+    });
   });
 
   it("waits for every post-reset runtime during service shutdown and rejects new work", async () => {

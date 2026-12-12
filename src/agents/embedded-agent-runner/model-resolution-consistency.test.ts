@@ -1,4 +1,12 @@
+const compactionSessionInput = () => ({
+  agentId: "main",
+  sessionId: "compact-session",
+  sessionKey: "agent:main:compact-session",
+  sessionFile: "agent:main:compact-session",
+});
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import {
   prepareModelRunCapabilities,
   resolvePreparedModelThinkingCompat,
@@ -338,10 +346,7 @@ describe("embedded model resolution consistency", () => {
       config,
       provider: target.provider,
       model: target.modelId,
-      agentId: "main",
-      sessionId: "compact-session",
-      sessionKey: "agent:main:compact-session",
-      sessionFile: "agent:main:compact-session",
+      ...compactionSessionInput(),
       workspaceDir: preparedModelRuntime.workspaceDir,
       preparedModelRuntime: preparedModelRuntime as never,
     });
@@ -370,10 +375,7 @@ describe("embedded model resolution consistency", () => {
       config,
       provider: "test-provider",
       model: "missing-compaction-model",
-      agentId: "main",
-      sessionId: "compact-session",
-      sessionKey: "agent:main:compact-session",
-      sessionFile: "agent:main:compact-session",
+      ...compactionSessionInput(),
       workspaceDir: preparedModelRuntime.workspaceDir,
       preparedModelRuntime: preparedModelRuntime as never,
     });
@@ -392,6 +394,33 @@ describe("embedded model resolution consistency", () => {
     expect(logWarnMock).not.toHaveBeenCalledWith(expect.stringContaining(" detail="));
   });
 
+  it("logs a typed transcript conflict with a specific diagnostic reason", async () => {
+    const config = {};
+    const preparedModelRuntime = createPreparedModelRuntime(config);
+    const preparation = await prepareDirectCompactionAttempt({
+      config,
+      provider: PROVIDER,
+      model: STATIC_MODEL_ID,
+      ...compactionSessionInput(),
+      workspaceDir: preparedModelRuntime.workspaceDir,
+      preparedModelRuntime: preparedModelRuntime as never,
+    });
+    if (!preparation.ok) {
+      throw new Error("Expected prepared compaction");
+    }
+    const error = new Error("Worker failed", {
+      cause: new SqliteTranscriptMutationConflictError("private-session-id"),
+    });
+    const result = preparation.value.fail(error.message, error);
+    expect(result.reason).toContain("New messages arrived while compacting");
+    expect(result.reason).not.toContain("SQLite");
+    expect(logWarnMock).toHaveBeenCalledWith(
+      expect.stringContaining("outcome=failed reason=transcript_mutation_conflict "),
+    );
+    expect(JSON.stringify(logWarnMock.mock.calls)).not.toContain("private-session-id");
+    preparation.value.releaseSandbox();
+  });
+
   it("returns compaction auth failure details without logging provider prose", async () => {
     const config = {};
     const preparedModelRuntime = createPreparedModelRuntime(config);
@@ -402,10 +431,7 @@ describe("embedded model resolution consistency", () => {
       config,
       provider: PROVIDER,
       model: STATIC_MODEL_ID,
-      agentId: "main",
-      sessionId: "compact-session",
-      sessionKey: "agent:main:compact-session",
-      sessionFile: "agent:main:compact-session",
+      ...compactionSessionInput(),
       workspaceDir: preparedModelRuntime.workspaceDir,
       preparedModelRuntime: preparedModelRuntime as never,
     });

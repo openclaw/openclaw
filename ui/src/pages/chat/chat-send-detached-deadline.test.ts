@@ -5,7 +5,8 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import {
   getLatestWebSocket,
-  MockWebSocket,
+  HealthRespondingWebSocket,
+  type MockWebSocket,
   stubWindowGlobals,
   useNodeFakeTimers,
   wsInstances,
@@ -18,7 +19,6 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { UNCONFIRMED_CHAT_SEND_ERROR } from "./chat-send-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
@@ -27,7 +27,7 @@ beforeEach(() => {
   const storage = createStorageMock();
   vi.stubGlobal("localStorage", storage);
   stubWindowGlobals(storage);
-  vi.stubGlobal("WebSocket", MockWebSocket);
+  vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
   // Exercise the real browser protocol without unrelated device-signing setup.
   vi.stubGlobal("crypto", { randomUUID });
   wsInstances.length = 0;
@@ -157,7 +157,7 @@ it.each(["unchanged", "newer input", "navigation", "account"] as const)(
     });
     const expectedError =
       change === "unchanged" || change === "newer input"
-        ? UNCONFIRMED_CHAT_SEND_ERROR
+        ? "gateway request timed out after 300000ms: chat.send"
         : "Current context notice";
     expectComposer(host, draft, expectedError);
     if (change === "unchanged") {
@@ -228,9 +228,8 @@ it.each(["success", "terminal error", "known rejection"] as const)(
         message,
         outcome === "known rejection"
           ? "Approval rejected"
-          : "Chat failed before the run started; try again.",
+          : "Couldn’t send your message. Try again.",
       );
-      expect(host.chatError).not.toBe(UNCONFIRMED_CHAT_SEND_ERROR);
     }
     const previousError = host.chatError;
     await heartbeatUntilDeadline(ws);
@@ -241,7 +240,7 @@ it.each(["success", "terminal error", "known rejection"] as const)(
   },
 );
 
-it("does not call a known unsent timeout unconfirmed", async () => {
+it("restores detached approval after a known unsent timeout", async () => {
   const error = new GatewayProtocolRequestTimeoutError({
     method: "chat.send",
     timeoutMs: 30_000,

@@ -3,37 +3,172 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
+  isControlUiClient,
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { SessionRow } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
-import type { PrepareSessionEventProjection } from "./server-broadcast-types.js";
+import type {
+  PrepareSessionEventProjection,
+  SessionEventProjection,
+} from "./server-broadcast-types.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
-import { prepareSessionAncestor } from "./session-ancestor-references.js";
+import {
+  prepareSessionAncestor,
+  type ConnectionSessionRows,
+} from "./session-ancestor-references.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
-import { createSessionRowDeltaDiffer } from "./session-row-delta-fields.js";
+import { receivesLegacySessionPins } from "./session-pin-compatibility.js";
+import {
+  createSessionRowDeltaDiffer,
+  prepareSessionRowDeltaFields,
+  type SessionRowDeltaFields,
+} from "./session-row-delta-fields.js";
+import { sessionRowId } from "./session-row-identity.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { serializeSessionRow } from "./session-row-serialization.js";
+import type { GatewaySessionRow } from "./session-utils.types.js";
 
-type ProjectedPayload = Record<string, unknown> & {
-  session: SessionRow;
-  ancestorSessions?: SessionRow[];
+type PublicationEnvelope = {
+  payload: Record<string, unknown>;
+  variants: Array<
+    | {
+        payload: Record<string, unknown>;
+        serialize?: ReturnType<typeof prepareEnvelopeSerialization>;
+      }
+    | undefined
+  >;
+  fieldRefs?: { indices: number[]; omitted: Uint8Array };
 };
+
+type PublicationDelivery = {
+  variants: Array<SessionEventProjection | undefined>;
+  envelope: PublicationEnvelope;
+  plan: ReturnType<ConnectionSessionRows["prepareDelivery"]>;
+  serializeSession: () => Buffer;
+  delivered: (client: GatewayClient) => void;
+};
+
+function deliveredAncestors(plan: PublicationDelivery["plan"]) {
+  return plan.ancestor
+    ? plan.rows
+      ? plan.rows.wire.slice(1)
+      : plan.ancestor.ancestorSessions
+    : undefined;
+}
+
+function serializeDeliveredRow(
+  row: SessionRow,
+  rows: PublicationDelivery["plan"]["rows"],
+  index: number,
+  serializeRow: (row: SessionRow) => string,
+): string {
+  const wire = rows?.wire[index];
+  return (
+    rows?.encoded[index] ??
+    (wire
+      ? `${JSON.stringify({ key: wire.key, agentId: wire.agentId, version: wire.version }).slice(0, -1)},"full":${serializeRow(row)}${"retain" in wire ? ',"retain":false' : ""}}`
+      : serializeRow(row))
+  );
+}
+
+/** Stable producer fields retain their order around the two history-owned ancestor fields. */
+function prepareEnvelopeSerialization(
+  payload: Record<string, unknown>,
+  separateMessage: boolean,
+  fields: [string, unknown][],
+  hasAncestors: boolean,
+  serializeRow: (row: SessionRow) => string,
+) {
+  const segments: Array<{ prefix: Buffer; field: "ancestorSessions" | "ancestorSessionRefs" }> = [];
+  const entries: [string, unknown][] = [];
+  const flush = () => {
+    if (entries.length === 0) {
+      return "";
+    }
+    const encoded = JSON.stringify(Object.fromEntries(entries)).slice(1, -1);
+    entries.length = 0;
+    return encoded ? `${encoded},` : "";
+  };
+  let prefix = ',"payload":{';
+  for (const field of Object.keys(payload)) {
+    if (field === "session" || (field === "message" && separateMessage)) {
+      continue;
+    }
+    if (hasAncestors && (field === "ancestorSessions" || field === "ancestorSessionRefs")) {
+      segments.push({ prefix: Buffer.from(prefix + flush()), field });
+      prefix = "";
+    } else {
+      const entry = (fields[entries.length] ??= [field, undefined]);
+      entry[0] = field;
+      entry[1] = payload[field];
+      entries.push(entry);
+    }
+  }
+  const suffix = Buffer.from(prefix + flush());
+  const stableBytes = segments.reduce(
+    (bytes, segment) => bytes + segment.prefix.length,
+    suffix.length,
+  );
+  let lastAncestors: string | undefined;
+  let lastReferences: string | undefined;
+  let envelope = suffix;
+  return (
+    plan: PublicationDelivery["plan"],
+    serializeSession: () => Buffer,
+    serializeMessage?: () => Buffer,
+  ): ReturnType<NonNullable<SessionEventProjection["serializePayload"]>> => {
+    if (segments.length > 0) {
+      let ancestors = plan.ancestor ? '"ancestorSessions":[' : "";
+      if (plan.ancestor) {
+        const rows = plan.ancestor.ancestorSessions;
+        for (let index = 0; index < rows.length; index++) {
+          ancestors +=
+            (index ? "," : "") +
+            serializeDeliveredRow(rows[index]!, plan.rows, index + 1, serializeRow);
+        }
+        ancestors += "],";
+      }
+      const refs = plan.ancestor?.ancestorSessionRefs;
+      const references = refs ? `"ancestorSessionRefs":${JSON.stringify(refs)},` : "";
+      if (ancestors !== lastAncestors || references !== lastReferences) {
+        let size = stableBytes;
+        for (const { field } of segments) {
+          size += Buffer.byteLength(field === "ancestorSessions" ? ancestors : references);
+        }
+        const bytes = Buffer.allocUnsafe(size);
+        let offset = 0;
+        for (const { field, prefix: stablePrefix } of segments) {
+          offset += stablePrefix.copy(bytes, offset);
+          offset += bytes.write(field === "ancestorSessions" ? ancestors : references, offset);
+        }
+        suffix.copy(bytes, offset);
+        lastAncestors = ancestors;
+        lastReferences = references;
+        envelope = bytes;
+      }
+    }
+    return serializeMessage
+      ? [envelope, serializeMessage(), serializeSession()]
+      : [envelope, serializeSession()];
+  };
+}
 
 /** Bind prepared rows without exposing their implementation to transport contracts. */
 export function prepareSessionEventProjection(
   projection: SessionRowProjection,
   read?: SessionRowReadView,
   prepared?: {
-    ancestors: ReturnType<SessionRowProjection["ancestorRows"]>;
+    /** Omission resolves lazily; explicit undefined means ancestry could not be certified. */
+    ancestors?: ReturnType<SessionRowProjection["ancestorRows"]>;
     /** The transcript publisher owns the message graph for synchronous fanout. */
     encodeMessage?: true;
-    /** Rechecked per recipient after row projection; exact interest always wins. */
+    /** The producer owns a plain envelope with stable fields throughout synchronous fanout. */
+    reuseEnvelope?: true;
     omitMessage?: (client: GatewayClient) => boolean;
+    skipRosterFrame?: boolean;
     controlUiOnly?: boolean;
   },
 ): PrepareSessionEventProjection {
@@ -73,7 +208,6 @@ export function prepareSessionEventProjection(
           ...buildGatewaySessionSnapshot({
             sessionRow: rows.present(record),
             agentId: scope[0],
-            includeSession: true,
           }),
           ...source,
         };
@@ -98,195 +232,292 @@ export function prepareSessionEventProjection(
             return messageBytes;
           }
         : undefined;
-    const presentRecipient = prepareSessionRowPublication(projection, Date.now(), rows);
-    const ancestors = prepared ? prepared.ancestors : projection.ancestorRows(record, read);
+    const presentRecipient = prepareSessionRowPublication(
+      projection,
+      Date.now(),
+      rows,
+      receivesLegacySessionPins,
+    );
+    const ancestors =
+      prepared && "ancestors" in prepared
+        ? prepared.ancestors
+        : projection.ancestorRows(record, read);
     const enrichment = { includeDerivedTitles: true, includeLastMessage: true };
+    const reuseEnvelope = prepared?.reuseEnvelope && !eventScope.singleRecipient;
     const ancestorRevision = randomUUID();
-    const audiences = new Map<
+    const contentAudiences = new Map<
       string,
       {
-        row: NonNullable<ReturnType<ReturnType<typeof presentRecipient>["present"]>>;
+        row: GatewaySessionRow;
+        rowFields?: string[];
+        rowFieldIndices?: Map<string, number>;
+        envelope?: PublicationEnvelope;
         ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined;
-        hiddenAncestors: string[];
-        payloads: Map<string | undefined, ProjectedPayload>;
+        hiddenAncestors: Array<{ key: string; histories: Map<object, object> }>;
+        ancestorInvalidations: Map<object, object> | undefined;
+        deliveries: [WeakMap<object, PublicationDelivery>, WeakMap<object, PublicationDelivery>];
+        sessionEncodings: Map<string, Buffer>;
       }
     >();
+    const audiences: Array<typeof contentAudiences | undefined> = [];
     const diff = createSessionRowDeltaDiffer();
-    const deltaPayloads = new WeakMap<object, Map<string, Record<string, unknown>>>();
-    const fieldRefPayloads = new WeakMap<object, Record<string, unknown>>();
-    const bodylessPayloads = new WeakMap<object, Record<string, unknown>>();
-    const baselineIds = new WeakMap<object, number>();
-    let nextBaselineId = 0;
-    const baselineId = (baseline: object | undefined) => {
-      if (!baseline) {
-        return 0;
+    const rowMemo = new WeakMap<SessionRow, { fields?: SessionRowDeltaFields; json?: string }>();
+    const memoForRow = (row: SessionRow) => {
+      let memo = rowMemo.get(row);
+      if (!memo) {
+        memo = {};
+        rowMemo.set(row, memo);
       }
-      let id = baselineIds.get(baseline);
-      if (id === undefined) {
-        id = ++nextBaselineId;
-        baselineIds.set(baseline, id);
-      }
-      return id;
+      return memo;
     };
+    const serializeRow = (row: SessionRow) => (memoForRow(row).json ??= JSON.stringify(row));
+    const publicationRows = {
+      fields: (row: SessionRow, primary: boolean) =>
+        (memoForRow(row).fields ??= prepareSessionRowDeltaFields(
+          row,
+          primary ? record.materialized.publicationIdentity : undefined,
+        )),
+      serialize: serializeRow,
+    };
+    const envelopeFields: [string, unknown][] = [];
     let revision = projection.state.revision;
     let accessRevision = readGatewayAccessRevision();
+    let factsRevision: number | undefined;
     // Run display facts belong to this synchronous publication; recipient authority stays live.
     const runProjector = connection.createRunProjector();
     return (client) => {
       // Check before audience payload/encoding caches: equal sharing scopes do not imply equal UI.
-      if (prepared?.controlUiOnly && client.connect.client.id !== GATEWAY_CLIENT_IDS.CONTROL_UI) {
+      if (
+        (prepared?.skipRosterFrame && prepared.omitMessage?.(client)) ||
+        (prepared?.controlUiOnly && !isControlUiClient(client.connect.client))
+      ) {
         return undefined;
       }
       if (!connection.isCurrentProjection(projection) || !projection.isCurrent(record)) {
         return undefined;
       }
       const currentAccessRevision = readGatewayAccessRevision();
-      if (revision !== projection.state.revision || accessRevision !== currentAccessRevision) {
-        audiences.clear();
+      const recipient = presentRecipient(client, runProjector);
+      if (
+        revision !== projection.state.revision ||
+        accessRevision !== currentAccessRevision ||
+        factsRevision !== recipient.factsRevision
+      ) {
+        audiences.length = 0;
+        contentAudiences.clear();
         revision = projection.state.revision;
         accessRevision = currentAccessRevision;
+        factsRevision = recipient.factsRevision;
       }
-      // Resolve each recipient's live authority before reusing this synchronous publication.
-      const presentation = presentRecipient(client, runProjector);
-      const audienceKey = presentation.audienceKey;
-      let audience = audiences.get(audienceKey);
+      const displayAudiences = (audiences[recipient.displayVariant] ??= new Map());
+      const audienceKey = recipient.getAudienceKey();
+      let audience = displayAudiences.get(audienceKey);
       if (!audience) {
+        const presentation = recipient.getPresentation();
         const row = presentation.present(record, enrichment);
         if (!row) {
           return undefined;
         }
-        const hiddenAncestors: string[] = [];
+        const hiddenAncestors: Array<{ key: string; histories: Map<object, object> }> = [];
+        const ancestorRowIds: number[] | undefined = reuseEnvelope ? [] : undefined;
         const ancestorRows = ancestors?.every((ancestor) => projection.isCurrent(ancestor))
           ? ancestors.flatMap((ancestor) => {
-              if (presentation.sharing.entryFilter?.(ancestor.key, ancestor.entry) === false) {
-                hiddenAncestors.push(ancestor.key);
+              const presented = presentation.present(ancestor, enrichment, "readable");
+              if (!presented) {
+                hiddenAncestors.push({ key: ancestor.key, histories: new Map() });
                 return [];
               }
-              const presented = presentation.present(ancestor, enrichment);
-              return presented ? [prepareSessionAncestor(presented)] : [];
+              ancestorRowIds?.push(sessionRowId(presented));
+              return [prepareSessionAncestor(presented)];
             })
           : undefined;
-        audience = { row, ancestors: ancestorRows, hiddenAncestors, payloads: new Map() };
-        audiences.set(audienceKey, audience);
-      }
-      const { row } = audience;
-      const references = connection.references(client);
-      for (const key of audience.hiddenAncestors) {
-        references.forget(key);
-      }
-      const ancestorDelivery =
-        audience.ancestors && references.prepare(audience.ancestors, ancestorRevision);
-      if (!ancestorDelivery) {
-        connection.forgetConnectionAncestors(client);
-      }
-      const deliveryKey = ancestorDelivery?.deliveryKey;
-      let projected = audience.payloads.get(deliveryKey);
-      if (!projected) {
-        projected = {
-          ...base,
-          session: row,
-          fastMode: row.fastMode,
-          effectiveFastMode: row.effectiveFastMode,
-          ancestorSessions: ancestorDelivery?.ancestorSessions,
-          ancestorSessionRefs: ancestorDelivery?.ancestorSessionRefs,
-          visibility: row.visibility,
-          sharingRole: row.sharingRole,
-          ...(isRecord(base.activitySummary) && row.activitySummary
-            ? {
-                activitySummary: {
-                  ...base.activitySummary,
-                  canEnsure: row.activitySummary.canEnsure,
-                },
-              }
-            : {}),
+        // Different identities can receive identical immutable rows. Share delivery work
+        // only after current disclosure, including every visible and hidden ancestor.
+        const contentKey = reuseEnvelope
+          ? JSON.stringify([
+              sessionRowId(row),
+              ancestorRows && ancestorRowIds,
+              hiddenAncestors.map((ancestor) => ancestor.key),
+            ])
+          : undefined;
+        audience = (contentKey === undefined ? undefined : contentAudiences.get(contentKey)) ?? {
+          row,
+          ancestors: ancestorRows,
+          hiddenAncestors,
+          ancestorInvalidations: ancestorRows ? undefined : new Map(),
+          deliveries: [new WeakMap(), new WeakMap()],
+          sessionEncodings: new Map(),
         };
-        if (Object.hasOwn(projected, "childSessions")) {
-          projected.childSessions = row.childSessions;
+        if (contentKey !== undefined) {
+          contentAudiences.set(contentKey, audience);
         }
-        audience.payloads.set(deliveryKey, projected);
+        displayAudiences.set(audienceKey, audience);
       }
-      const rowDelivery = hasGatewayClientCap(
+      const rowDeltas = hasGatewayClientCap(
         client.connect.caps,
         GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS,
-      )
-        ? references.prepareRows([row, ...(projected.ancestorSessions ?? [])], diff)
-        : undefined;
-      let wirePayload: Record<string, unknown> = projected;
-      if (rowDelivery) {
-        if (
-          hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS)
-        ) {
-          let compact = fieldRefPayloads.get(projected);
-          if (!compact) {
-            compact = { ...projected };
-            const sessionFieldRefs: number[] = [];
-            // Reference the reconstructed JSON row, independent of patch insertion order.
-            const fields = Object.entries(row)
-              .filter(([, value]) => value !== undefined)
-              .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-            for (const [index, [field, value]] of fields.entries()) {
+      );
+      const references = connection.references(client);
+      for (const hidden of audience.hiddenAncestors) {
+        references.forget(hidden.key, hidden.histories);
+      }
+      if (!audience.ancestors) {
+        references.clearAncestors(audience.ancestorInvalidations);
+      }
+      const deliveries = audience.deliveries[rowDeltas ? 1 : 0];
+      let delivery = deliveries.get(references.history);
+      if (!delivery) {
+        const { row } = audience;
+        const plan = references.prepareDelivery(
+          row,
+          audience.ancestors,
+          ancestorRevision,
+          rowDeltas ? diff : undefined,
+          // Rosters skip recaps, so a full recap row cannot certify a later reference.
+          event !== "sessions.changed" || source.reason !== "activity-summary",
+          publicationRows,
+        );
+        const envelope: PublicationEnvelope = audience.envelope ?? {
+          variants: [],
+          payload: {
+            ...base,
+            // Restore only slots owned by this producer; compact message envelopes never had pin fields.
+            pinned: Object.hasOwn(base, "pinned") ? row.pinned : undefined,
+            pinnedAt:
+              Object.hasOwn(base, "pinnedAt") && row.pinned !== undefined
+                ? (row.pinnedAt ?? null)
+                : undefined,
+            session: plan.rows ? plan.rows.wire[0] : row,
+            cyberAccessProgram: row.cyberAccessProgram ?? null,
+            fastMode: row.fastMode,
+            effectiveFastMode: row.effectiveFastMode,
+            ancestorSessions: deliveredAncestors(plan),
+            ancestorSessionRefs: plan.ancestor?.ancestorSessionRefs,
+            visibility: row.visibility,
+            sharingRole: row.sharingRole,
+            ...(isRecord(base.activitySummary) && row.activitySummary
+              ? {
+                  activitySummary: {
+                    ...base.activitySummary,
+                    canEnsure: row.activitySummary.canEnsure,
+                  },
+                }
+              : {}),
+          },
+        };
+        if (Object.hasOwn(envelope.payload, "childSessions")) {
+          envelope.payload.childSessions = row.childSessions;
+        }
+        if (reuseEnvelope) {
+          audience.envelope = envelope;
+        }
+        let sessionBytes: Buffer | undefined;
+        delivery = {
+          variants: [],
+          envelope,
+          plan,
+          serializeSession: () => {
+            if (!sessionBytes) {
+              const sessionJSON = serializeDeliveredRow(row, plan.rows, 0, serializeRow);
+              // Different roster histories can deliver identical bytes in this audience.
+              sessionBytes = audience.sessionEncodings.get(sessionJSON);
+              if (!sessionBytes) {
+                sessionBytes = Buffer.from(`"session":${sessionJSON}}`);
+                audience.sessionEncodings.set(sessionJSON, sessionBytes);
+              }
+            }
+            return sessionBytes;
+          },
+          delivered: (viewer: GatewayClient) => connection.references(viewer).deliver(plan),
+        };
+        deliveries.set(references.history, delivery);
+      }
+      const fieldRefs =
+        rowDeltas &&
+        hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
+      const omitMessage = event === "session.message" && prepared?.omitMessage?.(client);
+      const variant = Number(fieldRefs) + (omitMessage ? 2 : 0);
+      let projected = delivery.variants[variant];
+      if (!projected) {
+        const { row } = audience;
+        const envelope = delivery.envelope;
+        let template = envelope.variants[variant];
+        if (!template) {
+          let refs = fieldRefs ? envelope.fieldRefs : undefined;
+          if (fieldRefs && !refs) {
+            // Names index the immutable full row; values need no per-audience entry tuples.
+            // oxlint-disable-next-line unicorn/no-array-sort -- Object.keys creates a private array.
+            const fields = (audience.rowFields ??= Object.keys(row).sort());
+            if (!audience.rowFieldIndices) {
+              audience.rowFieldIndices = new Map();
+              for (let index = 0; index < fields.length; index++) {
+                audience.rowFieldIndices.set(fields[index]!, index);
+              }
+            }
+            refs = { indices: [], omitted: new Uint8Array(fields.length) };
+            for (let index = 0; index < fields.length; index++) {
+              const field = fields[index]!;
               if (
                 field !== "key" &&
                 field !== "agentId" &&
-                Object.hasOwn(projected, field) &&
-                isDeepStrictEqual(projected[field], value)
+                Object.hasOwn(envelope.payload, field) &&
+                isDeepStrictEqual(envelope.payload[field], Reflect.get(row, field))
               ) {
-                sessionFieldRefs.push(index);
-                delete compact[field];
+                refs.indices.push(index);
+                refs.omitted[index] = 1;
               }
             }
-            compact.sessionFieldRefs = sessionFieldRefs;
-            fieldRefPayloads.set(projected, compact);
+            envelope.fieldRefs = refs;
           }
-          wirePayload = compact;
-        }
-        const cacheKey = JSON.stringify([rowDelivery.key, rowDelivery.bases.map(baselineId)]);
-        let cached = deltaPayloads.get(wirePayload);
-        if (!cached) {
-          cached = new Map();
-          deltaPayloads.set(wirePayload, cached);
-        }
-        let deltaPayload = cached.get(cacheKey);
-        if (!deltaPayload) {
-          deltaPayload = {
-            ...wirePayload,
-            session: rowDelivery.wire[0],
-            ...(Array.isArray(projected.ancestorSessions)
-              ? { ancestorSessions: rowDelivery.wire.slice(1) }
-              : {}),
-          };
-          cached.set(cacheKey, deltaPayload);
-        }
-        wirePayload = deltaPayload;
-      }
-      const omitMessage = event === "session.message" && prepared?.omitMessage?.(client);
-      if (omitMessage) {
-        let bodyless = bodylessPayloads.get(wirePayload);
-        if (!bodyless) {
-          bodyless = { ...wirePayload };
-          delete bodyless.message;
-          bodylessPayloads.set(wirePayload, bodyless);
-        }
-        wirePayload = bodyless;
-      }
-      return {
-        payload: wirePayload,
-        serializeSession: () =>
-          rowDelivery ? JSON.stringify(rowDelivery.wire[0]) : serializeSessionRow(row),
-        serializeMessage: omitMessage ? undefined : serializeMessage,
-        delivered: () => {
-          rowDelivery?.delivered();
-          references.forget(row.key);
-          if (event === "sessions.changed" && source.reason === "activity-summary") {
-            // Rosters skip recaps, so a full recap row cannot certify a later reference.
-            for (const ancestor of ancestorDelivery?.ancestorSessions ?? []) {
-              references.forget(ancestor.key);
+          let wirePayload = envelope.payload;
+          if (refs || omitMessage) {
+            // fromEntries consumes these scratch tuples synchronously; only the envelope escapes.
+            let count = 0;
+            const keys = Object.keys(envelope.payload);
+            // oxlint-disable-next-line typescript/prefer-for-of -- Keep the measured indexed traversal in this hot path.
+            for (let i = 0; i < keys.length; i++) {
+              const field = keys[i]!;
+              if (
+                (omitMessage && field === "message") ||
+                refs?.omitted[audience.rowFieldIndices!.get(field) ?? -1]
+              ) {
+                continue;
+              }
+              const entry = (envelopeFields[count++] ??= [field, undefined]);
+              entry[0] = field;
+              entry[1] = envelope.payload[field];
             }
-          } else {
-            ancestorDelivery?.delivered();
+            envelopeFields.length = count;
+            wirePayload = Object.fromEntries(envelopeFields);
+            if (refs) {
+              wirePayload.sessionFieldRefs = refs.indices;
+            }
           }
-        },
-      };
+          template = { payload: wirePayload };
+          envelope.variants[variant] = template;
+        }
+        const message = omitMessage ? undefined : serializeMessage;
+        const serializeSession = delivery.serializeSession;
+        projected = {
+          ...(reuseEnvelope
+            ? {
+                serializePayload: () =>
+                  (template.serialize ??= prepareEnvelopeSerialization(
+                    template.payload,
+                    Boolean(message),
+                    envelopeFields,
+                    Boolean(audience.ancestors?.length),
+                    serializeRow,
+                  ))(delivery.plan, serializeSession, message),
+              }
+            : { payload: template.payload }),
+          serializeSession,
+          serializeMessage: message,
+          delivered: delivery.delivered,
+        };
+        delivery.variants[variant] = projected;
+      }
+      return projected;
     };
   };
 }

@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
-import { deferred, storageArea } from "./browser.test-support.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { storageArea } from "./browser.test-support.js";
 import { OPENCLAW_TAB_GROUP_TITLE } from "./relay-core.js";
 import { createTabAccessPolicy, type TabAccessMode } from "./tab-access.js";
 import { tabEligibility } from "./tab-eligibility.js";
 import type { BrowserTabSnapshot } from "./tab-eligibility.js";
+
+afterEach(() => vi.unstubAllGlobals());
 
 const makeTab = (groupId = 7) => ({ id: 1, url: "https://one.example", groupId });
 const restricted = { eligible: false, reason: "restricted" };
@@ -13,16 +15,20 @@ const expectRestricted = (snapshot: BrowserTabSnapshot, fileAccessAllowed = true
 function createHarness({
   tabs = [makeTab()],
   denied = [],
-  isSelectedTab = async (tab: BrowserTabSnapshot) => tab.groupId === 7,
 }: {
   tabs?: Array<BrowserTabSnapshot & { id: number }>;
   denied?: unknown[];
-  isSelectedTab?: (tab: BrowserTabSnapshot) => boolean | Promise<boolean>;
 } = {}) {
-  const session = storageArea({ deniedTabIdsV1: denied });
+  const local = storageArea({ deniedTabIdsV1: denied });
   const current = new Map(tabs.map((tab) => [tab.id, tab]));
   const chromeApi = {
-    storage: { session },
+    storage: { local, session: storageArea() },
+    tabGroups: {
+      get: vi.fn(async (groupId: number) => ({
+        id: groupId,
+        title: groupId === 7 ? OPENCLAW_TAB_GROUP_TITLE : "Other",
+      })),
+    },
     tabs: {
       get: vi.fn(async (tabId: number) => {
         const tab = current.get(tabId);
@@ -34,8 +40,9 @@ function createHarness({
       query: vi.fn(async () => [...current.values()]),
     },
   };
-  const policy = createTabAccessPolicy({ chromeApi, isSelectedTab });
-  return { chromeApi, current, policy, session };
+  vi.stubGlobal("chrome", chromeApi);
+  const policy = createTabAccessPolicy({});
+  return { chromeApi, current, policy, local };
 }
 
 async function initialized(
@@ -108,7 +115,7 @@ describe("tab access policy", () => {
 
   it("blocks new authority before the asynchronous pause lookup completes", async () => {
     const h = await initialized({ tabs: [makeTab(-1)] }, "all");
-    const lookup = deferred<ReturnType<typeof makeTab>>();
+    const lookup = Promise.withResolvers<ReturnType<typeof makeTab>>();
     h.chromeApi.tabs.get.mockReturnValueOnce(lookup.promise);
 
     const pausing = h.policy.pause(1);
@@ -174,42 +181,42 @@ describe("tab access policy", () => {
   });
 
   it("revalidates selected group authority when the group title changes in place", async () => {
-    const isSelectedTab = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    const { policy } = await initialized({ isSelectedTab });
+    const { policy, chromeApi } = await initialized();
+    const getGroup = chromeApi.tabGroups.get
+      .mockResolvedValueOnce({ id: 7, title: OPENCLAW_TAB_GROUP_TITLE })
+      .mockResolvedValueOnce({ id: 7, title: "Other" });
 
     await expect(policy.requireTab(1)).rejects.toThrow("access was revoked");
-    expect(isSelectedTab).toHaveBeenCalledTimes(2);
+    expect(getGroup).toHaveBeenCalledTimes(2);
   });
 
   it("restarts an in-flight discovery when an OpenClaw group becomes eligible", async () => {
-    const firstSelection = deferred<boolean>();
-    const isSelectedTab = vi
-      .fn()
+    const firstSelection = Promise.withResolvers<{ id: number; title: string }>();
+    const { policy, chromeApi } = await initialized();
+    const getGroup = chromeApi.tabGroups.get
       .mockImplementationOnce(async () => await firstSelection.promise)
-      .mockResolvedValue(true);
-    const { policy } = await initialized({ isSelectedTab });
+      .mockResolvedValue({ id: 7, title: OPENCLAW_TAB_GROUP_TITLE });
 
     const listing = policy.listAccessibleTabs();
-    await vi.waitFor(() => expect(isSelectedTab).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(getGroup).toHaveBeenCalledOnce());
     policy.invalidateGroup({ id: 7, title: OPENCLAW_TAB_GROUP_TITLE });
-    firstSelection.resolve(false);
+    firstSelection.resolve({ id: 7, title: "Other" });
 
     await expect(listing).resolves.toEqual([makeTab()]);
-    expect(isSelectedTab).toHaveBeenCalledTimes(2);
+    expect(getGroup).toHaveBeenCalledTimes(2);
   });
 
   it("rejects an epoch revoked during the final selected-group lookup", async () => {
-    const finalLookup = deferred<boolean>();
-    const isSelectedTab = vi
-      .fn()
-      .mockResolvedValueOnce(true)
+    const finalLookup = Promise.withResolvers<{ id: number; title: string }>();
+    const { policy, chromeApi } = await initialized();
+    const getGroup = chromeApi.tabGroups.get
+      .mockResolvedValueOnce({ id: 7, title: OPENCLAW_TAB_GROUP_TITLE })
       .mockReturnValueOnce(finalLookup.promise);
-    const { policy } = await initialized({ isSelectedTab });
 
     const requiring = policy.requireTab(1);
-    await vi.waitFor(() => expect(isSelectedTab).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(getGroup).toHaveBeenCalledTimes(2));
     policy.invalidateTab(1);
-    finalLookup.resolve(true);
+    finalLookup.resolve({ id: 7, title: OPENCLAW_TAB_GROUP_TITLE });
 
     await expect(requiring).rejects.toThrow("access was revoked");
   });
@@ -223,22 +230,50 @@ describe("tab access policy", () => {
       denied: [1, 1, 2, -1, 999, "1"],
     });
     await h.policy.initialize("all", true);
-    expect(h.session.values.deniedTabIdsV1).toEqual([1, 2]);
+    expect(h.local.values.deniedTabIdsV1).toEqual([1, 2]);
     await expect(h.policy.requireTab(1)).rejects.toThrow("paused for OpenClaw");
     h.current.set(2, { id: 2, url: "https://two.example" });
     await expect(h.policy.requireTab(2)).rejects.toThrow("paused for OpenClaw");
 
-    const reloaded = createTabAccessPolicy({
-      chromeApi: h.chromeApi,
-      isSelectedTab: async () => false,
-    });
+    vi.stubGlobal("chrome", h.chromeApi);
+    const reloaded = createTabAccessPolicy({});
     await reloaded.initialize("all", true);
     await expect(reloaded.requireTab(1)).rejects.toThrow("paused for OpenClaw");
     await reloaded.allow(1);
     await expect(reloaded.requireTab(1)).resolves.toMatchObject({ id: 1 });
-    expect(h.session.values.deniedTabIdsV1).toEqual([2]);
+    expect(h.local.values.deniedTabIdsV1).toEqual([2]);
     await reloaded.allow(2);
-    expect(h.session.values).not.toHaveProperty("deniedTabIdsV1");
+    expect(h.local.values).not.toHaveProperty("deniedTabIdsV1");
+  });
+
+  it("keeps a pause when Chrome reloads the extension and clears session storage", async () => {
+    const h = await initialized(
+      {
+        tabs: [
+          { id: 1, url: "https://one.example" },
+          { id: 2, url: "https://two.example" },
+        ],
+      },
+      "all",
+    );
+    await h.policy.pause(1);
+
+    // Reload, update, and re-enable clear chrome.storage.session. The pairing in
+    // chrome.storage.local and the open tab ids survive in the same browser session.
+    vi.stubGlobal("chrome", {
+      ...h.chromeApi,
+      storage: { local: h.local, session: storageArea() },
+    });
+    const reloaded = createTabAccessPolicy({});
+    await reloaded.initialize("all", true);
+
+    await expect(reloaded.requireTab(1)).rejects.toThrow("paused for OpenClaw");
+    await expect(reloaded.listAccessibleTabs()).resolves.toEqual([
+      expect.objectContaining({ id: 2 }),
+    ]);
+    await expect(reloaded.requireTab(2)).resolves.toMatchObject({ id: 2 });
+    await reloaded.allow(1);
+    await expect(reloaded.requireTab(1)).resolves.toMatchObject({ id: 1 });
   });
 
   it("prunes a denied id when its tab closes", async () => {
@@ -249,7 +284,7 @@ describe("tab access policy", () => {
     await h.policy.initialize("all", true);
     h.current.delete(1);
     await h.policy.forgetTab(1);
-    expect(h.session.values).not.toHaveProperty("deniedTabIdsV1");
+    expect(h.local.values).not.toHaveProperty("deniedTabIdsV1");
   });
 
   it("moves a pause to Chrome's replacement tab id", async () => {
@@ -266,7 +301,7 @@ describe("tab access policy", () => {
 
     expect(h.policy.isDenied(1)).toBe(false);
     expect(h.policy.isDenied(2)).toBe(true);
-    expect(h.session.values.deniedTabIdsV1).toEqual([2]);
+    expect(h.local.values.deniedTabIdsV1).toEqual([2]);
     await expect(h.policy.requireTab(2)).rejects.toThrow("paused for OpenClaw");
   });
 });

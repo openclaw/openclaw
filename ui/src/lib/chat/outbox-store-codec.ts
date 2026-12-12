@@ -1,9 +1,12 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readNonBlankString as normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readChatAppContext } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import { normalizeQueueMode } from "../../../../src/auto-reply/reply/queue/normalize.js";
 import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
 import type {
@@ -19,6 +22,8 @@ import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 import { normalizeSenderIdentity } from "./sender-label.ts";
 
+registerChatComposerEnglish();
+
 registerChatMessageMetadataEnglish();
 
 export const MAX_STORED_SESSIONS = 20;
@@ -28,7 +33,7 @@ export const MAX_STORED_QUEUE_ITEMS = 50;
 // existing input while the canonical queue drains back below 50.
 const MAX_RETAINED_QUEUE_ITEMS = MAX_STORED_SESSIONS * MAX_STORED_QUEUE_ITEMS;
 export const INTERRUPTED_SETTINGS_WAIT_ERROR =
-  "Chat settings update was interrupted. Review and retry when ready.";
+  "Couldn’t update session settings. The update was interrupted. Review the settings before trying again.";
 
 export type StoredComposerState = {
   version: 4;
@@ -52,6 +57,7 @@ export type StoredComposerSession = {
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
   draftRevision?: number;
+  draftAttachmentVersion?: string;
   queue?: ChatQueueItem[];
   updatedAt: number;
 };
@@ -64,6 +70,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.text === right.text &&
     left.workContextUnavailable === right.workContextUnavailable &&
     JSON.stringify(left.workContext) === JSON.stringify(right.workContext) &&
+    stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
     left.sendAttempts === right.sendAttempts &&
@@ -71,6 +78,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.orderKey === right.orderKey &&
+    left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
   );
 }
@@ -142,6 +150,10 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
       item.workContextUnavailable = true;
     }
   }
+  const appContext = readChatAppContext(entry.appContext);
+  if (appContext) {
+    item.appContext = appContext;
+  }
   const mentions = readHumanMentions(text, entry.mentions);
   if (mentions) {
     item.mentions = mentions;
@@ -179,10 +191,11 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
 
   if (entry.intent !== undefined) {
     const intent = entry.intent;
+    const expected = isRecord(intent) ? intent.expectedCompletedGoal : undefined;
     // Never restore a structured admission as ordinary text after losing its intent.
     if (
       !isRecord(intent) ||
-      Object.keys(intent).length !== 3 ||
+      Object.keys(intent).length !== (expected === undefined ? 3 : 4) ||
       intent.kind !== "session-goal-start" ||
       intent.version !== 1 ||
       typeof intent.issuedAtMs !== "number" ||
@@ -192,6 +205,19 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
       return null;
     }
     item.intent = { kind: intent.kind, version: intent.version, issuedAtMs: intent.issuedAtMs };
+    if (expected !== undefined) {
+      if (
+        !isRecord(expected) ||
+        Object.keys(expected).length !== 2 ||
+        typeof expected.id !== "string" ||
+        expected.id.length === 0 ||
+        typeof expected.updatedAt !== "number" ||
+        !Number.isFinite(expected.updatedAt)
+      ) {
+        return null;
+      }
+      item.intent.expectedCompletedGoal = { id: expected.id, updatedAt: expected.updatedAt };
+    }
     if (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string") {
       item.expectedLeafEntryId = entry.expectedLeafEntryId;
     }
@@ -227,15 +253,23 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   if (replyToId) {
     item.replyToId = replyToId;
   }
-  if (entry.sendState === "steering" || entry.sendState === "executing-command") {
-    item.sendState = "unconfirmed";
+  if (entry.widgetPrompt === true) {
+    item.widgetPrompt = true;
+  }
+  if (
+    entry.sendState === "executing-command" ||
+    (entry.sendState === "unconfirmed" && normalizeOptionalString(entry.localCommandName))
+  ) {
+    item.sendState = "failed";
+    item.sendError = "Command was interrupted. Review the conversation before retrying.";
+  } else if (entry.sendState === "steering") {
+    item.sendState = "waiting-reconnect";
   } else if (entry.sendState === "submitting") {
     item.sendState = "waiting-idle";
   } else if (entry.sendState === "sending") {
     item.sendState = "waiting-reconnect";
   } else if (
     entry.sendState === "failed" ||
-    entry.sendState === "unconfirmed" ||
     entry.sendState === "held" ||
     entry.sendState === "waiting-idle" ||
     entry.sendState === "waiting-reconnect"
@@ -264,6 +298,17 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const agentId = normalizeOptionalString(entry.agentId);
   if (agentId) {
     item.agentId = normalizeAgentId(agentId);
+  }
+  if (
+    item.sendRunId &&
+    ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined) &&
+    item.sendState !== "failed" &&
+    !item.sessionId &&
+    !item.localCommandName &&
+    !item.intent
+  ) {
+    // Unsettled attempts need a physical target before automatic replay.
+    item.sendState = "held";
   }
   if (
     entry.mentions !== undefined &&
@@ -337,6 +382,9 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     ...(goalMode ? { goalMode } : {}),
     ...(replyTarget ? { replyTarget } : {}),
     ...(draftRevision !== undefined ? { draftRevision } : {}),
+    ...(typeof entry.draftAttachmentVersion === "string" && entry.draftAttachmentVersion
+      ? { draftAttachmentVersion: entry.draftAttachmentVersion }
+      : {}),
     ...(queue && queue.length > 0 ? { queue } : {}),
     updatedAt,
   };

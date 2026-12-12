@@ -9,8 +9,10 @@ import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import { touchPresence } from "../../infra/system-presence.js";
 import { logRejectedLargePayload } from "../../logging/diagnostic-payload.js";
+import { isBrowserCopilotClient, isBrowserOperatorUiClient } from "../../utils/message-channel.js";
 import { resolveHostedPluginSurfaceUrl } from "../hosted-plugin-surface-url.js";
 import { readPreparedGatewayIngressAttribution } from "../ingress-attribution.js";
+import { recordOpenClawIdTunnelActivity } from "../openclaw-id/tunnel-principal.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "../server-constants.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
@@ -71,19 +73,14 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
       return;
     }
     // Install before ws parses the first frame; the upgrade emits synchronously.
-    const compression = installGatewayDeflateCodec(socket, upgradeReq.socket);
+    const compression = installGatewayDeflateCodec(socket);
     if (!compression && !warnedDeflateCodec) {
       warnedDeflateCodec = true;
       params.logWsControl.warn(
         "unsupported ws permessage-deflate extension; compressed frames use the slower ws path",
       );
     }
-    const transport = createGatewayWebSocketTransport(
-      socket,
-      upgradeReq.socket,
-      compression?.acceptsDeflatedSegments ?? false,
-      compression?.observeFrameBytes,
-    );
+    const transport = createGatewayWebSocketTransport(socket, upgradeReq.socket, compression);
     const ingressSocket = socket as GatewayIngressWebSocket;
     const connectionKind = ingressSocket[GATEWAY_WS_CONNECTION_KIND_PROPERTY] ?? "gateway";
     const publicWorkerIngress =
@@ -122,13 +119,19 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
       onAuthenticated: (client, onHeartbeatTimeout) => {
         client.socket = transport;
         client.webSocket = socket;
+        const operator =
+          connectionKind === "gateway" && (client.connect.role ?? "operator") === "operator";
         const stopKeepalive = startWebSocketKeepalive(
           socket,
           onHeartbeatTimeout,
           upgradeReq.socket,
+          {
+            controlUiOperator:
+              operator &&
+              isBrowserOperatorUiClient(client.connect.client) &&
+              !isBrowserCopilotClient(client.connect.client),
+          },
         );
-        const operator =
-          connectionKind === "gateway" && (client.connect.role ?? "operator") === "operator";
         if (operator) {
           operators++;
           publishConnections();
@@ -167,6 +170,9 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
         });
         socket.on("pong", () => {
           const client = lifecycle.getClient();
+          if (client?.internal?.openclawIdPrincipal) {
+            recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
+          }
           if (client?.presenceKey) {
             touchPresence(client.presenceKey);
           }
@@ -175,6 +181,7 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
           return attachWorkerWsMessageHandler({
             ...lifecycle,
             socket,
+            transport,
             service: params.workerConnectionService,
             publicAdmission: publicWorkerIngress,
           });

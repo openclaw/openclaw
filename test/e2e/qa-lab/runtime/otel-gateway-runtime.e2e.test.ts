@@ -9,32 +9,11 @@ import {
   startQaMockOpenAiServer,
 } from "../../../../extensions/qa-lab/api.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import { otelTraceConfig, settleOtelCleanup } from "./otel-runtime.test-support.js";
 import { type CapturedSpan, startLocalOtlpReceiver } from "./otel-test-support.js";
 
 const CODE_MODE_RECONCILIATION_NEEDLE =
   "The previous Code Mode mutation may have partially applied.";
-
-async function settleCleanup(
-  cleanups: Record<string, () => Promise<void>>,
-  pending: Set<string>,
-): Promise<void> {
-  const results = await Promise.allSettled(
-    Object.entries(cleanups).map(async ([name, cleanup]) => {
-      pending.add(name);
-      try {
-        await cleanup();
-      } finally {
-        pending.delete(name);
-      }
-    }),
-  );
-  const failures = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "diagnostics-otel gateway cleanup failed");
-  }
-}
 
 async function waitFor<T>(
   read: () => T | undefined,
@@ -53,6 +32,7 @@ async function waitFor<T>(
 }
 
 const levels = ["openclaw.harness.run", "openclaw.run", "openclaw.model.call"];
+const failedReadSpanCounts = [1, 1, 2];
 function traceLayers(spans: CapturedSpan[]) {
   const terminal = spans.find(
     (span) =>
@@ -101,24 +81,10 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
   let receiver: ReturnType<typeof startLocalOtlpReceiver> | undefined;
   let mock: Awaited<ReturnType<typeof startQaMockOpenAiServer>> | undefined;
   const gatewayOwner = createQaGatewayChild();
-  const startedAt = performance.now();
-  let phase = "fixture setup";
-  let cleanupStartedAfterMs: number | undefined;
-  const pendingCleanupOwners = new Set<string>();
   let gatewayLogs: (() => string) | undefined;
   onTestFailed(() => {
-    process.stderr.write(
-      JSON.stringify({
-        phase,
-        elapsedMs: Math.round(performance.now() - startedAt),
-        cleanupStartedAfterMs,
-        pendingCleanupOwners: [...pendingCleanupOwners],
-        capturedSpanCount: receiver?.capturedSpans.length,
-      }) + "\n",
-    );
-    if (gatewayLogs) {
-      process.stderr.write(gatewayLogs().slice(-12_000) + "\n");
-    }
+    process.stderr.write(`${gatewayLogs?.().slice(-12_000) ?? ""}\n`);
+    process.stderr.write(`${JSON.stringify(receiver?.recentTraceSummary())}\n`);
   });
 
   try {
@@ -129,7 +95,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     mock = await startQaMockOpenAiServer();
     const readDebug = async <T>(route: string): Promise<T> =>
       (await fetch(`${mock!.baseUrl}/debug/${route}`)).json();
-    phase = "gateway startup";
     const gateway = await gatewayOwner.start({
       repoRoot: path.resolve(import.meta.dirname, "../../../.."),
       useRepoCli: true,
@@ -150,66 +115,79 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
             enabled: true,
           },
         },
-        diagnostics: {
-          enabled: true,
-          otel: {
-            enabled: true,
-            endpoint: `http://127.0.0.1:${receiverPort}`,
-            protocol: "http/protobuf",
-            traces: true,
-            metrics: false,
-            logs: false,
-            sampleRate: 1,
-            flushIntervalMs: 1000,
-            captureContent: false,
-          },
-        },
+        diagnostics: otelTraceConfig({ endpoint: `http://127.0.0.1:${receiverPort}` }, 1, 1000),
       }),
     });
     gatewayLogs = gateway.logs;
     const conversation = { id: "qa-operator", kind: "direct" as const };
     const send = async (text: string, expectedText: string, targetConversation = conversation) => {
-      phase = `send ${expectedText}`;
-      const cursor = state.getSnapshot().messages.length;
-      state.addInboundMessage({
+      const inbound = state.addInboundMessage({
         conversation: targetConversation,
         senderId: "qa-user",
         senderName: "QA User",
         text,
       });
-      return await waitFor(
-        () =>
-          state
-            .getSnapshot()
-            .messages.slice(cursor)
-            .find(
-              (message) =>
-                message.direction === "outbound" &&
-                message.conversation.id === targetConversation.id &&
-                message.text.includes(expectedText),
-            ),
-        30_000,
+      const reply = await transport.waitForCompletedReply({ inbound, gateway, timeoutMs: 30_000 });
+      expect(reply.text).toContain(expectedText);
+      return reply;
+    };
+
+    const waitForReadTrace = (failed: boolean) =>
+      waitFor(
+        () => {
+          const tool = activeReceiver.capturedSpans.find(
+            (span) =>
+              span.name === "openclaw.tool.execution" &&
+              span.attributes["openclaw.toolName"] === "read" &&
+              (failed
+                ? span.statusCode === 2 && Boolean(span.attributes["openclaw.errorCategory"])
+                : span.statusCode !== 2),
+          );
+          if (!tool?.traceId) {
+            return undefined;
+          }
+          const spans = activeReceiver.capturedSpans.filter(
+            (span) => span.traceId === tool.traceId,
+          );
+          const { terminal, layers } = traceLayers(spans);
+          return terminal &&
+            layers.every(
+              (group, index) => group.length >= (failed ? failedReadSpanCounts[index]! : 1),
+            )
+            ? { spans, tool }
+            : undefined;
+        },
+        45_000,
         () => ({
-          expectedText,
-          targetConversation,
+          requests: activeReceiver.capturedRequests.slice(-8),
           traces: activeReceiver.recentTraceSummary(),
-          gatewayLogs: gateway.logs().slice(-12_000),
         }),
       );
-    };
 
     await send(
       "Tool progress QA check: use the read tool exactly once on `QA_KICKOFF_TASK.md` before answering. After that read completes, reply with only this exact marker and no other text: `OTEL-GATEWAY-SUCCESS-OK`.",
       "OTEL-GATEWAY-SUCCESS-OK",
     );
+    // The channel can complete before its spans reach the receiver.
+    const success = await waitForReadTrace(false);
+    expectTraceParents(success.spans, success.tool);
     const requestCursor = await readDebug<{ cursor: number }>("request-cursor");
-    const recovered = await send(
+    const failedReply = await send(
       "Failed tool terminal recovery QA check: read the missing workspace file, then respond with exact marker: `QA-FAILED-TOOL-FINALIZED-OK`.",
       "QA-FAILED-TOOL-FINALIZED-OK",
     );
-    expect(recovered.text).toContain("The requested file could not be read: ENOENT.");
+    expect(failedReply.text).toContain("The requested file could not be read: ENOENT.");
+    const failure = await waitForReadTrace(true);
+    expect(failure.tool.traceId).not.toBe(success.tool.traceId);
+    expectTraceParents(failure.spans, failure.tool, failedReadSpanCounts);
+    expect(
+      failure.spans.filter(
+        (span) =>
+          span.name === "openclaw.tool.execution" &&
+          span.attributes["openclaw.toolName"] === "read",
+      ),
+    ).toHaveLength(1);
 
-    phase = "failed-read provider transcript";
     type ProviderRequest = {
       allInputText?: string;
       body?: { input?: Array<Record<string, unknown>>; tools?: Array<{ name?: string }> };
@@ -222,13 +200,12 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const scenarioRequests = await readDebug<ProviderRequest[]>(
       `requests?after=${requestCursor.cursor}`,
     );
-    const readPlans = scenarioRequests.filter((request) => request.plannedToolName === "read");
-    expect(readPlans).toHaveLength(1);
-    expect(readPlans[0]?.plannedToolCallId).toBeTruthy();
-    expect(readPlans[0]?.plannedWireToolName).toBe("exec");
-    expect(scenarioRequests).toHaveLength(2);
+    expect(scenarioRequests.map((request) => request.plannedToolName)).toEqual(["read", undefined]);
+    const readCallId = scenarioRequests[0]?.plannedToolCallId;
+    expect(readCallId).toBeTruthy();
+    expect(scenarioRequests[0]?.plannedWireToolName).toBe("exec");
     const continuation = scenarioRequests[1]!;
-    expect(continuation.toolOutputCallId).toBe(readPlans[0]?.plannedToolCallId);
+    expect(continuation.toolOutputCallId).toBe(readCallId);
     expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);
     expect(continuation.allInputText).not.toContain(CODE_MODE_RECONCILIATION_NEEDLE);
     expect(continuation.body?.tools?.map((tool) => tool.name)).toEqual(
@@ -237,55 +214,9 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const continuationInput = continuation.body?.input ?? [];
     for (const type of ["function_call", "function_call_output"]) {
       expect(
-        continuationInput.filter(
-          (item) => item.type === type && item.call_id === readPlans[0]?.plannedToolCallId,
-        ),
+        continuationInput.filter((item) => item.type === type && item.call_id === readCallId),
       ).toHaveLength(1);
     }
-    phase = "failed-read spans";
-    const failureEvidence = await waitFor(
-      () => {
-        const toolError = activeReceiver.capturedSpans.find(
-          (span) =>
-            span.name === "openclaw.tool.execution" &&
-            span.statusCode === 2 &&
-            span.attributes["openclaw.toolName"] === "read" &&
-            Boolean(span.attributes["openclaw.errorCategory"]),
-        );
-        if (!toolError?.traceId) {
-          return undefined;
-        }
-        const sameTrace = activeReceiver.capturedSpans.filter(
-          (span) => span.traceId === toolError.traceId,
-        );
-        const { terminal, layers } = traceLayers(sameTrace);
-        return terminal && layers.every((group, index) => group.length >= [1, 1, 2][index]!)
-          ? { sameTrace, toolError }
-          : undefined;
-      },
-      45_000,
-      () => ({
-        requests: activeReceiver.capturedRequests.slice(-8),
-        traces: activeReceiver.recentTraceSummary(),
-      }),
-    );
-
-    phase = "failed-read span assertions";
-    expectTraceParents(failureEvidence.sameTrace, failureEvidence.toolError, [1, 1, 2]);
-
-    const successEvidence = activeReceiver.capturedSpans.find(
-      (span) =>
-        span.name === "openclaw.tool.execution" &&
-        span.statusCode !== 2 &&
-        span.attributes["openclaw.toolName"] === "read" &&
-        span.traceId !== failureEvidence.toolError.traceId,
-    );
-    expect(successEvidence).toBeTruthy();
-    const successTrace = activeReceiver.capturedSpans.filter(
-      (span) => span.traceId === successEvidence?.traceId,
-    );
-    expectTraceParents(successTrace, successEvidence!);
-
     const llmTaskSpanCursor = activeReceiver.capturedSpans.length;
     const llmTaskCursor = await readDebug<{ cursor: number }>("request-cursor");
     await send(
@@ -294,7 +225,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       { id: "qa-plugin-usage", kind: "direct" },
     );
 
-    phase = "plugin provider transcript";
     const llmTaskRequests = await readDebug<ProviderRequest[]>(
       `requests?after=${llmTaskCursor.cursor}`,
     );
@@ -307,7 +237,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       ),
     ).toBe(true);
 
-    phase = "plugin usage spans";
     const llmTaskUsage = await waitFor(
       () =>
         activeReceiver.capturedSpans.find(
@@ -318,7 +247,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       45_000,
       () => activeReceiver.capturedSpans,
     );
-    phase = "plugin usage assertions";
     expect(llmTaskUsage.attributes).toMatchObject({
       "openclaw.tokens.input": 64,
       "openclaw.tokens.output": 24,
@@ -346,23 +274,18 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
 
     const exportedBodies = Object.values(activeReceiver.capturedBodyText).flat().join("\n");
     expect(exportedBodies).not.toContain("qa-plugin-usage-secret-sentinel");
-    phase = "fixture cleanup";
   } finally {
-    cleanupStartedAfterMs = Math.round(performance.now() - startedAt);
-    await settleCleanup(
-      {
-        gateway: () => stopQaGatewayFixture(gatewayOwner),
-        provider: async () => {
-          await mock?.stop();
-        },
-        receiver: async () => {
-          await receiver?.close();
-        },
-        bus: async () => {
-          await bus?.stop();
-        },
+    await settleOtelCleanup(
+      () => stopQaGatewayFixture(gatewayOwner),
+      async () => {
+        await mock?.stop();
       },
-      pendingCleanupOwners,
+      async () => {
+        await receiver?.close();
+      },
+      async () => {
+        await bus?.stop();
+      },
     );
   }
 }, 120_000);

@@ -1,3 +1,7 @@
+import {
+  attachInternalToolExecutionPreparer,
+  getInternalToolExecutionPreparer,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import {
@@ -6,11 +10,8 @@ import {
 } from "../agent-tool-source-execution-guard.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { rewrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
-import {
-  attachInternalToolExecutionPreparer,
-  getInternalToolExecutionPreparer,
-} from "../runtime/internal-hooks.js";
-import { registerTrustedToolNoStartError } from "../tool-result-error.js";
+import type { BeforeToolCallMetadataScope } from "../before-tool-call-metadata.js";
+import { markToolExecutionNotStarted as registerTrustedToolNoStartError } from "../tool-effect-receipt.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { wrapToolWithGatewayCallerIdentity } from "../tools/gateway-caller-context.js";
 import type { AgentWorkspaceReadiness } from "../workspace-readiness.js";
@@ -23,6 +24,7 @@ export function bindHostToolSurface(
     assertActive: SessionSourceAssertion;
     observeResult: (result: unknown) => void;
     hookContext: Parameters<typeof rewrapToolWithBeforeToolCallHook>[1];
+    toolMetadata: BeforeToolCallMetadataScope;
     callerIdentity: Parameters<typeof wrapToolWithGatewayCallerIdentity>[1] | undefined;
     abortSignal: AbortSignal;
     workspaceReadiness?: AgentWorkspaceReadiness;
@@ -31,7 +33,9 @@ export function bindHostToolSurface(
   params.assertActive();
   return tools
     .map((tool) => bindAgentToolSourceExecutionGuard(tool, params.assertActive))
-    .map((tool) => rewrapToolWithBeforeToolCallHook(tool, params.hookContext))
+    .map((tool) =>
+      rewrapToolWithBeforeToolCallHook(tool, params.hookContext, undefined, params.toolMetadata),
+    )
     .map((tool) =>
       params.callerIdentity ? wrapToolWithGatewayCallerIdentity(tool, params.callerIdentity) : tool,
     )

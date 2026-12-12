@@ -14,6 +14,7 @@ import {
   formatAcpRuntimeErrorText,
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
+import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -30,7 +31,6 @@ import {
   QuestionAnswerUnconfirmedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
-import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -47,15 +47,17 @@ import { prepareChannelParticipantObservation } from "../../sessions/session-par
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
 import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
-import { shouldDeferFinalTtsText } from "../../tts/captioned-final.js";
+import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import type {
   ReplyDispatchRun,
   ReplyDispatchAssistantTranscript,
 } from "../get-reply-options.types.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
+import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
+import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
   collectDescribedImageAttachmentIndexes,
   loadAgentTurnMediaRuntime,
@@ -72,7 +74,7 @@ import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
-import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
+import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
 const loadDispatchAcpManagerRuntime = createLazyPromise(
@@ -151,7 +153,6 @@ export async function tryDispatchAcpReplyCore(
   const normalizedDispatchChannel = normalizeOptionalLowercaseString(
     params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
   );
-  const explicitDispatchAccountId = normalizeOptionalString(params.ctx.AccountId);
   const dispatchChannels = params.cfg.channels as
     | Record<string, { defaultAccount?: unknown } | undefined>
     | undefined;
@@ -160,7 +161,8 @@ export async function tryDispatchAcpReplyCore(
       ? undefined
       : dispatchChannels?.[normalizedDispatchChannel]?.defaultAccount;
   const effectiveDispatchAccountId =
-    explicitDispatchAccountId ?? normalizeOptionalString(defaultDispatchAccount);
+    normalizeOptionalString(params.ctx.AccountId) ??
+    normalizeOptionalString(defaultDispatchAccount);
   const hasBoundConversationForSession = async (): Promise<boolean> => {
     const channel = normalizedDispatchChannel;
     if (!channel) {
@@ -193,7 +195,7 @@ export async function tryDispatchAcpReplyCore(
       : resolveAgentIdFromSessionKey(canonicalSessionKey);
   const preparedTtsPreferences = params.preparedTtsPreferences ?? (await prepareTtsPreferences());
   await input.withCurrent(() => {});
-  const shouldDeferVisibleTextForTts = shouldDeferFinalTtsText({
+  const shouldDeferVisibleTextForTts = await shouldDeferFinalTtsText({
     preparedTtsPreferences,
     cfg: params.cfg,
     ttsAuto: params.sessionTtsAuto,
@@ -203,7 +205,7 @@ export async function tryDispatchAcpReplyCore(
     inboundAudio: params.inboundAudio,
   });
   let queuedFinal = false;
-  const delivery = createAcpDispatchDeliveryCoordinator({
+  const delivery = await createAcpDispatchDeliveryCoordinator({
     ...params,
     preparedTtsPreferences,
     agentId: acpAgentId,
@@ -230,6 +232,7 @@ export async function tryDispatchAcpReplyCore(
       (await claimPreparedPendingAgentQuestionAnswer(
         {
           sessionKey: acpResolution.sessionKey,
+          channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
           text: pendingAnswerText,
           sourceRecorder: inputRecorder,
           // The released question dispatcher retains its opaque synchronous source guard.
@@ -275,11 +278,22 @@ export async function tryDispatchAcpReplyCore(
   }
   const deliverDeferredTextFallback = async (): Promise<boolean> =>
     shouldDeferVisibleTextForTts ? await delivery.recoverBlockText() : false;
+  const isLive = resolveAcpProjectionSettings(params.cfg).deliveryMode === "live";
+  let streamedText = "";
   const projector = createAcpReplyProjector({
     cfg: params.cfg,
     shouldSendToolSummaries: params.shouldSendToolSummaries,
     shouldSendFullToolDetails: params.shouldSendFullToolDetails,
-    deliver: delivery.deliver,
+    deliver: async (kind, payload, meta) => {
+      const delivered = await delivery.deliver(kind, payload, meta);
+      const text = isLive && kind === "block" ? delivery.getVisibleBlockDisplayText() : "";
+      const delta = text.startsWith(streamedText) ? text.slice(streamedText.length) : text;
+      if (delta && !auditOnly && !params.suppressUserDelivery) {
+        auditRuntime.emitAcpAssistantDelta({ runId: auditRunId, text, delta });
+        streamedText = text;
+      }
+      return delivered;
+    },
     getConversationContext: () => params.ctx.agentText,
     onProgress: markAcpProgress,
     provider: params.ctx.Surface ?? params.ctx.Provider,
@@ -439,13 +453,14 @@ export async function tryDispatchAcpReplyCore(
       auditTerminalOutcome = "blocked";
       throw dispatchPolicyError;
     }
-    const { ctx, cfg: config } = params;
     if (
       (params.toolsAllow !== undefined &&
         !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*")) ||
-      toolPolicyRestrictsTools(
-        resolveInboundConversationToolPolicy({ ctx, config, sessionKey: params.sessionKey }),
-      )
+      inboundRequesterRestrictsTools({
+        ctx: params.ctx,
+        config: params.cfg,
+        sessionKey: params.sessionKey,
+      })
     ) {
       auditTerminalOutcome = "blocked";
       throw new AcpRuntimeError(
@@ -541,13 +556,13 @@ export async function tryDispatchAcpReplyCore(
         return left.sequence - right.sequence;
       })
       .map((entry) => entry.attachment);
-    const turnPromptText = useMediaAttachments
-      ? appendRecentHistoryImageContext({
-          promptText,
-          images: recentHistoryImages,
-        })
-      : promptText;
-    transcriptPromptText = turnPromptText;
+    const withRecentImages = (text: string) =>
+      useMediaAttachments
+        ? appendRecentHistoryImageContext({ promptText: text, images: recentHistoryImages })
+        : text;
+    const turnPromptText = withRecentImages(promptText);
+    const transcript = params.ctx.MediaUnderstandingTranscriptText;
+    transcriptPromptText = transcript === undefined ? turnPromptText : withRecentImages(transcript);
     if (!turnPromptText && attachments.length === 0) {
       const counts = delivery.applyRoutedCounts(params.dispatcher.getQueuedCounts());
       params.recordProcessed("completed", { reason: "acp_empty_prompt" });
@@ -566,19 +581,36 @@ export async function tryDispatchAcpReplyCore(
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
-    const elicitationParams = {
+    const isTurnActive = () =>
+      params.abortSignal?.aborted !== true &&
+      admittedRunContext === turnAdmission &&
+      getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined;
+    const onElicitation = createLazyAcpElicitationHandler({
       sourceSessionKey: sessionKey,
       targetSessionKey: canonicalSessionKey,
       outerRequestId: requestId,
       agentId: acpAgentId,
       runId: auditRunId,
-      delivery,
-      isActive: () =>
-        params.abortSignal?.aborted !== true &&
-        admittedRunContext === turnAdmission &&
-        getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined,
-    };
-    const onElicitation = createLazyAcpElicitationHandler(elicitationParams);
+      delivery: {
+        channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
+        onBlockReply: async (payload) => {
+          await delivery.deliver("block", payload);
+        },
+      },
+      isActive: isTurnActive,
+    });
+    const approvals = createAcpTurnApprovals({
+      admittedRunContext: turnAdmission,
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      turnSource: {
+        channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
+        to: params.ctx.OriginatingTo ?? params.ctx.To,
+        accountId: effectiveDispatchAccountId,
+        threadId: params.ctx.MessageThreadId,
+      },
+      isActive: isTurnActive,
+    });
     // ACP can act before its terminal transcript arrives. Consume accepted input
     // before submission while leaving final assistant/outcome persistence below.
     await persistInput?.();
@@ -618,6 +650,7 @@ export async function tryDispatchAcpReplyCore(
         });
       },
       onElicitation,
+      approvals,
       onLifecycle: recordUnsupportedNativeActionEvidence,
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({

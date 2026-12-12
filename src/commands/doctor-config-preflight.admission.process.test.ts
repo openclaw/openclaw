@@ -8,13 +8,20 @@ import { gunzipSync } from "node:zlib";
 import { afterAll, expect, it } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { generateStoredDeviceIdentity } from "../infra/device-identity-store.js";
+import {
+  generateStoredDeviceIdentity,
+  insertStoredDeviceIdentityIfAbsent,
+  readStoredDeviceIdentity,
+} from "../infra/device-identity-store.js";
+import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
-import { hasActiveStartupMigrationLease } from "../infra/startup-migration-checkpoint.js";
+import { hasActiveStartupMigrationLeaseForTest } from "../infra/startup-migration-checkpoint.test-support.js";
 import { ensureOpenClawAgentDatabaseSchema } from "../state/openclaw-agent-db.js";
 import { repairAuditEventsSchema } from "../state/openclaw-state-db-audit-migration.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import type { DB as StateDatabase } from "../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseAsync,
@@ -34,8 +41,8 @@ afterAll(() => tempDirs.cleanup());
 function manifest(root: string): Record<string, string> {
   // Ignore lifecycle scratch and SQLite reader noise; persisted state stays byte-identical.
   return Object.fromEntries(
-    fs
-      .readdirSync(root, { recursive: true, withFileTypes: true })
+    listDirectoryTreeStrictSync(root)
+      .map((walkEntry) => walkEntry.dirent)
       .filter((entry) => entry.isFile())
       .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)))
       .filter((relative) => relative.split(path.sep)[0] !== "tmp" && !relative.endsWith("-shm"))
@@ -63,6 +70,17 @@ function schemaMetadata(databasePath: string) {
     return {
       userVersion: db.prepare("PRAGMA user_version").get()?.user_version,
       schemaMeta: db.prepare("SELECT * FROM schema_meta ORDER BY rowid").all(),
+      rows: Object.fromEntries(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+          )
+          .all()
+          .map(({ name }) => {
+            assert(typeof name === "string");
+            return [name, db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all()];
+          }),
+      ),
     };
   } finally {
     db.close();
@@ -111,7 +129,7 @@ it.each<[string, AdmissionCase]>([
   ["Missing config", { config: "absent", consolidated: true }],
   ["Configured plugin load path is unavailable", { consolidated: true, unavailablePlugin: true }],
   ["OpenClaw config is invalid", { consolidated: true, unavailablePlugin: true, repairable: true }],
-  ["Legacy device identity exists", { identityFile: "device.json" }],
+  ["Legacy device identity is invalid or unsupported", { identityFile: "device.json" }],
   ["__CANONICAL_IDENTITY_READY__", { identityFile: "device.json", canonicalIdentity: true }],
 ])(
   "startup admission preserves shipped state: %s (%j)",
@@ -153,12 +171,15 @@ it.each<[string, AdmissionCase]>([
     );
     const configPath = path.join(stateDir, "openclaw.json");
     const baseEnv = fixtureEnv(root, stateDir, configPath);
+    const admitted = restored || canonicalIdentity || (unavailablePlugin && !repairable);
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+    // Logs live under the state dir, which file logging refuses when group-writable (umask 0002).
+    fs.mkdirSync(stateDir, { mode: 0o700 });
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     fs.mkdirSync(path.join(stateDir, "agents", "main", "agent"), { recursive: true });
     fs.mkdirSync(workspaceDir);
-    if (selectedSession) {
-      // Reach the legacy session refusal without an earlier registry-schema refusal.
+    if (selectedSession || admitted) {
+      // Config admission and legacy-session checks begin with current credential ownership.
       openOpenClawStateDatabase({ path: databasePath, env: baseEnv });
       await closeOpenClawStateDatabaseByPathAsync(databasePath);
     } else {
@@ -176,19 +197,18 @@ it.each<[string, AdmissionCase]>([
       }
       const identity = canonicalIdentity ? generateStoredDeviceIdentity() : undefined;
       if (identity) {
-        const { deviceId, publicKeyPem, privateKeyPem, createdAtMs } = identity;
-        prepared
-          .prepare(
-            "INSERT INTO device_identities (identity_key, device_id, public_key_pem, private_key_pem, created_at_ms, updated_at_ms) VALUES ('primary', ?, ?, ?, ?, ?)",
-          )
-          .run(deviceId, publicKeyPem, privateKeyPem, createdAtMs, createdAtMs);
+        insertStoredDeviceIdentityIfAbsent(identity, { env: baseEnv });
+      } else if (admitted) {
+        expect(readStoredDeviceIdentity({ env: baseEnv })).toBeNull();
       }
       if (consolidated) {
         prepared.close();
       }
       if (config !== "absent") {
         writeJson(configPath, {
-          gateway: { mode: "local" },
+          // A missing plugin path is advisory; an invalid port must still refuse
+          // before state writes, even when the session keys can be migrated.
+          gateway: { mode: "local", ...(repairable ? { port: "invalid" } : {}) },
           plugins: unavailablePlugin
             ? { load: { paths: [path.join(root, "missing-plugin")] } }
             : { enabled: false },
@@ -245,8 +265,10 @@ it.each<[string, AdmissionCase]>([
       const configBefore = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : null;
       const schemaBefore = schemaMetadata(databasePath);
       const before = manifest(stateDir);
-      expect(schemaBefore.userVersion).toBe(selectedSession ? OPENCLAW_STATE_SCHEMA_VERSION : 1);
-      if (!selectedSession) {
+      expect(schemaBefore.userVersion).toBe(
+        selectedSession || admitted ? OPENCLAW_STATE_SCHEMA_VERSION : 1,
+      );
+      if (!selectedSession && !admitted) {
         expect(Boolean(before[path.join("state", "openclaw.sqlite-wal")])).toBe(!consolidated);
       }
       const entry = `
@@ -270,14 +292,17 @@ it.each<[string, AdmissionCase]>([
           throw new Error("Config recovery discarded accepted routing or dotenv environment.");
         }
         if (${Boolean(canonicalIdentity)}) {
-          const { DatabaseSync } = await import("node:sqlite");
-          const db = new DatabaseSync(${JSON.stringify(databasePath)}, { readOnly: true });
-          try {
-            const current = db.prepare("SELECT device_id FROM device_identities WHERE identity_key = 'primary'").get();
-            if (current?.device_id !== ${JSON.stringify(identity?.deviceId)}) {
-              throw new Error("Startup replaced the canonical identity.");
-            }
-          } finally { db.close(); }
+          const { isDeepStrictEqual } = await import("node:util");
+          const { readStoredDeviceIdentityReadOnly } = await import(${JSON.stringify(
+            runtimeUrl({
+              currentModuleUrl: import.meta.url,
+              sourceWorkerName: "../infra/device-identity-store",
+              distWorkerPath: "infra/device-identity-store.js",
+            }),
+          )});
+          if (!isDeepStrictEqual(readStoredDeviceIdentityReadOnly(), ${JSON.stringify(identity)})) {
+            throw new Error("Startup replaced the canonical identity.");
+          }
           console.log("__CANONICAL_IDENTITY_READY__");
         }
       `;
@@ -315,7 +340,6 @@ it.each<[string, AdmissionCase]>([
       `,
       );
       const output = `${result.stdout}\n${result.stderr}`;
-      const admitted = restored || canonicalIdentity || (unavailablePlugin && !repairable);
       expect(result.code, output).toBe(admitted ? 0 : 78);
       expect(output).toContain(reason);
       if (admitted) {
@@ -350,8 +374,85 @@ it.each<[string, AdmissionCase]>([
             expect(after[file], file).toBe(hash);
           }
         }
+      } else if (identityFile && !canonicalIdentity) {
+        // Outside a launcher trial, a later identity refusal retains completed
+        // schema steps. The recovery image preserves every original table row.
+        expect(fs.readFileSync(configPath, "utf8")).toBe(configBefore);
+        const after = manifest(stateDir);
+        for (const [file, hash] of Object.entries(before)) {
+          if (!file.startsWith(path.join("state", "openclaw.sqlite"))) {
+            expect(after[file], file).toBe(hash);
+          }
+        }
+        const backups = fs
+          .readdirSync(path.dirname(databasePath))
+          .filter(
+            (name) =>
+              name.startsWith("openclaw.sqlite.pre-startup-migration-") &&
+              name.endsWith(".bak") &&
+              !name.endsWith(".scoped.bak"),
+          );
+        expect(backups).toHaveLength(1);
+        expect(schemaMetadata(path.join(path.dirname(databasePath), backups[0]!))).toEqual(
+          schemaBefore,
+        );
+        const live = schemaMetadata(databasePath);
+        expect(live.userVersion).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+        expect(live.schemaMeta).toContainEqual(
+          expect.objectContaining({
+            meta_key: "primary",
+            schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          }),
+        );
       } else if (!canonicalIdentity) {
-        expect(manifest(stateDir)).toEqual(before);
+        const after = manifest(stateDir);
+        const wal = path.relative(stateDir, `${databasePath}-wal`);
+        if (!(wal in before) && wal in after) {
+          expect(fs.statSync(`${databasePath}-wal`).size).toBe(0);
+          delete after[wal];
+        }
+        if (unavailablePlugin && repairable && process.platform !== "win32") {
+          // Read-only repair projection reports unavailable compatibility inputs without writes.
+          const added = Object.keys(after).filter((file) => !(file in before));
+          expect(added).toHaveLength(1);
+          const logFile = added[0]!;
+          expect(path.dirname(logFile)).toBe("logs");
+          expect(path.basename(logFile)).toMatch(/^openclaw-\d{4}-\d{2}-\d{2}\.log$/u);
+          const warning =
+            `Configured plugin load path is unavailable: ${path.join(root, "missing-plugin")}. ` +
+            "Uninspected plugin configuration is preserved. Restore access to the path, " +
+            "then run `openclaw doctor --fix`.";
+          expect(output).toContain(warning);
+          const records = fs
+            .readFileSync(path.join(stateDir, logFile), "utf8")
+            .trimEnd()
+            .split("\n")
+            .map((line) => JSON.parse(line));
+          const pluginWarnings = records.filter(
+            (record) => record["0"] === '{"subsystem":"plugins/doctor-contracts"}',
+          );
+          expect(pluginWarnings.length).toBeGreaterThan(0);
+          for (const record of pluginWarnings) {
+            expect(record).toEqual(
+              expect.objectContaining({
+                "0": '{"subsystem":"plugins/doctor-contracts"}',
+                message: warning,
+                _meta: expect.objectContaining({ logLevelName: "WARN" }),
+              }),
+            );
+          }
+          delete after[logFile];
+        }
+        if (workspace || selectedSession || identityFile) {
+          const migration = workspace
+            ? "workspace setup state migration"
+            : selectedSession
+              ? "session store migration"
+              : "state migration";
+          expect(result.stderr).toContain(`Gateway requires ${migration}`);
+          expect(result.stderr).toContain("openclaw doctor --fix");
+        }
+        expect(after).toEqual(before);
         expect(schemaMetadata(databasePath)).toEqual(schemaBefore);
       }
     } finally {
@@ -469,17 +570,62 @@ it.each<[string, string, boolean, string?]>([
       expect(result.stderr, output).toContain("__REFUSED__");
       expect(output).toContain(recovery);
       expect(output).toContain(reason);
+      expect(fs.readFileSync(configPath)).toEqual(configBefore);
     } else {
       expect(result.stdout, output).toContain("__READY__");
       expect(output).not.toContain("__REFUSED__");
-      expect(fs.readFileSync(approvalsPath, "utf8")).toBe(approvalsJson);
-      expect(fs.readdirSync(stateDir)).not.toContainEqual(
-        expect.stringMatching(/^exec-approvals\.json\.migrated\./),
-      );
+      expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toMatchObject(config);
+      expect(fs.existsSync(approvalsPath)).toBe(false);
+      expect(fs.existsSync(`${approvalsPath}.doctor-importing`)).toBe(false);
+      const archives = fs
+        .readdirSync(stateDir)
+        .filter((name) => name.startsWith("exec-approvals.json.migrated."));
+      expect(archives).toHaveLength(1);
+      const archivePath = path.join(stateDir, archives[0]!);
+      expect(fs.readFileSync(archivePath, "utf8")).toBe(approvalsJson);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(archivePath).mode & 0o777).toBe(0o600);
+      }
+      // The startup child has exited; inspect its committed state without creating an owner.
+      using migrated = new DatabaseSync(path.join(stateDir, "state", "openclaw.sqlite"), {
+        readOnly: true,
+      });
+      const query =
+        getNodeSqliteKysely<Pick<StateDatabase, "migration_sources" | "exec_approvals_config">>(
+          migrated,
+        );
+      const receipts = executeSqliteQuerySync(
+        migrated,
+        query
+          .selectFrom("migration_sources")
+          .selectAll()
+          .where("migration_kind", "=", "legacy-exec-approvals-json"),
+      ).rows;
+      expect(receipts).toHaveLength(1);
+      const sourceHash = createHash("sha256").update(approvalsJson).digest("hex");
+      expect(receipts[0]).toMatchObject({
+        source_path: approvalsPath,
+        source_sha256: sourceHash,
+        source_size_bytes: Buffer.byteLength(approvalsJson),
+        removed_source: 1,
+        status: "completed",
+      });
+      expect(JSON.parse(receipts[0]?.report_json ?? "null")).toMatchObject({
+        decision: "empty-legacy-retired",
+        archivePath,
+        sourceSha256: sourceHash,
+        importedRecordCount: 0,
+        removesSource: true,
+      });
+      expect(
+        executeSqliteQuerySync(
+          migrated,
+          query.selectFrom("exec_approvals_config").select("config_key"),
+        ).rows,
+      ).toEqual([]);
     }
     expect(fs.readFileSync(legacyPath)).toEqual(before);
-    expect(fs.readFileSync(configPath)).toEqual(configBefore);
-    expect(hasActiveStartupMigrationLease({ env })).toBe(false);
+    expect(hasActiveStartupMigrationLeaseForTest({ env })).toBe(false);
   },
   75_000,
 );

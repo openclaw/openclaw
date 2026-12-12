@@ -4,7 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { logWarn } from "../logger.js";
+import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
+import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit, SpawnSecretInput } from "../process/supervisor/types.js";
@@ -23,12 +26,7 @@ function isClaudeResultLine(line: string): boolean {
   if (Buffer.byteLength(line, "utf8") > TERMINAL_EVENT_MAX_BYTES) {
     return false;
   }
-  try {
-    const value = JSON.parse(line) as { type?: unknown };
-    return value?.type === "result";
-  } catch {
-    return false;
-  }
+  return safeParseJsonRecord(line)?.type === "result";
 }
 
 /** Spawn the node-resolved Claude binary and stream bounded UTF-8 stdout. */
@@ -64,6 +62,30 @@ export async function runClaudeCliNodeCommand(params: {
   let artifactCleanupStarted = false;
   let argv = params.argv;
   try {
+    const runtime = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+      assertClaudeManagedRuntimeSupported: NonNullable<CliBackendPlugin["validateExecution"]>;
+      CLAUDE_MANAGED_INPUT_ENV: Record<string, string>;
+    }>({ dirName: "anthropic", artifactCandidates: ["cli-runtime-policy-api.js"] });
+    if (!runtime) {
+      throw new Error("Upgrade and restart this node host for managed Claude input.");
+    }
+    const env = {
+      ...(params.env ?? process.env),
+      CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+      ...runtime.CLAUDE_MANAGED_INPUT_ENV,
+    };
+    const invocation = argv.slice(0, argv.length - params.request.argv.length);
+    if (invocation.length === 0) {
+      throw new Error("Claude CLI invocation is missing its executable.");
+    }
+    params.assertCurrent?.();
+    await runtime.assertClaudeManagedRuntimeSupported({
+      command: invocation[0]!,
+      leadingArgv: invocation.slice(1),
+      cwd: params.cwd ?? process.cwd(),
+      env,
+      abortSignal: params.signal,
+    });
     if (params.request.skillRuntime) {
       if (!params.skillIo) {
         throw new Error("Upgrade and restart this node host for Claude skill resources.");
@@ -156,7 +178,7 @@ export async function runClaudeCliNodeCommand(params: {
         argv,
         cwd: params.cwd,
         // Apply the cache-stable Git policy locally without extending the node wire contract.
-        env: { ...(params.env ?? process.env), CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" },
+        env,
         exactEnv: true,
         input:
           skillSession?.rewriteReferences(params.request.stdin ?? "") ?? params.request.stdin ?? "",

@@ -1,10 +1,10 @@
 import {
   WORKER_TRANSCRIPT_MAX_BATCH_MESSAGES,
-  type WorkerTranscriptCommitRequestFrame,
   type WorkerTranscriptCommitResult,
   type WorkerTranscriptMessage,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
-import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { takeFittingWorkerTranscriptBatch } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { type WorkerConnection, WorkerConnectionInterruptedError } from "./worker-connection.js";
 import type { TranscriptResponseError } from "./worker-rpc-client-shared.js";
 import { fenceForOwnershipError } from "./worker-rpc-client-shared.js";
@@ -34,7 +34,6 @@ type WorkerTranscriptCommitClientOptions = {
 export class WorkerTranscriptCommitClient {
   private baseLeafIdValue: string | null;
   private nextSeqValue: number;
-  private queue: Promise<void> = Promise.resolve();
   private terminalFailure: WorkerTranscriptCommitError | undefined;
 
   constructor(
@@ -53,17 +52,13 @@ export class WorkerTranscriptCommitClient {
     return this.nextSeqValue;
   }
 
-  commit(messages: readonly WorkerTranscriptMessage[]): Promise<WorkerTranscriptCommitResult> {
-    const operation = this.queue.then(() => this.commitBatches(messages));
-    this.queue = operation.then(
-      () => undefined,
-      () => undefined,
-    );
-    return operation;
+  admitInput(baseLeafId: string | null): void {
+    this.baseLeafIdValue = baseLeafId;
   }
 
-  private async commitBatches(
+  async commit(
     messages: readonly WorkerTranscriptMessage[],
+    onSubmitted?: () => void,
   ): Promise<WorkerTranscriptCommitResult> {
     if (messages.length === 0) {
       throw new Error("worker transcript commit requires at least one message");
@@ -71,8 +66,13 @@ export class WorkerTranscriptCommitClient {
     const entryIds: string[] = [];
     let offset = 0;
     while (offset < messages.length) {
-      const batch = this.takeFittingBatch(messages.slice(offset));
-      const result = await this.commitBatch(batch);
+      const batch = this.takeFittingBatch(
+        messages.slice(offset, offset + WORKER_TRANSCRIPT_MAX_BATCH_MESSAGES),
+      );
+      const result = await this.commitBatch(
+        batch,
+        offset + batch.length === messages.length ? onSubmitted : undefined,
+      );
       entryIds.push(...result.entryIds);
       offset += batch.length;
     }
@@ -83,36 +83,27 @@ export class WorkerTranscriptCommitClient {
     return { entryIds, newLeafId };
   }
 
-  private takeFittingBatch(
-    messages: readonly WorkerTranscriptMessage[],
-  ): WorkerTranscriptMessage[] {
-    let batch: WorkerTranscriptMessage[] = [];
-    for (const message of messages.slice(0, WORKER_TRANSCRIPT_MAX_BATCH_MESSAGES)) {
-      const candidate = [...batch, message];
-      const frame: WorkerTranscriptCommitRequestFrame = {
-        type: "req",
-        id: TRANSCRIPT_SIZE_FRAME_ID,
-        method: "worker.transcript.commit",
-        params: {
-          runEpoch: this.options.runEpoch,
-          seq: this.nextSeqValue,
-          baseLeafId: this.baseLeafIdValue,
-          messages: candidate,
-        },
-      };
-      if (!isWorkerTranscriptFrameWithinBudget(frame)) {
-        if (batch.length === 0) {
-          throw new Error("worker transcript message exceeds the protocol payload limit");
-        }
-        break;
-      }
-      batch = candidate;
+  private takeFittingBatch(messages: WorkerTranscriptMessage[]): WorkerTranscriptMessage[] {
+    const batch = takeFittingWorkerTranscriptBatch({
+      type: "req",
+      id: TRANSCRIPT_SIZE_FRAME_ID,
+      method: "worker.transcript.commit",
+      params: {
+        runEpoch: this.options.runEpoch,
+        seq: this.nextSeqValue,
+        baseLeafId: this.baseLeafIdValue,
+        messages,
+      },
+    });
+    if (batch.length === 0) {
+      throw new Error("worker transcript message exceeds the protocol payload limit");
     }
     return batch;
   }
 
   private async commitBatch(
-    messages: readonly WorkerTranscriptMessage[],
+    messages: WorkerTranscriptMessage[],
+    onSubmitted?: () => void,
   ): Promise<WorkerTranscriptCommitResult> {
     if (this.terminalFailure) {
       throw this.terminalFailure;
@@ -121,12 +112,16 @@ export class WorkerTranscriptCommitClient {
       runEpoch: this.options.runEpoch,
       seq: this.nextSeqValue,
       baseLeafId: this.baseLeafIdValue,
-      messages: [...messages],
+      messages,
     };
+    let notifySubmitted = onSubmitted;
     while (true) {
       await this.connection.waitForReady();
       try {
-        const response = await this.connection.rpc.request("transcript", request);
+        const responsePromise = this.connection.rpc.request("transcript", request);
+        notifySubmitted?.();
+        notifySubmitted = undefined;
+        const response = await responsePromise;
         if (response.ok) {
           this.baseLeafIdValue = response.payload.newLeafId;
           this.nextSeqValue = request.seq + 1;
@@ -140,12 +135,14 @@ export class WorkerTranscriptCommitClient {
             response.error,
             "Worker transcript base changed; uncommitted messages were not committed; relaunch required.",
           );
+          materializeErrorStack(this.terminalFailure);
           throw this.terminalFailure;
         }
         fenceForOwnershipError(this.connection, response.error);
         const failure = new WorkerTranscriptCommitError(response.error);
         if (response.error.code === "UNAVAILABLE" && response.error.retryable === false) {
           // Turn cleanup must retain the rejection instead of submitting the failed batch again.
+          materializeErrorStack(failure);
           this.terminalFailure = failure;
         }
         throw failure;

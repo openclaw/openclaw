@@ -2,9 +2,12 @@ import type { JSX } from "@solidjs/web";
 import { For, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { useApplication } from "../../../lib/reactive/context.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
-import { projectSource } from "../../../lib/reactive/projection.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { projectMutableSource } from "../../../lib/reactive/projection.ts";
+
+registerEnglishCatalog(registerChatSessionEnglish);
 
 export type SessionPanelProps = { sessionKey: string; agentId: string; presented: boolean };
 type SessionPanelData = {
@@ -27,16 +30,8 @@ export function useSessionPanel<Data extends SessionPanelData>(
 ) {
   let changed = () => {};
   const data = new DataType(useApplication(), () => changed());
-  const view = projectSource(data, {
-    read: (source) => source,
-    subscribe: (_source, notify) => {
-      changed = notify;
-      return () => {
-        changed = () => {};
-      };
-    },
-    equality: "revision",
-  });
+  const view = projectMutableSource(data, (source) => source);
+  changed = view.publish;
   let identity = "";
   let active = false;
   let queued = false;
@@ -86,6 +81,9 @@ export function SessionPanelGroups<Row>(props: {
   keyFor: (row: Row) => unknown;
   children: (row: () => Row) => JSX.Element;
   finishedOpen: boolean;
+  formatCount?: (count: number) => string;
+  runningMore?: JSX.Element;
+  finishedMore?: JSX.Element;
   onToggleFinished: () => void;
   finishedId?: string;
 }) {
@@ -93,7 +91,9 @@ export function SessionPanelGroups<Row>(props: {
     <>
       <section class={[`chat-${props.kind}__running`]}>
         <h3 class={{ "chat-subagents__section-title": props.kind === "subagents" }}>
-          {t(`chat.${props.kind}Panel.running`, { count: String(props.running.length) })}
+          {t(`chat.${props.kind}Panel.running`, {
+            count: props.formatCount?.(props.running.length) ?? String(props.running.length),
+          })}
         </h3>
         <div role="list">
           <For each={props.running} keyed={props.keyFor}>
@@ -103,6 +103,7 @@ export function SessionPanelGroups<Row>(props: {
         {!props.running.length && (
           <div class={[`chat-${props.kind}__empty`]}>{t(`chat.${props.kind}Panel.noRunning`)}</div>
         )}
+        {props.runningMore}
       </section>
       <section class={[`chat-${props.kind}__finished`]}>
         <button
@@ -113,7 +114,9 @@ export function SessionPanelGroups<Row>(props: {
           onClick={() => props.onToggleFinished()}
         >
           <span>
-            {t(`chat.${props.kind}Panel.finished`, { count: String(props.finished.length) })}
+            {t(`chat.${props.kind}Panel.finished`, {
+              count: props.formatCount?.(props.finished.length) ?? String(props.finished.length),
+            })}
           </span>
           <Icon name={props.finishedOpen ? "chevronDown" : "chevronRight"} />
         </button>
@@ -124,6 +127,7 @@ export function SessionPanelGroups<Row>(props: {
             </For>
           )}
         </div>
+        {props.finishedMore}
       </section>
     </>
   );

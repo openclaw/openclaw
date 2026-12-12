@@ -4,6 +4,7 @@ import type {
   WorkerLiveEventParams,
   WorkerLiveEventResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { isToolCallDispatcherName } from "../../agents/tool-display-call.js";
 import { normalizeToolPolicyName } from "../../agents/tool-policy.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
 import {
@@ -58,7 +59,6 @@ type WorkerLiveEventPublication = Omit<PendingLiveEvent, "sizeBytes">;
 
 type WorkerLiveEventReceiverOptions = {
   maxActiveRuns?: number;
-  maxPendingBytes?: number;
   maxSessions?: number;
   windowSize?: number;
 };
@@ -75,10 +75,6 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
   const windows = new Map<string, LiveEventWindow>();
   const windowSize = Math.max(1, Math.floor(options.windowSize ?? DEFAULT_WINDOW_SIZE));
   const maxActiveRuns = Math.max(1, Math.floor(options.maxActiveRuns ?? DEFAULT_MAX_ACTIVE_RUNS));
-  const maxPendingBytes = Math.max(
-    1,
-    Math.floor(options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES),
-  );
   const maxSessions = Math.max(1, Math.floor(options.maxSessions ?? DEFAULT_MAX_SESSIONS));
   const rotateCredential = (rotation: WorkerLiveCredentialRotation): boolean =>
     rotateWorkerLiveEventCredential(windows.get(rotation.sessionId), rotation);
@@ -305,7 +301,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       emissionMode,
       lifecycleGeneration,
       trajectoryRecorder: createWorkerLiveTrajectoryRecorder({ runId, source: window.source }),
-      toolArgsByCallId: new Map<string, unknown>(),
+      openToolCalls: new Map(),
     };
     window.activeRuns.set(runId, claimed);
     return claimed;
@@ -345,6 +341,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     const event = {
       runId: request.runId,
       stream: request.event.kind,
+      ...(request.event.kind === "exec_audit" ? { sessionId: window.sessionId } : {}),
       data: prepareWorkerLiveEventData(request.event),
     };
     if (
@@ -362,16 +359,27 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     let activity;
     if (request.event.kind === "tool") {
       const tool = request.event.payload;
+      const name = normalizeToolPolicyName(tool.name);
       if (tool.phase === "start") {
-        owned.toolArgsByCallId.set(tool.toolCallId, tool.args);
+        const parent =
+          tool.parentToolCallId === undefined
+            ? undefined
+            : owned.openToolCalls.get(tool.parentToolCallId);
+        owned.openToolCalls.set(tool.toolCallId, {
+          args: tool.args,
+          displayedByParent: parent?.dispatchedTool === name,
+        });
       }
-      activity = projectAgentToolActivity({
-        ...tool,
-        name: normalizeToolPolicyName(tool.name),
-        args: owned.toolArgsByCallId.get(tool.toolCallId),
-      });
+      const call = owned.openToolCalls.get(tool.toolCallId);
+      activity = projectAgentToolActivity({ ...tool, name, args: call?.args });
+      if (call?.displayedByParent) {
+        event.data.display = false;
+        activity = { ...activity, display: false };
+      } else if (call && activity.name && isToolCallDispatcherName(name)) {
+        call.dispatchedTool = normalizeToolPolicyName(activity.name);
+      }
       if (tool.phase === "result") {
-        owned.toolArgsByCallId.delete(tool.toolCallId);
+        owned.openToolCalls.delete(tool.toolCallId);
       }
     }
     const itemEvent = activity
@@ -412,6 +420,9 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
     if (activity && !ownsPublication()) {
       return invalidEvent();
     }
+    if (request.event.kind === "exec_audit") {
+      return undefined;
+    }
     const write = recordWorkerLiveTrajectoryEvent(owned.trajectoryRecorder, request.event);
     window.trajectoryWrites.add(write);
     void write.then(() => window.trajectoryWrites.delete(write));
@@ -433,7 +444,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       const failed = await publish(window, publication, buffered !== undefined);
       if (failed?.details.reason === "capacity-exceeded" && buffered) {
         // Keep the ordered tail retryable while the active prefix claim drains.
-        // Later gaps still hit windowSize/maxPendingBytes and force normal resync.
+        // Later gaps still hit the sequence/byte bounds and force normal resync.
         return { ok: true, result: { ackedSeq: window.ackedSeq } };
       }
       if (buffered && window.pending.delete(request.seq)) {
@@ -504,7 +515,7 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
       return { ok: true, result: { ackedSeq: window.ackedSeq } };
     }
     const sizeBytes = Buffer.byteLength(JSON.stringify(params.request.event), "utf8");
-    if (window.pendingBytes + sizeBytes > maxPendingBytes) {
+    if (window.pendingBytes + sizeBytes > DEFAULT_MAX_PENDING_BYTES) {
       return resyncWindow(window);
     }
     window.pending.set(seq, {

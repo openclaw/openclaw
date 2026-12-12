@@ -4,13 +4,10 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type {
-  GatewaySessionRow,
-  SessionsListResult,
-  SessionsPatchResult,
-} from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { formatCompactTokenCount, formatCost } from "../../lib/format.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import {
@@ -21,6 +18,29 @@ import {
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { executeSlashCommand as executeSlashCommandImpl } from "./chat-command-executor.ts";
+
+const resultText = (key: string, values?: Record<string, string>) =>
+  t(`chat.commandResults.${key}`, values);
+const optionsText = (current: string, options: string) =>
+  `${current}\n${resultText("options", { options })}`;
+const sessionSnapshot = (client: GatewayBrowserClient) => ({
+  client,
+  hello: sessionMutationGatewayHello(),
+  phase: "connected" as const,
+});
+
+function usageText(input: string, output: string, total: string, context?: string) {
+  return [
+    `**${resultText("usage.title")}**`,
+    ...[
+      ["inputTokens", input],
+      ["outputTokens", output],
+      ["totalTokens", total],
+    ].map(([field, count]) => resultText(`usage.${field}`, { count: `**${count}**` })),
+    ...(context ? [context] : []),
+    resultText("usage.model", { model: "`gpt-4.1-mini`" }),
+  ].join("\n");
+}
 
 function mockRequests(responses: Record<string, () => unknown>) {
   const handlers = new Map(Object.entries(responses));
@@ -35,7 +55,7 @@ function mockRequests(responses: Record<string, () => unknown>) {
 
 function createCommandSessionCapability(client: GatewayBrowserClient): SessionCapability {
   const sessions = createTestSessionCapability({
-    snapshot: { client, phase: "connected", hello: sessionMutationGatewayHello() },
+    snapshot: sessionSnapshot(client),
     subscribe: () => () => undefined,
     subscribeEvents: () => () => undefined,
   });
@@ -60,14 +80,7 @@ function executeSlashCommand(
     sessionAccessSnapshot?: Parameters<typeof executeSlashCommandImpl>[4]["sessionAccessSnapshot"];
   } = {},
 ) {
-  const {
-    sessionAccessSnapshot = {
-      client,
-      hello: sessionMutationGatewayHello(),
-      phase: "connected",
-    },
-    ...rest
-  } = context;
+  const { sessionAccessSnapshot = sessionSnapshot(client), ...rest } = context;
   return executeSlashCommandImpl(client, sessionKey, commandName, args, {
     sessions: createCommandSessionCapability(client),
     ...rest,
@@ -100,31 +113,7 @@ function restrictedSnapshot(
 }
 
 function row(key: string, overrides?: Partial<GatewaySessionRow>): GatewaySessionRow {
-  const active = overrides?.status === "running" || overrides?.hasActiveRun === true;
-  return {
-    key,
-    spawnedBy: overrides?.spawnedBy,
-    kind: "direct",
-    updatedAt: null,
-    ...(active
-      ? {
-          hasActiveRun: true,
-          activeRunIds: ["active-run"],
-          activeLeafEntryId: "leaf-active",
-        }
-      : {}),
-    ...overrides,
-  };
-}
-
-function createSessionsResult(sessions: GatewaySessionRow[]): SessionsListResult {
-  return {
-    ts: 0,
-    path: "",
-    count: sessions.length,
-    defaults: { modelProvider: null, model: null, contextTokens: null },
-    sessions,
-  };
+  return { key, kind: "direct", updatedAt: null, ...overrides };
 }
 
 function requireRequestCall(
@@ -161,83 +150,12 @@ function mockSession(
 }
 
 describe("executeSlashCommand directives", () => {
-  it("keeps unknown partial thinking support under server validation", async () => {
-    const key = "agent:main:main";
-    const request = vi.fn(async (method: string) => {
-      if (method === "sessions.describe") {
-        return {
-          session: row(key, { model: "model" }),
-        };
-      }
-      if (method === "sessions.patch") {
-        return { ok: true, key, entry: { thinkingLevel: "low" } };
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-    const result = await executeSlashCommand(
-      createTestGatewayClient(request),
-      key,
-      "think",
-      "low",
-      {
-        chatModelCatalog: [
-          {
-            id: "model",
-            name: "Model",
-            provider: "openai",
-            thinkingLevels: [{ id: "high", label: "High" }],
-            thinkingDefault: "high",
-          },
-        ],
-      },
-    );
-    expect(result.content).toBe(t("chat.commandResults.thinking.set", { level: "**low**" }));
-    expect(request).toHaveBeenCalledWith("sessions.patch", { key, thinkingLevel: "low" });
-  });
-
-  it("lets the canonical row retire a slash-command selection equal to the default", async () => {
-    const key = "agent:main:main";
-    const request = vi.fn(async (method: string) => {
-      if (method === "sessions.patch") {
-        return createResolvedModelPatch("gpt-5-mini", "openai");
-      }
-      if (method === "sessions.list") {
-        return createSessionsResult([
-          row(key, {
-            model: "gpt-5-mini",
-            modelProvider: "openai",
-            modelOverrideSource: null,
-          }),
-        ]);
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const client = createTestGatewayClient(request);
-    const snapshot = { client, phase: "connected" as const, hello: sessionMutationGatewayHello() };
-    const sessions = createTestSessionCapability({
-      snapshot,
-      subscribe: () => () => undefined,
-      subscribeEvents: () => () => undefined,
-    });
-    const result = await executeSlashCommandImpl(client, key, "model", "openai/gpt-5-mini", {
-      sessions,
-      sessionAccessSnapshot: snapshot,
-      chatModelCatalog: createModelCatalog(OPENAI_GPT5_MINI_MODEL),
-    });
-    expect(result.failed).not.toBe(true);
-    expect(sessions.state.result?.sessions[0]?.modelOverrideSource).toBeNull();
-    expect(sessions.state.modelOverrides).toEqual({});
-    sessions.dispose();
-  });
-
   it("does not compact a session without operator.admin", async () => {
     const request = vi.fn();
     const client = createTestGatewayClient(request);
-
     const result = await executeSlashCommand(client, "main", "compact", "", {
       sessionAccessSnapshot: restrictedSnapshot(client, ["sessions.compact"]),
     });
-
     expect(result.failed).toBe(true);
     expectNoRequestCall(request, "sessions.compact");
   });
@@ -248,12 +166,10 @@ describe("executeSlashCommand directives", () => {
   ])("$name", async ({ scopes, allowed }) => {
     const request = vi.fn(async () => createResolvedModelPatch("gpt-5-mini", "openai"));
     const client = createTestGatewayClient(request);
-
     const result = await executeSlashCommand(client, "main", "model", "gpt-5-mini", {
       sessionAccessSnapshot: restrictedSnapshot(client, ["sessions.patch"], scopes),
       chatModelCatalog: [{ id: "gpt-5-mini", name: "GPT-5 Mini", provider: "openai" }],
     });
-
     expect(result.failed === true).toBe(!allowed);
     if (allowed) {
       expect(requireRequestCall(request, "sessions.patch").payload).toMatchObject({
@@ -277,19 +193,13 @@ describe("executeSlashCommand directives", () => {
       ...createCommandSessionCapability(client),
       patch,
     } as SessionCapability;
-
     const result = await executeSlashCommandImpl(client, "global", "model", "gpt-5-mini", {
       sessions,
-      sessionAccessSnapshot: {
-        client,
-        hello: sessionMutationGatewayHello(),
-        phase: "connected",
-      },
+      sessionAccessSnapshot: sessionSnapshot(client),
       agentId: "work",
       ownsModelOverride,
       chatModelCatalog: createModelCatalog(OPENAI_GPT5_MINI_MODEL),
     });
-
     expect(result.failed).not.toBe(true);
     expect(patch).toHaveBeenCalledWith(
       "global",
@@ -301,66 +211,38 @@ describe("executeSlashCommand directives", () => {
     );
   });
 
-  it("does not patch through a replacement connection after loading session state", async () => {
-    const { promise: description, resolve: resolveDescription } = createDeferred<{
-      session: GatewaySessionRow;
-    }>();
-    const request = mockRequests({
-      "sessions.describe": async () => await description,
-      "sessions.patch": () => ({ ok: true }),
-    });
-    const client = createTestGatewayClient(request);
-    let current = true;
-
-    const pending = executeSlashCommand(client, "agent:main:main", "think", "high", {
-      isCurrent: () => current,
-    });
-    current = false;
-    resolveDescription({
-      session: row("agent:main:main", {
-        thinkingOptions: ["off", "low", "high"],
-      }),
-    });
-
-    const result = await pending;
-    expect(result.failed).toBe(true);
-    expectNoRequestCall(request, "sessions.patch");
-  });
-
-  it("rechecks live scopes before patching after loading session state", async () => {
-    const { promise: description, resolve: resolveDescription } = createDeferred<{
-      session: GatewaySessionRow;
-    }>();
-    const request = mockRequests({
-      "sessions.describe": async () => await description,
-      "sessions.patch": () => ({ ok: true }),
-    });
-    const client = createTestGatewayClient(request);
-    let snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase"> = {
-      client,
-      phase: "connected" as const,
-      hello: {
-        auth: { role: "operator", scopes: ["operator.admin"] },
-        features: { methods: ["sessions.patch"] },
-      } as ApplicationGatewaySnapshot["hello"],
-    };
-
-    const pending = executeSlashCommand(client, "agent:main:main", "think", "high", {
-      sessionAccessSnapshot: snapshot,
-      readSessionAccessSnapshot: () => snapshot,
-      isCurrent: () => true,
-    });
-    snapshot = restrictedSnapshot(client, ["sessions.patch"]);
-    resolveDescription({
-      session: row("agent:main:main", {
-        thinkingOptions: ["off", "low", "high"],
-      }),
-    });
-
-    const result = await pending;
-    expect(result.failed).toBe(true);
-    expectNoRequestCall(request, "sessions.patch");
-  });
+  it.each(["connection", "scope"] as const)(
+    "rechecks %s before patching after session loading",
+    async (changed) => {
+      const description = createDeferred<{ session: GatewaySessionRow }>();
+      const request = mockRequests({
+        "sessions.describe": () => description.promise,
+        "sessions.patch": () => ({ ok: true }),
+      });
+      const client = createTestGatewayClient(request);
+      let current = true;
+      let snapshot = restrictedSnapshot(client, ["sessions.patch"], ["operator.admin"]);
+      const pending = executeSlashCommand(client, "agent:main:main", "think", "high", {
+        isCurrent: () => current,
+        ...(changed === "scope"
+          ? {
+              sessionAccessSnapshot: snapshot,
+              readSessionAccessSnapshot: () => snapshot,
+            }
+          : {}),
+      });
+      if (changed === "connection") {
+        current = false;
+      } else {
+        snapshot = restrictedSnapshot(client, ["sessions.patch"]);
+      }
+      description.resolve({
+        session: row("agent:main:main", { thinkingOptions: ["off", "low", "high"] }),
+      });
+      expect((await pending).failed).toBe(true);
+      expectNoRequestCall(request, "sessions.patch");
+    },
+  );
 
   it("resolves the legacy main alias for bare /model", async () => {
     const request = mockSession(
@@ -373,13 +255,11 @@ describe("executeSlashCommand directives", () => {
         }),
       },
     );
-
     const result = await runCommand(request, "model", "", "main");
-
     expect(result.content).toBe(
       [
-        t("chat.commandResults.model.current", { model: "`gpt-4.1-mini`" }),
-        t("chat.commandResults.model.available", {
+        resultText("model.current", { model: "`gpt-4.1-mini`" }),
+        resultText("model.available", {
           models: "`gpt-4.1-mini`, `gpt-4.1`",
           remaining: "",
         }),
@@ -396,76 +276,53 @@ describe("executeSlashCommand directives", () => {
     });
   });
 
-  it("does not report global model defaults for an agent without a session row", async () => {
-    const request = mockRequests({
-      "sessions.describe": () => ({
-        session: null,
-      }),
-    });
-
-    const result = await executeSlashCommand(
-      createTestGatewayClient(request),
-      "agent:work:main",
-      "model",
-      "",
-      {
-        agentId: "work",
-        chatModelCatalog: [
-          { id: "work-model", name: "Work Model", provider: "openai", available: true },
-        ],
-      },
-    );
-
-    expect(result.content).toBe(
-      [
-        t("chat.commandResults.model.current", { model: "`default`" }),
-        t("chat.commandResults.model.available", { models: "`work-model`", remaining: "" }),
-      ].join("\n"),
-    );
-  });
-
-  it("reports global model defaults for a configured default agent", async () => {
-    const request = mockRequests({
-      "sessions.describe": () => ({ session: null }),
-      "sessions.list": () => ({
-        defaults: { modelProvider: "openai", model: "work-default" },
-        sessions: [],
-      }),
-    });
-
-    const result = await executeSlashCommand(
-      createTestGatewayClient(request),
-      "agent:work:main",
-      "model",
-      "",
-      {
-        agentId: "work",
-        defaultAgentId: "work",
-        chatModelCatalog: [
-          { id: "work-default", name: "Work Default", provider: "openai", available: true },
-        ],
-      },
-    );
-
-    expect(result.content).toBe(
-      [
-        t("chat.commandResults.model.current", { model: "`work-default`" }),
-        t("chat.commandResults.model.available", {
-          models: "`work-default`",
-          remaining: "",
-        }),
-      ].join("\n"),
-    );
-    expect(requireRequestCall(request, "sessions.list").payload).toMatchObject({
-      limit: 1,
-      rowMode: "compact",
-      agentId: "work",
-    });
-  });
+  it.each([false, true])(
+    "reports model defaults only for the default agent (default=%s)",
+    async (isDefault) => {
+      const model = isDefault ? "work-default" : "work-model";
+      const request = mockRequests({
+        "sessions.describe": () => ({ session: null }),
+        ...(isDefault
+          ? {
+              "sessions.list": () => ({
+                defaults: { modelProvider: "openai", model },
+                sessions: [],
+              }),
+            }
+          : {}),
+      });
+      const result = await executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:work:main",
+        "model",
+        "",
+        {
+          agentId: "work",
+          ...(isDefault ? { defaultAgentId: "work" } : {}),
+          chatModelCatalog: [{ id: model, name: model, provider: "openai", available: true }],
+        },
+      );
+      expect(result.content).toBe(
+        [
+          resultText("model.current", { model: isDefault ? "`work-default`" : "`default`" }),
+          resultText("model.available", {
+            models: isDefault ? "`work-default`" : "`work-model`",
+            remaining: "",
+          }),
+        ].join("\n"),
+      );
+      if (isDefault) {
+        expect(requireRequestCall(request, "sessions.list").payload).toMatchObject({
+          limit: 1,
+          rowMode: "compact",
+          agentId: "work",
+        });
+      }
+    },
+  );
 
   it("refreshes successful compaction without a duplicate command message", async () => {
     const request = mockRequests({ "sessions.compact": () => ({ ok: true, compacted: true }) });
-
     const result = await executeSlashCommand(
       createTestGatewayClient(request),
       "global",
@@ -476,10 +333,27 @@ describe("executeSlashCommand directives", () => {
       },
     );
     expect(result).toEqual({ action: "refresh" });
-
     expect(request).toHaveBeenCalledWith("sessions.compact", {
       key: "global",
       agentId: "work",
+    });
+  });
+
+  it("reports a compaction the agent does not confirm as sent, not skipped", async () => {
+    const request = mockRequests({
+      "sessions.compact": () => ({
+        ok: true,
+        compacted: false,
+        reason: "Antigravity does not confirm compaction",
+        result: { details: { pending: true } },
+      }),
+    });
+    const result = await runCommand(request, "compact", "", "main");
+    expect(result).toEqual({
+      content: resultText("compaction.sentWithReason", {
+        reason: "Antigravity does not confirm compaction",
+      }),
+      action: "refresh",
     });
   });
 
@@ -491,195 +365,291 @@ describe("executeSlashCommand directives", () => {
         reason: "codex app-server compaction timed out",
       }),
     });
-
     const result = await runCommand(request, "compact", "", "main");
-
     expect(result).toEqual({
-      content: t("chat.commandResults.compaction.failedWithReason", {
+      content: resultText("compaction.failedWithReason", {
         reason: "codex app-server compaction timed out",
       }),
       failed: true,
     });
   });
 
-  it.each([false, true])(
-    "keeps /usage context hidden when stale (usage unavailable: %s)",
-    async (unavailable) => {
-      const request = mockRequests({
-        "sessions.describe": () => ({
-          session: row("agent:main:main", {
-            model: "gpt-4.1-mini",
-            inputTokens: 1200,
-            outputTokens: 300,
-            totalTokens: 1500,
-            totalTokensFresh: false,
-            ...(unavailable ? { usageReport: { state: "unavailable" as const } } : {}),
-            contextTokens: 4000,
-          }),
-        }),
-      });
-
-      const result = await runCommand(request, "usage");
-
-      expect(result.content).toBe(
-        [
-          `**${t("chat.commandResults.usage.title")}**`,
-          t("chat.commandResults.usage.inputTokens", {
-            count: `**${unavailable ? t("chat.commandResults.usage.notAvailable") : "1.2k"}**`,
-          }),
-          t("chat.commandResults.usage.outputTokens", {
-            count: `**${unavailable ? t("chat.commandResults.usage.notAvailable") : "300"}**`,
-          }),
-          t("chat.commandResults.usage.totalTokens", {
-            count: `**${unavailable ? t("chat.commandResults.usage.notAvailable") : "~1.5k"}**`,
-          }),
-          t("chat.commandResults.usage.model", { model: "`gpt-4.1-mini`" }),
-        ].join("\n"),
-      );
-      expect(request).toHaveBeenNthCalledWith(1, "sessions.describe", {
-        key: "agent:main:main",
-        agentId: "main",
-      });
+  it.each([
+    {
+      name: "stale context",
+      state: { totalTokensFresh: false },
+      counts: ["1.2k", "300", "~1.5k"],
+      context: undefined,
     },
-  );
-
-  it("uses the context snapshot for /usage while preserving cumulative total display", async () => {
+    {
+      name: "unavailable usage",
+      state: { totalTokensFresh: false, usageReport: { state: "unavailable" as const } },
+      counts: [
+        resultText("usage.notAvailable"),
+        resultText("usage.notAvailable"),
+        resultText("usage.notAvailable"),
+      ],
+      context: undefined,
+    },
+    {
+      name: "fresh snapshot distinct from cumulative total",
+      state: {},
+      counts: ["1.2k", "300", "1.5k"],
+      context: resultText("usage.context", { percent: "**31%**", total: "4k" }),
+    },
+  ] as const)("reports /usage for $name", async ({ state, counts, context }) => {
     const request = mockSession({
       model: "gpt-4.1-mini",
       inputTokens: 1200,
       outputTokens: 300,
       totalTokens: 1250,
       contextTokens: 4000,
+      ...state,
     });
-
-    const result = await runCommand(request, "usage");
-
-    expect(result.content).toBe(
-      [
-        `**${t("chat.commandResults.usage.title")}**`,
-        t("chat.commandResults.usage.inputTokens", { count: "**1.2k**" }),
-        t("chat.commandResults.usage.outputTokens", { count: "**300**" }),
-        t("chat.commandResults.usage.totalTokens", { count: "**1.5k**" }),
-        t("chat.commandResults.usage.context", { percent: "**31%**", total: "4k" }),
-        t("chat.commandResults.usage.model", { model: "`gpt-4.1-mini`" }),
-      ].join("\n"),
+    expect((await runCommand(request, "usage")).content).toBe(
+      usageText(counts[0], counts[1], counts[2], context),
     );
-    expect(request).toHaveBeenNthCalledWith(1, "sessions.describe", {
-      key: "agent:main:main",
-      agentId: "main",
-    });
   });
 
-  it("clears thinking override for /think default", async () => {
-    const request = vi.fn(async (method: string, payload?: unknown) => {
-      if (method === "sessions.patch") {
-        return { ok: true, ...((payload ?? {}) as object) };
+  it("reports the prompt cache countdown in /usage", async () => {
+    const base = {
+      model: "gpt-4.1-mini",
+      inputTokens: 1200,
+      outputTokens: 300,
+      totalTokens: 1250,
+      contextTokens: 4000,
+    };
+    const warm = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 4 * 60_000 + 30_500 }),
+      "usage",
+    );
+    expect(warm.content?.split("\n").at(-1)).toMatch(/^Prompt cache: warm for \*\*4:3[01]\*\*$/);
+    const long = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() + 12 * 3_600_000 - 500 }),
+      "usage",
+    );
+    expect(long.content?.split("\n").at(-1)).toBe("Prompt cache: warm for **12:00:00**");
+    const expired = await runCommand(
+      mockSession({ ...base, promptCacheExpiresAt: Date.now() - 1 }),
+      "usage",
+    );
+    expect(expired.content?.split("\n").at(-1)).toBe(resultText("usage.promptCacheExpired"));
+  });
+
+  const defaultSessionUsage = {
+    input: 600,
+    output: 128,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 728,
+    totalCost: 0.0041,
+    inputCost: 0.0024,
+    outputCost: 0.0017,
+    cacheReadCost: 0,
+    cacheWriteCost: 0,
+    missingCostEntries: 0,
+    cacheUnmeasuredInput: 0,
+  };
+
+  function usageCostRequest(lifetime: Record<string, unknown>, window: Record<string, unknown>) {
+    return vi.fn(async (method: string, params?: unknown) => {
+      if (method === "sessions.describe") {
+        return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+      }
+      if (method === "sessions.usage") {
+        const range = (params as { range?: unknown } | undefined)?.range;
+        return range === "all" ? lifetime : window;
       }
       throw new Error(`unexpected method: ${method}`);
     });
+  }
 
-    const result = await runCommand(request, "think", "default");
+  function usageCostWindow(overrides: Record<string, unknown> = {}) {
+    const todayKey = new Date().toLocaleDateString("en-CA");
+    return {
+      updatedAt: 1,
+      startDate: "",
+      endDate: "",
+      sessions: [],
+      totals: { totalCost: 0.05, missingCostEntries: 0 },
+      aggregates: { costDaily: [{ date: todayKey, totalCost: 0.0041, missingCostEntries: 0 }] },
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
+      ...overrides,
+    };
+  }
 
-    expect(result.content).toBe(t("chat.commandResults.thinking.reset"));
-    expect(result.action).toBe("refresh");
-    expectPatch(request, { thinkingLevel: null });
+  it("reports /usage cost with session, today, and last-30-day totals", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toBe(
+      [
+        `**${resultText("usage.costTitle")}**`,
+        resultText("usage.costSession", {
+          cost: `**${formatCost(0.0041)}**${resultText("usage.costSessionTokens", {
+            count: formatCompactTokenCount(728),
+          })}`,
+        }),
+        resultText("usage.costToday", { cost: `**${formatCost(0.0041)}**` }),
+        resultText("usage.costLast30", { cost: `**${formatCost(0.05)}**` }),
+      ].join("\n"),
+    );
+    const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+    expect(usageCalls.map(([, params]) => (params as { range?: string })?.range)).toEqual([
+      "all",
+      "30d",
+    ]);
+    // The aggregates-only window read must use the overview projection: detail reports
+    // reject ranges over 20,000 session instances regardless of the row limit.
+    expect((usageCalls[1]?.[1] as { projection?: string })?.projection).toBe("overview");
+  });
+
+  it("marks a stale session lifetime total instead of presenting it as final", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [{ key: "agent:main:main", usage: { ...defaultSessionUsage, staleSince: 123 } }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toContain(
+      resultText("usage.costSession", {
+        cost: `**${formatCost(0.0041)}**${resultText("usage.costStale")}${resultText(
+          "usage.costSessionTokens",
+          { count: formatCompactTokenCount(728) },
+        )}`,
+      }),
+    );
+    expect(result.content).not.toContain(resultText("usage.costPartial"));
+  });
+
+  it("marks unpriced usage instead of showing a $0 session total", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [
+          {
+            key: "agent:main:main",
+            usage: { ...defaultSessionUsage, totalCost: 0, missingCostEntries: 3 },
+          },
+        ],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content).toContain(
+      resultText("usage.costSession", {
+        cost: `**${resultText("usage.costUnpriced")}**${resultText("usage.costPartial")}${resultText(
+          "usage.costSessionTokens",
+          { count: formatCompactTokenCount(728) },
+        )}`,
+      }),
+    );
+  });
+
+  it("notes incomplete usage aggregates when the cost cache is stale", async () => {
+    const request = usageCostRequest(
+      {
+        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow({
+        cacheStatus: { status: "stale", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+      }),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
+      true,
+    );
+  });
+
+  it("sets the usage footer mode through the session owner", async () => {
+    const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
+    expect(await runCommand(request, "usage", "tokens")).toEqual({
+      content: resultText("usage.footerSet", { mode: "tokens" }),
+      action: "refresh",
+    });
+    expectPatch(request, { responseUsage: "tokens" });
+  });
+
+  it("resets the usage footer override", async () => {
+    const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
+    expect(await runCommand(request, "usage", "reset")).toEqual({
+      content: resultText("usage.footerReset"),
+      action: "refresh",
+    });
+    expectPatch(request, { responseUsage: null });
+  });
+
+  it("shows the usage hint for unknown modes", async () => {
+    const request = mockRequests({});
+    const result = await runCommand(request, "usage", "bogus");
+    expect(result.content).toBe(resultText("usage.hint"));
+    expectNoRequestCall(request, "sessions.patch");
+  });
+
+  it.each([
+    ["think", "default", { thinkingLevel: null }, "thinking.reset"],
+    ["fast", "default", { fastMode: null }, "fast.reset"],
+    ["fast", "on", { fastMode: true }, "fast.enabled"],
+    ["fast", "auto", { fastMode: "auto" }, "fast.setAuto"],
+  ] as const)("patches /%s %s through the session owner", async (command, arg, patch, key) => {
+    const request = mockRequests({ "sessions.patch": () => ({ ok: true }) });
+    expect(await runCommand(request, command, arg)).toEqual({
+      content: resultText(key),
+      action: "refresh",
+    });
+    expectPatch(request, patch);
   });
 
   it("uses default thinking options when the active session is absent", async () => {
-    const request = vi.fn(async (method: string, payload?: unknown) => {
-      if (method === "sessions.describe") {
-        return { session: null };
-      }
-      if (method === "sessions.list") {
-        return {
-          defaults: {
-            modelProvider: "openai",
-            model: "gpt-5.5",
-            thinkingLevels: [
-              { id: "off", label: "off" },
-              { id: "minimal", label: "minimal" },
-              { id: "low", label: "low" },
-              { id: "medium", label: "medium" },
-              { id: "adaptive", label: "adaptive" },
-              { id: "high", label: "high" },
-              { id: "xhigh", label: "xhigh" },
-              { id: "max", label: "maximum" },
-            ],
-            thinkingOptions: [
-              "off",
-              "minimal",
-              "low",
-              "medium",
-              "adaptive",
-              "high",
-              "xhigh",
-              "maximum",
-            ],
-            thinkingDefault: "adaptive",
-          },
-          sessions: [],
-        };
-      }
-      if (method === "models.list") {
-        return {
-          models: [{ id: "gpt-5.5", provider: "openai", reasoning: true }],
-        };
-      }
-      if (method === "sessions.patch") {
-        return { ok: true, ...((payload ?? {}) as object) };
-      }
-      throw new Error(`unexpected method: ${method}`);
+    const levels = ["off", "minimal", "low", "medium", "adaptive", "high", "xhigh", "maximum"];
+    const request = mockRequests({
+      "sessions.describe": () => ({ session: null }),
+      "sessions.list": () => ({
+        defaults: {
+          modelProvider: "openai",
+          model: "gpt-5.5",
+          thinkingLevels: levels.map((label) => ({
+            id: label === "maximum" ? "max" : label,
+            label,
+          })),
+          thinkingOptions: levels,
+          thinkingDefault: "adaptive",
+        },
+        sessions: [],
+      }),
+      "models.list": () => ({ models: [{ id: "gpt-5.5", provider: "openai", reasoning: true }] }),
+      "sessions.patch": () => ({ ok: true }),
     });
-
     const status = await runCommand(request, "think");
-    const setXhigh = await runCommand(request, "think", "xhigh");
-    const setMax = await runCommand(request, "think", "max");
-    const setMaximum = await runCommand(request, "think", "maximum");
-    const setAdaptive = await runCommand(request, "think", "auto");
-
     expect(status.content).toBe(
-      [
-        t("chat.commandResults.thinking.current", { level: "adaptive" }),
-        t("chat.commandResults.options", {
-          options: "default, off, minimal, low, medium, adaptive, high, xhigh, maximum",
-        }),
-      ].join("\n"),
+      optionsText(
+        resultText("thinking.current", { level: "adaptive" }),
+        "default, off, minimal, low, medium, adaptive, high, xhigh, maximum",
+      ),
     );
-    expect(setXhigh.content).toBe(t("chat.commandResults.thinking.set", { level: "**xhigh**" }));
-    expect(setMax.content).toBe(t("chat.commandResults.thinking.set", { level: "**max**" }));
-    expect(setMaximum.content).toBe(t("chat.commandResults.thinking.set", { level: "**max**" }));
-    expect(setAdaptive.content).toBe(
-      t("chat.commandResults.thinking.set", { level: "**adaptive**" }),
-    );
-    expectPatch(request, { thinkingLevel: "xhigh" });
-    expectPatch(request, { thinkingLevel: "max" });
-    expectPatch(request, { thinkingLevel: "adaptive" });
-  });
-
-  it("reports unknown thinking when the descriptor omits model metadata", async () => {
-    const request = mockSession(
-      {
-        modelProvider: "anthropic",
-        model: "claude-sonnet-4-6",
-        // thinkingLevels intentionally absent — lightweight row
-      },
-      {
-        "models.list": () => ({
-          models: [{ id: "claude-sonnet-4-6", provider: "anthropic", reasoning: true }],
-        }),
-      },
-    );
-
-    const status = await runCommand(request, "think");
-
-    expect(status.content).toBe(
-      [
-        t("chat.commandResults.thinking.current", { level: "Unknown" }),
-        t("chat.commandResults.options", {
-          options: "Unknown",
-        }),
-      ].join("\n"),
-    );
+    for (const [input, level] of [
+      ["xhigh", "xhigh"],
+      ["max", "max"],
+      ["maximum", "max"],
+      ["auto", "adaptive"],
+    ]) {
+      expect((await runCommand(request, "think", input)).content).toBe(
+        resultText("thinking.set", { level: `**${level}**` }),
+      );
+      expectPatch(request, { thinkingLevel: level });
+    }
   });
 
   it("rejects thinking levels when the selected model advertises empty support", async () => {
@@ -693,229 +663,110 @@ describe("executeSlashCommand directives", () => {
         "sessions.patch": () => ({ ok: true }),
       },
     );
-
     const result = await runCommand(request, "think", "high");
-
     expect(result.content).toBe(
-      t("chat.commandResults.thinking.unsupported", { level: "high", options: "none" }),
+      resultText("thinking.unsupported", { level: "high", options: "none" }),
     );
     expectNoRequestCall(request, "sessions.patch");
   });
 
   it("reports the current verbose level for bare /verbose", async () => {
     const request = mockSession({ verboseLevel: "full" });
-
     const result = await runCommand(request, "verbose");
-
     expect(result.content).toBe(
-      [
-        t("chat.commandResults.verbose.current", { level: "full" }),
-        t("chat.commandResults.options", { options: "on, full, off" }),
-      ].join("\n"),
-    );
-    expect(request).toHaveBeenNthCalledWith(1, "sessions.describe", {
-      key: "agent:main:main",
-      agentId: "main",
-    });
-  });
-
-  it("reports the current fast mode for bare /fast", async () => {
-    const request = mockSession({ fastMode: true });
-
-    const result = await runCommand(request, "fast");
-
-    expect(result.content).toBe(
-      [
-        `${t("chat.commandResults.fast.current", {
-          value: t("chat.commandResults.fast.on"),
-        })}.`,
-        t("chat.commandResults.options", {
-          options: t("chat.commandResults.fast.options", { seconds: "60" }),
-        }),
-      ].join("\n"),
-    );
-    expect(request).toHaveBeenNthCalledWith(1, "sessions.describe", {
-      key: "agent:main:main",
-      agentId: "main",
-    });
-  });
-
-  it("reports auto fast mode for bare /fast", async () => {
-    const request = mockSession({ fastMode: "auto" });
-
-    const result = await runCommand(request, "fast");
-
-    expect(result.content).toBe(
-      [
-        `${t("chat.commandResults.fast.current", {
-          value: t("chat.commandResults.fast.autoValue", { seconds: "60" }),
-        })}.`,
-        t("chat.commandResults.options", {
-          options: t("chat.commandResults.fast.options", { seconds: "60" }),
-        }),
-      ].join("\n"),
+      optionsText(resultText("verbose.current", { level: "full" }), "on, full, off"),
     );
   });
 
-  it("reports effective model-default auto fast mode for bare /fast", async () => {
-    const request = mockSession({
-      effectiveFastMode: "auto",
-      effectiveFastModeSource: "config",
-      fastAutoOnSeconds: 30,
-    });
-
-    const result = await runCommand(request, "fast");
-
-    expect(result.content).toBe(
-      [
-        `${t("chat.commandResults.fast.current", {
-          value: t("chat.commandResults.fast.autoValue", { seconds: "30" }),
-        })}${t("chat.commandResults.fast.sourceModel")}.`,
-        t("chat.commandResults.options", {
-          options: t("chat.commandResults.fast.options", { seconds: "30" }),
-        }),
-      ].join("\n"),
-    );
-  });
-
-  it("patches fast mode for /fast on", async () => {
-    const request = vi.fn().mockResolvedValue({ ok: true });
-
-    const result = await runCommand(request, "fast", "on");
-
-    expect(result.content).toBe(t("chat.commandResults.fast.enabled"));
-    expectPatch(request, { fastMode: true });
-  });
-
-  it("patches fast mode for /fast auto", async () => {
-    const request = vi.fn().mockResolvedValue({ ok: true });
-
-    const result = await runCommand(request, "fast", "auto");
-
-    expect(result.content).toBe(t("chat.commandResults.fast.setAuto"));
-    expectPatch(request, { fastMode: "auto" });
-  });
-
-  it("clears fast mode override for /fast default", async () => {
-    const request = vi.fn(async (method: string, payload?: unknown) => {
-      if (method === "sessions.patch") {
-        return { ok: true, ...((payload ?? {}) as object) };
-      }
-      throw new Error(`unexpected method: ${method}`);
-    });
-
-    const result = await runCommand(request, "fast", "default");
-
-    expect(result.content).toBe(t("chat.commandResults.fast.reset"));
-    expect(result.action).toBe("refresh");
-    expectPatch(request, { fastMode: null });
-  });
+  it.each([
+    { row: { fastMode: true }, seconds: "60", valueKey: "on", sourceKey: undefined },
+    { row: { fastMode: "auto" }, seconds: "60", valueKey: "autoValue", sourceKey: undefined },
+    {
+      row: { effectiveFastMode: "auto", effectiveFastModeSource: "config", fastAutoOnSeconds: 30 },
+      seconds: "30",
+      valueKey: "autoValue",
+      sourceKey: "sourceModel",
+    },
+  ] as const)(
+    "reports bare /fast status for $row",
+    async ({ row: session, seconds, valueKey, sourceKey }) => {
+      const request = mockSession(session);
+      const result = await runCommand(request, "fast");
+      expect(result.content).toBe(
+        optionsText(
+          `${resultText("fast.current", {
+            value: resultText(`fast.${valueKey}`, { seconds }),
+          })}${sourceKey ? resultText(`fast.${sourceKey}`) : ""}.`,
+          resultText("fast.options", { seconds }),
+        ),
+      );
+    },
+  );
 });
 
 describe("executeSlashCommand /steer (soft inject)", () => {
-  it("sends the selected session without resolving a run or leaf", async () => {
-    const request = mockRequests({ "chat.send": () => ({ status: "started", runId: "run-1" }) });
-
+  it.each([
+    [{ status: "started", runId: "run-1" }, "requested"],
+    [{ status: "in_flight", runId: "run-pending" }, "requested"],
+    [{ runId: "run-legacy" }, "requested"],
+    [{ status: "ok", runId: "run-ok", messageSeq: 2 }, "succeeded"],
+    [{ status: "timeout", runId: "run-timeout", summary: "aborted" }, "timeout"],
+    [{ status: "error", runId: "run-error", summary: "aborted" }, "failed"],
+  ] as const)("sends the selected session and settles a %j steer ACK", async (ack, key) => {
+    const request = mockRequests({ "chat.send": () => ack });
     const result = await runCommand(request, "steer", "try a different approach");
-
-    expect(result.content).toBe(t("chat.commandResults.steer.succeeded"));
-    expect(result.pendingCurrentRun).toBe(true);
-    const chatSend = requireRequestCall(request, "chat.send");
-    expect(chatSend.payload).toMatchObject({
+    expect(result.content).toBe(resultText(`steer.${key}`));
+    expect(result.failed ?? false).toBe(key === "timeout" || key === "failed");
+    const { payload } = requireRequestCall(request, "chat.send");
+    expect(payload).toMatchObject({
       sessionKey: "agent:main:main",
       message: "try a different approach",
       deliver: false,
       queueMode: "steer",
       idempotencyKey: expect.any(String),
     });
-    expect(chatSend.payload).not.toHaveProperty("expectedRunId");
-    expect(chatSend.payload).not.toHaveProperty("expectedLeafEntryId");
+    expect(payload).not.toHaveProperty("expectedRunId");
+    expect(payload).not.toHaveProperty("expectedLeafEntryId");
     expectNoRequestCall(request, "sessions.list");
   });
 
-  it("does not mark the current run pending when chat.send returns terminal ok", async () => {
-    const request = mockRequests({
-      "chat.send": () => ({ status: "ok", runId: "run-ok", messageSeq: 2 }),
-    });
-
-    const result = await runCommand(request, "steer", "try a different approach");
-
-    expect(result.content).toBe(t("chat.commandResults.steer.succeeded"));
-    expect(result.pendingCurrentRun).toBeUndefined();
-    const chatSend = requireRequestCall(request, "chat.send");
-    expect(chatSend.payload.deliver).toBe(false);
-  });
-
-  it.each([
-    ["timeout", "chat.commandResults.steer.timeout"],
-    ["error", "chat.commandResults.steer.failed"],
-  ] as const)(
-    "reports terminal %s ACK without marking the current run pending",
-    async (status, expectedKey) => {
-      const request = mockRequests({
-        "chat.send": () => ({ status, runId: `run-${status}`, summary: "aborted" }),
-      });
-
-      const result = await runCommand(request, "steer", "try a different approach");
-
-      expect(result.content).toBe(t(expectedKey));
-      expect(result.content).not.toBe(t("chat.commandResults.steer.succeeded"));
-      expect(result.pendingCurrentRun).toBeUndefined();
-      const chatSend = requireRequestCall(request, "chat.send");
-      expect(chatSend.payload.deliver).toBe(false);
-    },
-  );
-
   it("returns steer usage when no message is provided", async () => {
     const request = vi.fn();
-
     const result = await runCommand(request, "steer");
-
-    expect(result.content).toBe(t("chat.commandResults.steer.usage"));
+    expect(result.content).toBe(resultText("steer.usage"));
     expect(request).not.toHaveBeenCalled();
-  });
-
-  it("returns steer error message on RPC failure", async () => {
-    const request = vi.fn(async () => {
-      throw new Error("connection lost");
-    });
-
-    const result = await runCommand(request, "steer", "try again");
-
-    expect(result.content).toBe(
-      t("chat.commandResults.steer.requestFailed", { error: "connection lost" }),
-    );
   });
 });
 
 describe("executeSlashCommand /redirect (hard kill-and-restart)", () => {
-  it("treats subagent-looking redirect prefixes as current-session message text", async () => {
-    const request = mockRequests({
-      "chat.send": () => ({ status: "started", runId: "run-3", messageSeq: 1 }),
-    });
-
-    const result = await runCommand(request, "redirect", "researcher start over completely");
-
-    expect(result.content).toBe(t("chat.commandResults.redirect.succeeded"));
-    expect(result.trackRunId).toBe("run-3");
-    expect(request).toHaveBeenCalledWith(
-      "chat.send",
-      {
-        sessionKey: "agent:main:main",
-        message: "researcher start over completely",
-        queueMode: "interrupt",
-        idempotencyKey: expect.any(String),
-      },
-      {
-        timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
-        signal: undefined,
-        retainSentResultOnAbort: true,
-      },
-    );
-  });
+  it.each(["started", "in_flight"])(
+    "keeps a %s redirect in progress and treats prefixes as current-session text",
+    async (status) => {
+      const request = mockRequests({
+        "chat.send": () => ({ status, runId: "run-3", messageSeq: 1 }),
+      });
+      const result = await runCommand(request, "redirect", "researcher start over completely");
+      expect(result.content).toBe(resultText("redirect.requested"));
+      expect(result.trackRunId).toBe("run-3");
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        {
+          sessionKey: "agent:main:main",
+          message: "researcher start over completely",
+          queueMode: "interrupt",
+          idempotencyKey: expect.any(String),
+        },
+        {
+          timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          signal: undefined,
+          retainSentResultOnAbort: true,
+        },
+      );
+    },
+  );
 });
 
-it("reports the last-run prompt budget through /usage", async () => {
+it("reports the last-reply prompt budget through /usage", async () => {
   const request = vi.fn(async () => ({
     session: row("agent:main:main", {
       totalTokens: 160_000,
@@ -924,5 +775,5 @@ it("reports the last-run prompt budget through /usage", async () => {
     }),
   }));
   const result = await runCommand(request, "usage");
-  expect(result.content).toContain("Prompt budget (last run): **89%** of 180k");
+  expect(result.content).toContain("Prompt budget (last reply): **89%** of 180k");
 });

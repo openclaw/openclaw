@@ -7,28 +7,39 @@ import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
 import * as cliGrants from "../../agents/cli-runner/mcp-grant-context.js";
 import * as cronAuthority from "../../agents/cron-creator-authority-context.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import type { SandboxContext } from "../../agents/sandbox/types.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
+import type { PreparedSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
 import * as cronTools from "../../agents/tools/cron-tool.js";
 import * as gatewayCaller from "../../agents/tools/gateway-caller-context.js";
 import * as runtimeConfig from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { loadCronStore } from "../../cron/store.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
+import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import * as mcpGrants from "../mcp-grant-store.js";
 import { json, prepareAdmission, request } from "../mcp-http-request.test-support.js";
 import { getActiveMcpLoopbackRuntime } from "../mcp-http.loopback-runtime.js";
+import { decideTurnGrant } from "../operator-admission.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
+import type { GatewayUiCommandTarget } from "../ui-command-target.types.js";
 import * as cronAdmission from "./cron-creator-authority-admission.js";
 import type { GatewayClient } from "./types.js";
 
@@ -39,20 +50,38 @@ export const cfg = { agents: { entries: { main: {} } } };
 export let stateDir: string;
 export let cron: CronService;
 
-export function installRequesterCronAuthorityTestHooks() {
+/**
+ * Seeds the requester session's creator. Pass an email when the test runs scheduled occurrences:
+ * those check that the creator's recorded human owner exists as a real profile.
+ */
+export function installRequesterCronAuthorityTestHooks(
+  createdActor: SessionCreatedActor | (() => SessionCreatedActor) | string = CREATOR,
+) {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   beforeEach(() => {
+    pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
     stateDir = tempDirs.make("openclaw-requester-cron-authority-");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     runtimeConfig.setRuntimeConfigSnapshot(cfg);
     replaceSessionEntrySync(
       { sessionKey: SESSION },
-      { sessionId: SESSION_ID, updatedAt: 1, lifecycleRevision: "original", createdActor: CREATOR },
+      {
+        sessionId: SESSION_ID,
+        updatedAt: Date.now(),
+        lifecycleRevision: "original",
+        createdActor:
+          typeof createdActor === "string"
+            ? { ...CREATOR, id: ensureProfileForEmail(createdActor).id }
+            : typeof createdActor === "function"
+              ? createdActor()
+              : createdActor,
+      },
     );
   });
 
   afterEach(async () => {
+    pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
     cron?.stop();
     await cron?.waitForIdle();
     revokeRequesterCronAuthority(SESSION);
@@ -63,18 +92,14 @@ export function installRequesterCronAuthorityTestHooks() {
   });
 }
 
-export function admission(
-  runId: string,
-  client: GatewayClient,
-  childSessionKey?: string,
-  isCurrent?: () => boolean,
-) {
+export function admission(runId: string, client: GatewayClient, childSessionKey?: string) {
   return cronAdmission.resolveGatewayCronCreatorAuthorityAdmission({
     runId,
     resolvedSessionKey: SESSION,
     sessionId: SESSION_ID,
     client,
-    isCurrent,
+    // The grant admission gives this client's connect scopes.
+    grant: decideTurnGrant(client.connect.scopes ?? []),
     request: { message: "Update the maintenance automation", idempotencyKey: runId },
     inputProvenance: childSessionKey
       ? {
@@ -83,16 +108,14 @@ export function admission(
           sourceSessionKey: childSessionKey,
         }
       : undefined,
-    hasRestoredCronContinuation: false,
     isOneShotModelRun: false,
-    isRestartRecoveryResumeRun: false,
   });
 }
 
 export type RequesterRun<T> = (
   identity: AgentRuntimeIdentity,
   admittedRun: runContext.AdmittedRunContext,
-  creator?: cronAuthority.CronCreatorAuthorityCapability,
+  creator?: CronCreatorAuthorityCapability,
 ) => Promise<T>;
 
 export async function inRun<T>(
@@ -100,6 +123,8 @@ export async function inRun<T>(
   admitted: cronAdmission.GatewayCronCreatorAuthorityAdmission | undefined,
   run: RequesterRun<T>,
   operatorAuthority?: runContext.AdmittedRunOperatorAuthority,
+  requesterOrigin?: RequesterOrigin,
+  session = { sessionKey: SESSION, sessionId: SESSION_ID },
 ) {
   const runAdmission = prepareAdmission(runId, "requester-cron-test", {
     cfg: runtimeConfig.getRuntimeConfig(),
@@ -112,14 +137,20 @@ export async function inRun<T>(
       runContext.getAdmittedRunDelegatedAuthority(admittedRun),
       "admitted run",
     );
-    registerAgentRunContext(runId, { agentId: "main", sessionKey: SESSION, sessionId: SESSION_ID });
-    const caller = { agentId: "main", sessionKey: SESSION, operationalRunInstance };
+    const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
+    registerAgentRunContext(runId, { agentId, ...session });
+    const caller = {
+      agentId,
+      sessionKey: session.sessionKey,
+      operationalRunInstance,
+      requesterOrigin,
+    };
     const identity: AgentRuntimeIdentity = {
       kind: "agentRuntime",
       ...caller,
       delegatedAuthority: { kind: "local", ...authority },
     };
-    const execute = (creator?: cronAuthority.CronCreatorAuthorityCapability) =>
+    const execute = (creator?: CronCreatorAuthorityCapability) =>
       gatewayCaller.withGatewayToolCallerIdentity({ ...caller, approvalAuthority: authority }, () =>
         run(identity, admittedRun, creator),
       );
@@ -133,8 +164,8 @@ export async function inRun<T>(
         admitted.managementEntitlement,
         admitted.isCurrent,
         undefined,
-        admitted.requesterOwner,
         admitted.callerScopedCreation,
+        admitted,
       ),
       "admitted cron capability",
     );
@@ -161,7 +192,6 @@ export function createCronFixture(
     defaultAgentId: "main",
     log: createNoopLogger(),
     enqueueSystemEvent: vi.fn(),
-    requestHeartbeat: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     listConfiguredChannels,
   });
@@ -182,18 +212,28 @@ export type CreatorTransportTools = {
 };
 
 export async function createCreatorTransportTools(params: {
+  session?: { sessionKey: string; sessionId: string };
   transport: "cli" | "embedded";
+  requesterOrigin?: RequesterOrigin;
   config: OpenClawConfig;
   admitted: runContext.AdmittedRunContext;
-  creator?: cronAuthority.CronCreatorAuthorityCapability;
+  creator?: CronCreatorAuthorityCapability;
   senderIsOwner: boolean;
   workspaceDir?: string;
+  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  sandbox?: SandboxContext;
+  turnSourceChannel?: string;
+  trigger?: string;
+  inputProvenance?: InputProvenance;
+  gatewayUiCommandTarget?: GatewayUiCommandTarget;
+  signal?: AbortSignal;
 }): Promise<CreatorTransportTools> {
   const { transport, config, admitted, creator, senderIsOwner } = params;
   const workspaceDir = params.workspaceDir ?? stateDir;
   const { runId } = admitted.operationalRunInstance;
   const toolsAllow = expectDefined(config.tools?.allow, "fixture tool allowlist");
-  const session = { sessionKey: SESSION, sessionId: SESSION_ID };
+  const session = params.session ?? { sessionKey: SESSION, sessionId: SESSION_ID };
+  const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? "main";
   const toolContext = { ...session, runId, workspaceDir, agentAccountId: "default", senderIsOwner };
   const expectedTools = expect.arrayContaining(
     toolsAllow.map((name) => expect.objectContaining({ name })),
@@ -204,6 +244,7 @@ export async function createCreatorTransportTools(params: {
     const context = cliGrants.buildCliMcpGrantContext({
       run: {
         ...toolContext,
+        requesterOrigin: params.requesterOrigin,
         sessionFile: path.join(workspaceDir, "creator.jsonl"),
         provider: "claude-cli",
         model: "creator-fixture",
@@ -212,7 +253,7 @@ export async function createCreatorTransportTools(params: {
         cronCreatorCallerOrigin: creator?.callerOrigin,
       },
       config,
-      agentId: "main",
+      agentId,
       modelProvider: "anthropic",
       modelId: "creator-fixture",
       requireExplicitMessageTarget: true,
@@ -239,7 +280,7 @@ export async function createCreatorTransportTools(params: {
         {
           token: grant.token,
           captureKey: mcpCapture.captureKey,
-          signal: AbortSignal.timeout(15_000),
+          signal: params.signal ?? AbortSignal.timeout(15_000),
         },
       );
       const message = (await json(response)) as {
@@ -275,11 +316,17 @@ export async function createCreatorTransportTools(params: {
         cronCreatorAuthorityCapability: creator,
         agentAccountId: "default",
         admittedRunContext: admitted,
-        agentId: "main",
+        agentId,
         ...session,
         agentHarnessId: "openclaw",
+        messageChannel: params.turnSourceChannel,
       },
-      async () => gatewayCaller.getGatewayToolCallerIdentity(),
+      async () => {
+        const identity = gatewayCaller.getGatewayToolCallerIdentity();
+        return identity
+          ? { ...identity, gatewayUiCommandTarget: params.gatewayUiCommandTarget }
+          : undefined;
+      },
     ),
     "embedded Gateway caller",
   );
@@ -288,13 +335,17 @@ export async function createCreatorTransportTools(params: {
   const tools = await gatewayCaller.withGatewayToolCallerIdentity(callerIdentity, () =>
     createOpenClawCodingTools({
       config,
-      agentId: "main",
+      agentId,
       ...toolContext,
+      trigger: params.trigger,
+      inputProvenance: params.inputProvenance,
+      sessionPermissionPolicy: params.sessionPermissionPolicy,
+      sandbox: params.sandbox,
       cronCreatorToolAllowlistRef: creatorTools,
       cronCreatorToolAllowlistCaptureRef: creatorCapture,
       toolConstructionPlan: {
         includeBaseCodingTools: toolsAllow.includes("write"),
-        includeShellTools: false,
+        includeShellTools: toolsAllow.includes("exec"),
         includeChannelTools: false,
         includeOpenClawTools: true,
         includePluginTools: false,
@@ -308,6 +359,9 @@ export async function createCreatorTransportTools(params: {
     getPluginToolMeta,
   );
   expect(tools).toEqual(expectedTools);
+  if (toolsAllow.includes("exec")) {
+    expect(creatorTools).toContainEqual({ name: "exec", execOrigin: "openclaw" });
+  }
   return {
     invoke: (name, args) => {
       const tool = expectDefined(

@@ -24,8 +24,8 @@ export type DiscordAudioError = {
   daveRecoveryFailed?: boolean;
 };
 export type DiscordAudioFrame = {
-  pcm: Uint8Array;
-  packet: Uint8Array;
+  pcm: Uint8Array<ArrayBuffer>;
+  packet: Uint8Array<ArrayBuffer>;
   receivedAt: number;
   recordingEpoch: bigint;
 };

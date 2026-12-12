@@ -11,7 +11,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { appendExpectedSessionTranscriptTurn as appendTurn } from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
-import { appendTranscriptMessageSnapshotSync } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptMessageSnapshotSync } from "../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { captureSessionEntryReadSource } from "../config/sessions/session-entry-read-source.js";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
@@ -302,7 +302,7 @@ it("rejects an async prepared message after a foreign transcript write", async (
     });
     const message = { role: "assistant", content: "prepared", idempotencyKey: "prepared" };
     const appending = f.appendTurn(message, prepare, "prepared");
-    await expect(appending).rejects.toThrow("SQLite transcript changed while preparing rewrite");
+    await expect(appending).rejects.toThrow("Transcript changed while preparing rewrite");
     expect(f.messages().map((event) => event.id)).toEqual(["foreign"]);
   });
 });

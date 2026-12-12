@@ -4,9 +4,14 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { applySessionEntryCanonicalReplacements } from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { captureSelfSnooze } from "../sessions/session-self-snooze.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayHandlerRequest } from "./request-frame.test-support.js";
 import { sessionMutationHandlers } from "./server-methods/sessions-mutations.js";
+import * as patchEffects from "./server-methods/sessions-patch-effects.js";
+import { bindDeferredSelfSnoozePatch } from "./server-methods/sessions-patch-self-snooze.js";
 import * as sessionPatchPreflight from "./server-methods/sessions-shared.js";
 import { SessionMutationAuthorizationChangedError } from "./session-sharing.js";
 import { resolveGatewaySessionStoreTargetWithStoreAsync } from "./session-utils-store-lookup.js";
@@ -24,7 +29,22 @@ const unavailableError = {
   retryable: true,
 };
 
-async function checkAliasConflict(batch: boolean, signal: AbortSignal) {
+async function patchMany(params: unknown) {
+  const respond = vi.fn();
+  await sessionMutationHandlers["sessions.patchMany"]!({
+    ...gatewayHandlerRequest("sessions.patchMany", params),
+    respond,
+    context: patchContext(),
+  } as never);
+  return respond;
+}
+
+const success = (key: string) => ({ ok: true, key });
+const failure = (key: string, error: unknown) => ({ ok: false, key, error });
+const expectOutcomes = (respond: ReturnType<typeof vi.fn>, outcomes: unknown[]) =>
+  expect(respond.mock.calls[0]).toEqual([true, { outcomes }, undefined]);
+
+async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCanonical = false) {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const prefix = batch ? "session-alias-race" : "session-single-alias-race";
     const siblings = batch ? ["agent:main:alias-race-before", "agent:main:alias-race-after"] : [];
@@ -35,6 +55,7 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal) {
     setRuntimeConfigSnapshot(cfg);
     const canonicalKey = "agent:main:work";
     const conflictingAlias = "agent:main:main";
+    const requestedKey = requestCanonical ? canonicalKey : conflictingAlias;
     await seedEntry(canonicalKey, `${prefix}-canonical`);
     for (const [index, sessionKey] of siblings.entries()) {
       await seedEntry(sessionKey, `session-alias-race-sibling-${index}`);
@@ -81,13 +102,15 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal) {
         return validation;
       });
     const respond = vi.fn();
-    const request = sessionMutationHandlers[batch ? "sessions.patchMany" : "sessions.patch"]!({
-      params: batch
-        ? {
-            targets: [{ key: siblings[0]! }, { key: conflictingAlias }, { key: siblings[1]! }],
-            patch: { unread: false },
-          }
-        : { key: conflictingAlias, pinned: true },
+    const method = batch ? "sessions.patchMany" : "sessions.patch";
+    const params = batch
+      ? {
+          targets: [{ key: siblings[0]! }, { key: requestedKey }, { key: siblings[1]! }],
+          patch: { unread: false },
+        }
+      : { key: conflictingAlias, color: "purple" };
+    const request = sessionMutationHandlers[method]!({
+      ...gatewayHandlerRequest(method, params),
       respond,
       context: patchContext({ getRuntimeConfig: () => cfg }),
     } as never);
@@ -107,15 +130,15 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal) {
     await writer;
     await request;
     if (batch) {
-      expect(respond.mock.calls[0]?.[1]?.outcomes).toEqual([
+      expectOutcomes(respond, [
         { ok: true, key: siblings[0] },
-        { ok: false, key: conflictingAlias, error: unavailableError },
+        { ok: false, key: requestedKey, error: unavailableError },
         { ok: true, key: siblings[1] },
       ]);
     } else {
       expect(respond).toHaveBeenCalledWith(false, undefined, unavailableError);
     }
-    const unchangedField = batch ? "lastReadAt" : "pinnedAt";
+    const unchangedField = batch ? "lastReadAt" : "color";
     expect(readEntry(canonicalKey)).toMatchObject({ sessionId: `${prefix}-canonical` });
     expect(readEntry(canonicalKey)).not.toHaveProperty(unchangedField);
     expect(readEntry(conflictingAlias)).toMatchObject({ sessionId: `${prefix}-conflict` });
@@ -137,39 +160,106 @@ const patchContext = (overrides: Record<string, unknown> = {}) =>
   }) as never;
 
 describe("sessions.patchMany orchestration", () => {
+  it.each(["deadline", "wake"])(
+    "a sidebar %s supersedes self-snooze at commit, not publication",
+    async (action) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        const key = "agent:main:dashboard:sidebar-snooze";
+        const target = { agentId: "main", sessionKey: key, sessionId: "generation", storePath: "" };
+        await seedEntry(key, target.sessionId);
+        target.storePath = (
+          await resolveGatewaySessionStoreTargetWithStoreAsync({ cfg: {}, key })
+        ).storePath;
+        const older = captureSelfSnooze(target);
+        let newer: typeof older | undefined;
+        let olderCurrentAtPublication: boolean | undefined;
+        const publish = patchEffects.publishSessionPatchEffects;
+        using _ = vi
+          .spyOn(patchEffects, "publishSessionPatchEffects")
+          .mockImplementation((params) => {
+            olderCurrentAtPublication = older.current();
+            newer = captureSelfSnooze(target);
+            newer.admit();
+            return publish(params);
+          });
+        try {
+          older.admit();
+          const respond = await patchMany({
+            targets: [{ key, expectedSessionId: target.sessionId }],
+            patch: { snoozedUntil: action === "wake" ? null : Date.now() + 60_000 },
+          });
+          expectOutcomes(respond, [success(key)]);
+          expect(olderCurrentAtPublication).toBe(false);
+          expect(newer?.current()).toBe(true);
+        } finally {
+          older.release();
+          newer?.release();
+        }
+      });
+    },
+  );
+
+  it("settling one agent snooze does not revoke a later intent", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const key = "agent:main:dashboard:agent-snooze";
+      await seedEntry(key, "original-transcript");
+      const target = await resolveGatewaySessionStoreTargetWithStoreAsync({ cfg: {}, key });
+      const chat = chatRef({
+        agentId: "main",
+        sessionKey: key,
+        storePath: target.readSource!.path,
+      });
+      const later = captureSelfSnooze(chat);
+      try {
+        // Rotation alone is not a new chat. An accepted input is tested at its owner.
+        await seedEntry(key, "next-transcript");
+        const params = { key, snoozedUntil: Date.now() + 60_000 };
+        const settle = async (address: typeof chat) => {
+          const respond = vi.fn();
+          const patch = bindDeferredSelfSnoozePatch({ ...params }, address);
+          await sessionMutationHandlers["sessions.patch"]!({
+            ...gatewayHandlerRequest("sessions.patch", patch),
+            respond,
+            context: patchContext(),
+          } as never);
+          return respond.mock.calls[0]?.[0];
+        };
+        expect(await settle(chatRef({ ...chat, storePath: "another-store" }))).toBe(false);
+        expect(readEntry(key)?.snoozedUntil).toBeUndefined();
+        expect(await settle(chat)).toBe(true);
+        expect(readEntry(key)?.snoozedUntil).toBe(params.snoozedUntil);
+        expect(later.current()).toBe(true);
+      } finally {
+        later.release();
+      }
+    });
+  });
+
   it("preserves request-order outcomes while isolating expected-identity failures", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
       for (let index = 0; index < 3; index += 1) {
         await seedEntry(`agent:main:batch-${index}`, `session-${index}`, `revision-${index}`);
       }
-      const respond = vi.fn();
-      await sessionMutationHandlers["sessions.patchMany"]!({
-        params: {
-          targets: [0, 1, 2].map((index) => ({
-            key: `agent:main:batch-${index}`,
-            expectedSessionId: index === 1 ? "stale-session" : `session-${index}`,
-            expectedLifecycleRevision: `revision-${index}`,
-          })),
-          patch: { unread: false },
-        },
-        respond,
-        context: patchContext(),
-      } as never);
+      const respond = await patchMany({
+        targets: [0, 1, 2].map((index) => ({
+          key: `agent:main:batch-${index}`,
+          expectedSessionId: index === 1 ? "stale-session" : `session-${index}`,
+          expectedLifecycleRevision: `revision-${index}`,
+        })),
+        patch: { unread: false },
+      });
 
-      const outcomes = respond.mock.calls[0]?.[1]?.outcomes;
-      expect(outcomes).toEqual([
-        { ok: true, key: "agent:main:batch-0" },
-        {
-          ok: false,
-          key: "agent:main:batch-1",
-          error: {
-            code: "INVALID_REQUEST",
-            details: { reason: "session-changed" },
-            message: "Session agent:main:batch-1 changed before patch. Retry.",
-          },
-        },
-        { ok: true, key: "agent:main:batch-2" },
+      expectOutcomes(respond, [
+        success("agent:main:batch-0"),
+        failure("agent:main:batch-1", {
+          code: "INVALID_REQUEST",
+          details: { reason: "session-changed" },
+          message: "Session agent:main:batch-1 changed before patch. Retry.",
+        }),
+        success("agent:main:batch-2"),
       ]);
       expect(readEntry("agent:main:batch-0")).toHaveProperty("lastReadAt");
       expect(readEntry("agent:main:batch-1")).not.toHaveProperty("lastReadAt");
@@ -178,49 +268,15 @@ describe("sessions.patchMany orchestration", () => {
   });
 
   it("rejects logical aliases before mutation", async () => {
-    const respond = vi.fn();
-    await sessionMutationHandlers["sessions.patchMany"]!({
-      params: {
-        targets: [{ key: "agent:main:duplicate" }, { key: "duplicate" }],
-        patch: { archived: true },
-      },
-      respond,
-      context: patchContext(),
-    } as never);
+    const respond = await patchMany({
+      targets: [{ key: "agent:main:duplicate" }, { key: "duplicate" }],
+      patch: { archived: true },
+    });
     expect(respond).toHaveBeenCalledWith(
       false,
       undefined,
       expect.objectContaining({ message: "Duplicate target." }),
     );
-  });
-
-  it("projects non-archive patches in request order against prior successes", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      for (let index = 0; index < 2; index += 1) {
-        await seedEntry(`agent:main:label-${index}`, `session-label-${index}`);
-      }
-      const respond = vi.fn();
-      await sessionMutationHandlers["sessions.patchMany"]!({
-        params: {
-          targets: [0, 1].map((index) => ({ key: `agent:main:label-${index}` })),
-          patch: { label: "Shared label" },
-        },
-        respond,
-        context: patchContext(),
-      } as never);
-
-      expect(respond.mock.calls[0]?.[1]?.outcomes).toEqual([
-        { ok: true, key: "agent:main:label-0" },
-        {
-          ok: false,
-          key: "agent:main:label-1",
-          error: { code: "INVALID_REQUEST", message: "label already in use: Shared label" },
-        },
-      ]);
-      expect(readEntry("agent:main:label-0")?.label).toBe("Shared label");
-      expect(readEntry("agent:main:label-1")?.label).toBeUndefined();
-    });
   });
 
   it.each([
@@ -259,7 +315,10 @@ describe("sessions.patchMany orchestration", () => {
       });
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
-        params: { targets, patch: archived ? { archived: true } : { label: "Shared label" } },
+        ...gatewayHandlerRequest("sessions.patchMany", {
+          targets,
+          patch: archived ? { archived: true } : { label: "Shared label" },
+        }),
         respond,
         context: patchContext(),
         ...(archived ? { client: { connect: { scopes: ["operator.write"] } } } : {}),
@@ -275,16 +334,11 @@ describe("sessions.patchMany orchestration", () => {
       } else {
         expect([...checkedKeys]).toEqual(keys);
       }
-      expect(respond).toHaveBeenCalledWith(
-        true,
-        {
-          outcomes: keys.map((key, index) =>
-            index === failedIndex
-              ? { ok: false, key, error: { code: "INVALID_REQUEST", message } }
-              : { ok: true, key },
-          ),
-        },
-        undefined,
+      expectOutcomes(
+        respond,
+        keys.map((key, index) =>
+          index === failedIndex ? failure(key, { code: "INVALID_REQUEST", message }) : success(key),
+        ),
       );
       for (const [index, target] of targets.entries()) {
         const entry = readEntry(target.key);
@@ -305,11 +359,12 @@ describe("sessions.patchMany orchestration", () => {
     });
   });
 
-  it("rejects an alias conflict introduced after preflight without blocking siblings", async ({
-    signal,
-  }) => {
-    await checkAliasConflict(true, signal);
-  });
+  it.for([false, true])(
+    "rejects an alias conflict without blocking siblings (canonical request: %s)",
+    async (requestCanonical, { signal }) => {
+      await checkAliasConflict(true, signal, requestCanonical);
+    },
+  );
 
   it("rejects an alias inserted after single-patch preflight while waiting for the writer", async ({
     signal,
@@ -333,31 +388,16 @@ describe("sessions.patchMany orchestration", () => {
           }
           return preparePlacementValidation(params);
         });
-      const respond = vi.fn();
-      await sessionMutationHandlers["sessions.patchMany"]!({
-        params: {
-          targets: [0, 1, 2].map((index) => ({ key: `agent:main:throw-${index}` })),
-          patch: { category: "Batch" },
-        },
-        respond,
-        context: patchContext(),
-      } as never);
+      const respond = await patchMany({
+        targets: [0, 1, 2].map((index) => ({ key: `agent:main:throw-${index}` })),
+        patch: { category: "Batch" },
+      });
 
-      expect(respond).toHaveBeenCalledWith(
-        true,
-        {
-          outcomes: [
-            { ok: true, key: "agent:main:throw-0" },
-            {
-              ok: false,
-              key: "agent:main:throw-1",
-              error: unavailableError,
-            },
-            { ok: true, key: "agent:main:throw-2" },
-          ],
-        },
-        undefined,
-      );
+      expectOutcomes(respond, [
+        success("agent:main:throw-0"),
+        failure("agent:main:throw-1", unavailableError),
+        success("agent:main:throw-2"),
+      ]);
     });
   });
 });

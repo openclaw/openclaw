@@ -13,6 +13,8 @@ import type {
   SessionEntryArchiveReason,
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type { projectCronRunHistoryPage } from "../../../src/cron/run-history.js";
+import type { CronScriptOffer } from "../../../src/cron/script-offer.js";
 import type { CronListPageResult } from "../../../src/cron/service/list-page-types.js";
 import type { CronStatusSummary } from "../../../src/cron/service/state.js";
 import type { ModelAuthStatusResult } from "../../../src/gateway/server-methods/models-auth-status.types.js";
@@ -23,7 +25,6 @@ import type {
 } from "../../../src/gateway/session-utils.types.js";
 import type {
   GatewayContextWindowOption,
-  GatewayThinkingLevelOption,
   SessionsListResultBase,
   SessionsPatchResultBase,
 } from "../../../src/shared/session-types.js";
@@ -38,9 +39,11 @@ export type {
   AgentsFilesSetResult,
   SessionsFilesGetResult as SessionWorkspaceGetResult,
   SessionsFilesSetResult as SessionWorkspaceSetResult,
+  SessionsFilesStatResult as SessionWorkspaceStatResult,
   CronJob,
   CronRunLogEntry,
   CronScratchGetResult,
+  CronScratchSetResult,
   UpdateAvailable,
   UpdateHoldResult,
   UpdateReportResult,
@@ -76,20 +79,18 @@ export type { ConfigUiHint, ConfigUiHints } from "../../../src/shared/config-ui-
 export type { SessionGoal } from "../../../src/config/sessions/types.js";
 export type { FastMode } from "@openclaw/normalization-core/string-coerce";
 export type {
+  AgentsCreateResult,
   AgentsListResult,
   ModelChoice as ModelCatalogEntry,
   ModelCatalogProviderOutcome,
 } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 export type { SessionRunStatus } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 export type ChannelsStatusSnapshot = ChannelsStatusResult;
-export type ChannelUiMetaEntry = NonNullable<ChannelsStatusResult["channelMeta"]>[number];
 export type ChannelAccountSnapshot = ChannelsStatusResult["channelAccounts"][string][number];
 
 export type ChannelStatus = Omit<ChannelAccountSnapshot, "accountId" | "probe"> & {
   probe?: { ok?: boolean; status?: number | string | null; error?: string | null } | null;
 };
-
-type ConfigSnapshotIssue = { path: string; message: string };
 
 export type ConfigSnapshot = {
   writeError?: ErrorShape;
@@ -105,25 +106,26 @@ export type ConfigSnapshot = {
   resolved?: Record<string, unknown> | null;
   runtimeConfig?: Record<string, unknown> | null;
   config?: Record<string, unknown> | null;
-  issues?: ConfigSnapshotIssue[] | null;
+  issues?: { path: string; message: string }[] | null;
+  warnings?: { path: string; message: string }[] | null;
+  /** Files reached through $include, when the config uses any. */
+  includedPaths?: string[] | null;
 };
 
 export type { PresenceEntry } from "../../../packages/gateway-protocol/src/schema/snapshot.js";
 export type { GatewayWireSessionsDefaults as GatewaySessionsDefaults };
 export type { GatewayAgentRow } from "../../../src/shared/session-types.js";
-export type { GatewayContextWindowOption, GatewayThinkingLevelOption };
+export type { GatewayContextWindowOption };
 
 // The workspace view joins file results with separately fetched artifacts.
 export type SessionWorkspaceListResult = ProtocolSessionsFilesListResult & {
   artifacts?: ProtocolArtifactSummary[];
 };
 
+export type CyberAccessProgram = NonNullable<GatewayWireSessionRow["cyberAccessProgram"]>;
+
 export type GatewaySessionRow = Omit<GatewayWireSessionRow, "archivedBy" | "updatedAt"> &
   Pick<SessionRow, "archivedBy" | "updatedAt"> & {
-    /** Transient UI-owned Swarm note overlays, not persisted session fields. */
-    swarmPhase?: string;
-    swarmPhaseRank?: number;
-    swarmLog?: string;
     icon?: string;
     channelAvatarUrl?: string;
     surface?: string;
@@ -143,8 +145,11 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   icon?: GatewaySessionRow["icon"];
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
+  sidebarRoot?: GatewaySessionRow["sidebarRoot"];
+  snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;
+  pinned?: boolean;
   pinnedAt?: number;
   lastReadAt?: number;
   lastActivityAt?: number;
@@ -163,13 +168,14 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   contextWindow?: string;
   thinkingLevel?: string;
   fastMode?: FastMode;
+  cyberAccessProgram?: CyberAccessProgram;
   verboseLevel?: string;
   reasoningLevel?: string;
   elevatedLevel?: string;
 }> &
   Pick<GatewayWireSessionsPatchResult, "resolved">;
 
-export type { CostUsageSummary, SessionsUsageResult } from "../pages/usage/data-types.ts";
+export type { SessionsUsageResult } from "../pages/usage/data-types.ts";
 
 export type CronRunStatus = NonNullable<ProtocolCronRunLogEntry["status"]>;
 export type CronDeliveryStatus = NonNullable<ProtocolCronRunLogEntry["deliveryStatus"]>;
@@ -179,7 +185,6 @@ export type CronJobsTriggerFilter = NonNullable<CronListParams["trigger"]>;
 export type CronJobsSortBy = NonNullable<CronListParams["sortBy"]>;
 export type CronRunScope = NonNullable<CronRunsParams["scope"]>;
 export type CronRunsStatusValue = NonNullable<CronRunsParams["statuses"]>[number];
-export type CronRunsStatusFilter = NonNullable<CronRunsParams["status"]>;
 export type CronSortDir = NonNullable<CronListParams["sortDir"]>;
 export type CronPayload = ProtocolCronJob["payload"];
 
@@ -192,13 +197,8 @@ export type CronJobsListResult<Row = ProtocolCronJob> = Omit<CronListPageResult,
   jobs: Row[];
 };
 
-export type CronRunsResult = {
-  entries: ProtocolCronRunLogEntry[];
-  total?: number;
-  limit?: number;
-  offset?: number;
-  nextOffset?: number | null;
-  hasMore?: boolean;
+export type CronRunsResult = ReturnType<typeof projectCronRunHistoryPage> & {
+  scriptOffer?: CronScriptOffer;
 };
 
 export type {

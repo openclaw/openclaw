@@ -36,11 +36,12 @@ topic. The triage ladder stays on this page; open the page that matches your que
     ```
     Fast local summary: OS + update, Gateway/service reachability, agents/sessions, provider config + runtime issues (when the Gateway is reachable).
   </Step>
-  <Step title="Pasteable report (safe to share)">
+  <Step title="Review the diagnostic report">
     ```bash
     openclaw status --all
     ```
-    Read-only diagnosis with a log tail (tokens redacted).
+    This read-only report includes a log tail. Auth tokens are redacted, but hostnames, agent names, and local paths can remain.
+    Before sharing, copy only the section needed for support, review it, and remove identifying details.
   </Step>
   <Step title="Daemon + port state">
     ```bash
@@ -62,9 +63,9 @@ topic. The triage ladder stays on this page; open the page that matches your que
     ```
     If RPC is down, fall back to:
     ```bash
-    tail -f "/tmp/openclaw/openclaw-$(date +%F).log"
+    tail -f "${OPENCLAW_STATE_DIR:-$HOME/.openclaw}/logs/openclaw-$(date +%F).log"
     # Named profile example:
-    tail -f "/tmp/openclaw/openclaw-dev-$(date +%F).log"
+    tail -f "${OPENCLAW_STATE_DIR:-$HOME/.openclaw-dev}/logs/openclaw-dev-$(date +%F).log"
     ```
     File logs are separate from service logs; see [Logging](/logging) and [Troubleshooting](/gateway/troubleshooting).
   </Step>
@@ -101,7 +102,7 @@ Model Q&A - defaults, selection, aliases, switching, failover, auth profiles - l
 
 ---
 
-Still stuck? Ask in [Discord](https://discord.com/invite/clawd) or use the [GitHub issue chooser](https://github.com/openclaw/openclaw/issues/new/choose).
+Still stuck? For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/). For reproducible product or documentation bugs, use the [GitHub issue chooser](https://github.com/openclaw/openclaw/issues/new/choose). Report security vulnerabilities privately through the [security policy](https://github.com/openclaw/openclaw/blob/main/SECURITY.md).
 
 ## Where each section moved
 

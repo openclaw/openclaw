@@ -9,6 +9,7 @@ import {
 } from "@openclaw/fs-safe/advanced";
 import { syncDirectoryBestEffort } from "../infra/directory-durability.js";
 import { FsSafeError, root } from "../infra/fs-safe.js";
+import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import {
   type captureChannelReadScope,
@@ -19,9 +20,31 @@ import { MEDIA_FILE_MODE } from "./store.shared.js";
 
 type ReadScope = NonNullable<ReturnType<typeof captureChannelReadScope>>;
 
+export async function writeReadScopeMediaBuffer(params: {
+  dir: string;
+  id: string;
+  bytes: Uint8Array;
+  scope?: ReadScope;
+  assertCommitAllowed?: () => void;
+}): Promise<void> {
+  await writeReadScopeMedia({
+    dir: params.dir,
+    tempPrefix: `.${params.id}`,
+    scope: params.scope,
+    assertCommitAllowed: params.assertCommitAllowed,
+    durable: true,
+    write: async (handle) => {
+      params.scope?.assertCurrent();
+      params.assertCommitAllowed?.();
+      await handle.writeFile(params.bytes);
+      return { id: params.id };
+    },
+  });
+}
+
 const exitCleanups = resolveGlobalSingleton(Symbol.for("openclaw.readMediaExitCleanup"), () => {
   const callbacks = new Set<() => void>();
-  process.once("exit", () => {
+  registerProcessExitCleanup(() => {
     for (const cleanup of callbacks) {
       try {
         cleanup();
@@ -244,19 +267,7 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
     finalId = result.id;
     await mediaRoot.move(temporaryName, finalId, {
       overwrite: false,
-      assertBeforeMutation: () => {
-        assertPublicationAllowed();
-        // Repeat the move owner's collision check after its awaited preparation.
-        try {
-          fsSync.lstatSync(path.join(mediaRoot.rootReal, result.id));
-        } catch (error) {
-          if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-            return;
-          }
-          throw error;
-        }
-        throw new FsSafeError("already-exists", "Media output already exists");
-      },
+      assertBeforeMutation: assertPublicationAllowed,
     });
     resource.assertCurrent();
     if (params.durable) {

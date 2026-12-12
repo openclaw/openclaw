@@ -25,14 +25,13 @@ import {
   seedAttachedPlacementEnvironment,
   writePlacementEnvironmentFixture,
 } from "./placement-test-fixtures.js";
-import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTurnTunnelHandle,
   type WorkerWorkspaceReconcileRequest,
 } from "./tunnel-contract.js";
-import { readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
+import { readLaunchCapabilities } from "./worker-turn-launcher.test-support.js";
 import {
   projectWorkspaceResultConflict,
   type WorkspaceResultConflictLookup,
@@ -87,7 +86,6 @@ export async function createHarness(
     environmentGeneration?: number;
     failMoveAfterBegin?: boolean;
     runMoveBarrier?: DispatchOptions["runMoveBarrier"];
-    recoveryBarrierError?: Error;
     isShuttingDown?: () => boolean;
     prepareAcceptedWorkspacePublication?: DispatchOptions["prepareAcceptedWorkspacePublication"];
     publishAcceptedWorkspace?: DispatchOptions["publishAcceptedWorkspace"];
@@ -95,7 +93,6 @@ export async function createHarness(
     afterMoveBegin?: () => Promise<void> | void;
     afterDestroy?: () => Promise<void> | void;
     afterReconcile?: () => Promise<void> | void;
-    afterStopTunnel?: () => Promise<void> | void;
     deviceRunnerAvailable?: boolean;
     isCurrentNodePlacement?: DispatchOptions["isCurrentNodePlacement"];
   } = {},
@@ -212,7 +209,7 @@ export async function createHarness(
     environmentId: ready.environmentId,
     ownerEpoch,
     measureLaunchTurn: vi.fn(),
-    readLaunchToolNames,
+    readLaunchCapabilities,
     launchTurn: vi.fn(),
     quiesceWorkspace: vi.fn(async () => {
       log.push("workspace:quiesce");
@@ -358,18 +355,34 @@ export async function createHarness(
       WorkerEnvironmentService,
       "recordError" | "requestDestroy" | "requiresNodeEnrollment" | "readMachineShape"
     > = {
-    fenceWorkerTurnForRecovery:
-      createWorkerSessionPlacementGate(placementStore).fenceWorkerTurnForRecovery,
     requiresNodeEnrollment: vi.fn(() => options.requiresNodeEnrollment === true),
     readMachineShape: () => undefined,
     recordError: vi.fn((record) => record),
     supportsProviderExecutionMode: vi.fn(() => true),
+    fenceWorkerTurnForRecovery: vi.fn(),
+    ensureRetainedRunning: vi.fn(async () => {}),
+    recoverDisconnectedNode: vi.fn(async () => undefined),
     assertPreparedIntentCurrent: vi.fn(),
-    prepareProjectIntent: vi.fn(async (_profileId, request) => ({
-      providerId: request?.inherited?.providerId ?? ready.providerId,
-      profileSnapshot: request?.inherited?.profileSnapshot ?? ready.profileSnapshot,
-    })),
+    prepareProjectIntent: vi.fn(async (_profileId, request) => {
+      const {
+        project: _project,
+        runtimePreparation: _runtimePreparation,
+        ...profileSnapshot
+      } = request?.inherited?.profileSnapshot ?? ready.profileSnapshot;
+      return {
+        providerId: request?.inherited?.providerId ?? ready.providerId,
+        profileSnapshot,
+      };
+    }),
     getPreparedCandidates: vi.fn(() => []),
+    refreshPreparedEnvironment: vi.fn(async (request) => {
+      request.assertCurrent();
+      const environment = environments.get(request.environmentId);
+      if (!environment) {
+        throw new Error("Missing prepared test environment");
+      }
+      return environment;
+    }),
     bindPreparedWorkspace: vi.fn(async (request) => ({
       assertCurrent: request.assertCurrent,
       gatewayNamespace: "dispatch-fixture",
@@ -405,7 +418,6 @@ export async function createHarness(
     }),
     stopTunnel: vi.fn(async () => {
       log.push("teardown:stop");
-      await options.afterStopTunnel?.();
     }),
     destroy: vi.fn<WorkerDispatchEnvironmentService["destroy"]>(
       async (_environmentId, _abandonment, forceAbandon) => {
@@ -430,6 +442,11 @@ export async function createHarness(
       },
     ),
     requestDestroy: (requestedEnvironmentId) => environments.destroy(requestedEnvironmentId),
+    reclaim: async (requestedEnvironmentId) => {
+      const ownerEpoch = environments.get(requestedEnvironmentId)?.ownerEpoch;
+      await environments.stopTunnel(requestedEnvironmentId, ownerEpoch);
+      return environments.destroy(requestedEnvironmentId);
+    },
     reconcileOnce: vi.fn(async () => {
       log.push("environment:reconcile");
     }),
@@ -463,13 +480,6 @@ export async function createHarness(
         throw new Error("barrier failed");
       }
       return placement;
-    },
-    runRecoveryBarrier: async ({ run }) => {
-      log.push("recovery-barrier");
-      if (options.recoveryBarrierError) {
-        throw options.recoveryBarrierError;
-      }
-      await run({ kind: "local", path: options.workspacePath ?? "/gateway/workspace" });
     },
     runActivationBarrier: async ({ authorize, activate }) => {
       authorize?.();
@@ -656,7 +666,6 @@ export const createRecoveryService = async (
     runnerAvailability: { read: () => undefined, version: () => 0 },
     workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
     runLocalBarrier: async ({ startDispatch }) => startDispatch(),
-    runRecoveryBarrier: async ({ run }) => await run({ kind: "local", path: "/gateway/workspace" }),
     runActivationBarrier: async ({ activate }) => activate(),
     runMoveBarrier: async ({ begin }) => begin(),
     resolveMoveDestination: async () => undefined,

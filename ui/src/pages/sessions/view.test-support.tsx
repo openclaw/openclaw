@@ -31,9 +31,14 @@ export function buildMultiResult(sessions: SessionsListResult["sessions"]): Sess
 export function buildProps(result: SessionsListResult): SessionsProps {
   return {
     loading: false,
+    roster: null,
+    personalSidebarEntries: [],
+    gatewayTimedPins: false,
     refreshing: false,
+    preparingArchivedDelete: false,
     refreshDisabled: false,
     agentId: "main",
+    viewerProfileId: "profile-ada",
     allAgentsScope: true,
     mainKey: "main",
     result,
@@ -45,20 +50,22 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     statusFilter: "active",
     basePath: "",
     searchQuery: "",
+    groupFilter: null,
+    ownerFilter: null,
+    ownerOptions: [],
     transcriptSearchAvailable: true,
     transcriptSearchQuery: "",
-    transcriptSearch: { status: "idle" },
+    transcriptSearch: null,
     agentIdentityById: {},
+    agents: [],
     sortColumn: "updated",
     sortDir: "desc",
     groupBy: "none",
     personGroupingAvailable: true,
-    knownCategories: [],
-    page: 0,
-    pageSize: 10,
+    categoryCatalog: [],
+    visibleRows: 50,
     selectedKeys: new Set<string>(),
     sessionMenu: null,
-    expandedSessionKey: null,
     onFiltersChange: () => undefined,
     onClearFilters: () => undefined,
     onSearchChange: () => undefined,
@@ -66,24 +73,23 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     onTranscriptSearch: () => undefined,
     onClearTranscriptSearch: () => undefined,
     onNavigateToChat: () => undefined,
+    onNavigateToMessage: () => undefined,
     onSortChange: () => undefined,
     onGroupByChange: () => undefined,
-    onAssignCategory: () => undefined,
+    onAssignCategory: async () => undefined,
     onRequestNewCategory: () => undefined,
-    onLoadMore: () => undefined,
-    onPageChange: () => undefined,
-    onPageSizeChange: () => undefined,
+    onShowMore: () => undefined,
     onRefresh: () => undefined,
     onStatusFilterChange: () => undefined,
     onDeleteAllArchived: () => undefined,
-    onPatch: () => undefined,
     onToggleSelect: () => undefined,
     onSelectPage: () => undefined,
     onDeselectPage: () => undefined,
     onDeselectAll: () => undefined,
     onDeleteSelected: () => undefined,
+    onArchive: async () => undefined,
+    onArchiveSelected: async () => undefined,
     onOpenSessionMenu: () => undefined,
-    onToggleDetails: () => undefined,
   };
 }
 
@@ -102,11 +108,6 @@ export function renderSessionsView(initial: SessionsProps, container: HTMLElemen
     sessionViews.set(container, { update: (next) => setProps(next), dispose });
   }
   flush();
-}
-
-export function disposeSessionView(container: HTMLElement) {
-  sessionViews.get(container)?.dispose();
-  sessionViews.delete(container);
 }
 
 export function disposeSessionViews() {

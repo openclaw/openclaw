@@ -9,6 +9,8 @@ import {
   shellNavDrawerTriggerFromEvent,
   type CommandPaletteTargetDetail,
 } from "../components/command-palette-contract.ts";
+import type { ExecApprovalFocusOrigin } from "../components/exec-approval-solid.tsx";
+import { tabbableElements } from "../components/focus-navigation.ts";
 import { registryFor } from "../components/overlay-registry.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
@@ -21,9 +23,9 @@ import {
   isTerminalPanelShortcut,
   KEYBOARD_SHORTCUTS_REQUEST_EVENT,
   TERMINAL_PANEL_TOGGLE_EVENT,
+  TERMINAL_PANEL_DOCK_BOTTOM_EVENT,
 } from "../components/panel-toggle-contract.ts";
 import { focusWithoutTooltip } from "../components/tooltip.ts";
-import type { BoardFace } from "../lib/board/settings.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -41,16 +43,17 @@ import {
   type DebugOverlayMode,
 } from "../pages/debug/debug-overlay-state.ts";
 import { ShellCommandPaletteOwner } from "./app-shell-command-palette-loading.ts";
-import type { ShellOwnedElements } from "./app-shell-lazy-view.tsx";
+import {
+  SHELL_COMPONENT_TAGS,
+  shellComponentForAction,
+  shellComponentElement,
+  type ShellComponent,
+  type ShellOwnedElements,
+} from "./app-shell-components.ts";
+import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import { openShellNewSession, type ShellNewSessionHost } from "./app-shell-new-session.ts";
 import { ShellPanelOwner, type ShellPanelHost } from "./app-shell-panels.ts";
 import type { ApplicationNavigationOptions } from "./context.ts";
-import {
-  isOptionalElementDefined,
-  DEBUG_OVERLAY_ELEMENT,
-  KEYBOARD_SHORTCUTS_ELEMENT,
-  type OptionalCustomElement,
-} from "./lazy-custom-element.ts";
 import {
   clearLazyShellAction,
   lazyShellEvent,
@@ -59,20 +62,27 @@ import {
   SHELL_APPROVALS_OPEN_EVENT,
   type LazyShellEvent,
 } from "./lazy-shell-action.ts";
-import { isMobileNavLayout } from "./mobile-nav-layout.ts";
+import { observeNavigationLayout, isMobileNavLayout } from "./mobile-nav-layout.ts";
 import {
+  isNativeEmbedHost,
   NATIVE_HISTORY_STATE_EVENT,
   readNativeHistoryState,
   type NativeHistoryState,
 } from "./native-web-chrome.ts";
 import { NavDrawerSwipeLoader } from "./nav-drawer-swipe-loader.ts";
 import {
+  NAVIGATION_AUTO_COLLAPSE_IDLE,
+  NAVIGATION_OPENED_BY_USER,
+  nextNavigationAutoCollapse,
+  type NavigationAutoCollapse,
+} from "./navigation-auto-collapse.ts";
+import {
   NAVIGATION_RAIL_WIDTH,
   dismissNavigationTransientSurfaces,
   handleNavDrawerKeydown,
   setToastInNavDrawer,
-  navDrawerFocusableElements,
   visibleNavDrawerToggle,
+  type NavDrawerCloseOptions,
   type ShellNavigationElements,
   type ShellNavigationSurfaces,
 } from "./navigation-surface.ts";
@@ -82,46 +92,47 @@ import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 let nativeCommandsOwner: (() => void)[] | undefined;
 
+type PendingLazyShellAction = LazyShellEvent & { approvalFocusOrigin?: ExecApprovalFocusOrigin };
+
 export interface ShellChromeHost
   extends ShellNewSessionHost, ShellPanelHost, ShellNavigationElements, ShellNavigationSurfaces {
+  readonly shellNavigation: ShellNavigationCapability;
   readonly elements: ShellOwnedElements;
   readonly element: HTMLElement;
   readonly isConnected: boolean;
+  readonly workspaceChromeVisible: boolean;
   readonly activeSessionKey: string;
   readonly updateComplete: Promise<boolean>;
-  readonly commandPaletteElement: OptionalCustomElement;
-  readonly execApprovalElement: OptionalCustomElement;
   readonly queryRenderedElement: (tagName: string) => Element | null;
   navDrawerOpen: boolean;
+  readonly initialConnectionPending?: boolean;
   desktopNavigationExpanded: boolean;
+  navigationAutoCollapse: NavigationAutoCollapse;
   navDrawerTrigger: HTMLElement | null;
   setNativeHistoryState(state: NativeHistoryState): void;
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   invalidate(): void;
-  closeNavDrawer(options?: { restoreFocus?: boolean }): void;
-  exitSettings(): void;
-  navigate(routeId: string, options?: ApplicationNavigationOptions): void;
-  chatNavigationOptions(
-    face: BoardFace,
-    options?: ApplicationNavigationOptions,
-  ): ApplicationNavigationOptions | undefined;
+  invalidateViewport(sessionOnly: boolean): void;
+  closeNavDrawer(options?: NavDrawerCloseOptions): void;
 }
 
 export class ShellChromeOwner {
   readonly panels: ShellPanelOwner;
   private readonly palette: ShellCommandPaletteOwner;
-  private pendingLazyAction = readLazyShellAction();
+  private pendingLazyAction: PendingLazyShellAction | null = readLazyShellAction();
+  private readonly requestedComponents = new Set<ShellComponent>();
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
+  private contentWidth: number | undefined;
   constructor(private readonly host: ShellChromeHost) {
     this.palette = new ShellCommandPaletteOwner(host, {
-      request: (element, event, replay) => this.requestLazyElement(element, event, replay),
+      request: (event) => this.requestShellComponent("palette", event),
       clear: (event) => this.clearPendingLazyAction(event),
       cancel: () => this.cancelPendingLazyAction(),
       pending: () => this.pendingLazyAction?.eventType === COMMAND_PALETTE_OPEN_EVENT,
     });
-    this.panels = new ShellPanelOwner(host, (element, event) =>
-      this.requestLazyElement(element, event),
+    this.panels = new ShellPanelOwner(host, (component, event) =>
+      this.requestShellComponent(component, event),
     );
     this.navDrawerSwipe = new NavDrawerSwipeLoader(host, () => this.toggleNavigationSurface());
   }
@@ -138,6 +149,7 @@ export class ShellChromeOwner {
       listen(document, "keydown", this.handleDocumentKeydownBubble),
       listen(window, "dragover", this.handleUnhandledFileDrag),
       listen(window, "drop", this.handleUnhandledFileDrag),
+      observeNavigationLayout(this.handleWindowResize),
     ];
     for (const type of [CHAT_HISTORY_RECOVERY_CHANGED_EVENT, CHAT_PANE_LIFECYCLE_CHANGED_EVENT]) {
       this.listeners.push(listen(host.element, type, () => host.invalidate()));
@@ -148,7 +160,6 @@ export class ShellChromeOwner {
       [SHELL_NAV_DRAWER_TOGGLE_EVENT, this.handleShellNavDrawerToggle],
       [DEBUG_OVERLAY_REQUEST_EVENT, this.handleDebugOverlayRequest],
       [KEYBOARD_SHORTCUTS_REQUEST_EVENT, this.handleKeyboardShortcutsRequest],
-      ["resize", this.handleWindowResize],
       [NATIVE_HISTORY_STATE_EVENT, this.handleNativeHistoryState],
       ["openclaw:native-toggle-sidebar", () => this.toggleNavigationSurface()],
       ["openclaw:native-open-search", this.openPalette],
@@ -156,6 +167,7 @@ export class ShellChromeOwner {
       ["openclaw:native-new-session", this.handleNativeNewSession],
       ["openclaw:native-navigate", this.handleNativeNavigate],
       [TERMINAL_PANEL_TOGGLE_EVENT, this.panels.handleDeferredTerminalToggle],
+      [TERMINAL_PANEL_DOCK_BOTTOM_EVENT, this.panels.handleDeferredTerminalDock],
       [BROWSER_PANEL_TOGGLE_EVENT, this.panels.handleDeferredBrowserToggle],
       [LINK_READER_PANEL_TOGGLE_EVENT, this.panels.handleDeferredLinkReaderToggle],
       [DESKTOP_PANEL_TOGGLE_EVENT, this.panels.handleDeferredDesktopToggle],
@@ -195,7 +207,14 @@ export class ShellChromeOwner {
     if (
       !context ||
       host.onboardingMode ||
-      (isSettingsTakeover(host.routeState.routeId) && !isMobileNavLayout())
+      (host.initialConnectionPending && isMobileNavLayout()) ||
+      (isSettingsTakeover(
+        host.routeState.routeId,
+        host.context?.gateway.snapshot.hello?.controlUiTabs,
+        host.routeState.location,
+        host.context?.basePath,
+      ) &&
+        !isMobileNavLayout())
     ) {
       return;
     }
@@ -215,7 +234,7 @@ export class ShellChromeOwner {
         this.navDrawerSwipe.reset();
         const drawer = host.navDrawerElement;
         if (drawer) {
-          const target = navDrawerFocusableElements(drawer)[0] ?? drawer;
+          const [target = drawer] = tabbableElements(drawer.children);
           focusWithoutTooltip(target, { preventScroll: true });
         }
       });
@@ -224,18 +243,38 @@ export class ShellChromeOwner {
     // A responsive handoff expands this shell without overwriting the desktop preference.
     const nextNavCollapsed =
       host.navDrawerOpen ||
-      !(context.navigation.snapshot.navCollapsed && !host.desktopNavigationExpanded);
-    host.desktopNavigationExpanded = false;
+      !(
+        (context.navigation.snapshot.navCollapsed || host.navigationAutoCollapse.collapsed) &&
+        !host.desktopNavigationExpanded
+      );
     if (nextNavCollapsed) {
       this.dismissSidebarTransientMenus();
     }
     const activeRailView = host.navigationSidebar.activeNavigationViewElement?.();
     host.closeNavDrawer();
-    context.navigation.update({ navCollapsed: nextNavCollapsed });
+    this.showNavigation(!nextNavCollapsed);
     if (nextNavCollapsed) {
       void host.updateComplete.then(() => this.restoreFocusTo(activeRailView));
     }
   };
+
+  private finishNavigationMotion(): void {
+    // Finish only this invocation's navigation transitions after the DOM commit,
+    // before paint. CSS remains unchanged for the next click or reduced motion.
+    void this.host.updateComplete.then(() => {
+      const { shellElement, navDrawerElement, navBackdropElement } = this.host;
+      for (const element of [shellElement, navDrawerElement, navBackdropElement]) {
+        for (const animation of element?.getAnimations() ?? []) {
+          if (
+            animation instanceof CSSTransition &&
+            (element !== shellElement || animation.transitionProperty === "grid-template-columns")
+          ) {
+            animation.finish();
+          }
+        }
+      }
+    });
+  }
 
   /** Restore to the persistent rail view, or content when navigation is unavailable. */
   restoreFocusTo = (target: HTMLElement | null | undefined): void =>
@@ -243,22 +282,72 @@ export class ShellChromeOwner {
       target?.isConnected && target.checkVisibility() ? target : this.host.contentElement,
     );
 
-  readonly closeNavDrawer = (options: { restoreFocus?: boolean } = {}): void => {
+  readonly closeNavDrawer = (options: NavDrawerCloseOptions = {}): void => {
     const host = this.host;
     // Desktop navigation also calls this cleanup; a closed drawer never owned focus.
-    const restoreFocus = host.navDrawerOpen && options.restoreFocus;
-    if (host.navDrawerOpen) {
+    const { navDrawerOpen: drawerWasOpen, navDrawerTrigger: trigger } = host;
+    if (drawerWasOpen) {
       this.dismissSidebarTransientMenus();
       this.navDrawerSwipe.reset();
     }
     setToastInNavDrawer(host, false);
-    const trigger = restoreFocus ? host.navDrawerTrigger : null;
     host.navDrawerOpen = false;
     host.navDrawerTrigger = null;
-    if (restoreFocus) {
+    if (drawerWasOpen && options.finishMotion) {
+      // A chosen destination takes priority over watching the drawer exit.
+      this.finishNavigationMotion();
+    }
+    if (drawerWasOpen && options.restoreFocus) {
       requestAnimationFrame(() => this.restoreFocusTo(trigger));
     }
   };
+
+  readonly showNavigation = (visible: boolean): void => {
+    const host = this.host;
+    host.desktopNavigationExpanded = false;
+    host.navigationAutoCollapse = visible
+      ? nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, this.centerColumnWidth(), false)
+      : NAVIGATION_AUTO_COLLAPSE_IDLE;
+    host.context?.navigation.update({ navCollapsed: !visible });
+  };
+
+  readonly fitNavigationToContent = (contentWidth: number): void => {
+    if (contentWidth === 0) {
+      return;
+    }
+    const host = this.host;
+    const firstFit = this.contentWidth === undefined;
+    this.contentWidth = contentWidth;
+    const previous = host.navigationAutoCollapse;
+    host.navigationAutoCollapse = nextNavigationAutoCollapse(
+      previous,
+      this.centerColumnWidth(),
+      host.context?.navigation.snapshot.navCollapsed ?? false,
+    );
+    if (firstFit && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
+      this.finishNavigationMotion();
+    }
+  };
+
+  private centerColumnWidth(): number | null {
+    const host = this.host;
+    const context = host.context;
+    const rightDockWidth = (host.shellElement?.clientWidth ?? 0) - (this.contentWidth ?? 0);
+    if (
+      this.contentWidth === undefined ||
+      rightDockWidth < 1 ||
+      !context ||
+      host.onboardingMode ||
+      isNativeEmbedHost() ||
+      isMobileNavLayout()
+    ) {
+      return null;
+    }
+    const railWidth = host.shellElement?.classList.contains("shell--navigation-rail")
+      ? NAVIGATION_RAIL_WIDTH
+      : 0;
+    return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
+  }
 
   readonly resizeNavigation = (splitRatio: number): void => {
     const host = this.host;
@@ -311,7 +400,7 @@ export class ShellChromeOwner {
     if (typeof search === "string" && search.startsWith("?") && !search.includes("#")) {
       options.search = search;
     }
-    this.host.navigate(routeId, options);
+    this.host.shellNavigation.navigate(routeId, options);
   };
 
   readonly handleNativeHistoryState = (event: Event): void => {
@@ -322,9 +411,8 @@ export class ShellChromeOwner {
     this.host.setNativeHistoryState(detail);
   };
 
-  readonly handleWindowResize = (): void => {
+  private readonly handleWindowResize = (mobileNavLayout: boolean): void => {
     const host = this.host;
-    const mobileNavLayout = isMobileNavLayout();
     // Dismiss the old surface before moving the shared sidebar between breakpoints.
     const dismissedSidebarMenus =
       mobileNavLayout && !host.navDrawerOpen && this.dismissSidebarTransientMenus();
@@ -336,7 +424,7 @@ export class ShellChromeOwner {
       // Preserve the tab-local state while keeping the responsive handoff expanded.
       host.desktopNavigationExpanded = host.context?.navigation.snapshot.navCollapsed ?? false;
     }
-    host.invalidate();
+    host.invalidateViewport(isSessionRouteId(host.routeState.routeId) && !host.onboardingMode);
     void host.updateComplete.then(() => {
       if (isMobileNavLayout() && !host.navDrawerOpen && dismissedSidebarMenus) {
         requestAnimationFrame(() => this.restoreFocusTo(visibleNavDrawerToggle(host)));
@@ -376,18 +464,23 @@ export class ShellChromeOwner {
       event.preventDefault();
       host.closeNavDrawer({ restoreFocus: true });
     } else if (
-      isSettingsTakeover(host.routeState.routeId) &&
+      isSettingsTakeover(
+        host.routeState.routeId,
+        host.context?.gateway.snapshot.hello?.controlUiTabs,
+        host.routeState.location,
+        host.context?.basePath,
+      ) &&
       !this.shouldIgnoreSettingsEscape(event)
     ) {
       event.preventDefault();
-      host.exitSettings();
+      host.shellNavigation.leaveSettingsLevel();
     }
   };
 
   readonly handleDocumentKeydown = (event: KeyboardEvent): void => {
     const host = this.host;
     if (
-      host.lazyCustomElements.visibleState?.element === DEBUG_OVERLAY_ELEMENT &&
+      this.pendingDebugFrame &&
       shouldCloseDebugOverlay(
         event,
         this.pendingDebugOverlayMode,
@@ -395,28 +488,35 @@ export class ShellChromeOwner {
       )
     ) {
       event.preventDefault();
-      host.lazyCustomElements.close();
+      this.cancelPendingLazyAction();
       return;
     }
     if (this.palette.handlePendingShortcut(event) || document.openClawModalLayers?.size) {
       return;
     }
     if (host.navDrawerOpen && isMobileNavLayout()) {
+      const togglesSidebar =
+        !event.defaultPrevented &&
+        matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.toggleSidebar, event);
       handleNavDrawerKeydown(host, event);
+      if (togglesSidebar) {
+        this.finishNavigationMotion();
+      }
       return;
     }
     // A replaced workspace can retain its palette ref after the DOM is detached.
     if (!host.elements.commandPalette?.isConnected && isCommandPaletteShortcut(event)) {
       event.preventDefault();
-      this.togglePalette();
+      if (!event.repeat) {
+        this.togglePalette();
+      }
       return;
     }
     if (
       isTerminalPanelShortcut(event) &&
       !isSessionRouteId(host.routeState.routeId) &&
       !event.defaultPrevented &&
-      !host.onboardingMode &&
-      !isSettingsTakeover(host.routeState.routeId) &&
+      host.workspaceChromeVisible &&
       host.context &&
       isTerminalAvailable(
         host.context.gateway.snapshot,
@@ -460,14 +560,22 @@ export class ShellChromeOwner {
     }
     if (matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.appearanceSettings, event)) {
       event.preventDefault();
-      host.navigate("appearance");
+      host.shellNavigation.navigate("appearance");
       return;
     }
     if (matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.toggleSidebar, event)) {
       event.preventDefault();
       this.toggleNavigationSurface();
+      this.finishNavigationMotion();
     }
   };
+
+  private get pendingDebugFrame(): boolean {
+    return (
+      this.pendingLazyAction?.eventType === DEBUG_OVERLAY_REQUEST_EVENT &&
+      !this.host.elements.debugOverlay?.isConnected
+    );
+  }
 
   get pendingDebugOverlayMode(): DebugOverlayMode {
     return readDebugOverlayMode(this.pendingLazyAction);
@@ -475,10 +583,7 @@ export class ShellChromeOwner {
 
   togglePendingDebugOverlayMode(): void {
     const event = this.pendingLazyAction;
-    if (
-      event?.eventType !== DEBUG_OVERLAY_REQUEST_EVENT ||
-      this.host.lazyCustomElements.visibleState?.element !== DEBUG_OVERLAY_ELEMENT
-    ) {
+    if (event?.eventType !== DEBUG_OVERLAY_REQUEST_EVENT || !this.pendingDebugFrame) {
       return;
     }
     event.detail = {
@@ -493,11 +598,11 @@ export class ShellChromeOwner {
     if (host.navDrawerOpen && isMobileNavLayout()) {
       host.closeNavDrawer({ restoreFocus: false });
     }
-    if (host.lazyCustomElements.visibleState?.element === DEBUG_OVERLAY_ELEMENT) {
+    if (this.pendingDebugFrame) {
       if (this.pendingDebugOverlayMode === "minimized") {
         this.togglePendingDebugOverlayMode();
       } else {
-        host.lazyCustomElements.close();
+        this.cancelPendingLazyAction();
       }
       return;
     }
@@ -512,20 +617,7 @@ export class ShellChromeOwner {
       }
       return;
     }
-    this.requestLazyElement(DEBUG_OVERLAY_ELEMENT, descriptor, () => {
-      if (this.pendingLazyAction !== descriptor) {
-        return;
-      }
-      const mounted = host.elements.debugOverlay;
-      if (!mounted?.isConnected) {
-        return;
-      }
-      const mode = this.pendingDebugOverlayMode;
-      // Opening starts inner-content recovery. Retire only the outer intent first,
-      // or the shell would erase the new reload action recorded by the overlay.
-      this.clearPendingLazyAction(descriptor);
-      mounted.open(mode);
-    });
+    this.requestShellComponent("debug", descriptor);
   };
 
   private readonly handleAssistantToggleBeforeMount = (event: Event): void => {
@@ -551,12 +643,12 @@ export class ShellChromeOwner {
   private readonly handleKeyboardShortcutsRequest = (event: Event): void => {
     const descriptor = lazyShellEvent(KEYBOARD_SHORTCUTS_REQUEST_EVENT, event);
     const shortcuts = this.host.elements.keyboardShortcuts;
-    if (isOptionalElementDefined(KEYBOARD_SHORTCUTS_ELEMENT) && shortcuts?.isConnected) {
+    if (shortcuts?.isConnected) {
       shortcuts.toggle();
       this.clearPendingLazyAction(descriptor);
       return;
     }
-    this.requestLazyElement(KEYBOARD_SHORTCUTS_ELEMENT, descriptor);
+    this.requestShellComponent("shortcuts", descriptor);
   };
 
   // Only connected overlays and editable controls own Escape before Settings.
@@ -601,41 +693,42 @@ export class ShellChromeOwner {
   };
 
   private readonly handleApprovalsOpen = (event: Event): void => {
-    const host = this.host;
-    const descriptor = lazyShellEvent(SHELL_APPROVALS_OPEN_EVENT, event);
-    const overlay = host.elements.approvalOverlay;
-    if (isOptionalElementDefined(host.execApprovalElement) && overlay?.isConnected) {
-      overlay.show();
-      this.clearPendingLazyAction(descriptor);
+    const opener: unknown = event instanceof CustomEvent ? event.detail : null;
+    this.openApprovals({
+      eventType: SHELL_APPROVALS_OPEN_EVENT,
+      approvalFocusOrigin:
+        opener instanceof HTMLElement
+          ? { opener, pane: opener.closest("openclaw-chat-pane") }
+          : undefined,
+    });
+  };
+
+  private openApprovals(action: PendingLazyShellAction): void {
+    const overlay = this.host.elements.approvalOverlay;
+    if (overlay?.isConnected) {
+      overlay.show(action.approvalFocusOrigin);
+      this.clearPendingLazyAction(action);
       return;
     }
-    this.requestLazyElement(host.execApprovalElement, descriptor);
-  };
+    this.requestShellComponent("approvals", action);
+  }
 
   readonly restorePendingLazyAction = (): void => {
     const event = this.pendingLazyAction;
-    if (
-      !event ||
-      this.host.lazyCustomElements.visibleState ||
-      this.commandPaletteLoading.waitingForComposition()
-    ) {
+    if (!event || this.commandPaletteLoading.waitingForComposition()) {
       return;
     }
     const host = this.host;
-    const elements: Record<LazyShellEvent["eventType"], string> = {
-      [COMMAND_PALETTE_OPEN_EVENT]: host.commandPaletteElement.tagName,
-      [DEBUG_OVERLAY_REQUEST_EVENT]: DEBUG_OVERLAY_ELEMENT.tagName,
-      [KEYBOARD_SHORTCUTS_REQUEST_EVENT]: KEYBOARD_SHORTCUTS_ELEMENT.tagName,
-      [TERMINAL_PANEL_TOGGLE_EVENT]: host.terminalPanelElement.tagName,
-      [BROWSER_PANEL_TOGGLE_EVENT]: host.browserPanelElement.tagName,
-      [LINK_READER_PANEL_TOGGLE_EVENT]: host.linkReaderPanelElement.tagName,
-      [DESKTOP_PANEL_TOGGLE_EVENT]: host.desktopPanelElement.tagName,
-      [CUSTODIAN_PANEL_TOGGLE_EVENT]: "openclaw-assistant-panel",
-      [HOME_PANEL_TOGGLE_EVENT]: "openclaw-assistant-panel",
-      [SHELL_APPROVALS_OPEN_EVENT]: host.execApprovalElement.tagName,
-    };
-    const tagName = elements[event.eventType];
-    if (customElements.get(tagName) && !host.queryRenderedElement(tagName)) {
+    const component = shellComponentForAction(event);
+    const tagName = component ? SHELL_COMPONENT_TAGS[component] : "openclaw-assistant-panel";
+    if (component && !this.requestedComponents.has(component)) {
+      this.requestShellComponent(component);
+      return;
+    }
+    const rendered = component
+      ? shellComponentElement(host, component)
+      : host.queryRenderedElement(tagName);
+    if (!rendered) {
       // Loaded but render-gated (e.g. the shell is still booting): nothing can
       // consume the dispatch yet, and re-dispatching re-arms a request/update
       // cycle whose microtasks starve the boot (Gateway socket included).
@@ -643,25 +736,57 @@ export class ShellChromeOwner {
       // the update that first renders the element.
       return;
     }
-    if (this.dispatchLazyShellEvent(event) && !this.host.lazyCustomElements.visibleState) {
+    const { eventType, detail } = event;
+    if (eventType === SHELL_APPROVALS_OPEN_EVENT) {
+      this.openApprovals(event);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent(eventType, { cancelable: true, detail }));
+    // The palette clears its own intent when composition hands off the live input.
+    if (component !== "palette") {
       this.clearPendingLazyAction(event);
     }
   };
 
-  private requestLazyElement(
-    element: OptionalCustomElement,
-    event: LazyShellEvent,
-    replay: () => unknown = () => this.dispatchLazyShellEvent(event),
-  ): void {
-    if (element !== this.host.commandPaletteElement) {
-      this.commandPaletteLoading.clear();
+  get pendingShellAction(): LazyShellEvent | null {
+    return this.pendingLazyAction;
+  }
+
+  readonly isShellComponentRequested = (component: ShellComponent): boolean =>
+    this.requestedComponents.has(component);
+
+  get terminalActivationReady(): boolean {
+    const context = this.host.context;
+    return Boolean(
+      this.listeners &&
+      context &&
+      isTerminalAvailable(
+        context.gateway.snapshot,
+        context.config.current.terminalEnabled ?? false,
+      ),
+    );
+  }
+
+  readonly cancelShellComponentRequest = (component: ShellComponent): void => {
+    const event = this.pendingLazyAction;
+    if (event && shellComponentForAction(event) === component) {
+      this.cancelPendingLazyAction();
     }
-    this.pendingLazyAction = event;
-    persistLazyShellAction(event);
-    this.host.lazyCustomElements.request(element, () => {
-      replay();
-      this.clearPendingLazyAction(event);
-    });
+  };
+
+  requestShellComponent(component: ShellComponent, event?: PendingLazyShellAction): void {
+    const added = !this.requestedComponents.has(component);
+    this.requestedComponents.add(component);
+    if (event) {
+      if (component !== "palette") {
+        this.commandPaletteLoading.dismiss();
+      }
+      this.pendingLazyAction = event;
+      persistLazyShellAction(event);
+    }
+    if (added || event) {
+      this.host.invalidate();
+    }
   }
 
   retryPendingLazyAction(canReload: () => boolean): Promise<boolean> {
@@ -670,25 +795,27 @@ export class ShellChromeOwner {
     return retryStaleChunkReloadWhenReachable({
       canReload: () =>
         canReload() &&
+        this.listeners !== undefined &&
         this.pendingLazyAction === event &&
         (!event || persistLazyShellAction(event)),
     });
   }
 
-  private dispatchLazyShellEvent({ eventType, detail }: LazyShellEvent): boolean {
-    return window.dispatchEvent(new CustomEvent(eventType, { cancelable: true, detail }));
-  }
-
   private clearPendingLazyAction(event: LazyShellEvent): void {
-    if (JSON.stringify(this.pendingLazyAction) !== JSON.stringify(event)) {
+    const pending = this.pendingLazyAction;
+    if (
+      pending?.eventType !== event.eventType ||
+      JSON.stringify(pending.detail) !== JSON.stringify(event.detail)
+    ) {
       return;
     }
     clearLazyShellAction();
     this.pendingLazyAction = null;
+    this.host.invalidate();
   }
 
   cancelPendingLazyAction(): void {
-    this.commandPaletteLoading.clear();
+    this.commandPaletteLoading.dismiss();
     const event = this.pendingLazyAction;
     if (event) {
       this.clearPendingLazyAction(event);
@@ -698,14 +825,13 @@ export class ShellChromeOwner {
   abandonPendingLazyActionForContext(): void {
     this.commandPaletteLoading.clear();
     this.panels.reset();
+    this.requestedComponents.clear();
     this.pendingLazyAction = null;
     clearLazyShellAction();
-    this.host.lazyCustomElements.abandon();
   }
 
   preservePendingLazyActionForReload(): void {
     this.panels.reset();
-    this.host.lazyCustomElements.abandon();
   }
 
   readonly handleCommandPaletteSlashCommand = (command: string): void =>
@@ -715,10 +841,10 @@ export class ShellChromeOwner {
     applyCommandPaletteTargetEvent(this.host, event);
 
   readonly nativeNavCollapsed = (): boolean =>
-    this.host.onboardingMode ||
+    !this.host.workspaceChromeVisible ||
     isMobileNavLayout() ||
-    isSettingsTakeover(this.host.routeState.routeId) ||
     (!this.host.navDrawerOpen &&
       !this.host.desktopNavigationExpanded &&
-      (this.host.context?.navigation.snapshot.navCollapsed ?? false));
+      ((this.host.context?.navigation.snapshot.navCollapsed ?? false) ||
+        this.host.navigationAutoCollapse.collapsed));
 }

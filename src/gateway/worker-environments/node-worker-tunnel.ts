@@ -3,6 +3,8 @@ import { sleepWithAbort } from "../../infra/backoff.js";
 import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../../infra/node-commands.js";
 import {
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
+  NODE_WORKSPACE_RESULT_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   resolveNodeWorkerLaunchToolNames,
 } from "../../infra/node-runner-inventory.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -18,12 +20,16 @@ import {
 import {
   NODE_WORKSPACE_TRANSFER_ERROR_CODE,
   NodeWorkerWorkspaceTransferError,
+  NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
+  NodeWorkerPublicationConflictError,
 } from "../../worker/node-workspace-transfer-protocol.js";
 import { sameWorkerBuild } from "../../worker/worker-build-identity.js";
-import type {
-  NodeWorkerSupervisorNodeProof,
-  NodeWorkerSupervisorTransport,
-} from "../node-registry-private.js";
+import {
+  isWorkerGitInspectionCommand,
+  NODE_WORKSPACE_GIT_INSPECTION_COMMAND,
+} from "../../worker/workspace-git-policy.js";
+import { canInvokeNodeMcpLocally } from "../node-command-policy.js";
+import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { measureGatewayCloseStep } from "../restart-trace.js";
 import {
   measureNodeWorkerLaunchBytes,
@@ -31,6 +37,7 @@ import {
   RETRYABLE_NODE_WORKER_TRANSPORT_CODES,
 } from "./node-launch-adapter.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
+import { findNodeWorker } from "./node-worker-discovery.js";
 import { nodeWorkerGatewayNamespace } from "./node-worker-gateway-namespace.js";
 import { createNodeWorkerProcessObserver } from "./node-worker-process-observation.js";
 import { parseNodeWorkerResponse } from "./node-worker-response.js";
@@ -39,11 +46,9 @@ import type {
   NodeTunnelEntry,
   NodeWorkerTunnelManagerOptions,
   NodeWorkerTunnelStartRequest,
+  NodeWorkerWorkspaceBinding,
 } from "./node-worker-tunnel.types.js";
-import {
-  createNodeWorkerWorkspaceActions,
-  type NodeWorkerWorkspaceBinding,
-} from "./node-worker-workspace-actions.js";
+import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
 import {
   drainNodeWorkerWorkspace,
   restoreNodeWorkerWorkspaceDrainOwner,
@@ -124,22 +129,8 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     readWorkerProjectPreparation(
       options.getEnvironment(entry.environmentId)?.profileSnapshot.project,
     );
-  const findNode = async (
-    entry: NodeEnvironmentOwner,
-    signal: AbortSignal,
-  ): Promise<{ transport: NodeWorkerSupervisorTransport; node: NodeWorkerSupervisorNodeProof }> => {
-    const transport = options.getTransport();
-    if (!transport) {
-      throw new Error("device worker node transport is unavailable");
-    }
-    const node = await raceNodeWorkerOperation(transport.getCurrentNode(entry.deviceId), signal);
-    if (!node) {
-      throw new WorkerTunnelOwnerDisconnectedError(
-        "device worker node is not connected with the supervisor dialect",
-      );
-    }
-    return { transport, node };
-  };
+  const findNode = (entry: NodeEnvironmentOwner, signal: AbortSignal) =>
+    findNodeWorker({ getTransport: options.getTransport, deviceId: entry.deviceId, signal });
 
   const drainWorkspace = (entry: NodeEnvironmentOwner, isAuthorized: () => boolean) =>
     drainNodeWorkerWorkspace({
@@ -186,7 +177,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ...(deviceFolder === undefined ? {} : { deviceFolder }),
       ...(preparationKey === undefined ? {} : { preparationKey, sessionKey: command.sessionKey }),
       generation: entry.ownerEpoch,
-      argv: [...command.argv],
+      argv: isWorkerGitInspectionCommand(command.argv)
+        ? [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, ...command.argv.slice(3)]
+        : [...command.argv],
       ...(command.input === undefined ? {} : { input: command.input }),
       timeoutMs: commandTimeoutMs,
       ...(command.resetWorkspace === undefined ? {} : { resetWorkspace: command.resetWorkspace }),
@@ -214,6 +207,15 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         const nativeOwnership =
           node.workerHost.workspaceQuiescence === NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION;
         const assertNativeContract = () => {
+          if (
+            input.argv[0] === NODE_WORKSPACE_GIT_INSPECTION_COMMAND &&
+            node.workerHost.workspaceGitInspection !== NODE_WORKSPACE_GIT_INSPECTION_VERSION
+          ) {
+            nativeContractError ??= new Error(
+              "Workspace Git inspection is unavailable; update and reconnect the node host",
+            );
+            throw nativeContractError;
+          }
           if (deviceFolder !== undefined && node.workerHost.deviceFolders !== true) {
             nativeContractError ??= new Error(
               "Device folder support is unavailable; update and reconnect the node host",
@@ -250,7 +252,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
             if (input.quiescence?.action === "acquire") {
               // An unacknowledged acquisition can still own a helper. Keep its contract
               // until this exact nonce is released, not merely until this request ends.
-              entry.nativeWorkspaceLeases.add(input.quiescence.nonce);
+              entry.nativeWorkspaceLeases.set(input.quiescence.nonce, input);
             }
             onDispatchReady();
           },
@@ -275,6 +277,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       }
       if (!result.ok) {
         const code = result.error?.code ?? "UNAVAILABLE";
+        if (code === NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE) {
+          throw new NodeWorkerPublicationConflictError();
+        }
         if (code === NODE_WORKSPACE_TRANSFER_ERROR_CODE) {
           throw new NodeWorkerWorkspaceTransferError(
             boundedWorkerError(
@@ -356,6 +361,13 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ...(readPreparation(entry) || entry.deviceFolder ? { sessionKey: getSessionKey() } : {}),
       descriptor: plan,
     });
+    const readWorkspaceCapabilities = async () => {
+      const { node } = await findNode(entry, entry.abortController.signal);
+      if (!isLiveEntry(entry)) {
+        throw new Error("node worker workspace authority closed");
+      }
+      return node.workerHost;
+    };
     const { validateRestoredWorkspace, getSessionKey, ...workspaceActions } =
       createNodeWorkerWorkspaceActions({
         environmentId: entry.environmentId,
@@ -368,13 +380,12 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         ownerSignal: entry.abortController.signal,
         isOwnerCurrent: () => isLiveEntry(entry),
         restoredWorkspace,
-        supportsNativeQuiescence: async () => {
-          const { node } = await findNode(entry, entry.abortController.signal);
-          if (!isLiveEntry(entry)) {
-            throw new Error("node worker workspace authority closed");
-          }
-          return node.workerHost.workspaceQuiescence === NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION;
-        },
+        supportsNativeQuiescence: async () =>
+          (await readWorkspaceCapabilities()).workspaceQuiescence ===
+          NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
+        supportsGitResults: async () =>
+          (await readWorkspaceCapabilities()).workspaceResultVersion ===
+          NODE_WORKSPACE_RESULT_VERSION,
         workspaceTransfer: options.workspaceTransfer,
         runWorkspaceCommand: (command) => runWorkspaceCommand(entry, command),
       });
@@ -384,9 +395,13 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ownerEpoch: entry.ownerEpoch,
       measureLaunchTurn: (plan, claim) =>
         measureNodeWorkerLaunchBytes(entry.deviceId, buildLaunchInput(plan, claim)),
-      readLaunchToolNames: async () => {
+      readLaunchCapabilities: async () => {
         const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
-        return resolveNodeWorkerLaunchToolNames(node?.workerHost);
+        return {
+          toolNames: resolveNodeWorkerLaunchToolNames(node?.workerHost),
+          localMcp: node?.workerHost.localMcp === true && canInvokeNodeMcpLocally(node.commands),
+          requesterProcessStop: node?.workerHost.requesterProcessStop === 1,
+        };
       },
       launchTurn: async (request) => {
         if (entry.executionMode !== "worker-turn") {
@@ -628,7 +643,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         abortController: new AbortController(),
         launchTasks: new Set(),
         workspaceTasks: new Set(),
-        nativeWorkspaceLeases: new Set(),
+        nativeWorkspaceLeases: new Map(),
         readiness,
       };
       entry.drainLocalWork = async () => {
@@ -701,6 +716,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       return await readiness.promise;
     },
     beginClose,
+    cleanupSignal: shutdown.signal,
     stop,
     async stopAll(): Promise<void> {
       const live = new Set(

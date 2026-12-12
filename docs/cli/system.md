@@ -2,15 +2,15 @@
 summary: "CLI reference for `openclaw system` (system events, heartbeat, presence)"
 read_when:
   - You want to enqueue a system event without creating a cron job
-  - You need to enable or disable heartbeats
+  - You need the compatibility controls for migrated heartbeat jobs
   - You want to inspect system presence entries
 title: "System"
 ---
 
 # `openclaw system`
 
-System-level helpers for the Gateway: enqueue system events, control
-heartbeats, and view presence.
+System-level helpers for the Gateway: enqueue system events, control migrated
+monitor jobs through legacy interfaces, and view presence.
 
 All `system` subcommands use Gateway RPC and accept the shared client flags:
 
@@ -36,13 +36,46 @@ openclaw system presence
 
 ## `system event`
 
-Enqueue a system event on the **main** session by default. The next
-heartbeat injects it as a `System:` line in the prompt. Use `--mode now` to
-trigger the heartbeat immediately; `next-heartbeat` (default) waits for the
-next scheduled tick.
+Use `--mode now` to submit a system event to ordinary session execution. It
+targets the **main** session by default and waits behind existing work. The
+legacy default mode, `next-heartbeat`, waits for a suitable scheduled
+automation for that session. It reports an error if no eligible automation exists.
+A run-once watcher that is already running cannot receive a new deferred event.
+Another eligible reminder receives it instead, or the command reports the same
+no-eligible-automation error.
+Omit `--session-key` to queue a deferred event before the first main chat.
+Accepting it creates the conversation. If an earlier webhook is waiting for its
+reminder to open main after an upgrade, let that reminder run before retrying.
+If the reminder cannot run, adjust its active hours or schedule. Disabling it discards the waiting notice.
+When that automation is due, your event starts a separate turn with your
+permissions. The scheduled automation keeps its own permissions and instructions.
+A one-shot reminder can receive the event even if it must wait for its active
+hours. If another reminder can run before that window opens, it can receive the
+notice instead. When both one-shots must wait, the one whose window opens first
+can receive the notice even if it was due later. A reminder with an empty window
+(equal start and end) cannot. An exact cron reminder using the same time zone as its active hours
+is skipped as a receiver if none of its scheduled hours and minutes fall inside
+that window.
+For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
+09:00–17:00 UTC window. It does not take the notice away from a later reminder.
+If a cron reminder’s next run is outside its active hours, another reminder can
+receive the notice while the first one is still outside its active hours, even
+if the first reminder skips several scheduled runs. This also works
+when the schedule and active hours use different time zones.
+An interval reminder also lets another reminder carry the notice before its next
+active window opens, without predicting when the interval will next run.
+If the Gateway restarts before that automation runs, the event stays with it
+when the original sign-in can be recovered. If the sign-in was not saved,
+including for events accepted before requester tracking, the Gateway refuses the
+event. The original conversation shows a notice asking you to submit it again.
+The same applies if your permissions or sign-in end before the event starts.
+If you change a reminder’s schedule, its pending notice follows the rescheduled run, even if you switch between a repeating reminder and a one-shot.
+Disabling or removing the job discards its pending notices.
+It does not move to another reminder or to the next user message.
+Use an explicit automation schedule when you need delayed work.
 
-The command returns when the Gateway accepts the event, not when the heartbeat
-finishes. `--expect-final` does not wait for a heartbeat or agent response.
+The command returns when the Gateway accepts the event, not when execution or
+delivery finishes. `--expect-final` does not wait for an agent response.
 
 Pass `--session-key` to target a specific session, for example to relay an
 async-task completion back to the channel that started it. Prefer an
@@ -52,18 +85,14 @@ agent-qualified key. For example, if the `ops` agent is configured:
 openclaw system event --text "Deploy finished" --session-key agent:ops:main --mode now
 ```
 
-With `heartbeat.isolatedSession: true`, a targeted wake reads and consumes the
-event from the selected session while running in a fresh heartbeat session.
-Events queued for other sessions stay untouched.
+A targeted event stays with the selected session. Events assigned to another
+session or a scheduled job stay with their own execution owner.
 
 <Note>
 **Timing exception with `--session-key`:** when `--session-key` is supplied,
 `--mode next-heartbeat` collapses to an immediate targeted wake instead of
-waiting for the next scheduled tick. Targeted wakes use heartbeat intent
-`immediate` so they bypass the runner's not-due gate that would otherwise
-defer (and effectively drop) an `event`-intent wake. If you want delayed
-delivery, omit `--session-key` so the event lands on the main session and
-rides the next regular heartbeat.
+waiting for the next scheduled tick. Prefer `--mode now` to state that intent
+explicitly. Create an automation when you want delayed delivery.
 </Note>
 
 Flags:
@@ -78,9 +107,13 @@ Flags:
 
 ## `system heartbeat last|enable|disable`
 
-- `last`: show the last heartbeat event.
-- `enable`: turn heartbeats back on (use this if they were disabled).
-- `disable`: pause heartbeats.
+- `last`: show the last compatibility heartbeat event.
+- `enable`: enable the migrated/default proactive jobs recorded by setup or Doctor.
+- `disable`: disable those jobs.
+
+These compatibility controls do not affect unrelated automations and do not
+recreate deleted jobs. If no converted/default job remains, use ordinary
+`openclaw automations` commands or run Doctor to finish a pending migration.
 
 ## `system presence`
 
@@ -91,7 +124,11 @@ instances, and similar status lines).
 
 - Requires a running Gateway reachable by your current config (local or
   remote).
-- System events are ephemeral and not persisted across restarts.
+- Ordinary system events are not saved across restarts.
+- Ctrl-C or SIGTERM cancels a pending `system presence` or `system heartbeat last`
+  query without printing a late response. The CLI exits with status 130 or 143.
+  System events and heartbeat changes already sent to the Gateway keep waiting
+  for their acceptance receipt during cleanup.
 
 ## Related
 

@@ -1,13 +1,11 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
-import type { ResponseInput } from "openai/resources/responses/responses.js";
-import { getAiTransportHost } from "../host.js";
+import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
   isOpenAIGpt6Model,
   supportsOpenAITemperature,
-  type OpenAIApiReasoningEffort,
 } from "../providers/openai-reasoning-effort.js";
 import {
   resolveOpenAISimpleReasoningEffort,
@@ -16,20 +14,24 @@ import {
 import { resolveOpenAIResponsesTextFormat } from "../providers/openai-response-format.js";
 import { prepareResponsesTools } from "../providers/openai-responses-tools.js";
 import { reconcileOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
+import { resolveOpenAIStrictToolSetting } from "../providers/openai-tool-schema.js";
 import { hasResponsesWebSearchTool } from "../providers/openai-web-search-tools.js";
 import { clampMaxTokensToModel } from "../providers/simple-options.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
+import { hasMutableModelPayloadHook } from "./model-request-body.js";
 import { usesNativeOpenAICodexResponsesBackend } from "./openai-completions-compat.js";
-import type { OpenAIResponsesReplayMode } from "./openai-responses-compaction-replay.js";
 import {
   OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS,
   OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT,
   OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+  RESPONSES_SYSTEM_PROMPT,
   type OpenAIResponsesOptions,
   type OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
+import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   applyOpenAIResponsesPayloadPolicy,
+  readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import {
@@ -37,25 +39,7 @@ import {
   convertResponsesMessages,
 } from "./openai-responses-replay-internal.js";
 import { getCompat } from "./openai-transport-params.js";
-import { resolvePromptCacheKey, type OpenAIModeModel } from "./openai-transport-shared.js";
-import { sanitizeTransportPayloadText } from "./transport-stream-shared.js";
-
-function raiseMinimalReasoningForResponsesWebSearch(params: {
-  model: Model;
-  effort: OpenAIApiReasoningEffort;
-  tools: unknown;
-}): OpenAIApiReasoningEffort {
-  if (params.effort !== "minimal" || !hasResponsesWebSearchTool(params.tools)) {
-    return params.effort;
-  }
-  for (const effort of ["low", "medium", "high"] as const) {
-    const resolved = resolveOpenAIRequestReasoning(params.model, effort).effort;
-    if (resolved && resolved !== "none" && resolved !== "minimal") {
-      return resolved;
-    }
-  }
-  return params.effort;
-}
+import { resolvePromptCacheKey } from "./openai-transport-shared.js";
 
 const OPENAI_CODEX_RESPONSES_UNSUPPORTED_PARAMS = [
   "max_output_tokens",
@@ -100,54 +84,38 @@ function buildOpenAIResponsesInstructionsText(context: Context): string | undefi
   if (!context.systemPrompt) {
     return undefined;
   }
-  return sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt));
+  return prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt).instructions;
 }
 
-// Continuation compares input prefixes, so keep the changing system prompt in
-// instructions on routes that support it. Other routes embed it in input.
-function resolveOpenAIResponsesInstructions(
-  model: Model,
+function isInputMessage(item: ResponseInput[number]): item is ResponseInputItem.Message {
+  return "role" in item && item.type === "message" && Array.isArray(item.content);
+}
+
+function relocateResponsesRuntimeFacts(
   context: Context,
-  usesInstructionsField: boolean,
+  messages: ResponseInput,
 ): string | undefined {
-  if (!usesInstructionsField) {
+  const relocation = context.systemPrompt
+    ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt).relocation
+    : undefined;
+  const userIndex = messages.findIndex((item) => isInputMessage(item) && item.role === "user");
+  const user = messages[userIndex];
+  if (!relocation || !user || !isInputMessage(user)) {
     return undefined;
   }
-  const instructions = buildOpenAIResponsesInstructionsText(context);
-  if (instructions && instructions.trim().length > 0) {
-    return instructions;
+  messages[userIndex] = {
+    ...user,
+    content: [...user.content, { type: "input_text", text: relocation.relocatable }],
+  };
+  const promptIndex = messages.findIndex((item) => RESPONSES_SYSTEM_PROMPT in item);
+  const prompt = messages[promptIndex];
+  if (prompt && isInputMessage(prompt)) {
+    messages[promptIndex] = {
+      ...prompt,
+      content: [{ type: "input_text", text: relocation.remainingPrompt }],
+    };
   }
-  return usesNativeOpenAICodexResponsesBackend(model)
-    ? OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS
-    : undefined;
-}
-
-// xAI /responses/compact needs the system prompt first in input, not instructions:
-// https://docs.x.ai/developers/advanced-api-usage/context-compaction
-export function buildOpenAIResponsesCompactSystemMessage(model: Model, instructions: string) {
-  const compat = getCompat(model);
-  const role = model.reasoning && compat.supportsDeveloperRole ? "developer" : "system";
-  return buildResponsesInputMessage(role, [{ type: "input_text", text: instructions }]);
-}
-
-// The Responses API rejects an empty `input` array; when the only content
-// for this turn was the system prompt (now carried by `instructions`
-// instead), inject a placeholder input item so the request stays valid.
-function ensureOpenAIResponsesNonEmptyInput(messages: ResponseInput, context: Context): void {
-  if (messages.length > 0 || !context.systemPrompt) {
-    return;
-  }
-  const text = buildOpenAIResponsesInstructionsText(context);
-  if (!text) {
-    throw new Error(
-      "OpenAI Responses requires non-empty input when only systemPrompt is provided.",
-    );
-  }
-  messages.push(
-    buildResponsesInputMessage("user", [
-      { type: "input_text", text: OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT },
-    ]),
-  );
+  return relocation.remainingPrompt;
 }
 
 export function buildOpenAIResponsesParams(
@@ -155,8 +123,8 @@ export function buildOpenAIResponsesParams(
   context: Context,
   options: OpenAIResponsesOptions | undefined,
   metadata?: Record<string, string>,
-  replayMode: OpenAIResponsesReplayMode = "checkpoint",
-  retainUserProvenance = false,
+  replayMode?: OpenAIResponsesReplayMode,
+  onItemRecovery?: () => void,
 ) {
   const payloadPolicy = resolveOpenAIResponsesPayloadPolicy(model, {
     storeMode: "transport-default",
@@ -166,31 +134,65 @@ export function buildOpenAIResponsesParams(
   const replayResponsesItemIds =
     !usesNativeOpenAICodexResponsesBackend(model) &&
     (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
-  const messages = convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+  const conversion = {
     includeSystemPrompt: !payloadPolicy.usesInstructionsField,
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
+    mutableInput: hasMutableModelPayloadHook(options?.onPayload),
     sessionId: options?.sessionId,
     replayMode,
-    retainUserProvenance,
-  });
-  ensureOpenAIResponsesNonEmptyInput(messages, context);
+    onItemRecovery,
+  };
+  const messages = convertResponsesMessages(
+    model,
+    context,
+    OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
+    conversion,
+  );
+  // The Responses API rejects an empty `input` array; when the only content
+  // for this turn was the system prompt (now carried by `instructions`
+  // instead), inject a placeholder input item so the request stays valid.
+  if (messages.length === 0 && context.systemPrompt) {
+    const text = buildOpenAIResponsesInstructionsText(context);
+    if (!text) {
+      throw new Error(
+        "OpenAI Responses requires non-empty input when only systemPrompt is provided.",
+      );
+    }
+    messages.push(
+      buildResponsesInputMessage("user", [
+        { type: "input_text", text: OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT },
+      ]),
+    );
+  }
   const cacheRetention = resolveCacheRetention(options?.cacheRetention);
   const compat = getCompat(model);
   const promptCacheKey = compat.supportsPromptCacheKey
     ? resolvePromptCacheKey(options, cacheRetention)
     : undefined;
-  const instructions = resolveOpenAIResponsesInstructions(
-    model,
-    context,
-    payloadPolicy.usesInstructionsField,
-  );
+  // Routes that support and cache instructions carry the system prompt there.
+  // Other routes embed it in input, where a changed prompt ends continuation.
+  const relocatedInstructions = relocateResponsesRuntimeFacts(context, messages);
+  let instructions = payloadPolicy.usesInstructionsField
+    ? (relocatedInstructions ?? buildOpenAIResponsesInstructionsText(context))
+    : undefined;
+  if (payloadPolicy.usesInstructionsField && (!instructions || instructions.trim().length === 0)) {
+    instructions = usesNativeOpenAICodexResponsesBackend(model)
+      ? OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS
+      : undefined;
+  }
   const params: OpenAIResponsesRequestParams = {
     model: model.id,
     input: messages,
     stream: true,
     prompt_cache_key: promptCacheKey,
-    ...resolveOpenAIPromptCacheParams(model, cacheRetention, compat),
+    ...resolveOpenAIPromptCacheParams(
+      model,
+      cacheRetention,
+      compat,
+      options?.promptCacheTtl,
+      options?.cachePrewarm,
+    ),
     ...(instructions ? { instructions } : {}),
     ...(metadata ? { metadata } : {}),
   };
@@ -202,10 +204,12 @@ export function buildOpenAIResponsesParams(
   if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
     params.temperature = options.temperature;
   }
-  // Native GPT-6 rejects top_p; Azure deployments retain their configured sampling.
+  // Explicit top_p policy runs on the resolved client endpoint after payload hooks.
   if (
     options?.topP !== undefined &&
-    (!isOpenAIGpt6Model(model) || resolveOpenAIThinkingApi(model.api) === "azure-openai-responses")
+    (readCompatPayloadBoolean(model.compat, "supportsTopP") !== undefined ||
+      !isOpenAIGpt6Model(model) ||
+      resolveOpenAIThinkingApi(model.api) === "azure-openai-responses")
   ) {
     params.top_p = options.topP;
   }
@@ -220,11 +224,13 @@ export function buildOpenAIResponsesParams(
   }
   if (context.tools) {
     const tools = context.tools;
-    const strict = getAiTransportHost().resolveOpenAIStrictToolSetting(model as OpenAIModeModel, {
-      transport: "stream",
-      supportsStrictMode: compat.supportsStrictMode,
-    });
-    const { projection, tools: converted } = prepareResponsesTools(tools, strict, model);
+    const strict = resolveOpenAIStrictToolSetting(compat);
+    const { projection, tools: converted } = prepareResponsesTools(
+      tools,
+      strict,
+      model,
+      conversion.mutableInput,
+    );
     if (
       converted.length > 0 ||
       (projection.inputToolCount === 0 && projection.diagnostics.length === 0)
@@ -249,11 +255,16 @@ export function buildOpenAIResponsesParams(
         ? undefined
         : resolveOpenAIRequestReasoning(model, requestedEffort).effort;
     if (resolvedEffort !== undefined) {
-      const effort = raiseMinimalReasoningForResponsesWebSearch({
-        model,
-        effort: resolvedEffort,
-        tools: params.tools,
-      });
+      let effort = resolvedEffort;
+      if (effort === "minimal" && hasResponsesWebSearchTool(params.tools)) {
+        for (const candidate of ["low", "medium", "high"] as const) {
+          const resolved = resolveOpenAIRequestReasoning(model, candidate).effort;
+          if (resolved && resolved !== "none" && resolved !== "minimal") {
+            effort = resolved;
+            break;
+          }
+        }
+      }
       const summary =
         effort !== "none" &&
         (options?.reasoningEffort || options?.reasoning || options?.reasoningSummary !== undefined)

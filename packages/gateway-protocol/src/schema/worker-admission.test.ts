@@ -1,8 +1,6 @@
-import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { GATEWAY_CLIENT_IDS, GATEWAY_CLIENT_MODES } from "../client-info.js";
-import { FAILOVER_REASONS } from "../failover-reasons.js";
 import {
   type WorkerAdmissionHandshake,
   WorkerAdmissionResponseFrameSchema as AdmissionResponse,
@@ -25,7 +23,14 @@ import {
   validateWorkerTranscriptCommitParams as validateCommit,
 } from "../index.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../worker-transcript-budget.js";
-import { WorkerGatewayToolResultSchema as GatewayToolResult } from "./worker-gateway-tool.js";
+import { accepts as checkSchema } from "./schema.test-support.js";
+import { WorkerExecApprovalParamsSchema } from "./worker-exec-approval-schemas.js";
+import {
+  WorkerGatewayToolResultSchema as GatewayToolResult,
+  WorkerGatewayToolInvokeParamsSchema,
+  WorkerGatewayToolCancelParamsSchema,
+  WorkerGatewayToolUpdateFrameSchema,
+} from "./worker-gateway-tool.js";
 import {
   WORKER_INFERENCE_MAX_OUTPUT_TOKENS,
   validateWorkerInferenceEventFrame as validateInferenceEvent,
@@ -33,6 +38,13 @@ import {
   validateWorkerInferenceTerminalFrame as validateInferenceTerminal,
 } from "./worker-inference.js";
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES } from "./worker-protocol-primitives.js";
+import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_METHOD,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  WorkerToolAdmissionResponseFrameSchema as ToolAdmissionResponse,
+  validateWorkerToolAdmissionParams as validateToolAdmission,
+} from "./worker-tool-admission.js";
 
 const bundleHash = "a".repeat(64);
 const handshake: WorkerAdmissionHandshake = {
@@ -78,14 +90,8 @@ const workerHello = {
   credentialExpiresAtMs: 10_000,
   policy: { heartbeatIntervalMs: 15_000, maxPayload: 1_024 },
 };
-const usage = {
-  input: 1,
-  output: 2,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 3,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
+const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost };
 const assistantMessage = {
   role: "assistant" as const,
   content: [{ type: "toolCall" as const, id: "call-1", name: "probe", arguments: { value: 1 } }],
@@ -119,17 +125,9 @@ const transcriptMessage = (message: unknown) => transcriptCommit({ messages: [me
 const commitResponse = (value: Record<string, unknown>) =>
   Value.Check(CommitResponse, { type: "res", id: "commit-1", ...value });
 const commitError = (message: string, reason: string) =>
-  commitResponse({
-    ok: false,
-    error: { code: "INVALID_REQUEST", message, details: { reason } },
-  });
+  commitResponse({ ok: false, error: { code: "INVALID_REQUEST", message, details: { reason } } });
 const liveBase = { runEpoch: 2, lastAckedSeq: 0, seq: 1, runId: "r" };
-const models = {
-  selectedProvider: "p",
-  selectedModel: "m",
-  activeProvider: "q",
-  activeModel: "n",
-};
+const models = { selectedProvider: "p", selectedModel: "m", activeProvider: "q", activeModel: "n" };
 const event = (kind: string, payload: Record<string, unknown>) => ({ kind, payload });
 const params = (liveEvent: unknown, overrides: Record<string, unknown> = {}) => ({
   ...liveBase,
@@ -140,6 +138,11 @@ const tool = (phase: string, payload: Record<string, unknown>) =>
   event("tool", { phase, name: "t", toolCallId: "c", ...payload });
 
 const inferenceIdentity = { runEpoch: 2, sessionId: "s", runId: "r", turnId: "t" };
+const inferenceFrame = (kind: string, payload: object) => ({
+  type: "event",
+  event: `worker.inference.${kind}`,
+  payload: { ...inferenceIdentity, seq: 1, ...payload },
+});
 const inferenceStart = {
   ...inferenceIdentity,
   modelRef: { provider: "fixture-provider", model: "fixture-model" },
@@ -155,9 +158,6 @@ function checkAll<T>(validate: (value: T) => unknown, values: readonly T[], want
     expect(validate(value)).toEqual(want);
   }
 }
-function checkSchema(schema: TSchema, value: unknown) {
-  expect(Value.Check(schema, value)).toBe(true);
-}
 const approval = (phase: string, status: string) =>
   event("approval", { phase, kind: "exec", status, title: "x" });
 const lifecycle = (phase: string, payload: Record<string, unknown> = {}) =>
@@ -169,15 +169,13 @@ const fallbackStep = (outcome: string, reason?: string) =>
     ...(reason === undefined ? {} : { fallbackStepFromFailureReason: reason }),
     fallbackStepFinalOutcome: outcome,
   });
-const fallbackReasonEvents = (reason: string) => [
+const fallback = (attempt: object = {}) =>
   lifecycle("fallback", {
     ...models,
     reasonSummary: "x",
     attemptSummaries: ["x"],
-    attempts: [{ provider: "p", model: "m", error: "x", reason }],
-  }),
-  fallbackStep("next_fallback", reason),
-];
+    attempts: [{ provider: "p", model: "m", error: "x", ...attempt }],
+  });
 const assistant = event("assistant", { text: "x", delta: "x" });
 const liveError = (details: Record<string, unknown>) => ({
   ok: false,
@@ -190,45 +188,44 @@ const liveResponse = (value: Record<string, unknown>) =>
 
 describe("worker protocol schemas", () => {
   it("accepts the bootstrap receipt and future unique feature names", () => {
-    expect(validateHandshake(handshake)).toBe(true);
-    expect(
-      validateHandshake({
-        ...handshake,
-        protocolFeatures: ["run-v1", "resume-v1"],
-      }),
-    ).toBe(true);
+    checkAll(validateHandshake, [
+      handshake,
+      { ...handshake, protocolFeatures: ["run-v1", "resume-v1"] },
+    ]);
   });
 
   it("rejects malformed admission identity", () => {
     check(validateHandshake, { ...handshake, bundleHash: "short" }, false);
   });
   it("accepts a dedicated connect and explicit unattached session", () => {
-    expect(validateConnect(request("connect", connectParams))).toBe(true);
+    check(validateConnect, request("connect", connectParams));
     const missingRunId = structuredClone(connectParams);
     Reflect.deleteProperty(missingRunId.admission, "runId");
-    expect(validateConnect(request("connect", missingRunId))).toBe(false);
+    check(validateConnect, request("connect", missingRunId), false);
     for (const admission of [
       { ...connectParams.admission, sessionId: null, runId: "run-1" },
       { ...connectParams.admission, sessionId: "session-1", runId: null },
     ]) {
-      expect(validateConnect(request("connect", { ...connectParams, admission }))).toBe(false);
+      check(validateConnect, request("connect", { ...connectParams, admission }), false);
     }
-    checkSchema(AdmissionResponse, response(workerHello));
+    const hello = (extra?: Record<string, unknown>) => response({ ...workerHello, ...extra });
+    checkSchema(AdmissionResponse, hello(), hello({ reportModelCalls: true }));
+    expect(Value.Check(AdmissionResponse, hello({ reportModelCalls: false }))).toBe(false);
   });
 
   it("validates heartbeat status frames", () => {
-    expect(validateHeartbeat({ sentAtMs: 1, status: "ready" })).toBe(true);
-    expect(validateHeartbeat({ sentAtMs: 1, status: "unknown" })).toBe(false);
+    check(validateHeartbeat, { sentAtMs: 1, status: "ready" });
+    check(validateHeartbeat, { sentAtMs: 1, status: "unknown" }, false);
     checkSchema(HeartbeatRequest, request("worker.heartbeat", { sentAtMs: 1, status: "busy" }));
     checkSchema(HeartbeatResponse, response({ receivedAtMs: 2, status: "ok", ownerEpoch: 1 }));
   });
 
   it("accepts semantic transcript commits and generated-id responses", () => {
     const commitParams = transcriptCommit();
-    expect(validateCommit(commitParams)).toBe(true);
+    check(validateCommit, commitParams);
     checkSchema(CommitRequest, request("worker.transcript.commit", commitParams));
     const committed = { entryIds: ["entry-1", "entry-2", "entry-3"], newLeafId: "entry-3" };
-    expect(commitResponse({ ok: true, payload: committed })).toBe(true);
+    check(commitResponse, { ok: true, payload: committed });
     expect(commitError("worker request rejected", "credential-replaced")).toBe(true);
     expect(commitError("transcript commit rejected", "stale-base-leaf")).toBe(true);
   });
@@ -239,11 +236,9 @@ describe("worker protocol schemas", () => {
       return [
         validateCommit(transcriptMessage(message)),
         validateInferenceStart(inferenceMessages([message])),
-        validateInferenceTerminal({
-          type: "event",
-          event: "worker.inference.terminal",
-          payload: { ...inferenceIdentity, seq: 1, outcome: { type: "done", message } },
-        }),
+        validateInferenceTerminal(
+          inferenceFrame("terminal", { outcome: { type: "done", message } }),
+        ),
       ];
     };
 
@@ -266,17 +261,98 @@ describe("worker protocol schemas", () => {
     check(validateInferenceStart, { ...inferenceStart, runId: "x".repeat(257) }, false);
     for (const [responseId, withinBudget] of [
       ["response" + "x".repeat(477), true],
-      ["x".repeat(MAX_PAYLOAD_BYTES), false],
+      ["x".repeat(MAX_PAYLOAD_BYTES), true],
     ] as const) {
-      expect(
-        isWorkerTranscriptFrameWithinBudget(
-          request(
-            "worker.transcript.commit",
-            transcriptMessage({ ...assistantMessage, responseId }),
+      const frame = request(
+        "worker.transcript.commit",
+        transcriptMessage({ ...assistantMessage, responseId }),
+      );
+      expect(isWorkerTranscriptFrameWithinBudget(frame)).toBe(withinBudget);
+    }
+  });
+
+  it("carries bounded provider tool-call IDs through every worker transport", () => {
+    const accepts = (id: string) => {
+      const call = { ...assistantMessage.content[0], id };
+      const message = { ...assistantMessage, content: [call] };
+      const result = { ...transcriptMessages[2], toolCallId: id };
+      return [
+        validateInferenceEvent(
+          inferenceFrame("event", {
+            event: { type: "toolcall_start", contentIndex: 0, id, toolName: "probe" },
+          }),
+        ),
+        validateInferenceTerminal(
+          inferenceFrame("terminal", { outcome: { type: "done", message } }),
+        ),
+        validateInferenceStart(inferenceMessages([message, result])),
+        validateCommit(transcriptCommit({ messages: [message, result] })),
+        Value.Check(WorkerGatewayToolInvokeParamsSchema, {
+          generation: "surface",
+          toolId: "probe",
+          toolCallId: id,
+          arguments: {},
+        }),
+        Value.Check(WorkerGatewayToolCancelParamsSchema, { generation: "surface", toolCallId: id }),
+        Value.Check(WorkerGatewayToolUpdateFrameSchema, {
+          type: "event",
+          event: "worker.gatewayTool.update",
+          payload: { generation: "surface", toolCallId: id, seq: 1, result: { content: [] } },
+        }),
+        validateToolAdmission({ runId: "r", toolName: "exec", toolCallId: id }),
+        validateLive(params(tool("start", { toolCallId: id, args: {}, parentToolCallId: id }))),
+        validateLive(
+          params(
+            event("exec_audit", {
+              phase: "attempt_started",
+              name: "exec",
+              toolCallId: id,
+              attemptId: "attempt",
+            }),
           ),
         ),
-      ).toBe(withinBudget);
+        validateLive(
+          params({
+            ...approval("requested", "pending"),
+            payload: { ...approval("requested", "pending").payload, toolCallId: id },
+          }),
+        ),
+        Value.Check(WorkerExecApprovalParamsSchema, {
+          binding: {
+            command: "true",
+            execCommand: "true",
+            cwd: "/workspace",
+            environment: "a".repeat(64),
+            pty: false,
+          },
+          toolCallId: id,
+          operation: "wait",
+          id: "approval",
+        }),
+      ];
+    };
+    for (const length of [256, 257, 458]) {
+      expect(accepts(`call_${"x".repeat(length - 5)}`)).toEqual(Array(12).fill(true));
     }
+    for (const id of ["", " call", "call ", "x".repeat(MAX_PAYLOAD_BYTES + 1)]) {
+      expect(accepts(id)).toEqual(Array(12).fill(false));
+    }
+  });
+
+  it("admits large assistant text, signed thinking, and tool arguments for transcript and replay", () => {
+    const text = "🦞".repeat(20_000);
+    const message = {
+      ...assistantMessage,
+      content: [
+        { type: "text", text },
+        { type: "thinking", thinking: text, thinkingSignature: "s".repeat(80_000) },
+        { ...assistantMessage.content[0], arguments: { document: text } },
+      ],
+    };
+    const frame = request("worker.transcript.commit", transcriptMessage(message));
+    expect(validateCommit(frame.params)).toBe(true);
+    expect(isWorkerTranscriptFrameWithinBudget(frame)).toBe(true);
+    expect(validateInferenceStart(inferenceMessages([message]))).toBe(true);
   });
 
   it("accepts opaque provider replay state on assistant transcript messages", () => {
@@ -300,10 +376,12 @@ describe("worker protocol schemas", () => {
           providerReplay: { ...providerReplay, ...overrides },
         }),
       );
-    expect(validateReplay()).toBe(true);
-    expect(validateReplay({ privateScratch: "drop" })).toBe(false);
-    expect(validateReplay({ data: "x".repeat(MAX_REPLAY_BYTES) })).toBe(true);
-    expect(validateReplay({ data: "x".repeat(MAX_REPLAY_BYTES + 1) })).toBe(false);
+    checkAll(validateReplay, [{}, { data: "x".repeat(MAX_REPLAY_BYTES) }]);
+    checkAll(
+      validateReplay,
+      [{ privateScratch: "drop" }, { data: "x".repeat(MAX_REPLAY_BYTES + 1) }],
+      false,
+    );
   });
 
   it("advertises only the current execution-context dialect", () => {
@@ -321,36 +399,46 @@ describe("worker protocol schemas", () => {
       tool("start", { args: {} }),
       tool("update", { partialResult: { output: "x" } }),
       tool("result", { result: { output: "x" }, isError: false }),
+      event("exec_audit", {
+        phase: "attempt_started",
+        name: "read",
+        toolCallId: "t1",
+        attemptId: "a1",
+      }),
+      event("exec_audit", {
+        phase: "attempt_completed",
+        name: "read",
+        toolCallId: "t1",
+        attemptId: "a1",
+        outcome: "succeeded",
+      }),
       approval("requested", "pending"),
       approval("resolved", "approved"),
       lifecycle("start", { startedAt: 1 }),
-      lifecycle("fallback", {
-        ...models,
-        reasonSummary: "x",
-        attemptSummaries: ["x"],
-        attempts: [{ provider: "p", model: "m", error: "x", authMode: "key" }],
-      }),
+      fallback({ authMode: "key" }),
+      fallback({ reason: "auth" }),
       lifecycle("fallback_cleared", models),
       fallbackStep("next_fallback"),
+      fallbackStep("next_fallback", "auth"),
       lifecycle("finishing", { endedAt: 2, error: "x" }),
       lifecycle("end", { endedAt: 3 }),
-      lifecycle("error", { endedAt: 4, error: "x" }),
+      lifecycle("error", { endedAt: 4, error: "x", timeoutPhase: "tool_execution" }),
     ]) {
       check(validateLive, params(validEvent));
     }
-    expect(liveRequest(params(assistant))).toBe(true);
-    expect(liveResponse({ ok: true, payload: { ackedSeq: 3 } })).toBe(true);
+    check(liveRequest, params(assistant));
+    check(liveResponse, { ok: true, payload: { ackedSeq: 3 } });
     for (const details of [
       { reason: "epoch-mismatch" },
-      { reason: "session-not-attached" },
-      { reason: "invalid-event" },
-      { reason: "capacity-exceeded" },
       { reason: "resync-required", ackedSeq: 3, expectedSeq: 4 },
     ]) {
       check(liveResponse, liveError(details));
     }
-    expect(liveResponse(liveError({ reason: "later" }))).toBe(false);
-    expect(liveResponse({ ok: true, payload: { ackedSeq: -1 } })).toBe(false);
+    checkAll(
+      liveResponse,
+      [liveError({ reason: "later" }), { ok: true, payload: { ackedSeq: -1 } }],
+      false,
+    );
     for (const [field, value] of [
       ["runEpoch", -1],
       ["lastAckedSeq", -1],
@@ -358,7 +446,7 @@ describe("worker protocol schemas", () => {
       ["seq", 0],
       ["seq", Number.MAX_SAFE_INTEGER + 1],
     ] as const) {
-      expect(validateLive(params(assistant, { [field]: value }))).toBe(false);
+      check(validateLive, params(assistant, { [field]: value }), false);
     }
     for (const invalid of [
       params(event("unknown", {})),
@@ -366,6 +454,8 @@ describe("worker protocol schemas", () => {
       params(approval("requested", "approved")),
       params(lifecycle("end", { endedAt: 4, error: "stopped" })),
       params(fallbackStep("retrying")),
+      params(fallback({ reason: "not-a-reason" })),
+      params(fallbackStep("next_fallback", "not-a-reason")),
       params({ ...assistant, seq: 8 }),
       params(assistant, { sessionKey: "x" }),
       {
@@ -388,12 +478,6 @@ describe("worker protocol schemas", () => {
     }
   });
 
-  it("keeps both worker fallback reason fields aligned with the canonical vocabulary", () => {
-    const validate = (liveEvent: unknown) => validateLive(params(liveEvent));
-    checkAll(validate, FAILOVER_REASONS.flatMap(fallbackReasonEvents));
-    checkAll(validate, fallbackReasonEvents("not-a-reason"), false);
-  });
-
   it("accepts only a model reference and constrained inference options", () => {
     check(validateInferenceStart, {
       ...inferenceStart,
@@ -414,26 +498,26 @@ describe("worker protocol schemas", () => {
   it("keeps inference content events closed and indexed", () => {
     const contentEvent = { type: "toolcall_start", id: "call-1", toolName: "probe" };
     const validateEvent = (value: unknown) =>
-      validateInferenceEvent({
-        type: "event",
-        event: "worker.inference.event",
-        payload: { ...inferenceIdentity, seq: 1, event: value },
-      });
-    expect(validateEvent({ ...contentEvent, contentIndex: 0 })).toBe(true);
-    expect(validateEvent(contentEvent)).toBe(false);
-    expect(validateEvent({ ...contentEvent, contentIndex: -1 })).toBe(false);
-    expect(validateEvent({ ...contentEvent, contentIndex: 0, unexpected: true })).toBe(false);
+      validateInferenceEvent(inferenceFrame("event", { event: value }));
+    check(validateEvent, { ...contentEvent, contentIndex: 0 });
+    checkAll(
+      validateEvent,
+      [
+        contentEvent,
+        { ...contentEvent, contentIndex: -1 },
+        { ...contentEvent, contentIndex: 0, unexpected: true },
+      ],
+      false,
+    );
   });
 
   it.each([
     transcriptCommit({ sessionId: "other" }),
     transcriptCommit({ messages: [{ ...transcriptMessages[0], id: "entry-from-worker" }] }),
     transcriptCommit({ messages: [{ ...transcriptMessages[0], parentId: "parent-from-worker" }] }),
-    transcriptCommit({
-      messages: [{ ...transcriptMessages[0], sessionId: "foreign-session" }],
-    }),
+    transcriptCommit({ messages: [{ ...transcriptMessages[0], sessionId: "foreign-session" }] }),
   ])("rejects raw transcript identity or invalid batch fields %#", (candidate) => {
-    expect(validateCommit(candidate)).toBe(false);
+    check(validateCommit, candidate, false);
   });
 
   it("rejects deeply nested worker JSON before schema compilation", () => {
@@ -458,12 +542,61 @@ describe("worker protocol schemas", () => {
     checkAll(validate, ["admission-rejected", "credential-replaced", "placement-mismatch"]);
     check(validate, "not-a-worker-reason", false);
   });
+
+  it("validates the additive worker tool admission contract", () => {
+    expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE);
+    expect(WORKER_PROTOCOL_FEATURES).toContain(WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE);
+    expect(WORKER_TOOL_ADMISSION_METHOD).toBe("worker.tool.admit");
+    const chkH = (v: unknown) => Value.Check(AdmissionResponse, v);
+    const chkR = (v: unknown) => Value.Check(ToolAdmissionResponse, v);
+    const h = { ...workerHello, protocolFeatures: [WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE] };
+    let deep: unknown = "x";
+    for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
+      deep = { deep };
+    }
+    const valid = [
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: ["exec"] })],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "a1", params: { a: 1 } },
+      ],
+      [validateToolAdmission, { runId: "r", toolName: "read", toolCallId: "c2" }],
+      [chkR, response({ outcome: "allow", params: { a: 1 } })],
+      [chkR, response({ outcome: "veto", reason: "d", deniedReason: "plugin-before-tool-call" })],
+      [chkR, response({ outcome: "failure", reason: "t", disposition: "timed_out" })],
+    ] as const;
+    const invalid = [
+      [chkH, response({ ...h, admitToolCalls: false })],
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: [] })],
+      [chkH, response({ ...h, admitToolCalls: true, admitToolCallNames: ["e", "e"] })],
+      [validateToolAdmission, { toolName: "exec", toolCallId: "c1" }],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", attemptId: "x".repeat(257) },
+      ],
+      [validateToolAdmission, { runId: "r", toolName: "exec", toolCallId: "c1", extra: true }],
+      [validateToolAdmission, { runId: "r", toolName: "exec", toolCallId: "c1", params: { deep } }],
+      [
+        validateToolAdmission,
+        { runId: "r", toolName: "exec", toolCallId: "c1", params: { bad: Infinity } },
+      ],
+      [chkR, response({ outcome: "allow", extra: true })],
+      [chkR, response({ outcome: "veto", reason: "" })],
+      [chkR, response({ outcome: "failure", reason: "b", disposition: "x" })],
+    ] as const;
+    for (const [fn, v] of valid) {
+      check(fn, v);
+    }
+    for (const [fn, v] of invalid) {
+      check(fn, v, false);
+    }
+  });
 });
 
 describe("worker message wire boundaries", () => {
   it.each([
     [[true, true, true], { type: "image", data: "encoded", mimeType: "image/png" }],
-    [[false, true, false], { type: "text", text: "a".repeat(MAX_PAYLOAD_BYTES + 1) }],
+    [[true, true, false], { type: "text", text: "a".repeat(MAX_PAYLOAD_BYTES + 1) }],
   ] as const)("retains each transport's content limits (%j)", (accepts, content) => {
     const message = { role: "user", content: [content], timestamp: 1 };
     expect([

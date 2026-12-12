@@ -19,6 +19,7 @@ import {
   type McpLoopbackRequestContext,
 } from "./mcp-grant-store.js";
 import { isLoopbackAddress } from "./net.js";
+import { LOCAL_HOST } from "./operator-admission.js";
 import { checkBrowserOrigin } from "./origin-check.js";
 
 const DEFAULT_MCP_BODY_TIMEOUT_MS = 30_000;
@@ -49,8 +50,8 @@ type McpLoopbackRequestAuth = {
   senderIsOwner: boolean;
   boundSessionKey?: string;
   boundAgentId?: string;
+  boundAttachGrant?: object;
   boundClientGrant?: NonNullable<ReturnType<typeof resolveMcpLoopbackClientGrant>>;
-  boundGrantToken?: string;
 };
 
 function resolveScopedSessionKey(cfg: OpenClawConfig, rawSessionKey: string | undefined): string {
@@ -100,13 +101,11 @@ function rejectsBrowserLoopbackRequest(req: IncomingMessage): boolean {
 function resolveMcpSender(params: {
   req: IncomingMessage;
   ownerToken: string;
-  nonOwnerToken: string;
 }): McpLoopbackRequestAuth | undefined {
   const authHeader = getHeader(params.req, "authorization") ?? "";
-  const ownerTokenMatched = safeEqualSecret(authHeader, `Bearer ${params.ownerToken}`);
-  const nonOwnerTokenMatched = safeEqualSecret(authHeader, `Bearer ${params.nonOwnerToken}`);
-  if (ownerTokenMatched || nonOwnerTokenMatched) {
-    return { senderIsOwner: ownerTokenMatched };
+  if (safeEqualSecret(authHeader, `Bearer ${params.ownerToken}`)) {
+    // The raw owner token never leaves this process: it names the local host.
+    return { senderIsOwner: LOCAL_HOST.grant.owner };
   }
   const grantToken = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length) : "";
   const captureKey = normalizeOptionalString(getHeader(params.req, "x-openclaw-cli-capture-key"));
@@ -122,13 +121,13 @@ function resolveMcpSender(params: {
     return {
       senderIsOwner: clientGrant.context.senderIsOwner,
       boundClientGrant: clientGrant,
-      boundGrantToken: grantToken,
     };
   }
   const grant = grantToken ? resolveAttachGrant(grantToken) : undefined;
   if (grant) {
     return {
       senderIsOwner: false,
+      boundAttachGrant: grant,
       boundSessionKey: grant.sessionKey,
       ...(grant.agentId ? { boundAgentId: grant.agentId } : {}),
     };
@@ -140,7 +139,6 @@ export function validateMcpLoopbackRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;
   ownerToken: string;
-  nonOwnerToken: string;
   onSseResponse?: (res: ServerResponse) => void;
 }): McpLoopbackRequestAuth | null {
   const reply = (status: number, body: unknown): null => {
@@ -230,7 +228,8 @@ export function validateMcpLoopbackRequest(params: {
   }
 
   const contentType = getHeader(params.req, "content-type") ?? "";
-  if (!contentType.startsWith("application/json")) {
+  // Media types are case-insensitive (RFC 9110 §8.3.1).
+  if (contentType.slice(0, "application/json".length).toLowerCase() !== "application/json") {
     logMcpLoopbackTraffic("reject", {
       reason: "unsupported_media_type",
       method: params.req.method ?? "",

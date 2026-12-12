@@ -21,12 +21,6 @@
   visibility: visible;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .mention-menu__loading .skeleton::after {
-    animation: none;
-  }
-}
-
 .cmd-palette__mentions {
   flex: 0 0 auto;
   min-width: 0;
@@ -53,4 +47,8 @@
 .cmd-palette > .mention-menu .slash-menu__scroll {
   min-height: 0;
   overscroll-behavior: contain;
+}
+
+.agent-chat__composer-shell .mention-menu--wrap [role="status"] .oc-menu-heading__label {
+  white-space: normal;
 }

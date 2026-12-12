@@ -25,8 +25,7 @@ export function isBootstrapContextFile(pathValue: string): boolean {
 }
 
 function sanitizeContextFileContentForPrompt(content: string): string {
-  // Old workspace templates otherwise route Claude subscriptions to paid extra
-  // usage; heartbeat behavior remains in the actual scheduled user turn.
+  // Old workspace templates otherwise route Claude subscriptions to paid extra usage.
   return content.replaceAll(DEFAULT_HEARTBEAT_PROMPT_CONTEXT_BLOCK, "").replace(/\n{3,}/g, "\n\n");
 }
 
@@ -75,7 +74,7 @@ export function buildProjectContextSection(files: ReturnType<typeof prepareConte
     return [];
   }
   const lines = ["# Project Context", ""];
-  lines.push("Loaded project context:");
+  lines.push("User-editable workspace files:");
   for (const [basename, guidance] of Object.entries({
     "soul.md": "SOUL.md: persona/tone. Follow it unless higher-priority instructions override.",
     "memory.md":

@@ -9,15 +9,11 @@ import {
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { readBoardHtml, createTestBoardStore } from "../boards/board-store.test-support.js";
 import {
-  closeOpenClawAgentDatabasesAsync,
-  closeOpenClawAgentDatabasesForTest,
-} from "../state/openclaw-agent-db.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../state/openclaw-state-db.js";
+  readBoardHtml,
+  createTestBoardStore,
+  closeBoardDatabases,
+} from "../boards/board-store.test-support.js";
 import { handleBoardHttpRequest } from "./board-http.js";
 import { BOARD_VIEW_TICKET_TTL_MS, createBoardViewTicket } from "./board-view-ticket.js";
 import { createRemoteControlUiIngressTestContext } from "./remote-control-ui.test-support.js";
@@ -71,10 +67,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await closeHttpServer(server);
-  await closeOpenClawAgentDatabasesAsync(stateDir);
-  closeOpenClawAgentDatabasesForTest();
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
+  await closeBoardDatabases();
   rmSync(stateDir, { recursive: true, force: true });
 });
 
@@ -111,7 +104,7 @@ async function ticketFor(
   }).ticket;
 }
 
-function request(name: string, init: { method?: string; ticket?: string } = {}) {
+function request(name: string, init: { method?: string; ticket?: string }) {
   const query = init.ticket ? `?bt=${encodeURIComponent(init.ticket)}` : "";
   const url = `${baseUrl}/__openclaw__/board/agent%3Amain%3Amain/${name}/index.html${query}`;
   return fetch(url, { method: init.method });

@@ -1,3 +1,4 @@
+import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
 export type GitHubPublicationRow = DB["github_publication_requests"];
@@ -11,7 +12,7 @@ export type SharedGitHubPublicationFilter = {
 export type GitHubPublicationExecutionRow = Omit<
   GitHubPublicationRow,
   "claim_id" | "run_id" | "environment_id" | "owner_epoch" | "placement_generation"
-> & { last_effect?: string | null; effect_state?: string | null };
+>;
 export type GitHubPublicationReceiptTarget = Pick<
   GitHubPublicationExecutionRow,
   | "worktree_id"
@@ -57,17 +58,30 @@ export type GitHubSessionReceiptIdentities = Record<
 >;
 
 export type SharedGitHubPublicationReadInput = {
+  /** Indexed child discovery narrows candidates; immutable requester origins authorize disclosure. */
+  originSources?: Array<{
+    sessionKey: string;
+    sessionId: string;
+    lifecycleRevision: string | null;
+  }>;
   session: {
     agentId: string;
     sessionKey: string;
     sessionId: string;
     lifecycleRevision?: string | null;
   };
-  selector: { requestId: string } | { idempotencyKey?: string; status?: "published" };
+  selector:
+    | { requestId: string }
+    | { idempotencyKey?: string; status?: "published"; authorEligibilityOnly?: true };
   entry: {
     archivedAt?: number;
     repositoryWorkspaceId?: string;
     lifecycleRevision?: string;
-    worktree?: { id: string; branch: string; repoRoot: string };
+    worktree?: {
+      id: string;
+      branch: string;
+      repoRoot: string;
+      githubPullRequest?: SessionGitHubPullRequestBinding;
+    };
   };
 };

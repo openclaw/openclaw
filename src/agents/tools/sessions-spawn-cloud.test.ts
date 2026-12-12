@@ -3,22 +3,33 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { Value } from "typebox/value";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { convertResponsesToolPayload } from "../../../packages/ai/src/providers/openai-responses-tools.js";
-import { SessionsCreateParamsSchema } from "../../../packages/gateway-protocol/src/schema/sessions-create.js";
+import {
+  SessionsCreateParamsSchema,
+  type SessionsCreateParams,
+} from "../../../packages/gateway-protocol/src/schema/sessions-create.js";
 import { validateToolArguments } from "../../../packages/llm-core/src/validation.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveSessionCreateInitialTurn } from "../../gateway/server-methods/session-create-initial-turn.js";
+import {
+  resolveSessionRepositoryCreation,
+  validateSessionProjectPreparation,
+  validateSessionWorktreeSelection,
+} from "../../gateway/server-methods/session-create-project.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
 } from "../../test-utils/session-state-cleanup.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
+  withSpawnTestModel,
 } from "../subagents/spawn/subagent-spawn.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
@@ -82,18 +93,6 @@ describe("visible session placement and authority", () => {
     acpRuntimeRegistry.testing.resetAcpRuntimeBackendsForTests();
   });
 
-  function mockCallArg(mock: unknown, callIndex: number, argIndex: number, label: string) {
-    const calls = (mock as { mock?: { calls?: unknown[][] } }).mock?.calls;
-    if (!Array.isArray(calls)) {
-      throw new Error(`expected ${label} mock calls`);
-    }
-    const call = calls[callIndex];
-    if (!call) {
-      throw new Error(`expected ${label} call ${callIndex + 1}`);
-    }
-    return requireRecord(call[argIndex], `${label} call ${callIndex + 1} arg ${argIndex + 1}`);
-  }
-
   it.each([
     { visible: undefined, placement: undefined },
     { visible: false, placement: { kind: "local" } },
@@ -105,28 +104,51 @@ describe("visible session placement and authority", () => {
         agentSessionKey: "agent:main:dashboard:parent",
         workspaceDir: "/workspace/parent",
         callGateway,
+        config: { tools: { swarm: true } },
       });
-      const [wireTool] = convertResponsesToolPayload([tool], { strict: true });
+      const [wireTool] = convertResponsesToolPayload([tool], { strict: false });
       expect(wireTool?.strict).toBe(false);
       const parameters = requireRecord(wireTool?.parameters, "Responses parameters");
       expect(parameters.required).not.toContain("placement");
+      // Exact synthetic campaign call; optional placement variants share the boundary.
       const request = {
-        task: "Review the local worktree",
-        runtime: "subagent",
-        ...(visible === undefined ? {} : { visible }),
-        ...(placement === undefined ? {} : { placement }),
-        worktree: false,
         mode: "run",
-        cwd: "/workspace/review",
         completionTarget: "parent",
+        streamTo: "parent",
+        task: "Independently verify this entire input.txt content: 'Synthetic coding fixture: 2 + 2 = 4.' Use ordinary integer arithmetic. State the computed sum and whether the stated equality is correct. All needed context is in this task. Do not use tools, inspect environment or credentials, create a checkout, or read or modify files. Answer directly.",
+        user: "gateway-owner",
+        taskName: "check-one",
+        label: "Independent calculation check one",
+        runtime: "subagent",
+        agentId: "stress1",
+        model: "openai/stress-primary",
+        runTimeoutSeconds: 120,
+        thinking: "off",
+        cyberAccessProgram: "standard",
+        cwd: "/var/folders/xn/p60r8bmd5nx8_fzvmcc85xwc0000gn/T/openclaw-restart-workspaces-vtpHBi/stress1",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        sandbox: "inherit",
+        context: "isolated",
+        lightContext: true,
+        blind: false,
+        fastMode: false,
+        placement: { kind: "local" },
+        visible: false,
+        group: "",
+        projectId: "",
+        projectGitUrl: "",
+        worktree: false,
+        worktreeName: "check-one",
+        worktreeBaseRef: "",
+        attachments: [],
+        attachAs: { mountPath: "" },
+        resumeSessionId: "",
       };
+      Object.assign(request, { visible, placement });
       expect(Value.Check(parameters, request)).toBe(true);
-      expect(
-        Value.Check(parameters, {
-          ...request,
-          placement: { kind: "local", profileId: "ignored" },
-        }),
-      ).toBe(false);
+      const invalidPlacement = { ...request, placement: { kind: "local", profileId: "ignored" } };
+      expect(Value.Check(parameters, invalidPlacement)).toBe(false);
       const args = validateToolArguments(tool, {
         type: "toolCall",
         id: "local-review",
@@ -140,7 +162,20 @@ describe("visible session placement and authority", () => {
         runId: "local-review-run",
       });
 
-      const result = await tool.execute("local-review", args);
+      const participants = createReplyTurnParticipants({
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: request.user,
+          scopes: ["operator.write"],
+        }),
+      });
+      const result = await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:dashboard:parent",
+          personalToolParticipants: participants,
+        },
+        () => tool.execute("local-review", args),
+      ).finally(() => participants.close());
 
       expect(result.details).toMatchObject({ status: "accepted", runId: "local-review-run" });
       expect(hoisted.spawnSubagentDirectMock).toHaveBeenCalledOnce();
@@ -151,6 +186,10 @@ describe("visible session placement and authority", () => {
           mode: "run",
           completionTarget: "parent",
           expectsCompletionMessage: true,
+          worktree: false,
+          projectId: undefined,
+          worktreeName: undefined,
+          worktreeBaseRef: undefined,
         }),
         expect.objectContaining({
           agentSessionKey: "agent:main:dashboard:parent",
@@ -165,11 +204,7 @@ describe("visible session placement and authority", () => {
     acpRuntimeRegistry.registerAcpRuntimeBackend({
       id: "placement-test",
       runtime: {
-        ensureSession: vi.fn(async () => ({
-          sessionKey: "agent:reviewer:acp:local",
-          backend: "placement-test",
-          runtimeSessionName: "reviewer",
-        })),
+        ensureSession: vi.fn(() => Promise.reject(new Error("Unexpected ACP session creation"))),
         async *runTurn() {},
         cancel: vi.fn(async () => {}),
         close: vi.fn(async () => {}),
@@ -217,7 +252,7 @@ describe("visible session placement and authority", () => {
       name: JSON.stringify(args),
       args,
       error:
-        /^Cloud placement requires visible=true and worktree=true\. Corrected call: sessions_spawn\(/,
+        /^Cloud and device placement require visible=true and worktree=true\. Corrected call: sessions_spawn\(/,
     })),
     {
       name: "local placement with a cloud selector",
@@ -312,7 +347,7 @@ describe("visible session placement and authority", () => {
         throw new Error("registration unavailable");
       }
     });
-    const config: OpenClawConfig = {
+    const config = withSpawnTestModel({
       session: { store: storePath },
       agents: {
         ...(success
@@ -321,7 +356,7 @@ describe("visible session placement and authority", () => {
         entries: { main: {} },
       },
       cloudWorkers: { profiles: { build: { provider: "fixture", settings: {} } } },
-    };
+    });
     setRuntimeConfigSnapshot(config);
     const tool = createSessionsSpawnTool({
       agentSessionKey: "agent:main:main",
@@ -353,11 +388,11 @@ describe("visible session placement and authority", () => {
         "sessions.dispatch",
         "agent",
       ]);
-      expect(mockCallArg(callGateway, 0, 1, "sessions.create")).toMatchObject({
+      expect(callGateway.mock.calls[0]?.[1]).toMatchObject({
         model: "mock-provider/child@child-profile",
         titleSource: task.slice(0, 1000),
       });
-      expect(mockCallArg(callGateway, 0, 1, "sessions.create")).not.toHaveProperty("task");
+      expect(callGateway.mock.calls[0]?.[1]).not.toHaveProperty("task");
       expect(callGateway).toHaveBeenCalledWith(
         "sessions.dispatch",
         {
@@ -419,5 +454,208 @@ describe("visible session placement and authority", () => {
       expect(registerRun).not.toHaveBeenCalled();
     }
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
+  });
+
+  it("dispatches a paired-device placement and reports the device", async () => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const key = "agent:main:dashboard:device-child";
+    const placement = {
+      state: "active",
+      runner: { kind: "device", status: "available", deviceId: "office-mac" },
+    };
+    const callGateway = vi.fn(async (method: string, _request: unknown) => {
+      if (method === "sessions.create") {
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: key, storePath },
+          { sessionId: "device-child", updatedAt: 1 },
+        );
+        return { key, sessionId: "device-child", runStarted: false };
+      }
+      return method === "sessions.dispatch"
+        ? { key, sessionId: "device-child", placement }
+        : { runId: "device-run", status: "accepted" };
+    });
+    const config = withSpawnTestModel({
+      session: { store: storePath },
+      agents: { entries: { main: {} } },
+    });
+    setRuntimeConfigSnapshot(config);
+    const tool = createSessionsSpawnTool({
+      config,
+      callGateway: callGateway as never,
+      registerRun: vi.fn(async () => {}),
+      countActiveRuns: () => 0,
+    });
+    const result = await withCloudGateway(() =>
+      tool.execute("device-spawn", {
+        task: "Run the tests on the office Mac",
+        visible: true,
+        worktree: true,
+        placement: { kind: "device", deviceId: "office-mac" },
+      }),
+    );
+    expect(callGateway.mock.calls.map(([method]) => method)).toEqual([
+      "sessions.create",
+      "sessions.dispatch",
+      "agent",
+    ]);
+    expect(callGateway.mock.calls[1]?.[1]).toEqual({ key, deviceId: "office-mac" });
+    expect(result.details).toMatchObject({ status: "accepted", runId: "device-run", placement });
+  });
+
+  it.each([
+    { kind: "device" as const, deviceId: "office-mac" },
+    { kind: "profile" as const, profileId: "office" },
+  ])(
+    "refuses a paired-device placement %j from a sandboxed requester before creating a child",
+    async (placement) => {
+      const callGateway = vi.fn();
+      const config = withSpawnTestModel({
+        session: { store: path.join(sessionDirs.make(), "sessions.json") },
+        agents: { defaults: { sandbox: { mode: "all" } }, entries: { main: {} } },
+        cloudWorkers: {
+          profiles: { office: { provider: "device", settings: { device: "office-mac" } } },
+        },
+      });
+      setRuntimeConfigSnapshot(config);
+      const tool = createSessionsSpawnTool({
+        config,
+        callGateway: callGateway as never,
+        registerRun: vi.fn(async () => {}),
+        countActiveRuns: () => 0,
+      });
+      const result = await withCloudGateway(() =>
+        tool.execute("sandboxed-device-spawn", {
+          task: "Read files on the office Mac",
+          visible: true,
+          worktree: true,
+          placement,
+        }),
+      );
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: "Sandboxed sessions cannot spawn unsandboxed sessions.",
+      });
+      expect(callGateway).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { kind: "device" as const, target: { deviceId: "office-mac" } },
+    { kind: "profile" as const, target: { profileId: "build" } },
+  ])(
+    "checks out a remote $kind repository after dispatch instead of cloning it on the Gateway",
+    async ({ kind, target }) => {
+      const storePath = path.join(sessionDirs.make(), "sessions.json");
+      const key = `agent:main:dashboard:${kind}-repo-child`;
+      const placement = { state: "active" };
+      const callGateway = vi.fn(async (method: string, request: unknown) => {
+        if (method === "sessions.create") {
+          // Run the Gateway's own create-time source validation before accepting.
+          const p = request as SessionsCreateParams;
+          expect(Value.Check(SessionsCreateParamsSchema, p)).toBe(true);
+          const initialTurn = resolveSessionCreateInitialTurn(p);
+          if (!initialTurn) {
+            throw new Error("unusable initial turn");
+          }
+          const repository = resolveSessionRepositoryCreation(p, initialTurn.hasInitialTurn);
+          const rejection =
+            (repository.ok ? undefined : repository.error) ??
+            validateSessionProjectPreparation({
+              cwd: p.cwd,
+              execNode: p.execNode,
+              gitUrl: p.projectGitUrl,
+              hasInitialTurn: initialTurn.hasInitialTurn,
+              projectId: p.projectId,
+            }) ??
+            validateSessionWorktreeSelection(p);
+          if (rejection) {
+            throw new Error(rejection.message);
+          }
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: key, storePath },
+            { sessionId: `${kind}-repo-child`, updatedAt: 1 },
+          );
+          return { key, sessionId: `${kind}-repo-child`, runStarted: false };
+        }
+        return method === "sessions.dispatch"
+          ? { key, sessionId: `${kind}-repo-child`, placement }
+          : { runId: `${kind}-repo-run`, status: "accepted" };
+      });
+      const config = withSpawnTestModel({
+        session: { store: storePath },
+        agents: { entries: { main: {} } },
+        cloudWorkers: { profiles: { build: { provider: "fixture", settings: {} } } },
+      });
+      setRuntimeConfigSnapshot(config);
+      const tool = createSessionsSpawnTool({
+        config,
+        callGateway: callGateway as never,
+        registerRun: vi.fn(async () => {}),
+        countActiveRuns: () => 0,
+      });
+      const result = await withCloudGateway(() =>
+        tool.execute(`${kind}-repo-spawn`, {
+          task: "Smoke test: run uname -a and report the output.",
+          visible: true,
+          worktree: true,
+          placement: { kind, ...target },
+          projectGitUrl: "https://github.com/example/project",
+          worktreeBaseRef: "release/1.2",
+        }),
+      );
+      expect(result.details).toMatchObject({ status: "accepted", runId: `${kind}-repo-run` });
+      expect(callGateway.mock.calls.map(([method]) => method)).toEqual([
+        "sessions.create",
+        "sessions.dispatch",
+        "agent",
+      ]);
+      const createRequest = requireRecord(
+        callGateway.mock.calls[0]?.[1],
+        "sessions.create request",
+      );
+      expect(createRequest.repository).toEqual({
+        url: "https://github.com/example/project",
+        ref: "release/1.2",
+      });
+      for (const field of [
+        "task",
+        "message",
+        "projectGitUrl",
+        "worktree",
+        "worktreeBaseRef",
+        "worktreeName",
+      ]) {
+        expect(createRequest).not.toHaveProperty(field);
+      }
+      expect(callGateway.mock.calls[1]?.[1]).toEqual({ key, ...target });
+      expect(requireRecord(callGateway.mock.calls[2]?.[1], "agent request").message).toContain(
+        "Smoke test: run uname -a and report the output.",
+      );
+    },
+  );
+
+  it("rejects a worktree name for a remote repository checkout before creating anything", async () => {
+    const callGateway = vi.fn();
+    const config = withSpawnTestModel({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(config);
+    const tool = createSessionsSpawnTool({
+      config,
+      callGateway: callGateway as never,
+      countActiveRuns: () => 0,
+    });
+    await expect(
+      withCloudGateway(() =>
+        tool.execute("device-repo-name", {
+          task: "Run the tests",
+          visible: true,
+          worktree: true,
+          placement: { kind: "device", deviceId: "office-mac" },
+          projectGitUrl: "https://github.com/example/project",
+          worktreeName: "big-refactor",
+        }),
+      ),
+    ).rejects.toThrow(/worktreeName/);
+    expect(callGateway).not.toHaveBeenCalled();
   });
 });

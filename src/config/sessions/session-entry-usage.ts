@@ -10,6 +10,7 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
 export type SessionEntryUsageUpdate = {
   usage?: NormalizedUsage;
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   modelSelection: { provider?: string; model?: string };
   agentHarnessId?: string;
   contextTokensUsed?: number;
@@ -31,7 +32,6 @@ export type SessionEntryUsageUpdate = {
 export function projectSessionUsageSnapshot(
   usage: NormalizedUsage | undefined,
   estimatedCostUsd: number | undefined,
-  lastCallUsage = usage,
 ): Partial<SessionEntry> {
   if (usage?.usageReport?.state === "unavailable") {
     return {
@@ -55,8 +55,8 @@ export function projectSessionUsageSnapshot(
       ? {
           inputTokens: usage.input ?? 0,
           outputTokens: usage.output ?? 0,
-          cacheRead: lastCallUsage?.cacheRead ?? 0,
-          cacheWrite: lastCallUsage?.cacheWrite ?? 0,
+          cacheRead: usage.cacheRead ?? 0,
+          cacheWrite: usage.cacheWrite ?? 0,
         }
       : {}),
     estimatedCostUsd,
@@ -100,24 +100,25 @@ export function projectSessionEntryUsageUpdate(
     systemPromptReport: update.preserveUserFacingRunState
       ? entry.systemPromptReport
       : (update.systemPromptReport ?? entry.systemPromptReport),
+    promptCacheExpiresAt: update.promptCacheExpiresAt,
     updatedAt,
   };
   if (!update.preserveUserFacingRunState) {
-    Object.assign(
-      patch,
-      projectSessionUsageSnapshot(update.usage, update.estimatedCostUsd, update.lastCallUsage),
-    );
+    Object.assign(patch, projectSessionUsageSnapshot(update.usage, update.estimatedCostUsd));
   }
-  if (totalTokens !== undefined && !update.preserveUserFacingRunState) {
+  const updatesContext = !update.preserveUserFacingRunState || update.hasCurrentContextSnapshot;
+  if (totalTokens !== undefined && updatesContext) {
     patch.totalTokens = totalTokens;
     patch.totalTokensFresh = true;
     patch.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    const accountedGoal = accountSessionGoalUsage({ ...entry, ...patch }, updatedAt);
-    if (accountedGoal) {
-      patch.goal = accountedGoal;
+    if (!update.preserveUserFacingRunState) {
+      const accountedGoal = accountSessionGoalUsage({ ...entry, ...patch }, updatedAt);
+      if (accountedGoal) {
+        patch.goal = accountedGoal;
+      }
     }
   } else if (
-    !update.preserveUserFacingRunState &&
+    updatesContext &&
     update.hasContextUpdate &&
     (update.hasCurrentContextSnapshot ||
       update.preserveFreshTotalTokensOnStaleUsage !== true ||

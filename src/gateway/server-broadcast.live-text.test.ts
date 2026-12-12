@@ -1,14 +1,15 @@
 import { getEventListeners } from "node:events";
 import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
+import { startConnect } from "../../ui/src/api/gateway-handshake.test-support.js";
 import {
-  getLatestWebSocket,
   MockWebSocket,
   stubWindowGlobals,
   useNodeFakeTimers,
   wsInstances,
 } from "../../ui/src/api/gateway-socket.test-support.js";
 import { GatewayBrowserClient } from "../../ui/src/api/gateway.js";
+import { expectCollected } from "../test-utils/retention.js";
 import {
   broadcastFor as broadcaster,
   coalesced,
@@ -26,7 +27,7 @@ function createBufferedPeer(connId: string, bufferedAmount: number) {
   const send = peer.socket.send.getMockImplementation()!;
   peer.socket.bufferedAmount = bufferedAmount;
   peer.socket.send.mockImplementation((wire, options, callback) => {
-    const bytes = Buffer.byteLength(wire);
+    const bytes = typeof wire === "string" ? Buffer.byteLength(wire) : wire.byteLength;
     peer.socket.bufferedAmount += bytes + (bytes < 126 ? 2 : bytes < 65536 ? 4 : 10);
     send(wire, options, callback);
   });
@@ -76,15 +77,54 @@ function harness(peer = createPeer("subscriber"), options: Parameters<typeof bro
 
 const payloads = (peer: ReturnType<typeof createPeer>) => peer.frames.map(({ payload }) => payload);
 
+it("releases completed runs while their delivery socket remains open", async () => {
+  class RetiredRun {
+    readonly fixtureLabel = "RetiredRun";
+  }
+  const peer = createPeer("retained-socket", true);
+  const { broadcast } = broadcaster([peer]);
+  const retired: WeakRef<RetiredRun>[] = [];
+  function completeRuns() {
+    for (let index = 0; index < 20; index += 1) {
+      const owner = new AbortController();
+      broadcast("chat", text(`run-${index}`), textOptions(owner.signal));
+      const reason = new RetiredRun();
+      retired.push(new WeakRef(reason));
+      owner.abort(reason);
+    }
+    peer.socket.send.mockClear();
+  }
+  completeRuns();
+  await expectCollected(...retired);
+  expect(peer.frames).toHaveLength(20);
+  expect(peer.socket.close).not.toHaveBeenCalled();
+});
+
+it("releases broadcast inputs while the transport is still writing the frame", async () => {
+  const peer = createPeer("slow-operator");
+  const { broadcast } = broadcaster([peer]);
+  function send() {
+    const payload = text("A queued update");
+    broadcast("chat", payload);
+    return new WeakRef(payload);
+  }
+  const input = send();
+  expect(peer.callbacks).toHaveLength(1);
+  await expectCollected(input);
+  expect(peer.frames).toEqual([eventFrame("chat", text("A queued update"))]);
+  peer.complete();
+});
+
 it("keeps a shared chat stream when one full observer unsubscribes", async () => {
   useNodeFakeTimers();
   stubWindowGlobals();
+  vi.stubGlobal("crypto", { randomUUID: () => "live-text-request" });
   vi.stubGlobal("WebSocket", MockWebSocket);
   const onEvent = vi.fn();
   const client = new GatewayBrowserClient({ url: "ws://127.0.0.1:18789", onEvent });
-  client.start();
-  const ws = getLatestWebSocket();
-  ws.emitOpen();
+  const { ws, connectFrame } = await startConnect(client);
+  ws.emitMessage({ type: "res", id: connectFrame.id, ok: true, payload: { type: "hello-ok" } });
+  await vi.advanceTimersByTimeAsync(0);
   const peer = createPeer("shared-observers", true);
   peer.client.connect.caps = [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS];
   const send = peer.socket.send.getMockImplementation()!;
@@ -93,24 +133,23 @@ it("keeps a shared chat stream when one full observer unsubscribes", async () =>
     ws.emitMessage(String(frame));
   });
   const subscribers = createSessionMessageSubscriberRegistry();
-  const { broadcast } = broadcaster([peer], {
-    sessionMessageSubscribers: subscribers,
-  });
+  const { broadcast, owner } = harness(peer, { sessionMessageSubscribers: subscribers });
   const sessionKey = "agent:main:chat";
-  const owner = new AbortController();
   const assistant = (content: string) => ({ role: "assistant", content });
   const requestObserver = async (method: "subscribe" | "unsubscribe", subscriptionId: string) => {
-    const pending = client.request(`sessions.messages.${method}`, {
-      key: sessionKey,
-      subscriptionId,
-    });
-    const { id, params } = JSON.parse(ws.sent.at(-1) ?? "{}");
+    const requestMethod = `sessions.messages.${method}`;
+    const expectedParams = { key: sessionKey, subscriptionId };
+    const sent = Promise.withResolvers<string>();
+    const pending = client.request(requestMethod, expectedParams, { onSent: sent.resolve });
+    const sentId = await sent.promise;
+    const request = JSON.parse(ws.sent.at(-1) ?? "{}");
+    expect(request).toMatchObject({ type: "req", id: sentId, method: requestMethod });
+    expect(request.params).toEqual(expectedParams);
+    const { id, params: sub } = request;
     if (method === "subscribe") {
-      subscribers.subscribe(peer.client.connId, params.key, {
-        subscriptionId: params.subscriptionId,
-      });
+      subscribers.subscribe(peer.client.connId, sub.key, { subscriptionId: sub.subscriptionId });
     } else {
-      subscribers.unsubscribe(peer.client.connId, params.key, params.subscriptionId);
+      subscribers.unsubscribe(peer.client.connId, sub.key, sub.subscriptionId);
     }
     ws.emitMessage({ type: "res", id, ok: true });
     await pending;
@@ -147,8 +186,7 @@ it("sends one baseline per recipient and concatenates blocked appends without re
   const slow = createPeer("slow");
   const fast = createPeer("fast", true);
   const late = createPeer("late", true);
-  const onBroadcast = vi.fn();
-  const { broadcast, clients } = broadcaster([slow, fast], { onBroadcast });
+  const { broadcast, clients } = broadcaster([slow, fast]);
   const owner = new AbortController();
   const opts = textOptions(owner.signal);
   broadcast("chat", text("A", "A"), opts);
@@ -161,9 +199,6 @@ it("sends one baseline per recipient and concatenates blocked appends without re
   expect(payloads(fast)).toEqual([text("A", "A"), ...["B", "C", "D"].map(deltaPayload)]);
   expect(payloads(late)).toEqual([text("ABC", "C"), deltaPayload("D")]);
   expect(slow.frames.map(({ seq }) => seq)).toEqual([1, 2]);
-  expect(onBroadcast.mock.calls.map(([, payload]) => payload)).toEqual(
-    ["A", "AB", "ABC", "ABCD"].map((value) => text(value, value.at(-1))),
-  );
   owner.abort();
   expect(getEventListeners(owner.signal, "abort")).toHaveLength(0);
 });
@@ -251,7 +286,7 @@ it.each([
   "owner",
   "membership",
   "invalidated",
-  "replacement socket",
+  "replacement client",
   "scope",
   "throwing visibility",
   "targeted subscription",
@@ -290,7 +325,10 @@ it.each([
     owner: () => (current = false),
     membership: () => clients.delete(peer.client),
     invalidated: () => (peer.client.invalidated = true),
-    "replacement socket": () => (peer.client.socket = createPeer("replacement").client.socket),
+    "replacement client": () => {
+      clients.delete(peer.client);
+      clients.add(createPeer("replacement").client);
+    },
     scope: () => (peer.client.connect.scopes = []),
     "throwing visibility": () => (visible = false),
     "targeted subscription": () => subscribers.unsubscribe(peer.client.connId, "agent:main:stream"),
@@ -440,6 +478,23 @@ it.each([false, true])("budgets sibling bytes (droppable=%s)", (dropIfSlow) => {
     expect(peer.socket.terminate).toHaveBeenCalledOnce();
   }
   vi.useRealTimers();
+});
+
+it("keeps history deliverable when a queued sibling fills the socket budget", () => {
+  const reader = createBufferedPeer("history-reader", 0);
+  const { broadcast, captureChatHistoryEventSeq } = broadcaster([reader]);
+  const group = new AbortController().signal;
+  broadcast("tick", {});
+  broadcast("agent", text("Covered"), coalesced(group));
+  broadcast("chat", text("S".repeat(2048)), coalesced(new AbortController().signal));
+  // RPC replies consume socket bytes independently of the live-text reservations.
+  reader.socket.bufferedAmount = MAX_BUFFERED_BYTES - 1024;
+  expect(captureChatHistoryEventSeq(reader.client, group)).toBeUndefined();
+  expect(reader.socket.close).not.toHaveBeenCalled();
+  expect(reader.frames).toHaveLength(1);
+  reader.socket.bufferedAmount = 0;
+  expect(captureChatHistoryEventSeq(reader.client, group)).toBe(2);
+  expect(reader.frames.at(-1)).toMatchObject({ event: "agent", payload: { text: "Covered" } });
 });
 
 it("preserves slow-consumer closure after flushing coalesced output", () => {

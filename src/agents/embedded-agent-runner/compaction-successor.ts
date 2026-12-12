@@ -3,7 +3,6 @@ import {
   buildSessionEndHookPayload,
   buildSessionStartHookPayload,
 } from "../../auto-reply/reply/session-hooks.js";
-import { projectRestartRecoveryCompaction } from "../../config/sessions/harness-completion-compaction.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
@@ -114,6 +113,9 @@ export async function resolveContextEngineCompactionSuccessor(params: {
       ? await readSessionEntrySummariesInWorker({
           agentId: marker.agentId,
           storePath: marker.storePath,
+          sessionId: marker.sessionId,
+          sessionKeys: current.sessionKey ? [current.sessionKey] : [],
+          fields: [],
         })
       : [];
     const markerSessionKey = marker
@@ -244,7 +246,6 @@ export async function acceptCompactionSuccessor(params: {
         requireCompactionWriterEntry(entry, expected);
         return {
           sessionId: successor.sessionId,
-          ...projectRestartRecoveryCompaction(entry, successor.sessionId),
         };
       },
       {
@@ -333,7 +334,6 @@ function emitCompactionSessionLifecycleHooks(params: {
   }
   if (params.nextEntry.sessionId && params.storePath) {
     noteActiveSessionForShutdown({
-      cfg: params.cfg,
       sessionKey: params.sessionKey,
       sessionId: params.nextEntry.sessionId,
       storePath: params.storePath,

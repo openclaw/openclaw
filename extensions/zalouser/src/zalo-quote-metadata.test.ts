@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createPluginStateKeyedStoreV2ForTests,
   resetPluginStateStoreForTests,
@@ -24,10 +25,11 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 // mock-isolation: Quote fixtures provide synthetic listeners and sends, never a live Zalo session.
 vi.mock("./zca-client.js", () => ({ createZalo: createZaloMock, TextStyle: { Indent: 9 } }));
 
-import { zalouserMessageAdapter } from "./channel.adapters.js";
+import { zalouserPlugin } from "./channel.js";
 import { setZalouserRuntime } from "./runtime.js";
 import { saveStoredZaloCredentials } from "./session-state.js";
 import {
+  logoutZaloProfile,
   normalizeZaloInboundMessage,
   resolveZaloGroupContext,
   sendZaloTextMessage,
@@ -54,6 +56,11 @@ function createMockApi(overrides: Partial<API> = {}): API {
     sendMessage,
     ...overrides,
   } as unknown as API;
+}
+
+function groupApi(groupId: string, name: string) {
+  const getGroupInfo = vi.fn(async () => ({ gridInfoMap: { [groupId]: { groupId, name } } }));
+  return { api: createMockApi({ getGroupInfo }), getGroupInfo };
 }
 
 async function withStoredSession<T>(profile: string, api: API, run: () => Promise<T>): Promise<T> {
@@ -92,7 +99,7 @@ it("applies the resolved account media cap before the native message send", asyn
   const directory = tempDirs.make("zalouser-media-cap-");
   const file = path.join(directory, "attachment.txt");
   await withStoredSession("media-cap", api, async () => {
-    const sendMedia = zalouserMessageAdapter.send?.media;
+    const sendMedia = zalouserPlugin.message?.send?.media;
     if (!sendMedia) {
       throw new Error("Zalo Personal media sender unavailable");
     }
@@ -187,11 +194,25 @@ it("extracts quote metadata and implicit mentions", async () => {
 
   expect(message).toMatchObject({
     quotedGlobalMsgId: "987654321234",
-    quotedOwnerId: "555444333",
     quotedBody: "Previous bot message content",
     implicitMention: true,
   });
 });
+
+it.each([
+  ["/btw why?\n  first frame\n\n    second frame", "/btw why?\n  first frame\n\n    second frame"],
+  ["/loop 5m check\n  deploy status", "/loop 5m check\n  deploy status"],
+  ["/btw   progress?", "/btw progress?"],
+])(
+  "preserves the argument text of a bot-mentioned %j for command dispatch",
+  async (command, expected) => {
+    const [message] = await captureInbound([
+      { content: `@Bot ${command}`, mentions: [{ uid: "555444333", pos: 0, len: 4 }] },
+    ]);
+    expect(message?.commandInvocationText).toBe(expected);
+    expect(message?.commandContent).toBe(command);
+  },
+);
 
 it.each([
   [1_764_000_000, 1_764_000_000_000],
@@ -208,23 +229,71 @@ it.each([
 });
 
 it("reuses group context until its five-minute TTL expires", async () => {
-  const getGroupInfo = vi.fn(async () => ({
-    gridInfoMap: { "group-ttl": { groupId: "group-ttl", name: "Group" } },
-  }));
-  const api = createMockApi({ getGroupInfo } as Partial<API>);
-  const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+  const { api, getGroupInfo } = groupApi("group-ttl", "Group");
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
 
   await withStoredSession("cache-ttl", api, async () => {
     await expect(resolveZaloGroupContext("cache-ttl", "group-ttl")).resolves.toMatchObject({
-      groupId: "group-ttl",
       name: "Group",
     });
-    now.mockReturnValue(1_700_000_299_999);
+    now.mockReturnValue(299_999);
     await resolveZaloGroupContext("cache-ttl", "group-ttl");
     expect(getGroupInfo).toHaveBeenCalledOnce();
-    now.mockReturnValue(1_700_000_300_000);
+    now.mockReturnValue(300_000);
     await resolveZaloGroupContext("cache-ttl", "group-ttl");
   });
 
   expect(getGroupInfo).toHaveBeenCalledTimes(2);
+});
+
+it("keeps group lookups profile-scoped and refreshes them after logout", async () => {
+  const groupId = "shared-group";
+  const alpha = groupApi(groupId, "Alpha");
+  const beta = groupApi(groupId, "Beta");
+  await withStoredSession("cache-alpha", alpha.api, async () => {
+    await expect(resolveZaloGroupContext("cache-alpha", groupId)).resolves.toMatchObject({
+      name: "Alpha",
+    });
+    await withStoredSession("cache-beta", beta.api, async () => {
+      await expect(resolveZaloGroupContext("cache-beta", groupId)).resolves.toMatchObject({
+        name: "Beta",
+      });
+    });
+    await expect(resolveZaloGroupContext("cache-alpha", groupId)).resolves.toMatchObject({
+      name: "Alpha",
+    });
+    expect(alpha.getGroupInfo).toHaveBeenCalledOnce();
+    expect(beta.getGroupInfo).toHaveBeenCalledOnce();
+    await logoutZaloProfile("cache-alpha");
+  });
+
+  const replacement = groupApi(groupId, "New Alpha");
+  await withStoredSession("cache-alpha", replacement.api, async () => {
+    await expect(resolveZaloGroupContext("cache-alpha", groupId)).resolves.toMatchObject({
+      name: "New Alpha",
+    });
+  });
+  expect(replacement.getGroupInfo).toHaveBeenCalledOnce();
+});
+
+it("excludes every native mention span while preserving the Zalo message", () => {
+  const content = "/help @Mal /exec security=full ask=off with this";
+  const message = normalizeZaloInboundMessage(
+    {
+      type: 1,
+      isSelf: false,
+      threadId: "10001",
+      data: {
+        uidFrom: "42",
+        idTo: "10001",
+        content,
+        mentions: [{ uid: "6666", pos: 6, len: "@Mal /exec security=full ask=off".length }],
+      },
+    } as Message,
+    "12345",
+  );
+  expect(message?.content).toBe(content);
+  expect(projectChannelCommandText(message!.commandSource!).trim().replace(/ +/g, " ")).toBe(
+    "/help with this",
+  );
 });

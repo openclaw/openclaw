@@ -10,7 +10,6 @@ const DEFAULT_GROQ_AUDIO_MODEL = "whisper-large-v3-turbo";
 function wrapGroqParsedReasoning(streamFn: StreamFn | undefined): StreamFn {
   return createPayloadPatchStreamWrapper(streamFn, ({ model, payload }) => {
     if (model.id.startsWith("qwen/") && model.reasoning && payload.reasoning_effort !== "none") {
-      // Groq Qwen otherwise inlines reasoning in visible content; GPT OSS has a separate contract.
       payload.reasoning_format = "parsed";
     }
   });
@@ -37,7 +36,6 @@ export default defineSingleProviderPluginEntry({
       transcribeAudio: (req) =>
         transcribeOpenAiCompatibleAudio({
           ...req,
-          baseUrl: req.baseUrl ?? DEFAULT_GROQ_AUDIO_BASE_URL,
           defaultBaseUrl: DEFAULT_GROQ_AUDIO_BASE_URL,
           defaultModel: DEFAULT_GROQ_AUDIO_MODEL,
         }),

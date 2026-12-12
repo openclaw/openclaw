@@ -20,8 +20,14 @@ import type { DB } from "../state/openclaw-state-db.generated.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { deferSharedGitHubPublicationChanged } from "./github-publication-events.js";
 import { assertReadableSharedGitHubPublication } from "./github-publication-receipt.js";
-import { listRepositoryGitHubPublicationsInDatabase } from "./github-repository-publication-read.worker.js";
-import { terminalRepositoryGitHubPublication } from "./github-repository-publication-store.js";
+import {
+  listRepositoryGitHubPublicationsInDatabase,
+  readRepositoryGitHubPublicationInputInDatabase,
+} from "./github-repository-publication-read.worker.js";
+import {
+  terminalRepositoryGitHubPublication,
+  retryableRepositoryGitHubPublication,
+} from "./github-repository-publication-store.js";
 import {
   checkRepositoryGitHubPublication as checked,
   repositoryGitHubPublicationDigest,
@@ -31,7 +37,6 @@ const checkpointColumns = [
   "checkpoint_ref",
   "checkpoint_digest",
   "source_head_commit",
-  "source_index_tree",
   "workspace_tree",
 ] satisfies (keyof RepositoryGitHubPublicationRow)[];
 const table = "github_repository_publication_requests";
@@ -55,14 +60,14 @@ export function readRepositoryGitHubPublicationBranchInDatabase(
     workspaceId: input.workspaceId,
   }).filter((row) => row.branch === input.branch && row.push_repository === input.pushRepository);
   const pushed = rows.filter((row) => row.pushed_head_commit !== null);
-  // Retried ancestors may have newer timestamps; follow recorded parent links instead.
-  const ancestors = new Set(pushed.map((row) => row.previous_head_commit));
-  return {
-    head: pushed.findLast((row) => !ancestors.has(row.pushed_head_commit)),
-    unsettled: rows.some(
-      (row) => !terminalRepositoryGitHubPublication(row) && row.effect_state === "dispatched",
-    ),
-  };
+  // Retried ancestors may have newer timestamps; follow recorded parent links instead. A repeat
+  // that pushed nothing new records its parent as its head and does not advance the branch.
+  const ancestors = new Set(
+    pushed
+      .filter((row) => row.previous_head_commit !== row.pushed_head_commit)
+      .map((row) => row.previous_head_commit),
+  );
+  return pushed.findLast((row) => !ancestors.has(row.pushed_head_commit));
 }
 
 export function readRepositoryGitHubPublicationInDatabase(
@@ -252,50 +257,14 @@ export function writeRepositoryGitHubPublicationInDatabase(
   instanceId: string,
   executionId: string,
   values: Partial<RepositoryGitHubPublicationRow>,
-  requireAction: boolean,
-  authority: { assertCustody: () => void; assertCurrent: () => void },
 ) {
   const { db } = database;
   // The execution CAS retains result custody after workspace admission ends.
-  if (requireAction) {
-    authority.assertCustody();
-    authority.assertCurrent();
-    if (!row.checkpoint_ref || !row.checkpoint_digest || !row.workspace_tree) {
-      throw new Error("GitHub publication requires its accepted checkpoint.");
-    }
-  }
   const updated = executeSqliteQueryTakeFirstSync(
     db,
     query(db)
       .updateTable(table)
-      .set((eb) => ({
-        ...(values.last_effect === "push" && values.head_commit
-          ? {
-              last_effect: "push",
-              effect_state: "observed",
-              head_commit: values.head_commit,
-              pushed_head_commit: values.head_commit,
-            }
-          : values),
-        // A resumed ref observation cannot erase an earlier PR dispatch or receipt.
-        ...(values.last_effect === "push"
-          ? {
-              last_effect: eb
-                .case()
-                .when("last_effect", "=", "pull_request")
-                .then(eb.ref("last_effect"))
-                .else(values.last_effect)
-                .end(),
-              effect_state: eb
-                .case()
-                .when("last_effect", "=", "pull_request")
-                .then(eb.ref("effect_state"))
-                .else(values.head_commit ? "observed" : (values.effect_state ?? null))
-                .end(),
-            }
-          : {}),
-        updated_at_ms: Date.now(),
-      }))
+      .set({ ...values, updated_at_ms: Date.now() })
       .where("request_id", "=", row.request_id)
       .where("request_digest", "=", row.request_digest)
       .where("status", "=", "publishing")
@@ -306,10 +275,51 @@ export function writeRepositoryGitHubPublicationInDatabase(
   if (!updated) {
     throw new Error("GitHub publication execution is no longer current.");
   }
-  if (requireAction) {
-    authority.assertCustody();
-    authority.assertCurrent();
+  return changed(db, updated);
+}
+
+export function reopenRepositoryGitHubPublicationInDatabase(
+  database: OpenClawStateDatabase,
+  row: RepositoryGitHubPublicationRow,
+  assertCurrent: () => void,
+): RepositoryGitHubPublicationRow {
+  const { db } = database;
+  assertCurrent();
+  const current = readRepositoryGitHubPublicationInDatabase(db, row.request_id);
+  if (
+    !current ||
+    current.request_digest !== row.request_digest ||
+    !retryableRepositoryGitHubPublication(
+      current,
+      current.error_code === "unavailable"
+        ? undefined
+        : readRepositoryGitHubPublicationInputInDatabase(db, { row: current }),
+    )
+  ) {
+    throw new Error("GitHub publication is not eligible for retry.");
   }
+  const updated = executeSqliteQueryTakeFirstSync(
+    db,
+    query(db)
+      .updateTable(table)
+      .set({
+        status: "requested",
+        gateway_instance_id: null,
+        execution_id: null,
+        error_code: null,
+        next_action: null,
+        reported_at_ms: null,
+        updated_at_ms: Date.now(),
+      })
+      .where("request_id", "=", current.request_id)
+      .where("request_digest", "=", current.request_digest)
+      .where("status", "=", "failed")
+      .returningAll(),
+  );
+  if (!updated) {
+    throw new Error("GitHub publication retry ownership changed.");
+  }
+  assertCurrent();
   return changed(db, updated);
 }
 

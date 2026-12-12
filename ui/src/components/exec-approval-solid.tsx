@@ -1,21 +1,33 @@
 // Control UI modal presents approvals after an explicit operator action.
-import { For, createSignal, onCleanup } from "solid-js";
-import { compactApprovalCommand } from "../app/approval-presentation.ts";
-import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import type { GatewaySessionRow } from "../api/types.ts";
+import {
+  canDecideApproval,
+  type ExecApprovalDecision,
+  type ExecApprovalRequest,
+} from "../app/exec-approval.ts";
+import { composerInputFocusElement } from "../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../lib/keyboard-shortcut-contract.ts";
+import { focusProgrammatically } from "../lib/programmatic-focus.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { ApprovalAgentAvatar } from "./approval-agent.tsx";
 import {
   ApprovalCountdown,
   approvalRemainingLabel,
+  readApprovalTime,
+} from "./approval-countdown.tsx";
+import {
   approvalTitle,
   ExecApprovalCard,
   resolveApprovalDecisions,
 } from "./exec-approval-card-solid.tsx";
-import "./modal-dialog.ts";
+import { activeElement } from "./focus-navigation.ts";
+import "./modal-dialog.tsx";
 
 export type ExecApprovalProps = {
   queue: readonly ExecApprovalRequest[];
@@ -23,40 +35,57 @@ export type ExecApprovalProps = {
   connected: boolean;
   canGrant: boolean;
   errors: ReadonlyMap<string, string>;
+  nodeNames?: ReadonlyMap<string, string>;
+  sessions?: readonly GatewaySessionRow[];
+  currentSessionKey?: string;
   onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
 };
 
 function renderApprovalQueueList(params: {
   queue: readonly ExecApprovalRequest[];
   activeId: string;
-  onSelect: (approvalId: string) => void;
+  agentLabel: (id: string) => string;
+  onSelect: (approvalId: string, row: HTMLButtonElement) => void;
 }) {
   const others = params.queue.filter((entry) => entry.id !== params.activeId);
   if (others.length === 0) {
     return undefined;
   }
+  const label = t("execApproval.morePending", { count: String(others.length) });
   return (
-    <div class="exec-approval-list" aria-label={t("execApproval.otherPending")}>
-      <div class="exec-approval-list__heading">{t("execApproval.otherPending")}</div>
+    <div class="exec-approval-list" aria-label={label}>
+      <div class="exec-approval-list__heading">{label}</div>
       <For each={others}>
         {(entry) => {
-          const command = compactApprovalCommand(entry.request.command);
-          const agent = entry.request.agentId?.trim() || "—";
+          const command = entry.request.command;
+          const agentId = entry.request.agentId?.trim();
+          const agent = createMemo(() => (agentId ? params.agentLabel(agentId) : "—"));
           return (
             <button
               class="exec-approval-list__item"
               type="button"
-              aria-label={t("execApproval.reviewRequest", { agent, command })}
-              onClick={() => params.onSelect(entry.id)}
+              aria-label={t("execApproval.reviewRequest", { agent: agent(), command })}
+              onClick={(event) => params.onSelect(entry.id, event.currentTarget)}
             >
-              <span class="exec-approval-list__agent">{agent}</span>
-              <span class="exec-approval-list__command mono">{command}</span>
-              <ApprovalCountdown
-                class="exec-approval-list__expiry"
-                aria-hidden="true"
-                expiresAtMs={entry.expiresAtMs}
-                compact={true}
-              />
+              <Show
+                when={agentId}
+                fallback={<span class="exec-approval-list__agent" aria-hidden="true" />}
+              >
+                {(id) => <ApprovalAgentAvatar agentId={id()} class="exec-approval-list__agent" />}
+              </Show>
+              <span class="exec-approval-list__request">
+                {agentId && (
+                  <span class="exec-approval-list__name" title={agentId}>
+                    {agent()}
+                  </span>
+                )}
+                <span class="exec-approval-list__command mono" title={command}>
+                  {command}
+                </span>
+              </span>
+              <span class="exec-approval-list__expiry" aria-hidden="true">
+                <ApprovalCountdown expiresAtMs={entry.expiresAtMs} compact={true} />
+              </span>
             </button>
           );
         }}
@@ -92,11 +121,15 @@ function shortcutDecision(event: KeyboardEvent): ExecApprovalDecision | null {
   return matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.denyApproval, event) ? "deny" : null;
 }
 
-type Methods = { show(): void };
+export type ExecApprovalFocusOrigin = {
+  opener: HTMLElement | null;
+  pane: HTMLElementTagNameMap["openclaw-chat-pane"] | null;
+};
+type Methods = { show(origin?: ExecApprovalFocusOrigin): void };
 export type ExecApprovalElement = SolidBridgeElement<{ props?: ExecApprovalProps }, Methods> & {
   readonly dialogOpen: boolean;
 };
-const controls = new WeakMap<HTMLElement, { show(): void }>();
+const controls = new WeakMap<HTMLElement, Methods>();
 
 export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Methods>(
   "openclaw-exec-approval",
@@ -107,23 +140,50 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
     const [selectedApprovalId, selectApproval] = createSignal<string | null>((previous) =>
       queue().some((entry) => entry.id === previous) ? previous! : (queue()[0]?.id ?? null),
     );
-    const [explicitlyOpen, setExplicitlyOpen] = createSignal<boolean>(
-      (previous) => queue().length > 0 && (previous ?? false),
+    const [focusOrigin, setFocusOrigin] = createSignal<ExecApprovalFocusOrigin | null>(
+      (previous) => (queue().length > 0 ? (previous ?? null) : null),
     );
     const active = () => queue().find((entry) => entry.id === selectedApprovalId()) ?? queue()[0];
+    let reviewHeading: HTMLDivElement | undefined;
+    const reviewApproval = (id: string, row: HTMLButtonElement) => {
+      const heading = activeElement(row) === row ? reviewHeading : undefined;
+      selectApproval(id);
+      if (!heading) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (
+          heading.isConnected &&
+          !row.isConnected &&
+          heading.closest(".exec-approval-card")?.getAttribute("data-approval-id") === id &&
+          activeElement(heading) === heading.ownerDocument.body
+        ) {
+          focusProgrammatically(heading);
+        }
+      });
+    };
+    const sourceSession = createMemo(() => {
+      const key = active()?.sourceSessionKey ?? active()?.request.sessionKey;
+      return key
+        ? bridgeProps.props?.sessions?.find((row) => areUiSessionKeysEquivalent(row.key, key))
+        : undefined;
+    });
+    let decide: ExecApprovalProps["onDecision"] | undefined;
+    let deciding = () => false;
     controls.set(host, {
-      show() {
-        if (!queue().length) {
+      show(origin) {
+        if (!queue().length || focusOrigin()) {
           return;
         }
-        setExplicitlyOpen(true);
+        const opener = origin ? origin.opener : activeElement(host);
+        setFocusOrigin(origin ?? { opener, pane: opener?.closest("openclaw-chat-pane") ?? null });
       },
     });
     Object.defineProperty(host, "dialogOpen", {
       configurable: true,
-      get: () => explicitlyOpen() && queue().length > 0,
+      get: () => focusOrigin() !== null && queue().length > 0,
     });
-    onCleanup(() => controls.delete(host));
+    onSettled(() => () => controls.delete(host));
     const handleKeydown = (event: KeyboardEvent) => {
       const props = bridgeProps.props;
       const request = active();
@@ -132,8 +192,9 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
         event.defaultPrevented ||
         event.repeat ||
         props?.busy ||
+        deciding() ||
         !props?.connected ||
-        !props?.canGrant
+        !canDecideApproval(request, props.canGrant)
       ) {
         return;
       }
@@ -142,22 +203,46 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
         return;
       }
       event.preventDefault();
-      void props.onDecision(request.id, decision);
+      void decide?.(request.id, decision);
     };
+    let dialogRef: HTMLElementTagNameMap["openclaw-modal-dialog"] | undefined;
     const handleCancel = (event: Event) => {
-      if (bridgeProps.props?.busy) {
-        event.preventDefault();
-      } else {
-        // Dismissal closes the view; it never denies the pending request.
-        setExplicitlyOpen(false);
+      const dialog = dialogRef;
+      if (
+        !dialog ||
+        event.currentTarget !== dialog ||
+        event.target !== dialog ||
+        event.defaultPrevented
+      ) {
+        return;
       }
+      if (deciding() || bridgeProps.props?.busy) {
+        event.preventDefault();
+        return;
+      }
+      const origin = focusOrigin();
+      let target = origin?.opener;
+      if (!target?.isConnected && origin?.pane?.isConnected) {
+        const composer = origin.pane.composerElement;
+        target = composer ? composerInputFocusElement(composer) : null;
+      }
+      if (target?.isConnected) {
+        dialog.setReturnFocusTarget(target);
+      }
+      setFocusOrigin(null);
     };
     return (
       <>
-        {explicitlyOpen() && active() && bridgeProps.props ? (
+        {focusOrigin() && active() && bridgeProps.props ? (
           <openclaw-modal-dialog
+            ref={(element) => {
+              dialogRef = element;
+            }}
             label={approvalTitle(active()!)}
-            description={approvalRemainingLabel(active()!.expiresAtMs, Date.now())}
+            description={approvalRemainingLabel(
+              active()!.expiresAtMs,
+              readApprovalTime(active()!.expiresAtMs),
+            )}
             onKeyDown={handleKeydown}
             onModal-cancel={handleCancel}
           >
@@ -165,19 +250,30 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
               <ExecApprovalCard
                 props={{
                   approval: active()!,
+                  sourceSession: sourceSession(),
+                  currentSessionKey: bridgeProps.props!.currentSessionKey,
+                  nodeDisplayName: bridgeProps.props!.nodeNames?.get(
+                    active()!.request.nodeId ?? "",
+                  ),
                   busy: bridgeProps.props!.busy,
                   connected: bridgeProps.props!.connected,
                   canGrant: bridgeProps.props!.canGrant,
                   error: bridgeProps.props!.errors.get(active()!.id) ?? null,
                   variant: "modal",
                   queueCount: queue().length,
-                  renderPendingQueue: () =>
+                  onReviewHeading: (element) => (reviewHeading = element),
+                  renderPendingQueue: (agentLabel) =>
                     renderApprovalQueueList({
+                      agentLabel,
                       queue: queue(),
                       activeId: active()!.id,
-                      onSelect: selectApproval,
+                      onSelect: reviewApproval,
                     }),
                   onDecision: bridgeProps.props!.onDecision,
+                  onDecisionReady: (handler, busy) => {
+                    decide = handler;
+                    deciding = busy;
+                  },
                 }}
               />
             </div>
@@ -188,6 +284,6 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
   },
   {
     properties: { props: { default: undefined, attribute: false } },
-    methods: { show: (host) => controls.get(host)?.show() },
+    methods: { show: (host, origin) => controls.get(host)?.show(origin) },
   },
 );

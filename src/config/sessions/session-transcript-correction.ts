@@ -5,7 +5,6 @@ import type {
   SessionTranscriptWriteScope,
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
-import { loadTranscriptEventRowsAfterSeqSync } from "./session-accessor.sqlite-read.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
@@ -15,18 +14,19 @@ import {
   rewriteTranscriptEventRowsExact,
   withTranscriptWriteSequence,
 } from "./session-accessor.sqlite-transcript-write.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
-  withSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { executeSessionMessageRewriteOperation } from "./session-message-rewrite-domain.js";
+import { loadTranscriptCorrectionEventRowsAfterSeqSync } from "./session-transcript-correction-read.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import type { SessionTranscriptCorrectionCommitted } from "./session-transcript-mutation.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
-import { targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   withOwnedSessionTranscriptWriterFence,
@@ -63,6 +63,7 @@ export async function withPreparedTranscriptCorrection<T>(
   requested: SessionTranscriptWriteScope,
   run: (context: TranscriptCorrectionContext) => Promise<T>,
   afterSeq?: number,
+  messageIdempotencyKey?: string,
 ): Promise<T> {
   const assertCaller = captureOwnedTranscriptWriteAssertion(requested);
   const callerAuthority = { assertCurrent: assertCaller, authorize: assertCaller };
@@ -73,20 +74,28 @@ export async function withPreparedTranscriptCorrection<T>(
         authority: callerAuthority,
         lifetime: { assertCurrent: assertCaller, assertReadable: assertCaller },
       },
-      async () => ({ value: await runPreparedTranscriptCorrection(requested, run, afterSeq) }),
+      async () => ({
+        value: await runPreparedTranscriptCorrection(
+          requested,
+          run,
+          afterSeq,
+          messageIdempotencyKey,
+        ),
+      }),
     );
     if (!result) {
       throw new Error("Session transcript window is unavailable");
     }
     return result.value;
   }
-  return runPreparedTranscriptCorrection(requested, run, afterSeq);
+  return runPreparedTranscriptCorrection(requested, run, afterSeq, messageIdempotencyKey);
 }
 
 async function runPreparedTranscriptCorrection<T>(
   requested: SessionTranscriptWriteScope,
   run: (context: TranscriptCorrectionContext) => Promise<T>,
   afterSeq?: number,
+  messageIdempotencyKey?: string,
 ): Promise<T> {
   const fenced = withOwnedSessionTranscriptWriterFence(requested);
   const memory = getSessionActorStorageBinding(fenced);
@@ -116,7 +125,10 @@ async function runPreparedTranscriptCorrection<T>(
       },
     };
     const snapshot = await memory.actor.storage!.read(
-      { type: "session.correction.prepare", input: { scope, afterSeq } },
+      {
+        type: "session.correction.prepare",
+        input: { scope, afterSeq, messageIdempotencyKey },
+      },
       authority,
     );
     const eventJson = snapshot.rows.map((row) => row.eventJson);
@@ -156,7 +168,7 @@ async function runPreparedTranscriptCorrection<T>(
   }
   const runNative = async (native: typeof scope) => {
     if (afterSeq !== undefined) {
-      const rows = loadTranscriptEventRowsAfterSeqSync(native, afterSeq);
+      const rows = loadTranscriptCorrectionEventRowsAfterSeqSync(native, afterSeq);
       const context: TranscriptCorrectionContext = {
         generation: readSessionTranscriptWatermark(native).generation,
         readEvents: async () => rows.map((row) => row.event),
@@ -228,10 +240,12 @@ async function runPreparedTranscriptCorrection<T>(
         }),
         async run(worker, commit) {
           const hydration = await source.owner.readTranscript({
+            caller: "correction",
             target: source.scope,
             resolvedScope: resolved,
             expectedIdentity: source.expectedIdentity,
             afterSeq,
+            messageIdempotencyKey,
             includeEventJson: true,
           });
           assertCurrent();
@@ -275,6 +289,6 @@ async function runPreparedTranscriptCorrection<T>(
       return result.value;
     },
     undefined,
-    targetDiscoveryLane,
+    sessionStoreLane,
   );
 }

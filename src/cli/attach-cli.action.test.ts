@@ -1,14 +1,23 @@
 import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionsResolveResult } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 
 vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, mkdtempSync: vi.fn(actual.mkdtempSync) };
+  const actual = await importOriginal<
+    typeof import("node:fs") & { default: typeof import("node:fs") }
+  >();
+  const overrides = {
+    mkdtempSync: vi.fn((prefix: string) => {
+      const dir = actual.mkdtempSync(prefix);
+      configDirectories.add(dir);
+      return dir;
+    }),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 const spawnedChild = Object.assign(new EventEmitter(), { kill: vi.fn() });
@@ -17,24 +26,35 @@ let revokeStarted = createDeferred();
 let revokeWork = async () => {};
 let responseGate: { method: string; entered: () => void; release: Promise<void> } | undefined;
 const configDirectories = new Set<string>();
+const mcpConfig = {
+  mcpServers: {
+    openclaw: {
+      type: "http",
+      url: "http://127.0.0.1:9999/mcp",
+      headers: {
+        Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}",
+        "x-session-key": "${OPENCLAW_MCP_SESSION_KEY}",
+      },
+    },
+  },
+};
+const grant = (sessionKey = "agent:main:main") => ({
+  sessionKey,
+  token: "tok-123",
+  expiresAtMs: 2_000_000_000_000,
+  mcpConfig: structuredClone(mcpConfig),
+  env: { OPENCLAW_MCP_TOKEN: "tok-123" },
+});
 vi.mock("node:child_process", () => ({
-  spawn: vi.fn((_bin: string, args: string[]) => {
-    configDirectories.add(dirname(args[2]!));
+  spawn: vi.fn(() => {
     spawned.resolve();
     return spawnedChild;
   }),
 }));
 
-const gatewayCalls: Array<{
-  method: string;
-  params: Record<string, unknown>;
-  mode?: string;
-  url?: string;
-  token?: string;
-  useStoredDeviceAuth?: boolean;
-  requiredStoredDeviceAuthScopes?: string[];
-  hasDeviceIdentityKey: boolean;
-}> = [];
+const gatewayCalls: Array<
+  Omit<Parameters<typeof callGateway>[0], "params"> & { params: Record<string, unknown> }
+> = [];
 
 function gatewayParams(params: unknown): Record<string, unknown> {
   if (typeof params !== "object" || params === null || Array.isArray(params)) {
@@ -45,64 +65,28 @@ function gatewayParams(params: unknown): Record<string, unknown> {
 
 vi.mock("../gateway/call.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../gateway/call.js")>()),
-  callGateway: vi.fn(
-    async (p: {
-      method: string;
-      params: Record<string, unknown>;
-      mode?: string;
-      url?: string;
-      token?: string;
-      useStoredDeviceAuth?: boolean;
-      requiredStoredDeviceAuthScopes?: string[];
-    }) => {
-      gatewayCalls.push({
-        method: p.method,
-        params: gatewayParams(p.params),
-        mode: p.mode,
-        url: p.url,
-        token: p.token,
-        useStoredDeviceAuth: p.useStoredDeviceAuth,
-        requiredStoredDeviceAuthScopes: p.requiredStoredDeviceAuthScopes,
-        hasDeviceIdentityKey: "deviceIdentity" in p,
-      });
-      if (responseGate?.method === p.method) {
-        responseGate.entered();
-        await responseGate.release;
-      }
-      if (p.method === "sessions.resolve") {
-        return { ok: true, key: "agent:ops:thread:resolved" };
-      }
-      if (p.method === "agents.list") {
-        return { defaultId: "main", mainKey: "main", scope: "global", agents: [] };
-      }
-      if (p.method === "attach.grant") {
-        const sessionKey = (p.params.sessionKey as string) ?? "agent:main:main";
-        return {
-          sessionKey,
-          token: "tok-123",
-          expiresAtMs: 2_000_000_000_000,
-          mcpConfig: {
-            mcpServers: {
-              openclaw: {
-                type: "http",
-                url: "http://127.0.0.1:9999/mcp",
-                headers: {
-                  Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}",
-                  "x-session-key": "${OPENCLAW_MCP_SESSION_KEY}",
-                },
-              },
-            },
-          },
-          env: { OPENCLAW_MCP_TOKEN: "tok-123" },
-        };
-      }
-      if (p.method === "attach.revoke") {
-        revokeStarted.resolve();
-        await revokeWork();
-      }
-      return {};
-    },
-  ),
+  callGateway: vi.fn(async (p: Parameters<typeof callGateway>[0]) => {
+    const params = gatewayParams(p.params);
+    gatewayCalls.push({ ...p, params });
+    if (responseGate?.method === p.method) {
+      responseGate.entered();
+      await responseGate.release;
+    }
+    if (p.method === "sessions.resolve") {
+      return { ok: true, key: "agent:ops:thread:resolved" };
+    }
+    if (p.method === "agents.list") {
+      return { defaultId: "main", mainKey: "main", scope: "global", agents: [] };
+    }
+    if (p.method === "attach.grant") {
+      return grant(params.sessionKey as string | undefined);
+    }
+    if (p.method === "attach.revoke") {
+      revokeStarted.resolve();
+      await revokeWork();
+    }
+    return {};
+  }),
   GatewayStoredDeviceAuthUnavailableError: class extends Error {},
   GatewayTransportError: class extends Error {},
 }));
@@ -112,6 +96,8 @@ let exitCode: number | undefined;
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: {
+    writeJson: vi.fn(),
+    writeStdout: vi.fn(),
     log: (m: string) => logs.push(m),
     error: (m: string) => logs.push(`ERR:${m}`),
     exit: vi.fn((c: number) => {
@@ -138,10 +124,7 @@ function runAttach(...args: string[]) {
     await registerAttachCli(program);
     await program.parseAsync(["node", "openclaw", "attach", ...args]);
   })();
-  const settled = action.then(
-    () => {},
-    () => {},
-  );
+  const settled = action.catch(() => {});
   activeActions.add(settled);
   void settled.then(() => activeActions.delete(settled));
   return action;
@@ -153,6 +136,7 @@ async function waitForSpawn(action: Promise<void>) {
     "attach returned before its child closed",
   );
 }
+const calls = (method: string) => gatewayCalls.filter((call) => call.method === method);
 
 describe("openclaw attach (action)", () => {
   beforeEach(() => {
@@ -167,6 +151,8 @@ describe("openclaw attach (action)", () => {
       });
     gatewayCalls.length = 0;
     logs.length = 0;
+    vi.mocked(defaultRuntime.writeJson).mockClear();
+    vi.mocked(defaultRuntime.writeStdout).mockClear();
     exitCode = undefined;
     spawnedChild.removeAllListeners();
     spawnedChild.kill.mockClear();
@@ -176,21 +162,6 @@ describe("openclaw attach (action)", () => {
     revokeWork = async () => {};
     spawnedChild.emit("close", 0, null);
     await Promise.all(activeActions);
-    const { spawn } = await import("node:child_process");
-    for (const call of vi.mocked(spawn).mock.calls) {
-      const args = call[1];
-      if (Array.isArray(args) && typeof args[2] === "string") {
-        configDirectories.add(dirname(args[2]));
-      }
-    }
-    for (const line of logs) {
-      if (line.startsWith("{")) {
-        const parsed = JSON.parse(line) as { configPath?: string };
-        if (parsed.configPath) {
-          configDirectories.add(dirname(parsed.configPath));
-        }
-      }
-    }
     for (const dir of configDirectories) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -279,8 +250,21 @@ describe("openclaw attach (action)", () => {
       requiredStoredDeviceAuthScopes: ["operator.admin"],
       params: { sessionKey: "global", agentId: "ops" },
     });
-    const printed = JSON.parse(logs[0]!) as { configPath: string };
-    expect(existsSync(printed.configPath)).toBe(true);
+    expect(logs).toEqual([]);
+    const [dir] = configDirectories;
+    const configPath = join(dir!, ".mcp.json");
+    const expiresAt = new Date(grant().expiresAtMs).toISOString();
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: "global",
+      expiresAt,
+      env: grant().env,
+      configPath,
+      launch: ["claude", "--strict-mcp-config", "--mcp-config", configPath],
+    });
+    expect(defaultRuntime.writeStdout).toHaveBeenCalledExactlyOnceWith(
+      `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${configPath} when done.`,
+    );
+    expect(existsSync(configPath)).toBe(true);
     expect(gatewayCalls.some((call) => call.method === "attach.revoke")).toBe(false);
   });
 
@@ -330,18 +314,7 @@ describe("openclaw attach (action)", () => {
         throw new Error("missing spawned MCP config path");
       }
       expect(existsSync(configPath)).toBe(true);
-      expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({
-        mcpServers: {
-          openclaw: {
-            type: "http",
-            url: "http://127.0.0.1:9999/mcp",
-            headers: {
-              Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}",
-              "x-session-key": "${OPENCLAW_MCP_SESSION_KEY}",
-            },
-          },
-        },
-      });
+      expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual(mcpConfig);
       const onSigint = process.listeners("SIGINT").find((fn) => !beforeInt.includes(fn));
       const onSigterm = process.listeners("SIGTERM").find((fn) => !beforeTerm.includes(fn));
       expect(onSigint).toBeTypeOf("function");
@@ -365,7 +338,7 @@ describe("openclaw attach (action)", () => {
         allowRevoke.resolve();
       }
       expect(await outcome).toEqual(new ExitError(expected));
-      expect(gatewayCalls.filter((call) => call.method === "attach.revoke")).toHaveLength(1);
+      expect(calls("attach.revoke")).toHaveLength(1);
       expect(existsSync(configPath)).toBe(false);
       expect(process.listeners("SIGINT")).toEqual(beforeInt);
       expect(process.listeners("SIGTERM")).toEqual(beforeTerm);
@@ -385,7 +358,7 @@ describe("openclaw attach (action)", () => {
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
     spawnedChild.emit("close", -2, null);
     await completed;
-    expect(gatewayCalls.filter((c) => c.method === "attach.revoke")).toHaveLength(1);
+    expect(calls("attach.revoke")).toHaveLength(1);
     expect(exitCode).toBe(1);
     expect(logs.join("\n")).toContain("Failed to launch");
   });
@@ -425,10 +398,8 @@ describe("openclaw attach (action)", () => {
         ).resolves.toEqual({ status: "cancelled", error: cancelled });
         expect(vi.mocked(spawn).mock.calls).toHaveLength(spawnCount);
         expect(vi.mocked(mkdtempSync).mock.calls).toHaveLength(configCount);
-        expect(gatewayCalls.filter((call) => call.method === "attach.grant")).toHaveLength(
-          method === "attach.grant" ? 1 : 0,
-        );
-        const revocations = gatewayCalls.filter((call) => call.method === "attach.revoke");
+        expect(calls("attach.grant")).toHaveLength(method === "attach.grant" ? 1 : 0);
+        const revocations = calls("attach.revoke");
         expect(revocations).toHaveLength(method === "attach.grant" ? 1 : 0);
         if (method === "attach.grant") {
           expect(revocations[0]?.params).toEqual({ token: "tok-123" });
@@ -454,30 +425,9 @@ describe("openclaw attach (action)", () => {
   });
 
   it("warns when revoke fails but still exits with the child status", async () => {
-    vi.mocked(callGateway).mockImplementationOnce(async (p) => {
-      gatewayCalls.push({
-        method: p.method,
-        params: gatewayParams(p.params),
-        mode: p.mode,
-        hasDeviceIdentityKey: "deviceIdentity" in p,
-      });
-      return {
-        sessionKey: "agent:main:spawn",
-        token: "tok-123",
-        expiresAtMs: 2_000_000_000_000,
-        mcpConfig: { mcpServers: { openclaw: {} } },
-        env: { OPENCLAW_MCP_TOKEN: "tok-123" },
-      } as never;
-    });
-    vi.mocked(callGateway).mockImplementationOnce(async (p) => {
-      gatewayCalls.push({
-        method: p.method,
-        params: gatewayParams(p.params),
-        mode: p.mode,
-        hasDeviceIdentityKey: "deviceIdentity" in p,
-      });
+    revokeWork = async () => {
       throw new Error("gateway down");
-    });
+    };
 
     const action = runAttach("--session", "agent:main:spawn");
     await waitForSpawn(action);
@@ -493,8 +443,7 @@ describe("openclaw attach (action)", () => {
     "rejects invalid expiresAtMs %s while revoking the minted grant",
     async (expiresAtMs) => {
       vi.mocked(callGateway).mockResolvedValueOnce({
-        sessionKey: "agent:main:x",
-        token: "tok-123",
+        ...grant("agent:main:x"),
         expiresAtMs,
         mcpConfig: { mcpServers: { openclaw: {} } },
         env: {},
@@ -506,9 +455,7 @@ describe("openclaw attach (action)", () => {
       await expect(runAttach("--print-config")).rejects.toEqual(new ExitError(1));
       expect(logs).toEqual(["ERR:attach.grant returned an unexpected response from the gateway."]);
       expect(vi.mocked(mkdtempSync).mock.calls).toHaveLength(configCount);
-      const revocations = gatewayCalls.filter((call) => call.method === "attach.revoke");
-      expect(revocations).toHaveLength(1);
-      expect(revocations[0]?.params).toEqual({ token: "tok-123" });
+      expect(calls("attach.revoke").map((call) => call.params)).toEqual([{ token: "tok-123" }]);
     },
   );
 
@@ -518,5 +465,10 @@ describe("openclaw attach (action)", () => {
     expect(exitCode).toBe(1);
     expect(logs).toEqual(["ERR:attach.grant returned an unexpected response from the gateway."]);
     expect(gatewayCalls.some((call) => call.method === "attach.revoke")).toBe(false);
+  });
+
+  it("surfaces the positional/session conflict as an expected CLI error", async () => {
+    const conflict = runAttach("main", "--session", "abc");
+    await expect(conflict).rejects.toMatchObject({ name: "ExpectedCliError" });
   });
 });

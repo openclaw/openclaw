@@ -221,6 +221,41 @@ describe("A2A source-bound task reads", () => {
     ).rejects.toThrow();
   });
 
+  it.each(["", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
+    "keeps the exact peer task ID %j separate from the accepted delivery ID",
+    async (taskId) => {
+      const f = fixture();
+      f.fetchMock.mockImplementationOnce(async (_url, init) => {
+        const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
+        return reply(rpc.id, { task: { id: taskId, contextId: "ctx-oc-alpha" } });
+      });
+      const sent = await handleA2aTaskAction(f.context);
+      expect(sent.details).toMatchObject({
+        ok: true,
+        messageId: expect.any(String),
+        taskId,
+        readAvailable: taskId.length > 0,
+      });
+      expect((sent.details as { messageId: string }).messageId).not.toBe(taskId);
+      if (!taskId) {
+        return;
+      }
+      f.fetchMock.mockImplementationOnce(async (_url, init) => {
+        const rpc = JSON.parse(requestBodyText(init?.body)) as {
+          id: string;
+          params: { id: string };
+        };
+        expect(rpc.params.id).toBe(taskId);
+        return reply(rpc.id, {
+          id: taskId,
+          contextId: "ctx-oc-alpha",
+          status: { state: "working" },
+        });
+      });
+      expect((await f.read(taskId)).details).toMatchObject({ taskId });
+    },
+  );
+
   it("does not retry an uncorrelated method-not-found send", async () => {
     const f = fixture();
     f.fetchMock.mockResolvedValueOnce(

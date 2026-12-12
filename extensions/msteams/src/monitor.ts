@@ -1,6 +1,12 @@
 import type { Request, Response } from "express";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
 import { waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  channelBlockedPatch,
+  channelReadyPatch,
+  channelStoppedPatch,
+} from "openclaw/plugin-sdk/gateway-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-targets";
 import {
@@ -14,6 +20,7 @@ import {
   type RuntimeEnv,
 } from "../runtime-api.js";
 import { resolveMSTeamsRuntimeAccount, withAccountScopedMSTeamsConfig } from "./accounts.js";
+import { registerMSTeamsToolPolicyProjection } from "./channel-policy-state.js";
 import { resolveMSTeamsSdkCloudOptions } from "./cloud.js";
 import { createMSTeamsConversationStoreState } from "./conversation-store-state.js";
 import { formatUnknownError } from "./errors.js";
@@ -23,17 +30,12 @@ import { normalizeMSTeamsConversationId } from "./inbound.js";
 import { isMSTeamsInvokeAuthorized, createMSTeamsActivityHandler } from "./monitor-handler.js";
 import type { MSTeamsMessageHandlerDeps } from "./monitor-handler.types.js";
 import { createMSTeamsHandlerConfigReader } from "./monitor-handler/config.js";
-import {
-  publishMSTeamsBlocked,
-  publishMSTeamsReady,
-  publishMSTeamsStopped,
-  type MSTeamsStatusSink,
-} from "./monitor-status.js";
 import { createMSTeamsIngress } from "./msteams-ingress.js";
 import { createMSTeamsPollStoreState, extractMSTeamsPollVote } from "./polls.js";
 import { resolveMSTeamsPrivateQaRuntime } from "./qa/private-runtime.js";
 import { createMSTeamsReplayContext } from "./replay-context.js";
 import {
+  keepConfiguredMSTeamsAllowlistActive,
   looksLikeMSTeamsConversationId,
   projectStableMSTeamsGroupAllowlist,
   projectStableMSTeamsUserAllowlist,
@@ -53,6 +55,7 @@ import {
 import { createMSTeamsSsoTokenStoreFs } from "./sso-token-store.js";
 import { createMSTeamsWebhookHandler } from "./webhook-handler.js";
 import {
+  resolveMSTeamsLegacyMessagesOwner,
   resolveMSTeamsLegacyWebhook,
   resolveMSTeamsWebhookPathIssue,
   resolveMSTeamsWebhookCollisionIssue,
@@ -64,7 +67,7 @@ type MonitorMSTeamsOpts = {
   msteamsCfg?: MSTeamsConfig;
   runtime?: RuntimeEnv;
   abortSignal?: AbortSignal;
-  statusSink?: MSTeamsStatusSink;
+  statusSink?: (patch: Omit<ChannelAccountSnapshot, "accountId">) => void;
 };
 
 export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<void> {
@@ -77,13 +80,17 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   let msteamsCfg = account.config;
   if (opts.cfg.channels?.msteams?.enabled !== true || msteamsCfg.enabled === false) {
     log.debug?.("msteams provider disabled");
-    publishMSTeamsBlocked(opts.statusSink, "Microsoft Teams provider is disabled");
+    opts.statusSink?.(
+      channelBlockedPatch("Microsoft Teams provider is disabled", { running: true }),
+    );
     return;
   }
 
   if (!creds) {
     log.error("msteams credentials not configured");
-    publishMSTeamsBlocked(opts.statusSink, "Microsoft Teams credentials are not configured");
+    opts.statusSink?.(
+      channelBlockedPatch("Microsoft Teams credentials are not configured", { running: true }),
+    );
     return;
   }
   const collisionIssue = resolveMSTeamsWebhookCollisionIssue(accountPolicyCfg);
@@ -175,6 +182,12 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
     runtime.error?.(
       `msteams resolve failed; mutable allowlist entries are disabled. ${formatUnknownError(err)}`,
     );
+  }
+
+  if (Array.isArray(configuredGroupAllowFrom)) {
+    // A configured sender list whose entries are all unresolvable names must keep restricting
+    // senders. An empty projection would fall back to the DM allowlist (or its wildcard).
+    groupAllowFrom = keepConfiguredMSTeamsAllowlistActive(configuredGroupAllowFrom, groupAllowFrom);
   }
 
   if (configuredGroupAllowFrom == null && groupAllowFrom) {
@@ -306,7 +319,8 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
     pollStore,
     log,
   };
-  handlerDeps.readConfig = createMSTeamsHandlerConfigReader(handlerDeps);
+  const readConfig = createMSTeamsHandlerConfigReader(handlerDeps);
+  handlerDeps.readConfig = readConfig;
   const handleActivity = createMSTeamsActivityHandler(handlerDeps);
 
   // Durable activities belong to the bot identity, not its mutable config label.
@@ -417,6 +431,11 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   const processActivity = app.process.bind(app);
   app.process = async (event) => {
     const activity = event.body;
+    // The Bot Framework signature authenticates every configured bot channel.
+    // Only the Teams connector supplies identities in the Teams namespace.
+    if (activity.channelId !== "msteams") {
+      return { status: 403, body: {} };
+    }
     if (
       activity.type !== "invoke" ||
       !("name" in activity) ||
@@ -538,68 +557,73 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   });
 
   await app.initialize();
-  ingress.start();
-
-  const unregisterRoutes: Array<() => void> = [];
-  const webhook = createMSTeamsWebhookHandler(expressApp, (message) => log.warn?.(message));
+  const disposeToolPolicyProjection = registerMSTeamsToolPolicyProjection({
+    accountId,
+    project: readConfig,
+    abortSignal: opts.abortSignal,
+  });
   try {
-    unregisterRoutes.push(
-      registerPluginHttpRoute({
-        path: configuredPath,
-        auth: "plugin",
-        pluginId: "msteams",
-        source: "msteams-webhook",
-        accountId,
-        handler: webhook.handler,
-        legacyListener: legacyListener
-          ? {
-              ...legacyListener,
-              timeouts: { headers: 15_000, request: 30_000, socket: 30_000 },
-            }
-          : undefined,
-        throwOnFailure: true,
-        log: (message) => log.warn?.(message),
-      }),
-    );
-    if (accountId === DEFAULT_ACCOUNT_ID && configuredPath !== "/api/messages") {
+    ingress.start();
+
+    const unregisterRoutes: Array<() => void> = [];
+    const webhook = createMSTeamsWebhookHandler(expressApp, (message) => log.warn?.(message));
+    try {
       unregisterRoutes.push(
         registerPluginHttpRoute({
-          path: "/api/messages",
+          path: configuredPath,
           auth: "plugin",
           pluginId: "msteams",
-          source: "msteams-webhook-alias",
+          source: "msteams-webhook",
           accountId,
           handler: webhook.handler,
+          legacyListener: legacyListener
+            ? {
+                ...legacyListener,
+                timeouts: { headers: 15_000, request: 30_000, socket: 30_000 },
+              }
+            : undefined,
+          throwOnFailure: true,
           log: (message) => log.warn?.(message),
         }),
       );
-    }
-  } catch (error) {
-    for (const unregister of unregisterRoutes) {
-      unregister();
-    }
-    await ingress.stop();
-    throw error;
-  }
-  log.info(`msteams provider started on Gateway route ${configuredPath}`);
-  publishMSTeamsReady(opts.statusSink);
-
-  let shutdownTask: Promise<void> | undefined;
-  const shutdown = () => {
-    shutdownTask ??= (async () => {
-      await webhook.close();
-      for (const unregister of unregisterRoutes.splice(0)) {
+      // Only the Gateway alias yields; compatibility listeners retain their forwarder.
+      const legacyMessagesOwner = resolveMSTeamsLegacyMessagesOwner(accountPolicyCfg);
+      if (accountId === DEFAULT_ACCOUNT_ID && !legacyMessagesOwner) {
+        unregisterRoutes.push(
+          registerPluginHttpRoute({
+            path: "/api/messages",
+            auth: "plugin",
+            pluginId: "msteams",
+            // Same owner as primary routes, so reload handoffs pass between alias and primary.
+            source: "msteams-webhook",
+            accountId,
+            handler: webhook.handler,
+            log: (message) => log.warn?.(message),
+          }),
+        );
+      }
+    } catch (error) {
+      for (const unregister of unregisterRoutes) {
         unregister();
       }
       await ingress.stop();
-      publishMSTeamsStopped(opts.statusSink);
-    })();
-    return shutdownTask;
-  };
-  try {
-    await waitUntilAbort(opts.abortSignal, shutdown);
+      throw error;
+    }
+    log.info(`msteams provider started on Gateway route ${configuredPath}`);
+    opts.statusSink?.(channelReadyPatch());
+
+    try {
+      await waitUntilAbort(opts.abortSignal);
+    } finally {
+      await webhook.close();
+      for (const unregister of unregisterRoutes) {
+        unregister();
+      }
+      await ingress.stop();
+      opts.statusSink?.(channelStoppedPatch());
+    }
   } finally {
-    await shutdown();
+    disposeToolPolicyProjection();
   }
 }
 
@@ -658,19 +682,9 @@ function adaptSdkContext(ctx: unknown, app: MSTeamsApp): MSTeamsTurnContext {
     isThreadable ? sdkCtx.reply!(activity) : sdkCtx.send!(activity);
   return Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, {
     sendActivity,
-    sendActivities: async (activities: unknown[]) => {
-      const results: unknown[] = [];
-      for (const a of activities) {
-        results.push(await sendActivity(a));
-      }
-      return results;
-    },
     updateActivity: async (activity: { id?: string; [key: string]: unknown }) => {
       const activityId = activity.id ?? "";
       return activityApi.conversations.activities(conversationId).update(activityId, activity);
-    },
-    deleteActivity: async (activityId: string) => {
-      return activityApi.conversations.activities(conversationId).delete(activityId);
     },
     getTeamDetails,
     stream: sdkCtx.stream,

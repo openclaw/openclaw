@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { getCliProcessTestTimeout } from "../cli/cli-process-child.test-helpers.js";
 import { disableUpdatedPackageCompileCacheEnv } from "../cli/update-cli/update-command-service-env.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { resolveCronJobsStorePathFromConfig, saveCronJobsStore } from "../cron/store.js";
 import {
   createUpdatePostInstallDoctorResultPath,
   consumeUpdatePostInstallDoctorResult,
@@ -23,6 +25,7 @@ import {
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -31,6 +34,7 @@ import {
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "../state/openclaw-agent-db.test-support.js";
 import { restoreEmptyV21StorageForHistoricalFixture } from "../state/openclaw-agent-schema-v21.test-support.js";
 import {
+  closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -109,8 +113,9 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
       restoreEmptyV21StorageForHistoricalFixture(legacy);
       removeCanonicalValidationFromHistoricalAgentFixture(legacy);
       legacy.exec(`DROP TABLE session_transcript_cold_archives;
-          PRAGMA user_version = 19;
-          UPDATE schema_meta SET schema_version = 19 WHERE meta_key = 'primary';
+          PRAGMA user_version = 19;`);
+      persistAgentSchemaMetadata(legacy, "main", 19);
+      legacy.exec(`
           INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
             VALUES ('upgrade-proof','retained','{"keep":true}',NULL,7);
           INSERT INTO session_nodes (session_key,current_session_id,entry_json,updated_at)
@@ -348,5 +353,190 @@ export function registerLegacyDriverTests(modes: readonly LegacyDriverMode[]) {
         (state) => runDriver(mode, state),
       ),
     getCliProcessTestTimeout(DOCTOR_CHILD_TIMEOUT_MS, DOCTOR_CHILD_TIMEOUT_MS),
+  );
+}
+
+/** Exercise the published fallback argv without a Gateway or service restart. */
+export function registerLegacyHeartbeatDriverTests() {
+  const dirs = createFixtureLifetime();
+  let runtimeRoot: string;
+  beforeAll(() => {
+    runtimeRoot = createBuiltRuntime(
+      fs.realpathSync(dirs.createTempDir("openclaw-heartbeat-driver-runtime-")),
+      undefined,
+      { emptyExtensions: true },
+    );
+  });
+  afterAll(() => dirs.cleanup());
+
+  it.each([
+    { version: "2026.9.2", explicitConfig: true, repair: false },
+    { version: "2026.9.7", explicitConfig: true, repair: false },
+    { version: "2026.9.7", explicitConfig: false, repair: false },
+    { version: "2026.9.8", explicitConfig: false, repair: true },
+    { version: "2026.9.8", explicitConfig: true, repair: true },
+  ])(
+    "migrates heartbeat with $version updater markers (config=$explicitConfig, fix=$repair)",
+    async ({ version, explicitConfig, repair }) => {
+      await withOpenClawTestState(
+        {
+          scenario: "minimal",
+          // Published package drivers use these markers in their fallback argv path.
+          env: {
+            OPENCLAW_UPDATE_IN_PROGRESS: "1",
+            OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
+            OPENCLAW_UPDATE_PARENT_SUPPORTS_GATEWAY_RESTART: "1",
+            OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_SERVICE_REPAIR: "0",
+            OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION: "0",
+            OPENCLAW_UPDATE_DEFER_CONFIGURED_PLUGIN_INSTALL_REPAIR: "1",
+            OPENCLAW_SERVICE_REPAIR_POLICY: "external",
+            OPENCLAW_UPDATE_POST_CORE: undefined,
+            OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: undefined,
+            OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+          },
+        },
+        async (state) => {
+          const heartbeat = {
+            every: repair ? "17m" : "30m",
+            target: "none",
+            prompt: "Check the synthetic migration fixture.",
+            activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+            ...(repair ? { model: "openai/gpt-5.6-luna", directPolicy: "block" } : {}),
+          };
+          const main = { id: "main", default: true, workspace: state.workspaceDir };
+          await state.writeConfig({
+            meta: { lastTouchedVersion: version },
+            plugins: { enabled: false },
+            agents: {
+              ...(explicitConfig
+                ? {
+                    defaults: {
+                      heartbeat,
+                      compaction: { memoryFlush: { enabled: true, model: "example/model" } },
+                    },
+                  }
+                : {}),
+              ...(repair
+                ? { list: [main, { id: "second" }] }
+                : { entries: { main: { workspace: state.workspaceDir } } }),
+            },
+            gateway: { mode: "local", auth: { mode: "none" } },
+          });
+          const original = fs.readFileSync(state.configPath, "utf8");
+          const databasePath = openOpenClawStateDatabase().path;
+          if (!explicitConfig || repair) {
+            const monitor = makeCronJob({
+              id: "published-monitor",
+              agentId: "main",
+              declarationKey: "heartbeat:main",
+              sessionTarget: "main",
+              schedule: { kind: "every", everyMs: 1_800_000, anchorMs: 37 },
+              payload: { kind: "systemEvent", text: "Legacy monitor" },
+            });
+            await saveCronJobsStore(resolveCronJobsStorePathFromConfig({}), {
+              version: 1,
+              jobs: [monitor],
+            });
+            await closeOpenClawStateDatabaseAsync();
+            using legacy = new DatabaseSync(databasePath);
+            const row = legacy
+              .prepare("SELECT job_json FROM cron_jobs WHERE job_id = ?")
+              .get(monitor.id);
+            const definition = JSON.parse(String(row?.job_json));
+            definition.payload = { kind: "heartbeat" };
+            legacy
+              .prepare(
+                "UPDATE cron_jobs SET payload_kind = 'heartbeat', job_json = ? WHERE job_id = ?",
+              )
+              .run(JSON.stringify(definition), monitor.id);
+          } else {
+            await closeOpenClawStateDatabaseAsync();
+          }
+          const jobsQuery = "SELECT * FROM cron_jobs ORDER BY store_key, sort_order, job_id";
+          const [originalJobs] = queryAgent(databasePath, [jobsQuery]);
+          const result = await runBuiltRuntime(
+            runtimeRoot,
+            childEnv({}),
+            [
+              "doctor",
+              ...(repair ? ["--fix"] : []),
+              "--non-interactive",
+              "--no-workspace-suggestions",
+            ],
+            60_000,
+          );
+          const output = `${result.stdout}\n${result.stderr}`;
+          expect(result.signal, output).toBeNull();
+          expect(result.code, output).toBe(0);
+          if (!repair) {
+            expect(output.replaceAll("│", " ").replace(/\s+/gu, " ")).toContain(
+              "Retired heartbeat configuration after ordinary automation data was verified.",
+            );
+          }
+          expect(output).toContain("Heartbeat delivery changed");
+          expect(output).not.toContain("Gateway restarted");
+          const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
+          expect(saved.agents.defaults?.heartbeat).toBeUndefined();
+          if (explicitConfig) {
+            expect(saved.agents.defaults.compaction.memoryFlush).toEqual({ enabled: true });
+          }
+          if (repair) {
+            const backups = fs
+              .readdirSync(path.dirname(state.configPath))
+              .filter((name) => name.startsWith(`${path.basename(state.configPath)}.bak`))
+              .map((name) =>
+                fs.readFileSync(path.join(path.dirname(state.configPath), name), "utf8"),
+              );
+            expect(backups).toContain(original);
+            expect(saved.agents.list).toBeUndefined();
+            expect(Object.keys(saved.agents.entries)).toEqual(["main", "second"]);
+          } else {
+            expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(original);
+          }
+          const [rows] = queryAgent(databasePath, ["SELECT job_json FROM cron_jobs"]);
+          const jobs = rows!.map((row) => JSON.parse(String(row.job_json)));
+          const expectedJob = {
+            agentId: "main",
+            schedule: expect.objectContaining({
+              kind: "every",
+              everyMs: explicitConfig && repair ? 1_020_000 : 1_800_000,
+            }),
+            payload: expect.objectContaining({
+              kind: "agentTurn",
+              ...(explicitConfig ? { message: "Check the synthetic migration fixture." } : {}),
+              ...(explicitConfig && repair ? { model: "openai/gpt-5.6-luna" } : {}),
+            }),
+            ...(!explicitConfig || repair ? { id: "published-monitor" } : {}),
+            ...(explicitConfig
+              ? {
+                  delivery: expect.objectContaining({
+                    mode: "none",
+                    ...(repair ? { directPolicy: "block" } : {}),
+                  }),
+                  activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+                }
+              : {}),
+          };
+          expect(jobs).toContainEqual(expect.objectContaining(expectedJob));
+          const databaseBackups = fs
+            .readdirSync(path.dirname(databasePath))
+            .filter(
+              (name) =>
+                name.startsWith(`${path.basename(databasePath)}.pre-startup-migration-`) &&
+                name.endsWith(".bak"),
+            );
+          expect(databaseBackups.length).toBeGreaterThan(0);
+          for (const name of databaseBackups) {
+            const [integrity, backedUpJobs] = queryAgent(
+              path.join(path.dirname(databasePath), name),
+              ["PRAGMA integrity_check", jobsQuery],
+            );
+            expect(integrity).toEqual([{ integrity_check: "ok" }]);
+            expect(backedUpJobs).toEqual(originalJobs);
+          }
+        },
+      );
+    },
+    getCliProcessTestTimeout(60_000),
   );
 }

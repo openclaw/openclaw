@@ -4,16 +4,20 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createTestAdmittedRunContext } from "../agents/admitted-run-context.test-support.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
-import { resolveExecTarget } from "../agents/bash-tools.exec-runtime.js";
+import { resolveExecTarget } from "../agents/bash-tools.exec-target.js";
 import * as pluginTools from "../agents/openclaw-plugin-tools.js";
+import * as openClawTools from "../agents/openclaw-tools.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { CronService } from "../cron/service.js";
-import { createNoopLogger } from "../cron/service.test-harness.js";
 import { loadCronStore } from "../cron/store.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -22,12 +26,14 @@ import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "./agent-runtime-approval-authority.js";
-import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
+import { createReadService } from "./server-methods/cron-read.test-support.js";
+import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const SESSION = "agent:main:main";
 const RUN = "cli-cron-capture";
@@ -55,7 +61,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("keeps cached standalone plugin tools fenced by their original live grant", async () => {
+it("keeps standalone plugin tools fenced by their original live grant", async () => {
   const root = tempDirs.make("openclaw-plugin-grant-");
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   const cfg: OpenClawConfig = { tools: { allow: ["probe"] }, plugins: { enabled: false } };
@@ -74,22 +80,59 @@ it("keeps cached standalone plugin tools fenced by their original live grant", a
       ];
     },
   );
-  const cache = new McpLoopbackToolCache();
-  const input = {
+  const { tools } = await resolveMcpLoopbackScopedTools({
     cfg,
     context: { sessionKey: SESSION, senderIsOwner: true, toolsAllow: ["probe"] },
-    grantToken: "fixture-grant",
     isGrantCurrent: () => current,
-  };
-  const first = await cache.resolve(input);
-  const second = await cache.resolve(input);
-  const tool = findTool(second.tools, "probe");
-  expect(second).toBe(first);
+  });
+  const tool = findTool(tools, "probe");
   await tool.execute("allowed", {});
   expect(effect).toHaveBeenCalledOnce();
   current = false;
   await expect(tool.execute("revoked", {})).rejects.toThrow("grant is no longer active");
   expect(effect).toHaveBeenCalledOnce();
+});
+
+it("captures only callable plugin authority while retaining offered definitions", async () => {
+  const callable = makeTool("callable_plugin", vi.fn(emptyResult));
+  const refused = makeTool("refused_plugin", vi.fn(emptyResult));
+  for (const tool of [callable, refused]) {
+    setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+  }
+  const createTools = vi
+    .spyOn(openClawTools, "createOpenClawToolsAsync")
+    .mockResolvedValue([
+      callable,
+      markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(refused, gateAgentToolExecution(refused, "Unavailable this turn")),
+      ),
+    ]);
+  const cfg: OpenClawConfig = {
+    tools: { allow: ["callable_plugin", "refused_plugin"] },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(cfg);
+
+  const scoped = await resolveGatewayScopedTools({
+    cfg,
+    sessionKey: SESSION,
+    surface: "loopback",
+    senderIsOwner: true,
+  });
+  const options = expectDefined(createTools.mock.calls[0]?.[0], "tool options");
+  expect(scoped.tools.map((tool) => tool.name)).toEqual(["callable_plugin", "refused_plugin"]);
+  expect(options.inheritedToolAllowlist).toEqual(["callable_plugin"]);
+  expect(options.cronCreatorToolAllowlist).toEqual([
+    { name: "callable_plugin", pluginId: "fixture" },
+  ]);
+  scoped.captureFinalToolAllowlists?.(new Set(["callable_plugin", "refused_plugin"]));
+  expect(options.cronCreatorToolAllowlist).toEqual([
+    { name: "callable_plugin", pluginId: "fixture" },
+  ]);
+  expect(options.cronCreatorToolAllowlistCaptureRef?.value).toEqual({
+    version: 1,
+    source: "final-executable-surface",
+  });
 });
 
 it.each(["inherited", "finite", "schema-filtered", "denied", "excluded"] as const)(
@@ -141,15 +184,11 @@ it.each(["inherited", "finite", "schema-filtered", "denied", "excluded"] as cons
       });
       vi.spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync").mockResolvedValue([tool]);
     }
-    const cron = new CronService({
-      scheduler: createTestGatewayScheduler(),
-      nowMs: () => Date.now(),
+    const cron = createReadService({
       storePath,
       cronEnabled: false,
       defaultAgentId: "main",
-      log: createNoopLogger(),
       enqueueSystemEvent: vi.fn(),
-      requestHeartbeat: vi.fn(),
       runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     });
     const context = createDirectChatContext({
@@ -170,11 +209,15 @@ it.each(["inherited", "finite", "schema-filtered", "denied", "excluded"] as cons
           turnSourceAccountId: "default",
           operationalRunInstance,
           approvalAuthority: authority,
-          receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+          receiptAuthority: () => {
+            if (!validateAgentRunDelegatedAuthority(authority)) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
           gatewayContextResolver: () => context,
         },
         async () => {
-          const scoped = await new McpLoopbackToolCache().resolve({
+          const scoped = await resolveMcpLoopbackScopedTools({
             cfg,
             context: {
               sessionKey: SESSION,

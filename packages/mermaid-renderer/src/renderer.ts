@@ -1,8 +1,7 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import createDOMPurify from "dompurify";
-import type { MermaidConfig } from "mermaid";
 import frameScriptUrl from "./frame.js?url&no-inline";
-import mermaidScriptUrl from "./mermaid-script-url.ts";
+import peleScriptUrl from "./pele-script-url.ts";
 
 export type MermaidTheme = {
   background: string;
@@ -22,6 +21,7 @@ const MAX_EDGES = 200;
 const MAX_SVG_LENGTH = 1_000_000;
 const MAX_SVG_ELEMENTS = 5_000;
 const RENDER_TIMEOUT_MS = 15_000;
+const SANDBOX_SCRIPT_HASHES_META = "openclaw-sandbox-script-hashes";
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const LOCAL_REFERENCE = /^url\(["']?(#[^\s"'()]+)["']?\)$/u;
 const SVG_TAGS = [
@@ -72,6 +72,8 @@ const SVG_PRESENTATION_ATTRIBUTES = [
   "word-spacing",
   "visibility",
   "display",
+  "rx",
+  "ry",
 ];
 const SVG_ATTRIBUTES = [
   "id",
@@ -90,8 +92,6 @@ const SVG_ATTRIBUTES = [
   "cx",
   "cy",
   "r",
-  "rx",
-  "ry",
   "d",
   "points",
   "transform",
@@ -122,7 +122,7 @@ const SVG_ATTRIBUTES = [
 type MermaidFrame = {
   frame: HTMLIFrameElement;
   ready: Promise<void>;
-  render: (source: string, config: MermaidConfig) => Promise<string>;
+  render: (source: string, theme: MermaidTheme) => Promise<string>;
   dispose: (error: Error) => void;
 };
 
@@ -188,8 +188,8 @@ function sanitizeMermaidSvg(source: string, backgroundColor: string): string {
 }
 
 function createMermaidFrame(): MermaidFrame {
-  if (!mermaidScriptUrl) {
-    throw new MermaidTransientError("The Mermaid classic script URL was not injected.");
+  if (!peleScriptUrl) {
+    throw new MermaidTransientError("The diagram engine script URL was not injected.");
   }
   const frame = document.createElement("iframe");
   const channel = new MessageChannel();
@@ -211,6 +211,7 @@ function createMermaidFrame(): MermaidFrame {
   let loaded = false;
   let disposed = false;
   let timeout: number;
+  const scriptRequests = new AbortController();
   const instance: MermaidFrame = {
     frame,
     ready,
@@ -220,6 +221,7 @@ function createMermaidFrame(): MermaidFrame {
       }
       disposed = true;
       window.clearTimeout(timeout);
+      scriptRequests.abort();
       channel.port1.close();
       channel.port2.close();
       frame.remove();
@@ -230,7 +232,7 @@ function createMermaidFrame(): MermaidFrame {
         renderer = undefined;
       }
     },
-    render(source, config) {
+    render(source, theme) {
       if (disposed || !frame.isConnected) {
         return Promise.reject(new MermaidTransientError("Mermaid renderer is unavailable."));
       }
@@ -244,7 +246,9 @@ function createMermaidFrame(): MermaidFrame {
         channel.port1.postMessage({
           id,
           source,
-          config,
+          theme,
+          maxSourceLength: MAX_SOURCE_LENGTH,
+          maxEdges: MAX_EDGES,
           maxSvgLength: MAX_SVG_LENGTH,
           maxSvgElements: MAX_SVG_ELEMENTS,
         });
@@ -298,24 +302,55 @@ function createMermaidFrame(): MermaidFrame {
   frame.referrerPolicy = "no-referrer";
   frame.style.cssText =
     "position:fixed;left:-10000px;top:0;width:1024px;height:768px;border:0;visibility:hidden;pointer-events:none";
-  const scripts = [mermaidScriptUrl, frameScriptUrl].map((url) => new URL(url, location.href).href);
-  const policy = `default-src 'none'; script-src ${scripts.join(" ")}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
-  const page = document.implementation.createHTMLDocument("");
-  const meta = page.createElement("meta");
-  meta.httpEquiv = "Content-Security-Policy";
-  meta.content = policy;
-  page.head.append(meta);
-  for (const url of scripts) {
-    const script = page.createElement("script");
-    script.src = url;
-    page.head.append(script);
-  }
-  frame.srcdoc = `<!doctype html>${page.documentElement.outerHTML}`;
+  const scripts = [peleScriptUrl, frameScriptUrl].map((url) => new URL(url, location.href).href);
+  const hashes =
+    document
+      .querySelector<HTMLMetaElement>(`meta[name="${SANDBOX_SCRIPT_HASHES_META}"]`)
+      ?.content.split(" ") ?? [];
+  const attach = (sources?: string[]) => {
+    const policy = `default-src 'none'; script-src ${sources ? hashes.map((hash) => `'${hash}'`).join(" ") : scripts.join(" ")}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
+    const page = document.implementation.createHTMLDocument("");
+    const meta = page.createElement("meta");
+    meta.httpEquiv = "Content-Security-Policy";
+    meta.content = policy;
+    page.head.append(meta);
+    for (const [index, url] of scripts.entries()) {
+      const script = page.createElement("script");
+      const source = sources?.[index];
+      if (source === undefined) {
+        script.src = url;
+      } else {
+        script.textContent = source;
+      }
+      page.head.append(script);
+    }
+    frame.srcdoc = `<!doctype html>${page.documentElement.outerHTML}`;
+    document.body.append(frame);
+  };
   timeout = window.setTimeout(
     () => instance.dispose(new MermaidTransientError("Mermaid renderer could not be loaded.")),
     RENDER_TIMEOUT_MS,
   );
-  document.body.append(frame);
+  if (hashes.length === 0) {
+    attach();
+    return instance;
+  }
+  void Promise.all(
+    scripts.map(async (url) => {
+      const response = await fetch(url, { signal: scriptRequests.signal });
+      if (!response.ok) {
+        throw new Error(`Mermaid renderer script ${url} returned ${response.status}.`);
+      }
+      return response.text();
+    }),
+  ).then(
+    (sources) => {
+      if (!disposed) {
+        attach(sources);
+      }
+    },
+    () => instance.dispose(new MermaidTransientError("Mermaid renderer could not be loaded.")),
+  );
   return instance;
 }
 
@@ -325,8 +360,8 @@ export function renderMermaidSvg(source: string, theme: MermaidTheme): Promise<s
       new Error(`Mermaid diagrams must contain 1–${MAX_SOURCE_LENGTH} characters.`),
     );
   }
-  // Mermaid's initialization and rendering share global config. Keep them in
-  // one serialized owner, including after a failed render or a theme change.
+  // Web and native hosts share one serialized sandbox, including after a failed
+  // render or theme change. The native adapter also serializes image decoding.
   const result = renderQueue.then(async () => {
     if (renderer && !renderer.frame.isConnected) {
       renderer.dispose(new MermaidTransientError("Mermaid renderer was removed."));
@@ -335,38 +370,7 @@ export function renderMermaidSvg(source: string, theme: MermaidTheme): Promise<s
     const active = renderer;
     try {
       await active.ready;
-      const config: MermaidConfig = {
-        startOnLoad: false,
-        securityLevel: "strict",
-        secure: ["dompurifyConfig"],
-        htmlLabels: false,
-        suppressErrorRendering: true,
-        maxTextSize: MAX_SOURCE_LENGTH,
-        maxEdges: MAX_EDGES,
-        arrowMarkerAbsolute: false,
-        theme: "base",
-        look: "classic",
-        flowchart: { layout: "dagre" },
-        state: { layout: "dagre" },
-        class: { layout: "dagre" },
-        er: { layout: "dagre" },
-        requirement: { layout: "dagre" },
-        themeCSS: "",
-        fontFamily: theme.fontFamily,
-        themeVariables: {
-          darkMode: theme.darkMode,
-          background: theme.background,
-          primaryColor: theme.background,
-          primaryTextColor: theme.foreground,
-          primaryBorderColor: theme.border,
-          lineColor: theme.muted,
-          secondaryColor: theme.accent,
-          tertiaryColor: theme.background,
-          textColor: theme.foreground,
-          edgeLabelBackground: theme.background,
-        },
-      };
-      return sanitizeMermaidSvg(await active.render(source, config), theme.background);
+      return sanitizeMermaidSvg(await active.render(source, theme), theme.background);
     } catch (error) {
       active.dispose(error instanceof Error ? error : new Error(String(error)));
       throw error;

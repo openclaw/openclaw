@@ -3,7 +3,10 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  type ChannelInboundTurnPlan,
+} from "openclaw/plugin-sdk/channel-inbound";
 import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
@@ -17,17 +20,14 @@ import {
   createTestInboundDebounceFlush,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createRuntimeEnv as testRuntime } from "openclaw/plugin-sdk/plugin-test-runtime";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import type { MattermostPost } from "./client.js";
 import type { MattermostEventPayload } from "./monitor-websocket.js";
 import { FakeWebSocket, mattermostPostEvent } from "./monitor-websocket.test-support.js";
-import { registerMattermostBlockProgressTests } from "./monitor.block-progress.test-support.js";
+import { registerMattermostIngressDebounceTests } from "./monitor.ingress-debounce.test-support.js";
 import { monitorMattermostProvider } from "./monitor.js";
 import { registerMattermostPreviewDeliveryTests } from "./monitor.preview-delivery.test-support.js";
 import { registerMattermostPreviewPolicyTests } from "./monitor.preview-policy.test-support.js";
@@ -337,6 +337,7 @@ function installRuntime(
         recordInboundSession,
       },
       inbound: {
+        buildContext: buildChannelInboundEventContext,
         ingress: createPluginRuntimeMock().channel.inbound.ingress,
         run,
       },
@@ -394,7 +395,7 @@ vi.mock("../runtime.js", () => ({
 function startTestMonitor(config: OpenClawConfig = testConfig) {
   const socket = new FakeWebSocket();
   const abortController = new AbortController();
-  const socketFactory = mockState.createWebSocket.mockReturnValue(socket);
+  mockState.createWebSocket.mockReturnValue(socket);
   const monitor = monitorMattermostProvider({
     config,
     runtime: testRuntime(),
@@ -404,7 +405,6 @@ function startTestMonitor(config: OpenClawConfig = testConfig) {
   return {
     socket,
     abortController,
-    socketFactory,
     monitor,
     stop: async () => {
       if (stopped) {
@@ -482,39 +482,34 @@ describe("mattermost inbound user posts", () => {
     });
   });
 
-  it("changes Mattermost delay at collector admission without replacing the socket", async () => {
-    const cfg = { ...testConfig, messages: { inbound: { debounceMs: 0 } } };
-    setRuntimeConfigSnapshot(cfg, cfg);
-    mockState.dispatchInboundMessage.mockResolvedValue(undefined);
-    installRuntime(cfg, undefined, {
-      createInboundDebouncer,
-      resolveInboundDebounceMs,
-    });
-    const { socket, socketFactory, stop } = await openMonitor(cfg);
-    const bodies = () =>
-      mockState.dispatchInboundMessage.mock.calls.map(([params]) => params.ctx.BodyForAgent);
-    const publish = (debounceMs: number) => {
-      const current = { ...cfg, messages: { inbound: { byChannel: { mattermost: debounceMs } } } };
-      setRuntimeConfigSnapshot(current, current);
-    };
-    try {
-      await emitMattermostChannelPost(socket, { id: "debounce-1", message: "immediate" });
-      await vi.waitFor(() => expect(bodies()).toEqual(["immediate"]));
-      publish(500);
-      await emitMattermostChannelPost(socket, { id: "debounce-2", message: "buffered" });
-      await new Promise((resolve) => {
-        setTimeout(resolve, 50);
+  registerMattermostIngressDebounceTests({
+    testConfig,
+    createRuntimeCore: installRuntime,
+    mockState,
+    startTransport: (config, abort, ready) => {
+      const socket = new FakeWebSocket();
+      const socketFactory = vi.fn(() => {
+        ready();
+        return socket;
       });
-      expect(bodies()).toEqual(["immediate"]);
-      publish(0);
-      await vi.waitFor(() => expect(bodies()).toEqual(["immediate", "buffered"]));
-      await emitMattermostChannelPost(socket, { id: "debounce-3", message: "after disable" });
-      await vi.waitFor(() => expect(bodies()).toEqual(["immediate", "buffered", "after disable"]));
-      expect(socketFactory).toHaveBeenCalledTimes(1);
-    } finally {
-      await stop();
-      clearRuntimeConfigSnapshot();
-    }
+      mockState.createWebSocket.mockImplementation(socketFactory);
+      const monitor = monitorMattermostProvider({
+        config,
+        runtime: testRuntime(),
+        abortSignal: abort.signal,
+      });
+      return {
+        monitor,
+        open: () => {
+          socket.emit("open");
+        },
+        close: () => {
+          socket.emit("close", 1000, Buffer.alloc(0));
+        },
+        connectionCount: () => socketFactory.mock.calls.length,
+        post: (post) => emitMattermostChannelPost(socket, post),
+      };
+    },
   });
 
   it("accounts for abandoned dispatches and honors retry backoff after restart", async () => {
@@ -559,7 +554,7 @@ describe("mattermost inbound user posts", () => {
             id: "post-abandon-retry",
             attempts,
             lastAttemptAt: expect.any(Number),
-            lastError: "turn-abandoned",
+            lastError: "Mattermost dispatch failed before adoption",
           }),
         ]);
         observed = pending[0];
@@ -673,17 +668,30 @@ describe("mattermost inbound user posts", () => {
       ConversationRouteContextObserved: true,
       ConversationRoutePeerId: "chan-1",
       GroupSpace: "team-1",
+      GroupSubject: "Town Square",
       NativeChannelId: "chan-1",
       InboundAccessAuthorized: true,
       OriginatingChannel: "mattermost",
       Provider: "mattermost",
     });
+    expect(ctx?.GroupChannel).toBeUndefined();
     expect(ctx?.media).toEqual(media.map((attachment) => expect.objectContaining(attachment)));
     expect(ctx?.media?.[0]?.path).toBeUndefined();
     expect(ctx?.media?.[0]?.url).toBeUndefined();
     const diagnostics = verboseDebug.mock.calls.flat().join("\n");
     expect(diagnostics).not.toContain("a".repeat(199));
     expect(diagnostics).toContain(`id=post-regular len=${expectedBody.length}`);
+  });
+
+  it("uses the channel name for the session title when the display name is empty", async () => {
+    mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, display_name: "" });
+    const ctx = await receivePost({
+      id: "post-without-display-name",
+      message: "hello",
+      includeChannelLabels: false,
+    });
+
+    expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
 
   it.each([
@@ -717,17 +725,12 @@ describe("mattermost inbound user posts", () => {
         response.end(JSON.stringify({ message: "unknown loopback endpoint" }));
       });
       const websocket = new WebSocketServer({ server, path: "/api/v4/websocket" });
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("expected a Mattermost loopback TCP address");
-      }
+      const port = await listenOnLoopback(server);
 
       const abortController = new AbortController();
       mockState.abortController = abortController;
       const verboseDebug = vi.fn();
-      const baseUrl = `http://127.0.0.1:${address.port}`;
+      const baseUrl = `http://127.0.0.1:${port}`;
       const config = mattermostConfig(
         {
           baseUrl,
@@ -909,9 +912,10 @@ describe("mattermost inbound user posts", () => {
     },
   );
 
-  it("does not debounce denied senders or system posts into an allowed turn", async () => {
+  it.each([undefined, "slack_attachment"])("isolates authorized posts (%s)", async (type) => {
+    const senderId = "allowed-user";
     const config = mattermostConfig(
-      { groupPolicy: "allowlist", groupAllowFrom: ["allowed-user"] },
+      { groupPolicy: "allowlist", groupAllowFrom: [senderId] },
       { channels: { defaults: { contextVisibility: "allowlist" } } },
     );
     installRuntime(config, undefined, {
@@ -920,35 +924,33 @@ describe("mattermost inbound user posts", () => {
     });
     const { socket, stop } = await openMonitor(config);
     for (const post of [
-      { id: "post-denied", message: "denied text", senderId: "denied-user", senderName: "mallory" },
       {
-        id: "post-system",
-        message: "system text",
-        senderId: "allowed-user",
-        type: "system_join_channel",
+        id: "post-denied",
+        message: "denied text",
+        senderId: "denied-user",
+        senderName: "mallory",
       },
-      { id: "post-allowed", message: "allowed text", senderId: "allowed-user" },
+      { id: "post-system", message: "system text", senderId, type: "system_join_channel" },
+      { id: "post-allowed", message: "allowed text", senderId, type },
     ]) {
       await emitMattermostChannelPost(socket, post);
     }
     await vi.waitFor(() => expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1));
     await stop();
     const ctx = mockState.dispatchInboundMessage.mock.calls.at(0)?.[0].ctx;
-    expect(ctx).toMatchObject({ SenderId: "allowed-user", BodyForAgent: "allowed text" });
-    expect(ctx?.Body).not.toContain("denied text");
-    expect(ctx?.Body).not.toContain("system text");
+    expect(ctx).toMatchObject({ SenderId: senderId, BodyForAgent: "allowed text" });
+    expect(ctx?.Body).not.toMatch(/denied text|system text/);
   });
 
-  it("flushes pending group text before authorizing a bare abort without a mention", async () => {
+  it("flushes pending group text before authorizing /stop without a mention", async () => {
     const config = mattermostConfig(
       { chatmode: "oncall", groupAllowFrom: ["user-1"] },
       { messages: { inbound: { debounceMs: 60_000 } } },
     );
-    const isBareAbort = (text?: string) => ["abort", "stop"].includes(text?.trim() ?? "");
     installRuntime(config, undefined, {
       inboundDebounceMs: 60_000,
       createInboundDebouncer,
-      isControlCommandMessage: isBareAbort,
+      isControlCommandMessage: (text) => text?.trim() === "/stop",
       shouldHandleTextCommands: () => true,
     });
     const { socket, abortController, stop } = await openMonitor(config);
@@ -957,13 +959,13 @@ describe("mattermost inbound user posts", () => {
     expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
     await emitMattermostChannelPost(socket, {
       id: "post-abort",
-      message: "abort",
+      message: "/stop",
       createAt: 1_714_000_000_100,
     });
     await stop();
     expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1);
     expect(mockState.dispatchInboundMessage.mock.calls.at(0)?.[0].ctx).toMatchObject({
-      BodyForAgent: "abort",
+      BodyForAgent: "/stop",
       CommandAuthorized: true,
     });
   });
@@ -1025,6 +1027,5 @@ describe("mattermost inbound user posts", () => {
 
   const harness = { testConfig, createRuntimeCore: installRuntime, receivePost, mockState };
   registerMattermostPreviewPolicyTests(harness);
-  registerMattermostBlockProgressTests(harness);
   registerMattermostPreviewDeliveryTests(harness);
 });

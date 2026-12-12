@@ -110,17 +110,14 @@ function withMutationAuthority(
   return scope.mutate(command, assertCurrent, publish, () => authority.prepareSource());
 }
 
-function effects<Row>(apply: (transition: GitHubPublicationEffectTransition) => Promise<Row>) {
-  // A dispatched marker may survive beforeRun refusal; it never proves an observed effect.
+function effects<Row>(
+  apply: (
+    transition: Exclude<GitHubPublicationEffectTransition, { operation: "recordPush" }>,
+  ) => Promise<Row>,
+) {
   return {
     updateHead: (headCommit: string) => apply({ operation: "updateHead", headCommit }),
     complete: (result: SessionGitHubPublicationResult) => apply({ operation: "complete", result }),
-    async recordEffect(
-      effect: "push" | "pull_request",
-      observed?: { headCommit?: string; url?: string },
-    ) {
-      await apply({ operation: "recordEffect", effect, observed });
-    },
     interrupt: () => apply({ operation: "interrupt" }),
   };
 }
@@ -166,19 +163,20 @@ export async function claimRepositoryGitHubPublicationAsync(
       authority.assertCustody(),
     ),
   );
+  const apply = async (transition: GitHubPublicationEffectTransition) =>
+    requireRow(
+      await repositoryMutation(scope, { ...identity, ...transition }, () =>
+        authority.assertCustody(),
+      ),
+    );
   return {
     row: { ...claimed, gateway_instance_id: instanceId, execution_id: executionId },
     ownsExecution() {
       scope.assertCurrent();
       return true;
     },
-    ...effects(async (transition) => {
-      return requireRow(
-        await repositoryMutation(scope, { ...identity, ...transition }, () =>
-          authority.assertCustody(),
-        ),
-      );
-    }),
+    ...effects(apply),
+    recordPush: (headCommit: string) => apply({ operation: "recordPush", headCommit }),
   };
 }
 
@@ -290,10 +288,13 @@ export async function requirePersonalGitHubPublicationConfirmationAsync(
   assertCurrent?: () => void,
 ) {
   const scope = mutationScope();
-  await personalMutation(
-    scope,
-    { operation: "restart", instanceId },
+  await scope.mutate(
+    {
+      type: "githubPublications.personalRestart",
+      input: { operation: "restart", instanceId, operationId: randomUUID() },
+    },
     assertCurrent ?? scope.assertCurrent,
+    publish,
   );
 }
 
@@ -324,6 +325,41 @@ export async function listRepositoryGitHubPublicationsAsync(
   return result?.type === "githubPublications.repositoryList" ? result.rows : [];
 }
 
+export async function readRepositoryGitHubPublicationInputAsync(
+  row: RepositoryGitHubPublicationRow,
+  headCommit?: string,
+): Promise<RepositoryGitHubPublicationRow | undefined> {
+  const result = await read({
+    type: "githubPublications.repositoryInput",
+    input: { row, headCommit },
+  });
+  return result?.type === "githubPublications.repositoryInput" ? result.row : undefined;
+}
+
+export async function reopenRepositoryGitHubPublicationAsync(
+  row: RepositoryGitHubPublicationRow,
+  source: GitHubPublicationSourceCapability,
+): Promise<RepositoryGitHubPublicationRow> {
+  const scope = mutationScope();
+  try {
+    const receipt = await scope.mutate(
+      {
+        type: "githubPublications.repository",
+        input: { operation: "reopen", row, operationId: randomUUID() },
+      },
+      scope.assertCurrent,
+      publish,
+      source,
+    );
+    if (receipt.kind !== "repository") {
+      throw new Error("Invalid repository publication retry receipt.");
+    }
+    return requireRow(receipt.rows);
+  } finally {
+    await scope.close();
+  }
+}
+
 export async function readRepositoryGitHubPublicationAsync(requestId: string) {
   const result = await read({ type: "githubPublications.repositoryRead", input: { requestId } });
   return result?.type === "githubPublications.repositoryRead" ? result.row : undefined;
@@ -333,9 +369,7 @@ export async function readRepositoryGitHubPublicationBranchAsync(
   input: PublicationReadOperations["githubPublications.branch"]["input"],
 ) {
   const result = await read({ type: "githubPublications.branch", input });
-  return result?.type === "githubPublications.branch"
-    ? result.branch
-    : { head: undefined, unsettled: false };
+  return result?.type === "githubPublications.branch" ? result.branch : undefined;
 }
 
 export async function listUnreportedPersonalGitHubPublicationsAsync() {
@@ -343,35 +377,11 @@ export async function listUnreportedPersonalGitHubPublicationsAsync() {
   return result?.type === "githubPublications.unreported" ? result.rows : [];
 }
 
-export async function listGitHubPublicationsForClaimAsync(
-  claim: PublicationReadOperations["githubPublications.claimRequests"]["input"]["claim"],
-  options: { pendingOnly?: boolean } = {},
-) {
-  const result = await read({
-    type: "githubPublications.claimRequests",
-    input: { claim, ...options },
-  });
-  return result?.type === "githubPublications.claimRequests" ? result.rows : [];
-}
-
 export async function listSharedGitHubPublicationsAsync(
   input: PublicationReadOperations["githubPublications.sharedList"]["input"] = {},
 ) {
   const result = await read({ type: "githubPublications.sharedList", input });
   return result?.type === "githubPublications.sharedList" ? result.rows : [];
-}
-
-export async function bindAcceptedGitHubPublicationClaimSnapshotAsync(
-  input: Extract<SharedPublicationMutation, { operation: "bindAcceptedSnapshot" }>["input"],
-  assertCustody: () => void,
-) {
-  return requireRow(
-    await sharedMutation(
-      mutationScope(),
-      { operation: "bindAcceptedSnapshot", input },
-      assertCustody,
-    ),
-  );
 }
 
 export async function readGitHubPublicationRequestAsync(

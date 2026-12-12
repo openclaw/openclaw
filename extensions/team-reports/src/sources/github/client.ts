@@ -1,7 +1,11 @@
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import {
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+  type SsrFPolicy,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
-import type { GithubSourceConfig, SourceRuntime, SourceStatus } from "../../types.js";
+import type { GithubSourceConfig, SourceStatus } from "../../types.js";
 import {
   ApiResponseReadError,
   createResponseParser,
@@ -27,14 +31,15 @@ export function pathWithQuery(path: string, query: Record<string, string>): stri
 
 export class GithubClient {
   private readonly base: URL;
+  private readonly policy: SsrFPolicy | undefined;
 
   constructor(
     private readonly cfg: GithubSourceConfig,
-    private readonly runtime: SourceRuntime,
     readonly status: SourceStatus,
   ) {
     try {
       this.base = parseApiBase(cfg.apiBaseUrl, "GitHub");
+      this.policy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(this.base.href);
     } catch {
       throw new GithubSourceError(
         "GitHub API base URL must be HTTPS without credentials, query, or fragment",
@@ -89,8 +94,8 @@ export class GithubClient {
             "X-GitHub-Api-Version": "2022-11-28",
             Authorization: `Bearer ${this.cfg.token}`,
           },
-          this.runtime,
           this.status,
+          this.policy,
         );
         data = response.data;
         if (response.status >= 200 && response.status < 300 && data === undefined) {

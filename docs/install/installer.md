@@ -28,19 +28,40 @@ redacted. Missing refs and authentication failures stop without retrying.
 Release-tag fetches stay depth-limited when the existing checkout is shallow;
 full-history checkouts retain their history.
 
+The checkout's untracked root-level `.openclaw-launcher` forwarding marker is
+installer metadata, not a local edit. Tracked changes and other non-ignored
+untracked files still prevent installation of an exact commit.
+
+After a successful Git rebuild, the shell installers verify the rebuilt CLI
+and remove that checkout's previous release-forwarding marker. An explicit
+reinstall then runs the selected checkout. Failed builds or CLI verification
+keep the marker; the resident launcher and retained releases are left intact.
+The next `openclaw update` reattaches the source checkout to that launcher before
+publishing its trial, while preserving the selected release as the rollback target.
+
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
 | [`install-cli.sh`](#install-clish) | macOS / Linux / WSL / FreeBSD | Installs Node + OpenClaw into a local prefix (`~/.openclaw`) via npm (FreeBSD) or npm/git (macOS/Linux/WSL). No root required. |
 | [`install.ps1`](#installps1)       | Windows (PowerShell)          | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
 
-All three support Node **24.16+ or 26.1+** with a WAL-reset-safe linked SQLite library. When Node is missing and nvm is not detected, `install.sh` provisions Node 26 through Homebrew on macOS and the supported Node 24 LTS line through NodeSource on Linux. When a supported RPM-owned Node links unsafe SQLite, `install.sh` preserves the distro package and provisions a user-space Node runtime through `install-cli.sh`. The rootless `install-cli.sh` downloads Node 24.21.0 on macOS and glibc Linux. FreeBSD uses an installed system runtime. Linux ARMv7 is unsupported. On Windows, winget/Chocolatey/Scoop install the supported Node LTS line, and the portable fallback downloads Node 26.
+All three accept Node **24.16.0+ on 24.x or 26.1.0+** (24.22.1+/26.12.1+ strongly recommended for security) with a WAL-reset-safe linked SQLite library. When Node is missing and nvm is not detected, `install.sh` provisions Node 26 through Homebrew on macOS and the supported Node 24 LTS line through NodeSource on Linux. When a supported RPM-owned Node links unsafe SQLite, `install.sh` preserves the distro package and provisions a user-space Node runtime through `install-cli.sh`. The rootless `install-cli.sh` downloads Node 24.22.1 on macOS and glibc Linux. FreeBSD uses an installed system runtime. Linux ARMv7 is unsupported. On Windows, winget/Chocolatey/Scoop install the supported Node LTS line, and the portable fallback downloads Node 26.
+
+For npm installs, `install.sh` and `install.ps1` query the selected package’s `engines.node` before accepting an existing runtime. A runtime that does not satisfy the target release is upgraded through the normal Node provisioning path. The lookup has a bounded timeout; if npm or package metadata is unavailable, the installers use the Node 24.16.0 / 26.1.0 compatibility floors. A compatible runtime below 24.22.1 on 24.x or 26.12.1 prints a security warning without triggering a download solely for that recommendation. The SQLite capability checks still apply. For git installs, they read `engines.node` from the selected checkout after clone/update and before selecting Node and bootstrapping pnpm. This retains a compatible runtime for main while respecting stricter engine requirements in older refs.
+
+On a fresh host, the installers provision Node/npm first, then query the requested package's engine requirement before installing it. `install.sh --beta` preserves the beta request through that bootstrap, selects the beta once npm is available, and checks that beta's engines. If the beta tag cannot be resolved after npm is available, it falls back to `latest` with a warning.
+
+The shell installers use your user, global, and environment npm settings for registry lookups. A project `.npmrc` does not select the registry. Automatically resolved targets must be published versions. You can still choose an explicit package archive or URL with `--version`.
+
+On macOS, a failed Homebrew bootstrap stops `install.sh` before Node provisioning. Quiet and verbose modes preserve the bootstrap's exit status and error output; neither reports Homebrew success after a failure.
 
 Before changing packages, every installer checks the exact npm executable it will use. npm 11.15 and earlier installs normally; npm 11.16 and later, including npm 12, receives `--allow-scripts` for only the npm-resolved OpenClaw candidate identity. An unreadable npm version stops before package mutation. A remaining `.openclaw-lifecycle-pending` marker or legacy `dist/openclaw-install-guard` makes the install fail instead of reporting a lifecycle-skipped package as successful.
 
 On npm 12, local `.tgz` and `.tar.gz` installs and updates need a comma-free archive filename and parent path. npm uses commas to separate lifecycle approvals, so move the archive to a comma-free path before retrying. Relative tarball arguments are still supported; the installer resolves their full path for approval.
 
 Install-method switches verify the replacement before retiring the current owner. Source wrappers use a same-directory atomic replacement; when an npm shim shares that path, the installer moves only an identity-matched source wrapper aside and restores it if npm installation, lifecycle checks, or candidate verification fails. On upgrades, `install.sh` and `install.ps1` run `openclaw doctor --fix`; repair or final verification failure exits nonzero, and the success banner appears only after those steps complete.
+
+Installer help includes [official OpenClaw support](https://community.openclaw.ai/) alongside the self-service FAQ. Handled installation failures also show the support link in human-readable output; `install-cli.sh --json` keeps its existing error and completion events without human support text. Review diagnostics for credentials and personal data before sharing them.
 
 ## Private Node recovery
 
@@ -140,6 +161,14 @@ transfer. Installer-managed downloads can take longer while data continues
 arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
+On macOS, rerunning the installer for the same npm installation or Git checkout
+keeps a manually stopped Gateway idle. If the Gateway was running when the
+rerun began and remains enabled, the installer resumes it on its saved port
+and checks that it responds before reporting success. If you run
+`openclaw gateway stop --disable` while npm or Bun prepares the replacement package,
+the installer leaves the Gateway disabled in launchd. An older version's Doctor
+can still start a stopped Gateway.
+
 <Steps>
   <Step title="Detect OS">
     Supports macOS and Linux (including WSL).
@@ -147,27 +176,35 @@ checks also default to five minutes.
   <Step title="Install a supported Node.js runtime">
     <a id="ensure-a-supported-nodejs-runtime" />
     <a id="ensure-a-supported-node-js-runtime" />
-    Checks the Node version and linked SQLite library, then installs Node if needed (Node 26 through Homebrew `node` on macOS; Node 24 LTS through NodeSource setup scripts on Linux apt/dnf/yum). On RPM-based Linux, a supported distro Node that links unsafe SQLite remains installed while OpenClaw receives a user-space Node runtime. On macOS, Homebrew is installed only when the installer needs it for Node or Git. Node 24.16+ and Node 26.1+ are supported; Node 22, 23, and 25 are unsupported.
-    On Alpine/musl Linux, the installer uses apk packages instead of NodeSource and verifies the actual linked SQLite version. Current stable Alpine package streams can provide a new-enough Node with vulnerable system SQLite; when that happens, use an official `node:26-alpine` container or a glibc-based host instead.
+    Checks the Node version and linked SQLite library, then installs Node if needed (Node 26 through Homebrew `node` on macOS; Node 24 LTS through NodeSource setup scripts on Linux apt/dnf/yum). On RPM-based Linux, a supported distro Node that links unsafe SQLite remains installed while OpenClaw receives a user-space Node runtime. On macOS, Homebrew is installed only when the installer needs it for Node or Git. Node 24.16.0+ on 24.x and Node 26.1.0+ are supported; 24.22.1+/26.12.1+ is strongly recommended for security; Node 22, 23, and 25 are unsupported.
+    On Alpine/musl Linux, the installer uses apk packages instead of NodeSource and verifies the actual linked SQLite version. Current stable Alpine package streams can provide a new-enough Node with vulnerable system SQLite; when that happens, use an official `node:26.12.1-alpine` container or a glibc-based host instead.
   </Step>
   <Step title="Install Git if missing">
     <a id="ensure-git" />
     Installs Git if missing using the detected package manager, including Homebrew on macOS and apk on Alpine.
   </Step>
   <Step title="Install OpenClaw">
-    - `npm` method (default): global npm install
+    - `npm` method (default): global npm install. On macOS, npm prepares the new package in a temporary directory while the running Gateway keeps its old files. Publication switches the package path to the new release before the service restarts. Volumes that support swap-renaming switch atomically. On other volumes the package path is briefly absent between two renames. If publication fails, the installer restores the previous package or reports where to recover it.
     - `git` method: clone/update repo, install deps with pnpm, build, then install wrapper at `~/.local/bin/openclaw`
 
   </Step>
   <Step title="Post-install tasks">
     - Resolves the just-installed `openclaw` binary for follow-up commands
+    - If its bin directory was missing from the caller's original `PATH`, the final summary keeps the shell setup step visible, prints a shell-specific PATH repair, and uses the quoted executable path for immediate commands. A piped installer cannot change its parent shell's environment.
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
-    - For a configured install, refreshes and restarts a loaded gateway service best-effort and runs repair Doctor. Upgrade repair failures are fatal; plugin update failures remain warnings.
-    - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
+    - Uses the installed CLI’s active config path, including trusted runtime `.env` overrides, to distinguish a configured install from a fresh one. When a custom configuration leaves native service management to its owner, the installer reports that the service was left unchanged and nothing needs fixing.
+    - For a configured install, runs repair Doctor and refreshes the Gateway service when the install owns it, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. An enabled, running service still restarts, and an enabled, failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
+    - On macOS, refreshing a loaded Gateway keeps its settings for starting at login and restarting after exit (`RunAtLoad` and `KeepAlive`).
+    - After refreshing a running macOS or Linux service, the installer uses `openclaw gateway start` to wait for readiness before Doctor. This does not add another restart. Doctor and the final restart keep their normal maintenance waits.
+    - When `--verify` runs, it checks the installed version. If a config exists, it checks Gateway health only when that config selects the service. On Linux this includes running and failed services, and services waiting for systemd to restart them, even if they are disabled. The check does not enable or restart the service.
 
   </Step>
 </Steps>
+
+For zsh, PATH setup uses `${ZDOTDIR:-$HOME}/.zshrc` and
+`${ZDOTDIR:-$HOME}/.zprofile`. Export `ZDOTDIR` before running the installer if
+you use a custom startup directory. With `ZDOTDIR` unset, zsh uses `$HOME`.
 
 ### Bun runtime
 
@@ -185,21 +222,41 @@ Bun launcher, and gives Bun's global bin directory priority in the shell PATH.
 A mismatched packaged pin fails verification. Published releases that omit
 that file, including `2026.10.1`, use the verified pin from their exact release
 tag and must report the requested version through the generated launcher.
-Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins an
-existing Gateway service without resetting configuration.
+Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins the
+existing Gateway service selected by the active config without resetting configuration. On macOS, it updates the saved launch
+command, keeping the port and launchd settings. If the Gateway was running when installation began,
+the installer resumes and checks it unless you disabled it while Bun was replacing the package.
+A Gateway that was already stopped stays stopped. Custom launchers are left in place.
+With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
+It starts and checks that service only if it was running before replacement. On Linux, refreshing a
+stopped service also requires a CLI that supports file-only refresh.
+On Linux, a CLI that supports file-only refresh prepares the installed package through the
+running Gateway's resident updater before its service is pinned to Bun. The installer then restarts
+through the normal release trial and verifies the serving build, even without `--verify`.
+When the installed package has a build ID, the installer checks it against the running managed
+Gateway, even if the saved runtime stays in place. If the builds differ, verification fails and the
+Gateway keeps serving its selected release. The installer prints a recovery command for the saved
+launcher when it can identify it. If you set `OPENCLAW_PROFILE`, the recovery commands include
+`--profile` so they select the same Gateway in a new shell.
+After a rollback, the installed CLI still forwards to the restored release. To retry the
+installed build, run `openclaw update --tag "file:/absolute/path/to/the/installed/package"`
+with the package directory shown in the retry message.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints
-manual PATH setup commands; existing Gateway services are still re-pinned.
+manual PATH setup commands. The selected service is still re-pinned.
 Service setup receives the caller's original temporary-directory environment,
 so the service never retains the installer's disposable scratch directory.
 
 On macOS, the installer uses `OPENCLAW_SQLITE_LIBRARY` when set; otherwise it
 ensures Homebrew SQLite is installed and exports `HOMEBREW_PREFIX`. It validates
-SQLite before installing OpenClaw. Fresh interactive onboarding receives
-`--install-daemon --daemon-runtime bun`, followed by a Gateway install with the
-exact Bun runtime path. `--no-onboard` leaves a fresh installation without a
-service; existing installed services are still re-pinned.
+SQLite before installing OpenClaw. When a fresh interactive install sets up the
+Gateway service, onboarding uses `--install-daemon --daemon-runtime bun` and the
+installer pins the service to the exact Bun runtime path. If onboarding is enabled
+and `OPENCLAW_CONFIG_PATH` points to a missing custom config, the macOS installer prints
+`openclaw onboard --skip-daemon` so you can finish setup for that config.
+`--no-onboard` skips service setup on a fresh install and
+still allows the installer to re-pin the selected service on an upgrade.
 
 `--bun-path` accepts an absolute, executable OpenClaw fork path whose filename is
 `bun` or `bun.exe` (case-insensitive), matching the Gateway runtime-pin contract.
@@ -259,19 +316,23 @@ The script exits with code `2` for invalid method selection or invalid `--instal
 Existing checkout roots may use a `.git` directory or a `.git` file, including
 linked Git worktrees. All three installers validate the checkout's own commit before
 updating it and refuse incomplete checkouts or nonempty non-repository paths.
-When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
-check out its selected commit detached. For `main`, they begin at the local branch
-and rebase onto `origin/main` only when Git updates are enabled; other branch
-selectors use the fetched `origin` branch.
+For `main`, `install.sh` and `install-cli.sh` begin at the local branch (detached
+if another worktree owns it) and rebase onto `origin/main` only when Git updates
+are enabled. For other branch selectors, they check out the fetched `origin`
+commit detached, leaving local branch refs and any unpushed commits intact.
 These remain moving-branch installs even when `HEAD` is detached.
 
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full
 40-character commit SHA through `--version`. The installer uses the existing
 object or fetches that exact commit from `origin`, checks it out detached, and
 installs dependencies with a frozen lockfile. A branch with the same name cannot
-replace the requested commit. `--no-git-update` skips branch rebasing; it does not
-prevent fetching a missing requested commit. The install fails if the requested
-object is unavailable or cannot resolve to a commit.
+replace the requested commit. `--no-git-update` skips rebasing local `main` onto
+`origin/main`, but the installer still fetches `origin/main` when selecting
+that branch. Other branch and tag selectors still contact `origin`, and a
+missing requested commit is still fetched. The install fails if the requested
+object is unavailable or cannot resolve to a commit. A commit-pinned install
+also stops if the checkout has local changes, including untracked files. Commit
+or stash those files, or choose a clean checkout with `--git-dir`, then retry.
 
 ### Examples (install.sh)
 
@@ -321,11 +382,11 @@ object is unavailable or cannot resolve to a commit.
 | `--version <version\|dist-tag\|spec>`   | npm version, dist-tag, or package spec (default: `latest`)              |
 | `--beta`                                | Use beta dist-tag if available, else fall back to `latest`              |
 | `--git-dir \| --dir <path>`             | Checkout directory (default: `~/openclaw`)                              |
-| `--no-git-update`                       | Skip `git pull` for existing checkout                                   |
+| `--no-git-update`                       | Skip rebasing local `main`. Git fetches can still occur.                |
 | `--no-prompt`                           | Disable prompts                                                         |
 | `--no-onboard`                          | Skip onboarding                                                         |
 | `--onboard`                             | Enable onboarding                                                       |
-| `--verify`                              | Run a post-install smoke verify (`--version`, gateway health if loaded) |
+| `--verify`                              | Check the installed version and the health of a configured Gateway unit |
 | `--dry-run`                             | Print actions without applying changes                                  |
 | `--verbose`                             | Enable debug output (`set -x`, npm notice-level logs)                   |
 | `--help \| -h`                          | Show usage                                                              |
@@ -343,7 +404,7 @@ object is unavailable or cannot resolve to a commit.
 | `OPENCLAW_BETA=0\|1`                              | Use beta if available                                              |
 | `OPENCLAW_HOME=<path>`                            | Base directory for OpenClaw state and default git/onboarding paths |
 | `OPENCLAW_GIT_DIR=<path>`                         | Checkout directory                                                 |
-| `OPENCLAW_GIT_UPDATE=0\|1`                        | Toggle git updates                                                 |
+| `OPENCLAW_GIT_UPDATE=0\|1`                        | Set to `0` to skip rebasing local `main`                           |
 | `OPENCLAW_NO_PROMPT=1`                            | Disable prompts                                                    |
 | `OPENCLAW_VERIFY_INSTALL=1`                       | Run the post-install smoke verify                                  |
 | `OPENCLAW_NO_ONBOARD=1`                           | Skip onboarding                                                    |
@@ -367,13 +428,23 @@ installs on macOS/Linux/WSL. FreeBSD uses the npm method. FreeBSD and Alpine use
 system Node packages.
 </Info>
 
+Quote `--prefix` and `--git-dir` values containing spaces or shell characters when invoking the installer. The generated launcher preserves those literal paths when called from another working directory.
+
 ### Flow (install-cli.sh)
+
+For Git installs, the script checks the checkout for local changes before writing
+Node files under `<prefix>`. You can use a new prefix inside a clean checkout.
+When the installer creates `<prefix>/tools` inside the checkout, it adds a local
+`.gitignore` for the `node` link and the individual files Node installed.
+The rules match those same paths under other Node versions so you can retry
+after a version refusal. Other untracked files still block an exact-commit
+install unless Git already ignores them.
 
 <Steps>
   <Step title="Install local Node runtime">
-    Downloads a pinned supported Node LTS tarball (the version is embedded in the script and updated independently, default `24.21.0`) to `<prefix>/tools/node-v<version>` and verifies SHA-256.
+    Downloads a pinned supported Node LTS tarball (the version is embedded in the script and updated independently, default `24.22.1`) to `<prefix>/tools/node-v<version>` and verifies SHA-256.
     Linux ARMv7 stops before installation because official Node 24+ ARMv7 binaries are unavailable. Use a 64-bit OS on compatible hardware or another supported host.
-    On Alpine/musl Linux, where Node does not publish compatible tarballs for the pinned runtime, installs `nodejs` and `npm` with `apk`, then verifies both Node and the actual linked SQLite library. Current stable Alpine package streams may still link vulnerable SQLite even with a new-enough Node; use an official `node:26-alpine` container or a glibc-based host when the safety check rejects the package.
+    On Alpine/musl Linux, where Node does not publish compatible tarballs for the pinned runtime, installs `nodejs` and `npm` with `apk`, then verifies both Node and the actual linked SQLite library. Current stable Alpine package streams may still link vulnerable SQLite even with a new-enough Node; use an official `node:26.12.1-alpine` container or a glibc-based host when the safety check rejects the package.
   </Step>
   <Step title="Install Git if missing">
     <a id="ensure-git-1" />
@@ -390,9 +461,27 @@ system Node packages.
     installed wrapper exits successfully with a nonempty version.
   </Step>
   <Step title="Refresh loaded gateway service">
-    If a gateway service is already loaded from that same prefix, the script runs
-    `openclaw gateway install --force`, which activates the replacement service,
-    and then checks gateway health best-effort.
+    If a Gateway service is already loaded from that same prefix, the script runs
+    `openclaw gateway install --force` with the service's recorded `--port`, if present.
+    On Linux, a cleanly stopped service stays stopped and enabled: only its files are
+    refreshed. Older CLIs that cannot refresh the files without starting the service
+    leave its definition alone. Running services still restart, and a failed service
+    can still start after repair. After activation the installer checks Gateway health
+    best-effort. After conversion to the resident launcher, the installed CLI must
+    identify the selected release and the
+    conversion must identify the previous installation: this prefix's private npm
+    package, or the selected Git checkout with this prefix's private Node. The
+    location of the launcher or a pinned Node alone does not prove
+    ownership. If a later update now names another resident release as its
+    previous installation, or an older CLI cannot identify the release, the
+    installer leaves the service alone.
+  </Step>
+  <Step title="Show PATH setup">
+    If `<prefix>/bin` was not on `PATH` when the installer started, prints a
+    shell-specific command that adds it for the current shell and, unless the
+    installer starts onboarding itself, the full-path `openclaw onboard` command.
+    The installer does not add it to shell startup files, and `--json` output is
+    unchanged.
   </Step>
 </Steps>
 
@@ -415,7 +504,13 @@ Explicitly select `agentRuntime.id: "openclaw"` for the models you use.
 API-key access uses OpenAI Platform billing, separate from a ChatGPT/Codex subscription.
 See [OpenAI setup](/providers/openai/setup) and [runtime selection](/providers/openai/runtimes#implicit-agent-runtime).
 
-With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. It skips Git, OpenClaw installation, onboarding, and Gateway service work. This mode refuses musl Linux and FreeBSD. Update their system Node packages manually.
+The installer creates a new prefix with mode `0700`, including under `umask 0002`.
+On Linux, Gateway service installation also tightens an existing owned state
+directory to `0700` if it is group- or world-writable. Service status checks do
+not change permissions. Foreign-owned directories and unsafe service directories
+still require operator repair before service installation.
+
+With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. A repair extracts and checks the replacement before changing the active runtime. If extraction is interrupted, the installed CLI stays runnable; rerun the same command to finish repairing npm. This mode skips Git, OpenClaw installation, onboarding, and Gateway service work. It refuses musl Linux and FreeBSD. Update their system Node packages manually.
 
 With `--runtime-only`, the script installs Node and the CLI but skips Gateway
 service discovery, refresh, and onboarding, even if `--onboard` is also supplied.
@@ -469,10 +564,10 @@ its existing service-refresh behavior.
 | `--npm`                                 | Shortcut for npm method                                                           |
 | `--git \| --github`                     | Shortcut for git method                                                           |
 | `--git-dir \| --dir <path>`             | Git checkout directory (default: `~/openclaw`)                                    |
-| `--no-git-update`                       | Skip `git pull` for an existing git checkout                                      |
+| `--no-git-update`                       | Skip rebasing local `main`. Git fetches can still occur.                          |
 | `--version <ver>`                       | OpenClaw version or dist-tag (default: `latest`)                                  |
 | `--compatible-with <ver>`               | Refuse a CLI that cannot modify config written by `<ver>`                         |
-| `--node-version <ver>`                  | Node version (default: `24.21.0`)                                                 |
+| `--node-version <ver>`                  | Node version (default: `24.22.1`)                                                 |
 | `--node-only`                           | Install only the private Node runtime under `--prefix`; no system package changes |
 | `--runtime-only`                        | Install Node and CLI without Gateway checks, service refresh, or onboarding       |
 | `--json`                                | Emit NDJSON events                                                                |
@@ -493,7 +588,7 @@ its existing service-refresh behavior.
 | `OPENCLAW_NODE_VERSION=<ver>`               | Node version                                                       |
 | `OPENCLAW_HOME=<path>`                      | Base directory for OpenClaw state and default git/onboarding paths |
 | `OPENCLAW_GIT_DIR=<path>`                   | Git checkout directory for git installs                            |
-| `OPENCLAW_GIT_UPDATE=0\|1`                  | Toggle git updates for existing checkouts                          |
+| `OPENCLAW_GIT_UPDATE=0\|1`                  | Set to `0` to skip rebasing local `main`                           |
 | `OPENCLAW_NO_ONBOARD=1`                     | Skip onboarding                                                    |
 | `OPENCLAW_NPM_LOGLEVEL=error\|warn\|notice` | npm log level (default: `error`)                                   |
 
@@ -521,7 +616,7 @@ its existing service-refresh behavior.
   <Step title="Install a supported Node.js runtime">
     <a id="ensure-a-supported-nodejs-runtime-1" />
     <a id="ensure-a-supported-node-js-runtime-1" />
-    If missing, attempts install via winget, then Chocolatey, then Scoop. If those methods are unavailable, fail, or leave an unsupported runtime, the script downloads the official Node.js 26 Windows zip into `%LOCALAPPDATA%\OpenClaw\deps\portable-node` and adds it to the current process and user PATH. Node 24.16+ and Node 26.1+ are supported; Node 22, 23, and 25 are unsupported.
+    If missing, attempts install via winget, then Chocolatey, then Scoop. If those methods are unavailable, fail, or leave an unsupported runtime, the script downloads the official Node.js 26 Windows zip into `%LOCALAPPDATA%\OpenClaw\deps\portable-node` and adds it to the current process and user PATH. Node 24.16.0+ on 24.x and Node 26.1.0+ are supported; 24.22.1+/26.12.1+ is strongly recommended for security; Node 22, 23, and 25 are unsupported.
   </Step>
   <Step title="Install OpenClaw">
     - `npm` method (default): global npm install using the selected `-Tag`, launched from a writable installer temp directory so shells opened in protected folders such as `C:\` still work
@@ -530,7 +625,8 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded gateway service best-effort (`openclaw gateway install --force`, then restart)
+    - If you disable the Gateway task in Task Scheduler, the installer leaves it disabled, even if the Gateway is still running.
+    - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

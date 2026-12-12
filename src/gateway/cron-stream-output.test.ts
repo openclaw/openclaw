@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+// by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ProcessSupervisor, SpawnInput } from "../process/supervisor/types.js";
 import {
@@ -8,6 +16,9 @@ import {
   fakeSupervisor,
   job,
   settle,
+  flushStreamOutput,
+  streamBatchArgs as batchArgs,
+  streamStateArgs as stateArgs,
 } from "./cron-stream-watchers.test-helpers.js";
 
 vi.mock("./cron-stream-matcher.js", () => ({
@@ -17,18 +28,6 @@ vi.mock("./cron-stream-matcher.js", () => ({
   },
 }));
 
-const batchArgs = (text: string) => [
-  expect.any(Object),
-  text,
-  expect.any(String),
-  expect.any(String),
-];
-const stateArgs = (patch: Record<string, number>) => [
-  "stream-job",
-  expect.objectContaining(patch),
-  expect.any(String),
-  expect.any(String),
-];
 const fixture = () => createCronStreamWatcherFixture({ minIntervalMs: 1 });
 function blockedBatch(result: "busy" | "fired") {
   const gate = createDeferred();
@@ -41,11 +40,7 @@ function blockedBatch(result: "busy" | "fired") {
     .mockResolvedValue("fired");
   return { fireBatch, releaseFirst: gate.resolve };
 }
-async function flush(ms = 100) {
-  await settle();
-  await vi.advanceTimersByTimeAsync(ms);
-  await settle();
-}
+const flush = (ms = 100) => flushStreamOutput(ms);
 
 describe("cron stream output", () => {
   beforeEach(() => {

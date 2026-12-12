@@ -27,17 +27,16 @@ import type { WhatsAppInboundAdmission } from "../../inbound/admission.js";
 import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { formatError } from "../../session.js";
-import {
-  resolveWhatsAppDirectSystemPrompt,
-  resolveWhatsAppGroupSystemPrompt,
-} from "../../system-prompt.js";
 import { deliverWebReply } from "../deliver-reply.js";
 import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  groupHistoryScope,
+  isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
+  snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
 import {
@@ -48,8 +47,7 @@ import {
   updateWhatsAppMainLastRoute,
 } from "./inbound-dispatch.js";
 import { trackBackgroundTask, updateLastRouteInBackground } from "./last-route.js";
-import { buildInboundLine } from "./message-line.js";
-import { resolveWhatsAppResponsePrefix } from "./response-prefix.js";
+import { formatInboundEnvelope as formatWhatsAppInboundEnvelope } from "./message-line.runtime.js";
 import {
   buildHistoryContextFromEntries,
   createChannelMessageReplyPipeline,
@@ -58,6 +56,7 @@ import {
   normalizeE164,
   resolveChannelContextVisibilityMode,
   resolveInboundSessionEnvelopeContextAsync,
+  resolveIdentityNamePrefix,
   resolvePinnedMainDmOwnerFromAllowlist,
   isControlCommandMessage,
   shouldComputeCommandAuthorized,
@@ -92,59 +91,6 @@ function mapWhatsAppIngressToTurnAdmission(ingress: WhatsAppInboundAdmission["in
   return { kind: "drop" as const, reason, recordHistory: false };
 }
 
-function shouldEmitWhatsAppMessageReceivedHooks(params: {
-  cfg: ReturnType<LoadConfigFn>;
-  accountId?: string;
-}): boolean {
-  const channelConfig = params.cfg.channels?.whatsapp;
-  const accountConfig = params.accountId ? channelConfig?.accounts?.[params.accountId] : undefined;
-
-  return (
-    accountConfig?.pluginHooks?.messageReceived ??
-    channelConfig?.pluginHooks?.messageReceived ??
-    false
-  );
-}
-
-function emitWhatsAppMessageReceivedHooksIfEnabled(params: {
-  cfg: ReturnType<LoadConfigFn>;
-  ctx: Awaited<ReturnType<typeof prepareWhatsAppInboundContext>>["ctxPayload"];
-  accountId?: string;
-  sessionKey: string;
-}): void {
-  if (!shouldEmitWhatsAppMessageReceivedHooks(params)) {
-    return;
-  }
-  const canonical = deriveInboundMessageHookContext(params.ctx);
-  const hookRunner = getGlobalHookRunner();
-  if (hookRunner?.hasHooks("message_received")) {
-    fireAndForgetBoundedHook(
-      () =>
-        hookRunner.runMessageReceived(
-          toPluginMessageReceivedEvent(canonical),
-          toPluginMessageContext(canonical),
-        ),
-      "whatsapp: message_received plugin hook failed",
-      undefined,
-      WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
-    );
-  }
-  fireAndForgetBoundedHook(
-    () =>
-      triggerInternalHook(
-        createInternalHookEvent(
-          "message",
-          "received",
-          params.sessionKey,
-          toInternalMessageReceivedContext(canonical),
-        ),
-      ),
-    "whatsapp: message_received internal hook failed",
-    undefined,
-    WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
-  );
-}
-
 export async function processMessage(params: {
   cfg: ReturnType<LoadConfigFn>;
   msg: AdmittedWebInboundMessage;
@@ -158,9 +104,8 @@ export async function processMessage(params: {
   replyResolver: typeof getReplyFromConfig;
   replyLogger: ReturnType<typeof getChildLogger>;
   backgroundTasks: Set<Promise<unknown>>;
-  groupHistory?: GroupHistoryEntry[];
+  groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
   groupHistoryLimit?: number;
-  suppressGroupHistoryClear?: boolean;
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
   statusReactionController?: StatusReactionController | null;
@@ -170,8 +115,10 @@ export async function processMessage(params: {
    * - null    → preflight was attempted but failed / returned nothing; skip internal STT
    * - undefined (omitted) → caller did not attempt preflight; run internal STT as normal */
   preflightAudioTranscript?: string | null;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
+  /** Called once the agent has handled a direct message; observed or failed turns never call it. */
+  onDirectDispatch?: () => void;
 }) {
   const admission = params.msg.admission;
   if (admission.ingress.admission !== "dispatch" && admission.ingress.admission !== "observe") {
@@ -205,11 +152,7 @@ export async function processMessage(params: {
     params.msg.payload.media?.path
   ) {
     try {
-      audioTranscript = await transcribeWhatsAppAudioMessage(
-        params.cfg,
-        params.msg,
-        params.route.accountId,
-      );
+      audioTranscript = await transcribeWhatsAppAudioMessage(params.cfg, params.msg, params.route);
     } catch {
       // Transcription failure is non-fatal: keep the empty caption and structured audio fact.
       if (shouldLogVerbose()) {
@@ -237,23 +180,54 @@ export async function processMessage(params: {
     groupAllowFrom: inboundPolicy.groupAllowFrom,
   });
 
-  let combinedBody = buildInboundLine({
-    msg: msgForAgent,
+  let replyContext: string | null = null;
+  if (visibleReplyTo?.body) {
+    const replySender =
+      visibleReplyTo.sender?.label ?? visibleReplyTo.sender?.e164 ?? "unknown sender";
+    const idPart = visibleReplyTo.id ? ` id:${visibleReplyTo.id}` : "";
+    replyContext = `[Replying to ${replySender}${idPart}]\n${visibleReplyTo.body}\n[/Replying]`;
+  }
+  const envelopeSender = getSenderIdentity(msgForAgent);
+  let combinedBody = formatWhatsAppInboundEnvelope({
+    channel: "WhatsApp",
+    from: conversationKind === "group" ? conversationId : conversationId.replace(/^whatsapp:/, ""),
+    timestamp: msgForAgent.event.timestamp,
+    body: `${msgForAgent.payload.body}${replyContext ? `\n\n${replyContext}` : ""}`,
+    chatType: conversationKind,
+    sender: {
+      name: envelopeSender.name ?? undefined,
+      e164: envelopeSender.e164 ?? undefined,
+      id: getPrimaryIdentityId(envelopeSender) ?? undefined,
+    },
     previousTimestamp,
     envelope: envelopeOptions,
-    visibleReplyTo,
+    fromMe: msgForAgent.platform.fromMe,
   });
-  const visibleGroupHistory =
+  using snapshot =
+    conversationKind === "group" && params.groupHistory === undefined
+      ? snapshotGroupHistory(
+          params.groupHistories,
+          params.groupHistoryKey,
+          admission.ingress.admission === "dispatch",
+        )
+      : undefined;
+  const historySnapshot = params.groupHistory ?? snapshot;
+  const historyLimit = params.groupHistoryLimit ?? 0;
+  const historyVisibility = {
+    mode: contextVisibilityMode,
+    groupPolicy: inboundPolicy.groupPolicy,
+    groupAllowFrom: [...inboundPolicy.groupAllowFrom],
+    authDir: account.authDir,
+  };
+  const visibleRows =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
-          history: params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey) ?? [],
-          mode: contextVisibilityMode,
-          groupPolicy: inboundPolicy.groupPolicy,
-          groupAllowFrom: inboundPolicy.groupAllowFrom,
-          authDir: account.authDir,
+          history: historySnapshot?.entries ?? [],
+          ...historyVisibility,
         })
       : undefined;
 
+  const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   if (conversationKind === "group") {
     const history = visibleGroupHistory ?? [];
     if (history.length > 0) {
@@ -340,29 +314,31 @@ export async function processMessage(params: {
     channel: "whatsapp",
     accountId: params.route.accountId,
   });
-  const responsePrefix = resolveWhatsAppResponsePrefix({
-    cfg: params.cfg,
-    agentId: params.route.agentId,
-    isSelfChat: conversationKind !== "group" && inboundPolicy.isSelfChat,
-    pipelineResponsePrefix: replyPipeline.responsePrefix,
-  });
+  const configuredResponsePrefix = params.cfg.messages?.responsePrefix;
+  const responsePrefix =
+    replyPipeline.responsePrefix ??
+    (configuredResponsePrefix === "auto"
+      ? resolveIdentityNamePrefix(params.cfg, params.route.agentId)
+      : configuredResponsePrefix) ??
+    (conversationKind !== "group" && inboundPolicy.isSelfChat
+      ? resolveIdentityNamePrefix(params.cfg, params.route.agentId)
+      : undefined);
   const replyThreading = resolveBatchedReplyThreadingPolicy(
     account.replyToMode ?? "off",
     params.msg.event.isBatched === true,
   );
 
-  const conversationSystemPrompt =
-    conversationKind === "group"
-      ? resolveWhatsAppGroupSystemPrompt({
-          accountConfig: account,
-          groupId: conversationId,
-        })
-      : resolveWhatsAppDirectSystemPrompt({
-          accountConfig: account,
-          peerId: dmRouteTarget ?? conversationId,
-        });
+  const conversationPrompts = conversationKind === "group" ? account.groups : account.direct;
+  const promptTargetId =
+    conversationKind === "group" ? conversationId : (dmRouteTarget ?? conversationId);
+  const selectedPrompt = promptTargetId
+    ? (conversationPrompts?.[promptTargetId]?.systemPrompt ??
+      conversationPrompts?.["*"]?.systemPrompt)
+    : undefined;
+  const conversationSystemPrompt = selectedPrompt?.trim() || undefined;
 
   const prepared = await prepareWhatsAppInboundContext({
+    authDir: account.authDir,
     bodyForAgent: msgForAgent.payload.body,
     combinedBody,
     command: {
@@ -393,19 +369,50 @@ export async function processMessage(params: {
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
-  const shouldClearGroupHistory =
-    conversationKind === "group" && params.suppressGroupHistoryClear !== true;
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle
     : undefined;
-  emitWhatsAppMessageReceivedHooksIfEnabled({
-    cfg: params.cfg,
-    ctx: ctxPayload,
-    accountId: params.route.accountId,
-    sessionKey: params.route.sessionKey,
-  });
+  const hookConfig = params.cfg;
+  const hookAccountId = params.route.accountId;
+  const hookSessionKey = params.route.sessionKey;
+  const channelConfig = hookConfig.channels?.whatsapp;
+  const accountConfig = hookAccountId ? channelConfig?.accounts?.[hookAccountId] : undefined;
+  if (
+    accountConfig?.pluginHooks?.messageReceived ??
+    channelConfig?.pluginHooks?.messageReceived ??
+    false
+  ) {
+    const canonical = deriveInboundMessageHookContext(ctxPayload);
+    const hookRunner = getGlobalHookRunner();
+    if (hookRunner?.hasHooks("message_received")) {
+      fireAndForgetBoundedHook(
+        () =>
+          hookRunner.runMessageReceived(
+            toPluginMessageReceivedEvent(canonical),
+            toPluginMessageContext(canonical),
+          ),
+        "whatsapp: message_received plugin hook failed",
+        undefined,
+        WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
+      );
+    }
+    fireAndForgetBoundedHook(
+      () =>
+        triggerInternalHook(
+          createInternalHookEvent(
+            "message",
+            "received",
+            hookSessionKey,
+            toInternalMessageReceivedContext(canonical),
+          ),
+        ),
+      "whatsapp: message_received internal hook failed",
+      undefined,
+      WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
+    );
+  }
 
   const pinnedMainDmRecipient = resolvePinnedMainDmOwnerFromAllowlist({
     dmScope: params.cfg.session?.dmScope,
@@ -435,8 +442,16 @@ export async function processMessage(params: {
       onFinalize: (result) => {
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
-        if (result.dispatched && turnAdmission.kind === "dispatch" && shouldClearGroupHistory) {
-          params.groupHistories.set(params.groupHistoryKey, []);
+        if (
+          historySnapshot &&
+          result.dispatched &&
+          turnAdmission.kind === "dispatch" &&
+          !result.dispatchResult.commandReply &&
+          !result.dispatchResult.queueCapRejected &&
+          !result.dispatchResult.collaborativeSteeringRefused &&
+          !result.dispatchResult.beforeAgentRunBlocked
+        ) {
+          historySnapshot.markConsumed();
         }
       },
       resolveTurn: () => {
@@ -483,9 +498,37 @@ export async function processMessage(params: {
             },
           },
           ...replyPlan,
+          replyOptions: {
+            ...replyPlan.replyOptions,
+            ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
+              ? {
+                  pendingGroupHistory: {
+                    ...groupHistoryScope(
+                      params.groupHistories,
+                      params.groupHistoryKey,
+                      historyVisibility.authDir,
+                      inbound.message.inboundHistory ?? [],
+                      visibleRows,
+                    ),
+                    limit: historyLimit,
+                    rowCount: visibleRows.length,
+                    includesSender: isWhatsAppGroupHistorySenderVisible.bind(
+                      null,
+                      historyVisibility,
+                    ),
+                  },
+                }
+              : {}),
+          },
         };
       },
     },
   });
-  return turnResult.dispatched ? (finalizeReply?.(turnResult.dispatchResult) ?? false) : false;
+  if (!turnResult.dispatched) {
+    return false;
+  }
+  if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
+    params.onDirectDispatch?.();
+  }
+  return finalizeReply?.(turnResult.dispatchResult) ?? false;
 }

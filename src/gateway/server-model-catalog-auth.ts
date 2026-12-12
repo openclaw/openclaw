@@ -17,6 +17,7 @@ export type PreparedGatewayModelCatalogSnapshot = GatewayModelCatalogSnapshot &
     | "accountCatalog"
   > & {
     authMaterializations: readonly RuntimeAuthMaterialization[];
+    oauthRefreshConfigured?: ReadonlyMap<string, boolean>;
   };
 
 type GatewayModelCatalogReadParams = {

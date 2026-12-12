@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 // Whatsapp tests cover on message.audio preflight plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -51,11 +52,6 @@ vi.mock("./group-activation.js", async (importOriginal) => ({
 
 vi.mock("./last-route.js", () => ({
   updateLastRouteInBackground: (...args: unknown[]) => updateLastRouteInBackgroundMock(...args),
-}));
-
-vi.mock("./peer.js", () => ({
-  resolvePeerId: (msg: { admission: { conversation: { id: string } } }) =>
-    msg.admission.conversation.id,
 }));
 
 vi.mock("../config.runtime.js", () => ({
@@ -149,6 +145,7 @@ function mockObjectArg(mockFn: ReturnType<typeof vi.fn>, label: string, callInde
 
 function makeHandler(overrides: Partial<Parameters<typeof createWebOnMessageHandler>[0]> = {}) {
   return createWebOnMessageHandler({
+    buildContext: buildChannelInboundEventContext,
     cfg: {
       channels: {
         whatsapp: {
@@ -292,31 +289,39 @@ describe("createWebOnMessageHandler audio preflight", () => {
     expect(processMessageMock).not.toHaveBeenCalled();
   });
 
-  it("passes routing ctx fields to transcribeFirstAudio so echoTranscript can deliver (#79778)", async () => {
-    let capturedCtx: unknown;
-    transcribeFirstAudioMock.mockImplementation(async ({ ctx }: { ctx: unknown }) => {
-      capturedCtx = ctx;
-      return "transcribed voice note";
-    });
-    const handler = makeHandler();
+  it.each([
+    ["direct", makeAudioMsg, "+15550000002"],
+    ["group", makeGroupAudioMsg, "1203630@g.us"],
+  ] as const)(
+    "passes %s echo routing and scope facts to preflight",
+    async (kind, makeMsg, from) => {
+      let capturedCtx: unknown;
+      transcribeFirstAudioMock.mockImplementation(async ({ ctx }: { ctx: unknown }) => {
+        capturedCtx = ctx;
+        return "transcribed voice note";
+      });
+      const handler = makeHandler();
 
-    await handler(makeAudioMsg());
+      await handler(makeMsg());
 
-    expect(capturedCtx).toEqual({
-      media: [
-        {
-          path: "/tmp/voice.ogg",
-          contentType: "audio/ogg; codecs=opus",
-          kind: "audio",
-        },
-      ],
-      From: "+15550000002",
-      To: "+15550000001",
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      OriginatingChannel: "whatsapp",
-      OriginatingTo: "+15550000002",
-      AccountId: "default",
-    });
-  });
+      expect(capturedCtx).toEqual({
+        media: [
+          {
+            path: "/tmp/voice.ogg",
+            contentType: "audio/ogg; codecs=opus",
+            kind: "audio",
+          },
+        ],
+        From: from,
+        To: "+15550000001",
+        Provider: "whatsapp",
+        Surface: "whatsapp",
+        OriginatingChannel: "whatsapp",
+        OriginatingTo: from,
+        AccountId: "default",
+        ChatType: kind,
+        SessionKey: "agent:main:whatsapp:+15550000002",
+      });
+    },
+  );
 });

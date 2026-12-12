@@ -1,4 +1,4 @@
-// Memory Wiki Doctor owns compiled-cache cleanup and unsupported state detection.
+// Memory Wiki Doctor owns config repair, compiled-cache cleanup, and unsupported state detection.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
@@ -17,6 +17,45 @@ import {
   resolveMemoryWikiImportRunsDir,
 } from "./src/import-runs-state.js";
 import { createMemoryWikiSourceSyncStateStore } from "./src/source-sync-state.js";
+
+const RETIRED_SETTINGS = [
+  ["ingest", "maxConcurrentJobs", "Writes to the same vault still run one at a time."],
+  ["ingest", "allowUrlIngest", "Wiki ingest still reads local files, not URLs."],
+  ["render", "preserveHumanBlocks", "Regeneration still keeps handwritten notes."],
+  ["obsidian", "openAfterWrites", "Writing a page still does not open Obsidian."],
+] as const;
+
+export const legacyConfigRules = RETIRED_SETTINGS.map(([section, key, behavior]) => ({
+  path: ["plugins", "entries", "memory-wiki", "config", section, key],
+  message: `Memory Wiki ${section}.${key} had no effect. ${behavior} Run "openclaw doctor --fix".`,
+}));
+
+export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }) {
+  const entry = cfg.plugins?.entries?.["memory-wiki"];
+  const config = { ...entry?.config };
+  const changes: string[] = [];
+  for (const [section, key, behavior] of RETIRED_SETTINGS) {
+    const group = config[section];
+    if (isRecord(group) && Object.hasOwn(group, key)) {
+      const { [key]: _retired, ...remaining } = group;
+      config[section] = remaining;
+      changes.push(`Removed memory-wiki ${section}.${key}. ${behavior}`);
+    }
+  }
+  if (!changes.length) {
+    return { config: cfg, changes };
+  }
+  return {
+    config: {
+      ...cfg,
+      plugins: {
+        ...cfg.plugins,
+        entries: { ...cfg.plugins?.entries, "memory-wiki": { ...entry, config } },
+      },
+    },
+    changes,
+  };
+}
 
 const LEGACY_MEMORY_WIKI_COMPILED_CACHE_PATHS = [
   ".openclaw-wiki/cache/agent-digest.json",

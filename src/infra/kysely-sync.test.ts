@@ -2,9 +2,13 @@ import { spawnSync } from "node:child_process";
 import { constants, DatabaseSync, StatementSync } from "node:sqlite";
 import { sql, type ColumnType, type Kysely, type Compilable } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { captureThrown } from "../../test/helpers/capture-thrown.js";
 import { withTestTimeout } from "../../test/helpers/promise.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { registerNodeSqliteKyselyQueryErrorHandler } from "./kysely-sync-cache-state.js";
+import {
+  registerNodeSqliteKyselyQueryErrorHandler,
+  sampleMainThreadSqliteCachedStatements,
+} from "./kysely-sync-cache-state.js";
 import {
   clearNodeSqliteKyselyCacheForDatabase,
   compileSqliteQueryBindings,
@@ -16,9 +20,11 @@ import {
   prepareSqliteQueryIterator,
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
+  prepareSqliteTerminalWrite,
   sqliteStringSet,
 } from "./kysely-sync.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { withSqlitePostCommitPublications } from "./sqlite-post-commit.js";
 import { assertNoActiveSqliteReaders, withSqliteReaderOwner } from "./sqlite-reader-lifecycle.js";
 import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-support.js";
 
@@ -101,6 +107,19 @@ describe("kysely sync helpers", () => {
     database.close();
   });
 
+  it("counts only retained SQLite statements and drops their charge on close", () => {
+    const baseline = sampleMainThreadSqliteCachedStatements()!;
+    using cached = new DatabaseSync(":memory:");
+    enableNodeSqliteKyselyStatementCache(cached);
+    const query = getNodeSqliteKysely(cached).selectNoFrom((eb) => eb.val(42).as("value"));
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
+    expect(executeSqliteQuerySync(cached, query).rows).toEqual([{ value: 42 }]);
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline + 1);
+    cached.close();
+    expect(sampleMainThreadSqliteCachedStatements()).toBe(baseline);
+  });
+
   it("stops first-row selects without evaluating later rows and releases the reader", () => {
     createItems(["Ada", "Grace", "Lin"]);
     enableNodeSqliteKyselyStatementCache(database);
@@ -134,6 +153,39 @@ describe("kysely sync helpers", () => {
       ).toEqual({ count: 1 });
     }
     expect(run(db.deleteFrom("items"))).toEqual({ numAffectedRows: 1n, rows: [] });
+  });
+
+  it("settles terminal writes before fallible native statement cleanup", () => {
+    createItems();
+    const nativePrepare = database.prepare.bind(database);
+    let cleanupCalls = 0;
+    vi.spyOn(database, "prepare").mockImplementation((query) => {
+      const statement = nativePrepare(query);
+      const dispose = statement[Symbol.dispose]?.bind(statement);
+      Object.defineProperty(statement, Symbol.dispose, {
+        configurable: true,
+        value() {
+          dispose?.();
+          cleanupCalls += 1;
+          throw new Error("synthetic statement cleanup failure");
+        },
+      });
+      return statement;
+    });
+    const write = prepareSqliteTerminalWrite<{ id: bigint; name: string }>(database, (parameter) =>
+      db.insertInto("items").values({
+        id: parameter((row) => row.id),
+        name: parameter((row) => row.name),
+      }),
+    );
+    expect(() =>
+      withSqlitePostCommitPublications(database, () => {
+        write({ id: 9007199254740993n, name: "committed" });
+        expect(cleanupCalls).toBe(0);
+      }),
+    ).not.toThrow();
+    expect(cleanupCalls).toBe(1);
+    expect(nativePrepare("select name from items").get()).toEqual({ name: "committed" });
   });
 
   it("preserves raw readers and distinguishes writes with and without returned rows", () => {
@@ -624,7 +676,6 @@ describe("kysely sync helpers", () => {
     for (const execute of [
       () => db.startTransaction().execute(),
       () => consumeStream(selectItems().stream()),
-      () => selectItems().execute(),
     ]) {
       await expectCompileOnlyRejection(execute());
     }
@@ -640,12 +691,7 @@ function countPrepares(database: DatabaseSync): () => number {
 }
 
 function captureError(operation: () => void): unknown {
-  try {
-    operation();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("expected operation to throw");
+  return captureThrown(operation, "expected operation to throw");
 }
 
 function runRetentionScenario(

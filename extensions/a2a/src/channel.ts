@@ -12,12 +12,9 @@ import {
   defineChannelMessageAdapter,
   waitUntilAbort,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { isTrustedProxyAddress } from "openclaw/plugin-sdk/core";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJsonNoStore as writeJsonResponse } from "openclaw/plugin-sdk/http-response-runtime";
-import {
-  isHostNoticePayload,
-  isReplyPayloadTerminalContent,
-} from "openclaw/plugin-sdk/reply-payload";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   createComputedAccountStatusAdapter,
@@ -49,8 +46,10 @@ import {
   extractA2aMessageText,
   resolveA2aRpcMethod,
 } from "./protocol.js";
+import { filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
-import { A2aTaskStore } from "./task-store.js";
+import { clearA2aTaskReadReceipts } from "./task-receipts.js";
+import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
@@ -110,13 +109,19 @@ function resolvePeerName(request: IncomingMessage, config: A2aChannelConfig): st
   return undefined;
 }
 
-function resolveRequestOrigin(request: IncomingMessage): string {
-  const encrypted = "encrypted" in request.socket && request.socket.encrypted;
+function resolveRequestOrigin(request: IncomingMessage, trustedProxies?: string[]): string {
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  // Only a configured trusted proxy may report the client-facing scheme, and only to upgrade it.
+  const secure =
+    ("encrypted" in request.socket && request.socket.encrypted) ||
+    (typeof forwardedProto === "string" &&
+      forwardedProto.trim().toLowerCase() === "https" &&
+      isTrustedProxyAddress(request.socket.remoteAddress, trustedProxies));
+  const scheme = secure ? "https" : "http";
   try {
-    return new URL(`${encrypted ? "https" : "http"}://${request.headers.host ?? "localhost"}`)
-      .origin;
+    return new URL(`${scheme}://${request.headers.host ?? "localhost"}`).origin;
   } catch {
-    return `${encrypted ? "https" : "http"}://localhost`;
+    return `${scheme}://localhost`;
   }
 }
 
@@ -160,8 +165,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
   base: {
     ...a2aChannelSetupPlugin,
     messaging: {
-      transformReplyPayload: ({ payload }) =>
-        isHostNoticePayload(payload) || !isReplyPayloadTerminalContent(payload) ? null : payload,
+      transformReplyPayload: ({ payload }) => filterA2aReplyPayload(payload),
       normalizeTarget: normalizeA2aChannelTarget,
       inferTargetChatType: () => "direct",
       targetResolver: {
@@ -205,25 +209,22 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           if (account.enabled === false || typeof accountId !== "string" || !accountId) {
             continue;
           }
+          const addIssue = (message: string, fix: string) =>
+            issues.push({ channel: "a2a", accountId, kind: "config", message, fix });
+
           const inbound = filterStringEntries(account.unresolvedPeers).filter(Boolean);
           if (inbound.length > 0) {
-            issues.push({
-              channel: "a2a",
-              accountId,
-              kind: "config",
-              message: `A2A peer${inbound.length === 1 ? "" : "s"} ${inbound.join(", ")} cannot authenticate: the inbound token reference did not resolve, so requests from ${inbound.length === 1 ? "it are" : "them are"} rejected with 401.`,
-              fix: `Set the environment variable referenced by channels.a2a.peers.<name>.token for ${inbound.join(", ")}, then reload or restart the gateway.`,
-            });
+            addIssue(
+              `A2A peer${inbound.length === 1 ? "" : "s"} ${inbound.join(", ")} cannot authenticate: the inbound token reference did not resolve, so requests from ${inbound.length === 1 ? "it are" : "them are"} rejected with 401.`,
+              `Set the environment variable referenced by channels.a2a.peers.<name>.token for ${inbound.join(", ")}, then reload or restart the gateway.`,
+            );
           }
           const outbound = filterStringEntries(account.unresolvedOutboundPeers).filter(Boolean);
           if (outbound.length > 0) {
-            issues.push({
-              channel: "a2a",
-              accountId,
-              kind: "config",
-              message: `Sends to A2A peer${outbound.length === 1 ? "" : "s"} ${outbound.join(", ")} are refused: the outbound token reference did not resolve.`,
-              fix: `Set the environment variable referenced by channels.a2a.peers.<name>.outboundToken for ${outbound.join(", ")}, then reload or restart the gateway.`,
-            });
+            addIssue(
+              `Sends to A2A peer${outbound.length === 1 ? "" : "s"} ${outbound.join(", ")} are refused: the outbound token reference did not resolve.`,
+              `Set the environment variable referenced by channels.a2a.peers.<name>.outboundToken for ${outbound.join(", ")}, then reload or restart the gateway.`,
+            );
           }
         }
         return issues;
@@ -270,7 +271,8 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         const version = runtime.version;
         // SAFETY: Gateway injects its full runtime despite the narrowed public contract.
         const channelRuntime = (ctx.channelRuntime ?? runtime.channel) as PluginRuntime["channel"];
-        const store = new A2aTaskStore();
+        const store = new A2aTaskStore(openTerminalStore(runtime, account.accountId));
+        await store.restore();
         const unregisterRoutes: Array<() => void> = [];
         function createAgentCard(request: IncomingMessage) {
           // listAgentIds reads both the canonical `agents.entries` roster and the legacy
@@ -283,7 +285,14 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           const instanceName =
             (agentIds[0] ? resolveAgentConfig(config, agentIds[0])?.name?.trim() : undefined) ||
             "OpenClaw";
-          const advertisedOrigin = a2aConfig.advertisedUrl ?? resolveRequestOrigin(request);
+          let advertisedOrigin = a2aConfig.advertisedUrl;
+          if (advertisedOrigin == null) {
+            const trustedProxies = runtime.config.current().gateway?.trustedProxies;
+            advertisedOrigin = resolveRequestOrigin(
+              request,
+              trustedProxies ? [...trustedProxies] : undefined,
+            );
+          }
           return {
             name: instanceName,
             description: "OpenClaw agent gateway using the Agent2Agent protocol.",
@@ -419,24 +428,26 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
                       account,
                       config,
                       channelRuntime,
-                      buildContext: channelRuntime.inbound.buildContext,
                       store,
                       taskId: task.id,
                       contextId: task.contextId,
                       messageId,
                       peerName,
                       text,
+                      signal: ctx.abortSignal,
                     });
-                  }).catch((error: unknown) => store.fail(task.id, error));
+                  })
+                    .catch((error: unknown) => store.fail(task.id, error))
+                    .catch((error: unknown) => {
+                      ctx.log?.error(`A2A task persistence failed: ${String(error)}`);
+                    });
                 }
 
-                if (send.data.configuration?.returnImmediately) {
-                  result = { task: store.get(task.id, peerName) ?? task };
-                } else {
+                if (!send.data.configuration?.returnImmediately) {
                   const timeoutMs = a2aConfig.replyTimeoutMs ?? DEFAULT_REPLY_TIMEOUT_MS;
-                  const settled = await store.wait(task.id, timeoutMs);
-                  result = { task: settled ?? store.get(task.id, peerName) ?? task };
+                  await store.wait(task, timeoutMs);
                 }
+                result = { task };
               } else {
                 const taskParams = A2aTaskRequestParamsSchema.safeParse(request.params);
                 if (!taskParams.success) {
@@ -589,14 +600,13 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           await waitUntilAbort(ctx.abortSignal);
         } finally {
+          clearA2aTaskReadReceipts();
           // Stop admission before releasing blocked responses; otherwise shutdown can
           // admit a task after its lifecycle-owned waiters and timers were cleared.
           for (const unregister of unregisterRoutes.toReversed()) {
             unregister();
           }
-          store.stop();
-          const { clearA2aTaskReadReceipts } = await import("./task-actions.js");
-          clearA2aTaskReadReceipts();
+          await store.stop();
           ctx.setStatus(channelStoppedPatch({ accountId: account.accountId }));
         }
       },

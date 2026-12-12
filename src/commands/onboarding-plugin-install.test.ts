@@ -60,6 +60,14 @@ vi.mock("../plugins/install.js", () => ({
   installPluginFromNpmPackArchive: installers.archive,
 }));
 
+// mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
+const fetchClawHubPackageDetail = vi.hoisted(() =>
+  vi.fn(() => Promise.reject(new Error("offline"))),
+);
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail,
+}));
 // mock-isolation: package lookup and installation use fixtures instead of the live registry.
 vi.mock("../plugins/clawhub.js", () => ({
   CLAWHUB_INSTALL_ERROR_CODE: {
@@ -107,11 +115,12 @@ vi.mock("../plugins/installed-plugin-index-records.js", async (importOriginal) =
   loadInstalledPluginIndexInstallRecords: async () => ({}),
 }));
 
-const withPluginLifecycleLease = vi.hoisted(() =>
+const withPluginLifecycleLeaseAsync = vi.hoisted(() =>
   vi.fn(async (_options: unknown, run: () => Promise<unknown>) => await run()),
 );
-vi.mock("../plugins/plugin-lifecycle-lease.js", () => ({
-  withPluginLifecycleLease,
+vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/plugin-lifecycle-lease.js")>()),
+  withPluginLifecycleLeaseAsync,
 }));
 
 const withTimeout = vi.hoisted(() => vi.fn(async <T>(promise: Promise<T>) => await promise));
@@ -133,27 +142,25 @@ vi.mock("../plugins/capability-consent.js", async (importOriginal) => ({
 import { ensureChannelSetupPluginInstalled } from "./channel-setup/plugin-install.js";
 import { ensureOnboardingPluginInstalled } from "./onboarding-plugin-install.js";
 import {
+  bundledDirectory,
+  type ClawHubInstallCall,
   clawHubRecord,
+  firstCall,
+  type InstallChoice,
   installEntry,
   installedPlugin,
+  type InstallPrompt,
   installPolicyConfig,
+  localOption,
+  localWorkspace,
   notInstalled,
+  type NpmPackInstallCall,
+  type NpmSpecInstallCall,
+  requireCapturedPrompt,
+  runInstall,
+  skipOption,
 } from "./onboarding-plugin-install.test-fixtures.js";
 import type { OnboardingPluginInstallOptions } from "./onboarding-plugin-install.types.js";
-
-function runInstall(
-  entry: OnboardingPluginInstallOptions["entry"],
-  prompter: OnboardingPluginInstallOptions["prompter"],
-  options: Partial<Omit<OnboardingPluginInstallOptions, "entry" | "prompter">> = {},
-) {
-  return ensureOnboardingPluginInstalled({
-    cfg: {},
-    runtime: {} as never,
-    ...options,
-    entry,
-    prompter,
-  });
-}
 
 function progress(update = vi.fn(), stop = vi.fn()) {
   return vi.fn(() => ({ update, stop }));
@@ -183,30 +190,6 @@ function expectDiscoveryInvalidated() {
   );
 }
 
-function requireCapturedPrompt<T>(captured: T | undefined): T {
-  if (!captured) {
-    throw new Error("expected captured install prompt");
-  }
-  return captured;
-}
-
-type InstallChoice = "clawhub" | "npm" | "local" | "skip";
-type InstallPrompt = Parameters<OnboardingPluginInstallOptions["prompter"]["select"]>[0];
-
-function firstCall<T extends unknown[]>(mock: { mock: { calls: T[] } }): T {
-  return requireCapturedPrompt(mock.mock.calls[0]);
-}
-
-type NpmPackInstallCall = Parameters<
-  typeof import("../plugins/install.js").installPluginFromNpmPackArchive
->[0];
-type NpmSpecInstallCall = Parameters<
-  typeof import("../plugins/install.js").installPluginFromNpmSpec
->[0];
-type ClawHubInstallCall = Parameters<
-  typeof import("../plugins/clawhub.js").installPluginFromClawHub
->[0];
-
 function npmCall() {
   return firstCall(installers.npm)[0];
 }
@@ -231,25 +214,6 @@ async function useArtifactConsent() {
   );
 }
 
-const skipOption = { value: "skip", label: "Skip for now" };
-function localOption(hint: string) {
-  return { value: "local", label: "Use local plugin path", hint };
-}
-
-async function localWorkspace(root: string) {
-  const workspaceDir = path.join(root, "workspace");
-  const pluginDir = path.join(workspaceDir, "plugins", "demo");
-  await fs.mkdir(path.join(workspaceDir, ".git"), { recursive: true });
-  await fs.mkdir(pluginDir, { recursive: true });
-  return { workspaceDir, realPluginDir: await fs.realpath(pluginDir) };
-}
-
-async function bundledDirectory(root: string, pluginId: string) {
-  const dir = path.join(root, "dist", "extensions", pluginId);
-  await fs.mkdir(dir, { recursive: true });
-  return fs.realpath(dir);
-}
-
 function blockEnablement(pluginId: string) {
   enablePluginInConfig.mockReturnValueOnce({
     config: {},
@@ -265,8 +229,10 @@ describe("ensureOnboardingPluginInstalled", () => {
     runCommandWithTimeout.mockReset();
     vi.stubEnv("OPENCLAW_ALLOW_PLUGIN_INSTALL_OVERRIDES", undefined);
     vi.stubEnv("OPENCLAW_PLUGIN_INSTALL_OVERRIDES", undefined);
+    vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", undefined);
     withTimeout.mockImplementation(async <T>(promise: Promise<T>) => await promise);
     prepareManagedPluginArtifactConsentHandler.mockResolvedValue({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       applyAcceptedSurface: (_pluginId, record) => record,
     });
@@ -402,7 +368,7 @@ describe("ensureOnboardingPluginInstalled", () => {
         const pending = runInstall(
           installEntry(
             source === "local"
-              ? { localPath: artifactDir }
+              ? { localPath: artifactDir, npmSpec, defaultChoice: "local" }
               : source === "clawhub"
                 ? { clawhubSpec }
                 : { npmSpec },
@@ -429,6 +395,11 @@ describe("ensureOnboardingPluginInstalled", () => {
         if (consentRequired) {
           expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: false }));
           expect([...note.mock.calls, ...log.mock.calls].flat().join("\n")).toContain("demo.write");
+          if (source === "local") {
+            expect([...note.mock.calls, ...log.mock.calls].flat().join("\n")).toContain(
+              `Source: path: ${await fs.realpath(artifactDir)}`,
+            );
+          }
         }
         if (source !== "local") {
           expect(committed).toBe(shouldInstall);
@@ -587,7 +558,7 @@ describe("ensureOnboardingPluginInstalled", () => {
 
     expect(installProgress).toHaveBeenCalledWith("正在安装 Demo Plugin 插件...");
     expect(note).toHaveBeenCalledWith("无法启用 Demo Plugin：blocked by allowlist。", "插件安装");
-    expect(withPluginLifecycleLease).toHaveBeenCalledOnce();
+    expect(withPluginLifecycleLeaseAsync).toHaveBeenCalledOnce();
   });
 
   it("refuses non-skipped installs in Nix mode before package work", async () => {
@@ -605,82 +576,89 @@ describe("ensureOnboardingPluginInstalled", () => {
     expect(enablePluginInConfig).not.toHaveBeenCalled();
   });
 
-  it("uses a guarded npm-pack install override for the matching plugin id", async () => {
-    const archivePath = path.resolve("tmp/demo-plugin.tgz");
-    const cfg = installPolicyConfig();
-    installOverrides(
-      ["other-plugin", "npm:@demo/other@1.0.0"],
-      ["demo-plugin", `npm-pack:${archivePath}`],
-    );
-    installers.archive.mockResolvedValue(
-      installedPlugin({
-        targetDir: "/tmp/openclaw/extensions/demo-plugin",
-        npmTarballName: "demo-plugin-1.2.3.tgz",
-        npmResolution: {
-          resolvedSpec: "file:demo-plugin-1.2.3.tgz",
-          integrity: "sha512-demo",
-          shasum: "abc123",
-        },
-      }),
-    );
+  it.each(["npm-pack", "npm"] as const)(
+    "uses a guarded %s override without catalog trust",
+    async (kind) => {
+      const archivePath = path.resolve("tmp/demo-plugin.tgz");
+      const spec = "@openclaw/demo-plugin@2026.5.8";
+      const cfg = installPolicyConfig();
+      installOverrides(
+        ["other-plugin", "npm:@demo/other@1.0.0"],
+        ["demo-plugin", kind === "npm-pack" ? `npm-pack:${archivePath}` : `npm:${spec}`],
+      );
+      const installer = kind === "npm-pack" ? installers.archive : installers.npm;
+      installer.mockResolvedValue(
+        installedPlugin({
+          targetDir: "/tmp/openclaw/extensions/demo-plugin",
+          npmTarballName: "demo-plugin-1.2.3.tgz",
+          npmResolution: {
+            resolvedSpec: "file:demo-plugin-1.2.3.tgz",
+            integrity: "sha512-demo",
+            shasum: "abc123",
+          },
+        }),
+      );
 
-    const select = vi.fn(async () => "npm");
-    const result = await runInstall(
-      installEntry({ npmSpec: "@demo/plugin@1.2.3" }, { trustedSourceLinkedOfficialInstall: true }),
-      { select, note: vi.fn(), progress: progress() } as never,
-      { cfg, runtime: { log: vi.fn() } as never, workspaceDir: "/tmp/workspace" },
-    );
+      const select = vi.fn(async () => "npm");
+      const result = await runInstall(
+        installEntry(
+          { npmSpec: "@demo/plugin@1.2.3" },
+          { trustedSourceLinkedOfficialInstall: true },
+        ),
+        { select, note: vi.fn(), progress: progress() } as never,
+        { cfg, runtime: { log: vi.fn() } as never, workspaceDir: "/tmp/workspace" },
+      );
 
-    expect(select).not.toHaveBeenCalled();
-    expect(installers.npm).not.toHaveBeenCalled();
-    const [packCall] = firstCall(installers.archive);
-    expect(packCall).toMatchObject({ archivePath, expectedPluginId: "demo-plugin" });
-    expect(packCall.config).toBe(cfg);
-    expect(packCall).not.toHaveProperty("trustedSourceLinkedOfficialInstall");
-    expect(installRecord()).toEqual({
-      pluginId: "demo-plugin",
-      source: "npm",
-      spec: "file:demo-plugin-1.2.3.tgz",
-      sourcePath: archivePath,
-      installPath: "/tmp/openclaw/extensions/demo-plugin",
-      version: "1.2.3",
-      artifactKind: "npm-pack",
-      artifactFormat: "tgz",
-      npmIntegrity: "sha512-demo",
-      npmShasum: "abc123",
-      npmTarballName: "demo-plugin-1.2.3.tgz",
-    });
-    expect(result.status).toBe("installed");
-    expectDiscoveryInvalidated();
+      expect(select).not.toHaveBeenCalled();
+      expect(kind === "npm-pack" ? installers.npm : installers.archive).not.toHaveBeenCalled();
+      const call = requireCapturedPrompt(installer.mock.calls[0]?.[0]);
+      expect(call).toMatchObject({
+        ...(kind === "npm-pack" ? { archivePath } : { spec }),
+        expectedPluginId: "demo-plugin",
+      });
+      expect(call.config).toBe(cfg);
+      expect(call).not.toHaveProperty("trustedSourceLinkedOfficialInstall");
+      expect(installRecord()).toEqual({
+        pluginId: "demo-plugin",
+        source: "npm",
+        spec: kind === "npm-pack" ? "file:demo-plugin-1.2.3.tgz" : spec,
+        installPath: "/tmp/openclaw/extensions/demo-plugin",
+        version: "1.2.3",
+        ...(kind === "npm-pack"
+          ? {
+              sourcePath: archivePath,
+              artifactKind: "npm-pack",
+              artifactFormat: "tgz",
+              npmIntegrity: "sha512-demo",
+              npmShasum: "abc123",
+              npmTarballName: "demo-plugin-1.2.3.tgz",
+            }
+          : {}),
+      });
+      expect(result.status).toBe("installed");
+      expectDiscoveryInvalidated();
+    },
+  );
+
+  it("opens the source menu without waiting on ClawHub", async () => {
+    const select = vi.fn(async (_input: InstallPrompt) => "skip");
+    const cfg = { update: { channel: "beta" as const } };
+    const entry = installEntry({ clawhubSpec: "clawhub:demo-plugin" });
+    const result = await runInstall(entry, { select } as never, { cfg });
+    expect(result.status).toBe("skipped");
+    expect(select).toHaveBeenCalledOnce();
+    expect(fetchClawHubPackageDetail).not.toHaveBeenCalled();
   });
 
-  it("uses a guarded npm install override without official-trust flags", async () => {
-    installOverrides(
-      ["codex", "npm:@openclaw/codex@2026.5.8"],
-      ["other-plugin", "npm-pack:/tmp/other.tgz"],
+  it("installs from npm without contacting ClawHub", async () => {
+    installers.npm.mockResolvedValue(installedPlugin({ version: "1.2.3" }));
+    const result = await runInstall(
+      installEntry({ npmSpec: "@demo/plugin@1.2.3", clawhubSpec: "clawhub:demo-plugin" }),
+      { note: vi.fn(), progress: progress() } as never,
+      { cfg: { update: { channel: "beta" as const } }, promptInstall: false },
     );
-    installers.npm.mockResolvedValue(
-      installedPlugin({
-        pluginId: "codex",
-        targetDir: "/tmp/openclaw/extensions/codex",
-        version: "2026.5.8",
-      }),
-    );
-
-    await runInstall(
-      installEntry(
-        { npmSpec: "@openclaw/codex" },
-        { pluginId: "codex", label: "Codex", trustedSourceLinkedOfficialInstall: true },
-      ),
-      choose("npm", { note: vi.fn(), progress: progress() }),
-      { runtime: { log: vi.fn() } as never },
-    );
-
-    expect(npmCall().trustedSourceLinkedOfficialInstall).toBeUndefined();
-    expect(npmCall()).toMatchObject({
-      spec: "@openclaw/codex@2026.5.8",
-      expectedPluginId: "codex",
-    });
+    expect(result.status).toBe("installed");
+    expect(fetchClawHubPackageDetail).not.toHaveBeenCalled();
   });
 
   it("retries the operator ClawHub selector when no beta release is published", async () => {
@@ -804,7 +782,7 @@ describe("ensureOnboardingPluginInstalled", () => {
     let leaseActive = false;
     const cleanup = createDeferredCore();
     const aborted = createDeferredCore();
-    withPluginLifecycleLease.mockImplementationOnce(async (_options, run) => {
+    withPluginLifecycleLeaseAsync.mockImplementationOnce(async (_options, run) => {
       leaseActive = true;
       try {
         return await run();
@@ -1047,6 +1025,88 @@ describe("ensureOnboardingPluginInstalled", () => {
       );
     }));
 
+  it.each([undefined, "dev"] as const)(
+    "keeps an unrelated checkout out of automatic official installs on %s",
+    (channel) =>
+      withTestDir({ prefix: "openclaw-official-local-choice-" }, async (temp) => {
+        const { workspaceDir } = await localWorkspace(temp);
+        installers.npm.mockResolvedValueOnce(installedPlugin({}));
+        const result = await runInstall(
+          installEntry(
+            { localPath: "plugins/demo", npmSpec: "@demo/plugin@1.2.3", defaultChoice: "local" },
+            { trustedSourceLinkedOfficialInstall: true },
+          ),
+          choose("npm", { progress: progress(), note: vi.fn(async () => {}) }),
+          {
+            cfg: channel ? { update: { channel } } : {},
+            promptInstall: false,
+            workspaceDir,
+          },
+        );
+        expect(result.installed).toBe(true);
+        expect(installRecord()).toMatchObject({ source: "npm", spec: "@demo/plugin@1.2.3" });
+        expect(result.cfg.plugins?.load?.paths).toBeUndefined();
+      }),
+  );
+
+  it("prefers the selected development source for automatic official local installs", () =>
+    withTestDir({ prefix: "openclaw-official-source-choice-" }, async (temp) => {
+      const { workspaceDir } = await localWorkspace(temp);
+      const sourceRoot = path.join(temp, "source");
+      const sourcePlugin = path.join(sourceRoot, "plugins", "demo");
+      await fs.mkdir(sourcePlugin, { recursive: true });
+      await fs.mkdir(path.join(sourceRoot, "src"));
+      await fs.mkdir(path.join(sourceRoot, "extensions"));
+      await fs.writeFile(path.join(sourceRoot, "package.json"), '{"name":"openclaw"}');
+      vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", sourceRoot);
+      const result = await runInstall(
+        installEntry(
+          { localPath: "plugins/demo", npmSpec: "@demo/plugin@1.2.3", defaultChoice: "local" },
+          { trustedSourceLinkedOfficialInstall: true },
+        ),
+        choose("local"),
+        { promptInstall: false, workspaceDir },
+      );
+      expect(result.installed).toBe(true);
+      expect(installRecord()).toMatchObject({
+        source: "path",
+        installPath: await fs.realpath(sourcePlugin),
+      });
+      expect(installers.npm).not.toHaveBeenCalled();
+    }));
+
+  it("keeps an explicitly selected local path available for an official catalog entry", () =>
+    withTestDir({ prefix: "openclaw-official-explicit-local-" }, async (temp) => {
+      const { workspaceDir, realPluginDir } = await localWorkspace(temp);
+      const result = await runInstall(
+        installEntry(
+          { localPath: "plugins/demo", npmSpec: "@demo/plugin@1.2.3", defaultChoice: "local" },
+          { trustedSourceLinkedOfficialInstall: true },
+        ),
+        choose("local"),
+        { workspaceDir },
+      );
+      expect(result.installed).toBe(true);
+      expect(installRecord()).toMatchObject({ source: "path", installPath: realPluginDir });
+    }));
+
+  it("asks before using an unrelated local-only official entry", () =>
+    withTestDir({ prefix: "openclaw-official-local-only-" }, async (temp) => {
+      const { workspaceDir } = await localWorkspace(temp);
+      const select = vi.fn(async () => "skip" as const);
+      const result = await runInstall(
+        installEntry(
+          { localPath: "plugins/demo", defaultChoice: "local" },
+          { trustedSourceLinkedOfficialInstall: true },
+        ),
+        { select } as never,
+        { autoConfirmSingleSource: true, workspaceDir },
+      );
+      expect(result).toEqual(notInstalled("skipped"));
+      expect(select).toHaveBeenCalledOnce();
+      expect(recordPluginInstall).not.toHaveBeenCalled();
+    }));
+
   it.each([
     ["beta selection", true, false, "@demo/plugin"],
     ["npm fallback", false, true, "@demo/plugin@1.2.3"],
@@ -1149,4 +1209,3 @@ describe("ensureOnboardingPluginInstalled", () => {
       expect(recordPluginInstall).not.toHaveBeenCalled();
     }));
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

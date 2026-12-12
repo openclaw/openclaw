@@ -1,4 +1,5 @@
 import type { ExpectedWorkerBuild } from "../../worker/worker-build-identity.js";
+import type { TransferArtifact } from "./artifact-transfer-service.js";
 
 export type WorkerBundleArtifact = ExpectedWorkerBuild & {
   install: "bundle";
@@ -20,10 +21,19 @@ export type NodeBootstrapArtifact = Readonly<{
   tarballBytes: number;
   openclawVersion: string;
   buildId: string;
+  manifestSha256?: string;
+  install?: "bundle" | "npm";
+  /** Qualified dependency targets carried by a bundle archive. */
+  platforms?: readonly { platform: string; arch: string }[];
   enabledPluginIds: readonly string[];
+  /** Starts with the archive; only installation waits for this best-effort result. */
+  installLock?: Promise<TransferArtifact | undefined>;
 }>;
 
+export type NodeBootstrapTarget = { platform: string; arch?: string };
+
 export type NodeBootstrapArtifactOptions = {
+  install?: "bundle" | "npm";
   packageRoot: string;
   runningBuildId: string | null;
   plugins: readonly { id: string; root: string }[];

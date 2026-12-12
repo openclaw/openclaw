@@ -7,32 +7,28 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GitHubPublicationRow as PublicationRow } from "../state/github-publication-read.types.js";
-import { readGitHubPublicationSessionLifecycleInWorker } from "../state/github-publication-session-lifecycles.js";
+import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
 import {
   assertExpectedSharedGitHubPublisher,
   prepareCurrentGitHubPublicationIdentity,
-  readGitHubPublicationWorktreeOwner,
-  type PublicationSessionIdentity,
   prepareGitHubPublicationSession,
+  readGitHubPublicationWorktreeOwner,
 } from "./github-publication-availability.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
-import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
   projectGitHubPublicationResult as publicationResult,
 } from "./github-publication-receipt.js";
-import { readGitHubPublicationRequestInWorker } from "./github-publication-recovery.js";
 import { insertGitHubPublicationRequestAsync } from "./github-publication-request-async.js";
 import {
   isGitHubPublicationRequesterV2,
   type GitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
+import type { PublicationSessionIdentity } from "./github-publication-session.types.js";
 import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
 import {
   deferGitHubPublicationRequestsAsync,
-  listGitHubPublicationsForClaimAsync,
   listSharedGitHubPublicationsAsync,
   listUnreportedPersonalGitHubPublicationsAsync,
   readGitHubPublicationRequestAsync,
@@ -99,101 +95,54 @@ export function createGitHubPublicationCoordinatorMethods(params: {
   ) => Promise<SessionGitHubPublicationResult>;
   getCommittedRuntimeConfig: () => import("../config/types.openclaw.js").OpenClawConfig;
   signal: AbortSignal;
-  sameWorktree: (
-    row: PublicationRow,
-    worktree: Awaited<ReturnType<typeof readGitHubPublicationWorktreeOwner>>["worktree"],
-  ) => boolean;
   processRow: (
-    initial: PublicationRow,
-    validateExecution: () => boolean,
-    assertInvocationCurrent?: () => void,
-    invocationSignal?: AbortSignal,
+    row: PublicationRow,
+    admittedRequester?: GitHubPublicationRequesterV2,
   ) => Promise<SessionGitHubPublicationResult>;
   recordRequestingRun: (requestId: string, runId: string) => void;
 }) {
-  const { sameWorktree, processRow } = params;
+  const { processRow } = params;
   const requestForSession = async (
     input: GitHubPublicationSessionRequestV2,
   ): Promise<SessionGitHubPublicationResult> => {
     if (input.selection?.source === "personal") {
       throw new Error("My GitHub publication requires direct personal authorization.");
     }
-    const expected = input.selection?.expected;
-    const assertRequester = input.requester.assertCurrent;
     if (!input.sessionKey) {
       throw new Error("GitHub publication requires an authoritative session.");
     }
-    assertRequester();
-    // Inline processing completes during the requesting run's tool call; its
-    // transcript notice belongs to that run rather than splitting the turn.
-    const processDuringRun = (row: PublicationRow, validateExecution: () => boolean) => {
+    const expected = input.selection?.expected;
+    // Step 1: one request row. A request inside its own run publishes within that tool call.
+    const processDuringRun = async (row: PublicationRow) => {
       if (input.expectedRunId) {
         params.recordRequestingRun(row.request_id, input.expectedRunId);
       }
-      return processRow(
-        row,
-        validateExecution,
-        input.requester.assertInvocationCurrent,
-        input.requester.signal,
-      );
+      return await processRow(row, input.requester);
     };
-    using selectedSession = await prepareGitHubPublicationSession(input.sessionKey, {
+    using selected = await prepareGitHubPublicationSession(input.sessionKey, {
       cfg: params.getCommittedRuntimeConfig(),
       agentId: input.agentId,
-      assertCurrent: params.assertCurrent,
     });
-    const initialLoaded = selectedSession.loaded;
-    const sessionId = initialLoaded.entry?.sessionId;
+    const loaded = selected.loaded;
+    const sessionId = loaded.entry?.sessionId;
     if (!sessionId) {
       throw new Error("GitHub publication session changed.");
     }
-    const initialAuthority = await readGitHubPublicationWorktreeOwner({
+    using owner = await readGitHubPublicationWorktreeOwner({
+      allowExistingPullRequest: true,
       sessionId,
       sessionKey: input.sessionKey,
       agentId: input.agentId,
     });
-    using _ = { [Symbol.dispose]: () => initialAuthority.release() };
-
-    const loaded = initialAuthority.loaded;
-    const lifecycleRevision = loaded.entry?.lifecycleRevision ?? null;
-    const session = {
-      sessionId,
-      sessionKey: loaded.canonicalKey,
-      agentId: input.agentId,
-      lifecycleRevision,
-    };
+    const { worktree } = owner;
     const placement = await params.placements.getAsync(sessionId);
-    assertRequester();
-    const validateLocalExecution = () => {
-      const current = params.placements.get(sessionId);
-      return (!current || current.state === "local") && !current?.turnClaim;
-    };
-    const capturePlacement = placement
-      ? {
-          state: placement.state,
-          generation: placement.generation,
-          updatedAtMs: placement.updatedAtMs,
-        }
-      : null;
-    const assertCaptureAuthority = () => {
-      assertRequester();
-      initialAuthority.assertCurrent();
-      const current = params.placements.get(sessionId);
-      const unchanged = capturePlacement
-        ? current?.state === capturePlacement.state &&
-          current.generation === capturePlacement.generation &&
-          current.updatedAtMs === capturePlacement.updatedAtMs &&
-          !current.turnClaim
-        : current === undefined;
-      if (!unchanged) {
-        throw new Error("GitHub publication session authority changed during snapshot.");
-      }
-    };
     const claim = placement ? exactClaimForPlacement(placement) : undefined;
-    if (claim && input.expectedRunId && claim.runId === input.expectedRunId) {
-      const claimRequest = {
+    const requestingClaim =
+      claim && input.expectedRunId && claim.runId === input.expectedRunId ? claim : undefined;
+    if (requestingClaim) {
+      const accepted = await params.requestForClaimV2({
         expectedPublisher: expected,
-        claim,
+        claim: requestingClaim,
         sessionKey: loaded.canonicalKey,
         agentId: input.agentId,
         idempotencyKey: input.idempotencyKey,
@@ -201,17 +150,16 @@ export function createGitHubPublicationCoordinatorMethods(params: {
         ...(input.title ? { title: input.title } : {}),
         ...(input.body ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),
-      };
-      const accepted = await params.requestForClaimV2(claimRequest);
-      assertRequester();
+      });
+      // Step 2: a worker turn publishes after its accepted result returns.
       if (placement?.state !== "local") {
         return accepted;
       }
-      const row = await readGitHubPublicationRequestInWorker(accepted.requestId);
+      const row = await readGitHubPublicationRequestAsync({ requestId: accepted.requestId });
       if (!row) {
         throw new Error("GitHub publication request disappeared.");
       }
-      return await processDuringRun(row, () => params.placements.validateTurnClaim(claim));
+      return await processDuringRun(row);
     }
     if (claim && placement?.state === "local") {
       throw new Error(
@@ -220,10 +168,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
           : "GitHub publication cannot join another active session turn.",
       );
     }
-    const deferred = placement !== undefined && placement.state !== "local";
-    const worktreeOwner = initialAuthority;
-    const { worktree } = worktreeOwner;
-    assertRequester();
     const existing = await readGitHubPublicationRequestAsync({
       sessionId,
       idempotencyKey: input.idempotencyKey,
@@ -239,7 +183,14 @@ export function createGitHubPublicationCoordinatorMethods(params: {
           : (input.draft ?? false),
     });
     if (existing) {
-      if (existing.request_digest !== requestDigest || !sameWorktree(existing, worktree)) {
+      if (
+        existing.request_digest !== requestDigest ||
+        existing.worktree_id !== worktree.id ||
+        // A finished request returns its receipt even if a first publication renamed its branch.
+        (existing.status !== "published" &&
+          existing.status !== "failed" &&
+          existing.branch !== owner.publicationBranch)
+      ) {
         throw new Error("GitHub publication idempotency key was reused.");
       }
       if (existing.status === "published" || existing.status === "failed") {
@@ -247,110 +198,62 @@ export function createGitHubPublicationCoordinatorMethods(params: {
         assertExpectedSharedGitHubPublisher(expected, result.publisher!);
         return result;
       }
-      const lifecycle = await readGitHubPublicationSessionLifecycleInWorker({
-        publicationKind: "shared",
-        requestId: existing.request_id,
-      }).catch((cause: unknown) => {
-        throw new GitHubPublicationRecoveryPendingError(
-          "GitHub publication requester metadata is unavailable; retry the existing request.",
-          { cause },
-        );
-      });
-      input.requester.assertInvocationCurrent();
-      if (!lifecycle || lifecycle.lifecycle_revision !== lifecycleRevision) {
-        return await processDuringRun(existing, validateLocalExecution);
-      }
+      // A pending replay goes through the store, which refuses a different requester.
     }
-    assertRequester();
     const identity = await prepareCurrentGitHubPublicationIdentity(input.agentId);
-    assertRequester();
     assertExpectedSharedGitHubPublisher(
       expected,
       { source: identity.source, ...identity.account },
-      existing
-        ? undefined
-        : {
-            idempotencyKey: input.idempotencyKey,
-            hasRequest: () => Boolean(existing),
-          },
+      existing ? undefined : { idempotencyKey: input.idempotencyKey, hasRequest: () => false },
     );
-    const insertSessionRequest = async (snapshot?: {
-      sourceHeadCommit: string;
-      sourceIndexTree: string;
-      workspaceTree: string;
-    }): Promise<PublicationRow> => {
-      const now = Date.now();
-      const requestId = randomUUID();
-      assertRequester();
-      {
-        worktreeOwner.assertCurrent();
-        const source = await input.requester.prepareSource({
-          agentId: session.agentId,
-          sessionKey: session.sessionKey,
+    const lifecycleRevision = loaded.entry?.lifecycleRevision ?? null;
+    const source = await input.requester.prepareSource({
+      agentId: input.agentId,
+      sessionKey: loaded.canonicalKey,
+      sessionId,
+      lifecycleRevision,
+      worktreeId: worktree.id,
+    });
+    let row: PublicationRow;
+    try {
+      bindGitHubPublicationSourceLifetime(source, params.signal);
+      row = await insertGitHubPublicationRequestAsync(
+        {
+          request: {
+            sessionKey: loaded.canonicalKey,
+            agentId: input.agentId,
+            idempotencyKey: input.idempotencyKey,
+            title: input.title,
+            body: input.body,
+            draft: input.draft ?? false,
+          },
+          requestId: input.requester.snapshot.origin
+            ? deriveGitHubPublicationTaskId(input.requester.snapshot.origin, input.idempotencyKey)
+            : randomUUID(),
+          requestDigest,
+          now: Date.now(),
+          identity: {
+            source: identity.source,
+            profileId: identity.profileId,
+            account: identity.account,
+          },
+          worktree: {
+            id: worktree.id,
+            repoFingerprint: worktree.repoFingerprint,
+            branch: owner.publicationBranch,
+          },
           sessionId,
           lifecycleRevision,
-          worktreeId: worktree.id,
-        });
-        try {
-          assertRequester();
-          worktreeOwner.assertCurrent();
-          if (snapshot) {
-            assertCaptureAuthority();
-          }
-          bindGitHubPublicationSourceLifetime(source, params.signal);
-          return await insertGitHubPublicationRequestAsync(
-            {
-              request: {
-                sessionKey: loaded.canonicalKey,
-                agentId: input.agentId,
-                idempotencyKey: input.idempotencyKey,
-                title: input.title,
-                body: input.body,
-                draft: input.draft ?? false,
-              },
-              requestId,
-              requestDigest,
-              now,
-              identity: {
-                source: identity.source,
-                profileId: identity.profileId,
-                account: identity.account,
-              },
-              worktree: {
-                id: worktree.id,
-                repoFingerprint: worktree.repoFingerprint,
-                branch: worktree.branch,
-              },
-              sessionId,
-              lifecycleRevision,
-              requester: input.requester.snapshot,
-              snapshot,
-            },
-            source,
-          );
-        } finally {
-          await source.release();
-        }
-      }
-    };
-    if (deferred) {
-      worktreeOwner.assertCurrent();
-      return publicationResult(await insertSessionRequest());
+          requester: input.requester.snapshot,
+        },
+        source,
+      );
+    } finally {
+      await source.release();
     }
-    const snapshot =
-      existing?.source_head_commit && existing.source_index_tree && existing.workspace_tree
-        ? {
-            sourceHeadCommit: existing.source_head_commit,
-            sourceIndexTree: existing.source_index_tree,
-            workspaceTree: existing.workspace_tree,
-          }
-        : await captureGitHubPublicationWorkspaceSnapshot({
-            cwd: worktree.path,
-            assertCurrent: assertCaptureAuthority,
-          });
-    assertCaptureAuthority();
-    const row = await insertSessionRequest(snapshot);
-    return await processDuringRun(row, validateLocalExecution);
+    return placement && placement.state !== "local"
+      ? publicationResult(row)
+      : await processDuringRun(row);
   };
 
   return {
@@ -362,46 +265,36 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       return requestForSession(input);
     },
 
-    async resumeSessionRequests(isStopping?: () => boolean): Promise<void> {
-      if (isStopping?.()) {
+    /** Step 8: re-run pending rows from the identity check. Push and PR lookup are idempotent. */
+    async resumeSessionRequests(isStopping?: () => boolean, requestId?: string): Promise<void> {
+      const pendingRows = await listSharedGitHubPublicationsAsync({
+        claimNull: true,
+        pending: true,
+      });
+      const rows = requestId
+        ? pendingRows.filter((row) => row.request_id === requestId)
+        : pendingRows;
+      if (isStopping?.() || rows.length === 0) {
         return;
       }
-      const rows = await listSharedGitHubPublicationsAsync({ claimNull: true, pending: true });
-      params.assertCurrent();
-      if (isStopping?.()) {
-        return;
-      }
-      const pending = new Set(
+      const awaitingResults = new Set(
         (await params.placements.listPendingWorkspaceResultsAsync()).map(
           (result) => result.sessionId,
         ),
       );
-      const failures: Error[] = [];
-      const blockedWorktrees = new Set<string>();
-      if (isStopping?.()) {
-        return;
-      }
       const placements = await params.placements.getManyAsync(rows.map((row) => row.session_id));
+      const failures: Error[] = [];
       for (const row of rows) {
         if (isStopping?.()) {
           break;
         }
-        if (
-          blockedWorktrees.has(row.worktree_id) ||
-          pending.has(row.session_id) ||
-          placements.get(row.session_id)?.turnClaim
-        ) {
+        // Step 2: a running turn or an unaccepted worker result publishes later.
+        if (awaitingResults.has(row.session_id) || placements.get(row.session_id)?.turnClaim) {
           continue;
         }
         try {
-          // An executing publication keeps its custody through durable settlement.
-          await processRow(row, () => {
-            const placement = params.placements.get(row.session_id);
-            return !placement?.turnClaim && !pending.has(row.session_id);
-          });
+          await processRow(row);
         } catch (error) {
-          // Later requests for this checkout must not overtake its unfinished Git transaction.
-          blockedWorktrees.add(row.worktree_id);
           failures.push(
             new Error(`Publication ${row.request_id}: ${formatErrorMessage(error)}`, {
               cause: error,
@@ -409,41 +302,9 @@ export function createGitHubPublicationCoordinatorMethods(params: {
           );
         }
       }
-      // A recoverable index transaction retains its receipt, not the entire queue.
-      // Report failures after every independent request has had its turn.
       if (failures.length > 0) {
         throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
       }
-    },
-
-    async processClaim(claim: WorkerSessionTurnClaim): Promise<SessionGitHubPublicationResult[]> {
-      const rows = await listGitHubPublicationsForClaimAsync(claim);
-      await deferGitHubPublicationRequestsAsync(
-        { kind: "claimMissingSnapshot", claim },
-        params.assertCurrent,
-      );
-      const results: SessionGitHubPublicationResult[] = [];
-      for (const row of rows) {
-        if (!row.source_head_commit || !row.source_index_tree || !row.workspace_tree) {
-          continue;
-        }
-        await params.placements.prepareWorkspaceResultClaim(claim);
-        results.push(
-          await processRow(row, () => params.placements.validateWorkspaceResultClaim(claim)),
-        );
-      }
-      const deferred = await listSharedGitHubPublicationsAsync({
-        sessionId: claim.sessionId,
-        claimNull: true,
-        status: "requested",
-      });
-      for (const row of deferred) {
-        await params.placements.prepareWorkspaceResultClaim(claim);
-        results.push(
-          await processRow(row, () => params.placements.validateWorkspaceResultClaim(claim)),
-        );
-      }
-      return results;
     },
 
     async deferOrphanedRequestsAsync(): Promise<void> {
@@ -453,7 +314,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     async listUnreportedResultsAsync() {
       const personal = await listUnreportedPersonalGitHubPublicationsAsync();
       const shared = await listSharedGitHubPublicationsAsync({ pending: false, unreported: true });
-      params.assertCurrent();
       return [
         ...personal,
         ...shared.map((row) => ({
@@ -484,30 +344,9 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     async latestShared(
       session: PublicationSessionIdentity,
       idempotencyKey?: string,
-      isSuperseded?: (
-        snapshot: Pick<
-          PublicationRow,
-          "repository" | "branch" | "source_head_commit" | "workspace_tree"
-        >,
-      ) => Promise<boolean>,
       preparedRead?: Parameters<typeof readSharedGitHubPublication>[2],
     ): Promise<SessionGitHubStatusResult | null> {
       const row = await readSharedGitHubPublication(session, { idempotencyKey }, preparedRead);
-      // Discovery offers recovery for current work, not a failure whose accepted
-      // snapshot has since been published. Exact-key and by-id history stay intact.
-      if (
-        row?.status === "failed" &&
-        idempotencyKey === undefined &&
-        isSuperseded &&
-        (await isSuperseded({
-          repository: row.repository,
-          branch: row.branch,
-          source_head_commit: row.source_head_commit,
-          workspace_tree: row.workspace_tree,
-        }))
-      ) {
-        return null;
-      }
       return row ? { result: publicationResult(row), confirmation: null } : null;
     },
 

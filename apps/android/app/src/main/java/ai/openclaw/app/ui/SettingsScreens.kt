@@ -23,14 +23,18 @@ import ai.openclaw.app.LocationMode
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NotificationPackageFilterMode
 import ai.openclaw.app.SensitiveFeatureConfig
+import ai.openclaw.app.TalkLaunchRoute
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.appLanguageRowSubtitle
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.appearanceAccentPreferenceValue
 import ai.openclaw.app.chat.ChatPendingToolCall
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gatewayExecApprovalTextForDisplay
 import ai.openclaw.app.gatewayTalkSetupDescription
 import ai.openclaw.app.gatewayTalkSetupStatusText
@@ -47,6 +51,7 @@ import ai.openclaw.app.node.DeviceNotificationListenerService
 import ai.openclaw.app.photoReadPermissionsForRequest
 import ai.openclaw.app.reconcileRestoredAction
 import ai.openclaw.app.setAppLanguage
+import ai.openclaw.app.ui.chat.isOnDeviceDictationAvailable
 import ai.openclaw.app.ui.design.ClawAgentAvatar
 import ai.openclaw.app.ui.design.ClawIconBadge
 import ai.openclaw.app.ui.design.ClawListItem
@@ -70,6 +75,7 @@ import ai.openclaw.app.ui.design.agentAvatarSource
 import ai.openclaw.app.ui.design.badgeInitials
 import ai.openclaw.app.uppercaseFirstGraphemeOrNull
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.audioInputDeviceOptionFromKey
 import android.Manifest
@@ -105,6 +111,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -140,6 +149,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -158,6 +168,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -194,8 +206,8 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.NodesDevices -> NodesDevicesSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Channels -> ChannelsSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Dreaming -> DreamingSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Channels -> ChannelsSettingsScreen(state = viewModel.channelsState.collectAsState().value, isConnected = viewModel.isConnected.collectAsState().value, onRefresh = viewModel::refreshChannels, onBack = onBack)
+    SettingsRoute.Dreaming -> DreamingSettingsScreen(state = viewModel.dreamingState.collectAsState().value, isConnected = viewModel.isConnected.collectAsState().value, onRefresh = viewModel::refreshDreaming, onBack = onBack)
     SettingsRoute.Terminal -> TerminalSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Desktop -> DesktopScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Notifications -> NotificationSettingsScreen(viewModel = viewModel, onBack = onBack)
@@ -637,6 +649,7 @@ private fun VoiceSettingsScreen(
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
+  val dictationAvailable = remember(context) { isOnDeviceDictationAvailable(context) }
   val speakerEnabled by viewModel.speakerEnabled.collectAsState()
   val preferredAudioInputDevice by viewModel.preferredAudioInputDevice.collectAsState()
   val voiceCaptureMode by viewModel.voiceCaptureMode.collectAsState()
@@ -651,7 +664,8 @@ private fun VoiceSettingsScreen(
   val voiceWakeLastCommand by viewModel.voiceWakeLastTriggeredCommand.collectAsState()
   val voiceWakeWordsSaving by viewModel.voiceWakeWordsSaving.collectAsState()
   val voiceWakeWordsNoticeText by viewModel.voiceWakeWordsNoticeText.collectAsState()
-  var wakeWordDrafts by remember(voiceWakeWords) {
+  val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+  var wakeWordDrafts by remember(activeGatewayStableId, voiceWakeWords) {
     mutableStateOf(voiceWakeWords)
   }
   var audioInputDevices by remember { mutableStateOf<List<AudioInputDeviceOption>>(emptyList()) }
@@ -692,7 +706,7 @@ private fun VoiceSettingsScreen(
               title = nativeString("Listen for wake words"),
               subtitle =
                 if (voiceWakeAvailable) {
-                  nativeString("Runs on-device while OpenClaw is visible.")
+                  nativeString("Runs on-device, including in the background while the node service has microphone access.")
                 } else {
                   nativeString("On-device speech recognition is unavailable.")
                 },
@@ -763,11 +777,41 @@ private fun VoiceSettingsScreen(
         }
       }
       Text(text = nativeString("Talk Provider Setup"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-      Column(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
-        VoiceSetupReadinessRow(title = nativeString("Realtime Talk"), state = talkSetupReadiness.realtimeTalk, icon = Icons.Default.GraphicEq)
-        VoiceSetupReadinessRow(title = nativeString("Dictation"), state = talkSetupReadiness.dictation, icon = Icons.Default.Mic)
-      }
+      VoiceSetupReadinessRow(title = nativeString("Realtime Talk"), state = talkSetupReadiness.realtimeTalk, icon = Icons.Default.GraphicEq)
+      Text(text = nativeString("Status chimes"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+      SettingsTogglePanel(
+        rows =
+          TalkChime.entries.map { cue ->
+            val checked by viewModel.talkChimeEnabled(cue).collectAsState()
+            val (title, subtitle) =
+              when (cue) {
+                TalkChime.Listening -> nativeString("Listening") to nativeString("When Talk first opens the microphone.")
+                TalkChime.CallEnd -> nativeString("Call end") to nativeString("When a call ends normally.")
+                TalkChime.ReadyForReply -> nativeString("Ready for reply") to nativeString("After a spoken reply in turn-based Talk. Realtime Talk is always listening.")
+              }
+            SettingsToggleRow(
+              title = title,
+              subtitle = subtitle,
+              icon = Icons.AutoMirrored.Filled.VolumeUp,
+              checked = checked,
+              onCheckedChange = { viewModel.setTalkChimeEnabled(cue, it) },
+              enabled = cue != TalkChime.ReadyForReply || talkSetupReadiness.talkLaunchRoute != TalkLaunchRoute.Realtime,
+            )
+          },
+      )
       Text(text = nativeString("Microphone"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+      VoiceSetupActionRow(
+        title = nativeString("Dictation"),
+        subtitle =
+          if (dictationAvailable) {
+            nativeString("On-device speech recognition is available.")
+          } else {
+            nativeString("On-device speech recognition is unavailable.")
+          },
+        icon = Icons.Default.Mic,
+        statusText = if (dictationAvailable) nativeString("Available") else nativeString("Unavailable"),
+        ready = dictationAvailable,
+      )
       AudioInputDevicePanel(
         devices = audioInputDevices,
         preferredDeviceKey = preferredAudioInputDevice,
@@ -800,7 +844,10 @@ private fun AudioInputDevicePanel(
   val preferredAvailable = devices.any { it.key == preferredDeviceKey }
   val unavailablePreferredDevice =
     preferredDeviceKey?.takeUnless { preferredAvailable }?.let(::audioInputDeviceOptionFromKey)
-  ClawPanel(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+  ClawPanel(
+    modifier = Modifier.selectableGroup(),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
     AudioInputDeviceRow(
       title = nativeString("Automatic"),
       subtitle =
@@ -849,9 +896,15 @@ private fun AudioInputDeviceRow(
     title = title,
     subtitle = subtitle,
     metadata = nativeString("Next session").takeIf { pending },
+    modifier =
+      Modifier.selectable(
+        selected = selected,
+        enabled = onClick != null,
+        role = Role.RadioButton,
+        onClick = onClick ?: {},
+      ),
     leading = { ClawIconBadge(Icons.Default.Mic) },
-    trailing = if (selected) ({ SettingsSelectionCheck() }) else null,
-    onClick = onClick,
+    trailing = if (selected) ({ Box(Modifier.clearAndSetSemantics {}) { SettingsSelectionCheck() } }) else null,
   )
 }
 
@@ -1005,6 +1058,9 @@ private fun NotificationSettingsScreen(
       )
     }
   var listenerEnabled by remember { mutableStateOf(DeviceNotificationListenerService.isAccessEnabled(context)) }
+  val sessions by viewModel.chatSessions.collectAsState()
+  val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+  var alertSessionKey by remember(activeGatewayStableId) { mutableStateOf(viewModel.notificationForwardingSessionKey()) }
 
   RefreshOnResume(lifecycleOwner, context) {
     listenerEnabled = DeviceNotificationListenerService.isAccessEnabled(context)
@@ -1036,7 +1092,16 @@ private fun NotificationSettingsScreen(
     SettingsTogglePanel(
       rows =
         listOf(
-          SettingsToggleRow(nativeString("Forward Notifications"), if (enabled) nativeString("OpenClaw can receive selected alerts.") else nativeString("Alerts stay on this phone."), Icons.Default.Notifications, enabled, ::setForwarding),
+          SettingsToggleRow(
+            nativeString("Forward Notifications"),
+            when (mode) {
+              NotificationPackageFilterMode.Blocklist -> nativeString("Send alert previews from unblocked apps to OpenClaw.")
+              NotificationPackageFilterMode.Allowlist -> nativeString("Send alert previews only from apps you choose.")
+            },
+            Icons.Default.Notifications,
+            enabled,
+            ::setForwarding,
+          ),
           SettingsToggleRow(
             nativeString("Quiet Hours"),
             nativeString("\$quietStart to \$quietEnd", quietStart, quietEnd),
@@ -1091,6 +1156,56 @@ private fun NotificationSettingsScreen(
         )
       },
     )
+    if (activeGatewayStableId != null) {
+      NotificationDestinationPanel(
+        sessions = sessions,
+        selectedKey = alertSessionKey,
+        onSelectedKeyChange = { key ->
+          viewModel.setNotificationForwardingSessionKey(key)
+          alertSessionKey = viewModel.notificationForwardingSessionKey()
+        },
+      )
+    }
+  }
+}
+
+@Composable
+private fun NotificationDestinationPanel(
+  sessions: List<ChatSessionEntry>,
+  selectedKey: String?,
+  onSelectedKeyChange: (String?) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val mainThread = nativeString("Main thread")
+  val selectedTitle =
+    selectedKey?.let { key -> sessions.firstOrNull { it.key == key }?.let { sessionPresentationTitle(it) { mainThread } } ?: key }
+  ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
+    Text(text = nativeString("Send Alerts To"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+    Text(text = selectedTitle ?: mainThread, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Box(modifier = Modifier.weight(1f)) {
+        ClawSecondaryButton(
+          text = nativeString("Choose Thread"),
+          onClick = { expanded = true },
+          modifier = Modifier.fillMaxWidth(),
+          enabled = sessions.isNotEmpty(),
+        )
+        FoldAwareDropdownMenu(
+          expanded = expanded,
+          onDismissRequest = { expanded = false },
+          items =
+            sessions.map { session ->
+              FoldAwareMenuItem(session.key, sessionPresentationTitle(session) { mainThread }, {
+                expanded = false
+                onSelectedKeyChange(session.key)
+              })
+            },
+        )
+      }
+      if (selectedKey != null) {
+        ClawSecondaryButton(text = nativeString("Use Main Thread"), onClick = { onSelectedKeyChange(null) }, modifier = Modifier.weight(1f))
+      }
+    }
   }
 }
 
@@ -1164,12 +1279,12 @@ private fun NotificationPackageAppRow(
       Modifier
         .fillMaxWidth()
         .heightIn(min = ClawTheme.spacing.row)
-        .clickable { onSelectedChange(!selected) }
+        .toggleable(value = selected, role = Role.Switch, onValueChange = onSelectedChange)
         .padding(vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
   ) {
-    ClawTextBadge(text = notificationAppBadge(app.label))
+    ClawTextBadge(text = notificationAppBadge(app.label), modifier = Modifier.clearAndSetSemantics {})
     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
       Text(
         text = app.label,
@@ -1186,7 +1301,7 @@ private fun NotificationPackageAppRow(
         overflow = TextOverflow.Ellipsis,
       )
     }
-    Switch(checked = selected, onCheckedChange = onSelectedChange)
+    Switch(checked = selected, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
   }
 }
 
@@ -1528,8 +1643,12 @@ private fun GatewaySettingsScreen(
   var showDiscovery by rememberSaveable { mutableStateOf(false) }
   var showManual by rememberSaveable { mutableStateOf(false) }
   var showSetupCodeHelp by remember { mutableStateOf(false) }
+  var pendingGatewayReview by remember { mutableStateOf<GatewayConnectPlan?>(null) }
   var pendingSetupResetPlan by remember { mutableStateOf<GatewayConnectPlan?>(null) }
   var pendingForgetStableId by remember { mutableStateOf<String?>(null) }
+  var pendingProxyStableId by remember { mutableStateOf<String?>(null) }
+  var proxySaving by remember { mutableStateOf(false) }
+  var proxySaveFailure by remember { mutableStateOf<GatewayProxySaveResult?>(null) }
   var pendingRenameStableId by rememberSaveable { mutableStateOf<String?>(null) }
   val renameScope = rememberCoroutineScope()
   val transport =
@@ -1540,10 +1659,62 @@ private fun GatewaySettingsScreen(
       )
     }
 
+  pairedGateways.firstOrNull { it.stableId == pendingProxyStableId }?.let { entry ->
+    val endpoint =
+      GatewayEndpoint(
+        stableId = entry.stableId,
+        name = entry.displayName,
+        host = entry.host.orEmpty(),
+        port = entry.port ?: 443,
+        tlsEnabled = entry.tls,
+        contextPath = entry.contextPath,
+      )
+
+    fun saveProxyLogin(credentials: GatewayProxyCredentials?) {
+      proxySaving = true
+      proxySaveFailure = null
+      renameScope.launch {
+        val result = viewModel.saveGatewayProxyCredentials(endpoint, credentials)
+        proxySaving = false
+        if (result == GatewayProxySaveResult.SAVED) pendingProxyStableId = null else proxySaveFailure = result
+      }
+    }
+    val principal = viewModel.gatewayProxyPrincipal(endpoint.stableId)
+    GatewayProxyCredentialDialog(
+      endpoint = endpoint,
+      username = principal?.username.orEmpty(),
+      configured = viewModel.hasGatewayProxyCredentials(endpoint.stableId),
+      onCancel = { pendingProxyStableId = null },
+      onSave = ::saveProxyLogin,
+      onRemove = { saveProxyLogin(null) },
+      saveLabel = nativeString("Save"),
+      saving = proxySaving,
+      error =
+        when (proxySaveFailure) {
+          GatewayProxySaveResult.ACCOUNT_LOCKED -> gatewayProxyAccountLockedMessage()
+          GatewayProxySaveResult.FAILED -> nativeString("Could not save proxy login. Try again.")
+          GatewayProxySaveResult.SAVED, null -> null
+        },
+      usernameLocked = principal?.locked == true,
+    )
+  }
+
   fun saveAndConnect(plan: GatewayConnectPlan) {
     setupValidationText = null
     manualValidationText = null
-    viewModel.saveGatewayConfigAndConnect(plan)
+    pendingGatewayReview = plan
+  }
+
+  pendingGatewayReview?.let { plan ->
+    GatewayProxyConnectionReview(
+      viewModel = viewModel,
+      plan = plan,
+      onCancel = { pendingGatewayReview = null },
+      onConnect = { confirmed ->
+        pendingGatewayReview = null
+        viewModel.saveGatewayConfigAndConnect(confirmed)
+      },
+    )
   }
 
   pendingSetupResetPlan?.let { plan ->
@@ -1651,8 +1822,9 @@ private fun GatewaySettingsScreen(
     )
   }
 
-  // Keep discovery available to the disclosed list, as in onboarding.
-  LaunchedEffect(Unit) { viewModel.startGatewayDiscovery() }
+  LaunchedEffect(viewModel) {
+    viewModel.loadGatewaySettings()
+  }
 
   fun connectGateway(useSetupCode: Boolean) {
     val plan =
@@ -1753,6 +1925,7 @@ private fun GatewaySettingsScreen(
             },
             trailing = {
               Switch(
+                modifier = Modifier.semantics { contentDescription = entry.displayName },
                 checked = entry.stableId == activeGatewayStableId || entry.stableId in connectedGatewayStableIds,
                 onCheckedChange = { enabled ->
                   viewModel.setGatewayConnectionEnabled(entry.stableId, enabled)
@@ -1767,7 +1940,16 @@ private fun GatewaySettingsScreen(
                 { viewModel.switchToGateway(entry.stableId) }
               },
           )
+          Text(
+            if (viewModel.hasGatewayProxyCredentials(entry.stableId)) nativeString("Proxy authentication: HTTP Basic") else nativeString("Proxy authentication: None"),
+            style = ClawTheme.type.caption,
+            color = ClawTheme.colors.textMuted,
+          )
           FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = {
+              proxySaveFailure = null
+              pendingProxyStableId = entry.stableId
+            }) { Text(nativeString("Edit")) }
             TextButton(onClick = { pendingRenameStableId = entry.stableId }) { Text(nativeString("Rename")) }
             TextButton(onClick = { pendingForgetStableId = entry.stableId }) { Text(nativeString("Forget")) }
           }
@@ -1789,6 +1971,10 @@ private fun GatewaySettingsScreen(
     )
     SettingsDisclosureButton(text = nativeString("Discovered"), expanded = showDiscovery, onClick = { showDiscovery = !showDiscovery })
     if (showDiscovery) {
+      DisposableEffect(viewModel) {
+        val discovery = viewModel.startGatewayDiscovery()
+        onDispose { discovery.cancel() }
+      }
       ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
         if (discoveredGateways.isEmpty()) {
           Text(
@@ -1993,7 +2179,7 @@ internal fun gatewayAccessLabel(
 
 internal fun gatewayLimitedAccessUpgradeText(): String =
   nativeString(
-    "Use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the Control UI or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades.",
+    "Use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades.",
   )
 
 @Composable
@@ -2072,7 +2258,10 @@ private fun AppearanceSettingsScreen(
         optionLabel = { "${it.percent}%" },
       )
     }
-    ClawPanel(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    ClawPanel(
+      modifier = Modifier.selectableGroup(),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
       Text(text = nativeString("App language"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
       AppLanguage.entries.forEachIndexed { index, language ->
         if (index > 0) HorizontalDivider(color = ClawTheme.colors.border)
@@ -2105,11 +2294,14 @@ private fun AppearanceThemeFamilyCard(
         .clip(shape)
         .background(if (selected) ClawTheme.colors.surfacePressed else ClawTheme.colors.surface)
         .border(1.dp, if (selected) ClawTheme.colors.primary else ClawTheme.colors.borderStrong, shape)
-        .clickable(onClick = onClick)
+        .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
         .padding(ClawTheme.spacing.xs),
     verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+      modifier = Modifier.clearAndSetSemantics {},
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
       Row(
         modifier = Modifier.weight(1f),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2186,10 +2378,15 @@ private fun AppLanguageRow(
 ) {
   ClawListItem(
     title = appLanguageTitle(language),
+    modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
     subtitle = appLanguageRowSubtitle(language = language, systemLanguageTag = systemLanguageTag),
     leading = { ClawIconBadge(Icons.Default.Language) },
-    trailing = if (selected) ({ SettingsSelectionCheck() }) else null,
-    onClick = onClick,
+    trailing =
+      if (selected) {
+        { Box(Modifier.clearAndSetSemantics {}) { SettingsSelectionCheck() } }
+      } else {
+        null
+      },
   )
 }
 
@@ -2303,10 +2500,11 @@ private data class AboutLink(
 
 private val aboutLinks =
   listOf(
+    AboutLink("Support", "community.openclaw.ai", "https://community.openclaw.ai/"),
     AboutLink("Website", "openclaw.ai", "https://openclaw.ai"),
     AboutLink("Docs", "docs.openclaw.ai", "https://docs.openclaw.ai"),
     AboutLink("GitHub", "github.com/openclaw/openclaw", "https://github.com/openclaw/openclaw"),
-    AboutLink("Discord", "discord.gg/clawd", "https://discord.gg/clawd"),
+    AboutLink("Discord", "discord.gg/clawd", "https://openclaw.ai/discord?from=openclaw-app-android-about"),
   )
 
 @Composable
@@ -2400,6 +2598,7 @@ internal fun androidDistributionChannel(flavor: String = BuildConfig.FLAVOR): St
 
 internal fun aboutLinkTitle(title: String): String =
   when (title) {
+    "Support" -> nativeString("Support")
     "Website" -> nativeString("Website")
     "Docs" -> nativeString("Docs")
     else -> title
@@ -3173,7 +3372,7 @@ private fun SettingsToggleListRow(row: SettingsToggleRow) {
       Modifier
         .fillMaxWidth()
         .heightIn(min = 56.dp)
-        .clickable(enabled = row.enabled) { row.onCheckedChange(!row.checked) }
+        .toggleable(value = row.checked, enabled = row.enabled, role = Role.Switch, onValueChange = row.onCheckedChange)
         .padding(horizontal = 10.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
@@ -3183,7 +3382,7 @@ private fun SettingsToggleListRow(row: SettingsToggleRow) {
       Text(text = row.title, style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1)
       Text(text = row.subtitle, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    Switch(checked = row.checked, onCheckedChange = row.onCheckedChange, enabled = row.enabled)
+    Switch(checked = row.checked, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize(), enabled = row.enabled)
   }
 }
 

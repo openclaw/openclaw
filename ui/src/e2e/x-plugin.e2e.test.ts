@@ -5,9 +5,9 @@ import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
-  installMockGateway,
   reconnectMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { openSidebarPages } from "./sidebar-customization.test-support.ts";
 
@@ -48,13 +48,90 @@ function snapshot(accountId = "primary", enabled = false) {
 }
 
 suite.define(() => {
+  it("uses one registered page heading in a native embed without an advertised tab", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        await page.addInitScript(() =>
+          Object.assign(window, {
+            __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" },
+          }),
+        );
+        await installNativePluginMockGateway(page, {
+          nativePlugins: [{ pluginId: "x", rootDir: pluginRoot, source: "src/control-ui.tsx" }],
+          controlUiTabs: [],
+          featureMethods: [...defaultControlUiFeatureMethods, "x.allowlist.list"],
+          methodResponses: { "x.allowlist.list": snapshot() },
+        });
+        await page.goto(`${suite.server.baseUrl}plugin?plugin=x&id=replies`);
+        await page.getByText("@example_maint", { exact: true }).waitFor();
+        await page
+          .locator(".native-embed-header")
+          .getByRole("heading", { name: "X replies", level: 1 })
+          .waitFor();
+        expect(await page.getByRole("heading", { name: "X replies", level: 1 }).count()).toBe(1);
+        await page.getByRole("heading", { name: "Guest mode", exact: true }).waitFor();
+      },
+    );
+  });
+
+  it("keeps Refresh focused so keyboard users can retry a failed X replies read", async () => {
+    await suite.withPage({ viewport: desktop, serviceWorkers: "block" }, async ({ page }) => {
+      const gateway = await installNativePluginMockGateway(page, {
+        nativePlugins: [{ pluginId: "x", rootDir: pluginRoot, source: "src/control-ui.tsx" }],
+        operatorScopes: ["operator.admin"],
+        featureMethods: [...defaultControlUiFeatureMethods, "x.allowlist.list"],
+        methodResponses: { "x.allowlist.list": snapshot() },
+      });
+      await page.goto(`${suite.server.baseUrl}plugin?plugin=x&id=replies`);
+      const surface = page.locator(".x-replies");
+      const refresh = surface.getByRole("button", { name: "Refresh", exact: true });
+      const focused = () => refresh.evaluate((button) => button === document.activeElement);
+      const error = surface.getByText("Couldn’t load X replies. Select Refresh to try again.");
+      await surface.getByText("@example_maint", { exact: true }).waitFor();
+      await refresh.focus();
+
+      const pending = await gateway.deferNext("x.allowlist.list");
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest("x.allowlist.list", { after: pending })).params).toEqual(
+        {
+          accountId: "primary",
+        },
+      );
+      await expect.poll(() => refresh.isDisabled()).toBe(true);
+      expect(await focused()).toBe(true);
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      expect(await gateway.getRequests("x.allowlist.list")).toHaveLength(2);
+
+      await gateway.rejectDeferred("x.allowlist.list", {
+        code: "UNAVAILABLE",
+        message: "Synthetic fixture interruption",
+      });
+      await error.waitFor();
+      await expect.poll(() => refresh.isEnabled()).toBe(true);
+      expect(await focused()).toBe(true);
+
+      const recovered = snapshot();
+      recovered.entries[0]!.username = "example_recovered";
+      await gateway.setMethodResponse("x.allowlist.list", recovered);
+      await page.keyboard.press("Enter");
+      await surface.getByText("@example_recovered", { exact: true }).waitFor();
+      await error.waitFor({ state: "hidden" });
+      const reads = await gateway.getRequests("x.allowlist.list");
+      expect(reads).toHaveLength(3);
+      expect(reads.at(-1)?.params).toEqual({ accountId: "primary" });
+      expect(await focused()).toBe(true);
+    });
+  });
+
   it("builds and mounts X, manages accounts, and retires pending reads with their authority", async () => {
     await suite.withPage(
       { viewport: desktop, locale: "en-US", serviceWorkers: "block" },
       async ({ page }) => {
         const pageErrors: string[] = [];
         page.on("pageerror", (error) => pageErrors.push(error.message));
-        const gateway = await installMockGateway(page, {
+        const gateway = await installNativePluginMockGateway(page, {
           nativePlugins: [{ pluginId: "x", rootDir: pluginRoot, source: "src/control-ui.tsx" }],
           operatorScopes: ["operator.admin"],
           featureMethods: [
@@ -78,7 +155,7 @@ suite.define(() => {
             ...fields,
           });
         };
-        const account = surface.getByRole("combobox", { name: "Bot account" });
+        const account = surface.getByRole("combobox", { name: "X account" });
         const handle = surface.getByRole("textbox", { name: "Add by X handle" });
         const guestMode = surface.getByRole("switch", { name: "Guest mode" });
         await surface.getByText("@example_maint", { exact: true }).waitFor();
@@ -89,18 +166,15 @@ suite.define(() => {
         expect(await account.inputValue()).toBe("primary");
         expect(await surface.getByText("Read-only", { exact: true }).count()).toBe(1);
         expect((await gateway.waitForRequest("plugins.controlUi.report")).params).toMatchObject({
-          pluginId: "x",
-          status: "activated",
+          reports: [{ pluginId: "x", status: "activated" }],
         });
 
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           for (const viewport of [desktop, { width: 390, height: 844 }]) {
-            const frame = await takeControlUiScreenshotFrame(
-              page,
-              surface,
-              [surface.getByRole("heading", { name: "X replies", exact: true }), handle, guestMode],
-              { animations: "disabled", viewport },
-            );
+            const frame = await takeControlUiScreenshotFrame(page, surface, [handle, guestMode], {
+              animations: "disabled",
+              viewport,
+            });
             await writeFile(
               path.join(suite.artifactDir, `x-replies-${viewport.width}.png`),
               frame.png,
@@ -108,6 +182,39 @@ suite.define(() => {
           }
           await page.setViewportSize(desktop);
         }
+
+        const badHandle = await gateway.deferNext("x.allowlist.add");
+        await handle.fill("@example-bad");
+        await button("Add account").click();
+        await gateway.waitForRequest("x.allowlist.add", { after: badHandle });
+        await gateway.rejectDeferred("x.allowlist.add", {
+          code: "INVALID_REQUEST",
+          message: "Synthetic diagnostic that should not appear on the page",
+          details: { xHandleRequired: true },
+        });
+        const invalidHandle = surface.getByRole("alert");
+        await expect
+          .poll(() => invalidHandle.textContent())
+          .toBe(
+            "OpenClaw didn’t add the account. Enter an X handle with up to 15 letters, numbers, or underscores.",
+          );
+        await expect.poll(() => handle.inputValue()).toBe("@example-bad");
+
+        const addRequest = { accountId: "primary", username: "@example_new" };
+        const budget = await gateway.deferNext("x.allowlist.add", addRequest);
+        await handle.fill("@example_new");
+        await button("Add account").click();
+        await gateway.waitForRequest("x.allowlist.add", { after: budget, match: addRequest });
+        await gateway.rejectDeferred("x.allowlist.add", {
+          code: "UNAVAILABLE",
+          message: "Synthetic X API details",
+          details: { xBudgetResumesAt: Date.UTC(2030, 0, 2, 3) },
+        });
+        await expect
+          .poll(() => surface.getByRole("alert").textContent())
+          .toMatch(
+            /^This lookup would exceed the X API budget\. Select Refresh after .+ to check the budget\.$/,
+          );
 
         const added = snapshot();
         added.entries.push({
@@ -120,7 +227,10 @@ suite.define(() => {
         await gateway.setMethodResponse("x.allowlist.add", added);
         await handle.fill("@example_new");
         await button("Add account").click();
-        await expectMutation("x.allowlist.add", { username: "@example_new" });
+        await gateway.waitForRequest("x.allowlist.add", {
+          after: budget + 1,
+          match: addRequest,
+        });
         await surface.getByText("@example_new", { exact: true }).waitFor();
         expect(await retainedRow?.evaluate((element) => element.isConnected)).toBe(true);
         await expect.poll(() => handle.inputValue()).toBe("");
@@ -147,7 +257,7 @@ suite.define(() => {
         await gateway.waitForRequest("x.allowlist.list", { after: pending });
         await gateway.setOperatorScopes(["operator.read"]);
         await reconnectMockGateway(page, gateway);
-        const denied = surface.getByText("Administrator access is required to manage X replies.");
+        const denied = surface.getByText("You need admin access to manage X replies.");
         await denied.waitFor();
         await gateway.resolveDeferred("x.allowlist.list", added);
         expect(await handle.count()).toBe(0);
@@ -160,9 +270,11 @@ suite.define(() => {
         await button("Refresh").click();
         await gateway.waitForRequest("x.allowlist.list", { after: retired });
         const pages = await openSidebarPages(page);
-        await pages.getByRole("link", { name: "Plugins", exact: true }).click();
+        await pages.getByRole("link", { name: "Customize", exact: true }).click();
         await surface.waitFor({ state: "detached" });
         await gateway.resolveDeferred("x.allowlist.list", added);
+        // Each choice closes the page menu; wait for that before reopening it.
+        await pages.waitFor({ state: "hidden" });
         await openSidebarPages(page);
         await pages.getByRole("link", { name: "X replies", exact: true }).click();
         await surface.getByText("@example_helper", { exact: true }).waitFor();

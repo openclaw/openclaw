@@ -1,16 +1,23 @@
 import { createHash } from "node:crypto";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import type { PendingUpload } from "./pending-uploads.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import { toPluginJsonValue, withMSTeamsSqliteMutationLock } from "./sqlite-state.js";
 
-/** TTL for persisted pending uploads (matches in-memory store). */
-const PENDING_UPLOAD_TTL_MS = 5 * 60 * 1000;
+export interface PendingUpload {
+  id: string;
+  buffer: Buffer;
+  filename: string;
+  contentType?: string;
+  conversationId: string;
+  consentCardActivityId?: string;
+  createdAt: number;
+}
 
-/** Cap to avoid unbounded growth if a process crashes mid-flow. */
+const PENDING_UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 const MAX_PENDING_UPLOADS = 100;
 const MAX_CHUNKS_PER_UPLOAD = 3072;
-const MAX_PENDING_UPLOAD_CHUNK_ROWS = 45_000;
+const MAX_PENDING_UPLOAD_CHUNK_ROWS = 9_000;
 const RAW_CHUNK_BYTES = 36 * 1024;
 const PENDING_UPLOAD_META_MAX_ENTRIES = MAX_PENDING_UPLOADS + 100;
 
@@ -55,18 +62,6 @@ function buildChunkKey(id: string, index: number): string {
   return `${buildUploadKey(id)}:chunk:${String(index).padStart(4, "0")}`;
 }
 
-function recordToUpload(record: PendingUploadMetaRecord, buffer: Buffer): PendingUpload {
-  return {
-    id: record.id,
-    buffer,
-    filename: record.filename,
-    contentType: record.contentType,
-    conversationId: record.conversationId,
-    consentCardActivityId: record.consentCardActivityId,
-    createdAt: record.createdAt,
-  };
-}
-
 async function deleteUploadRows(
   id: string,
   metaStore: PluginStateKeyedStore<PendingUploadMetaRecord>,
@@ -99,14 +94,11 @@ async function registerUploadRows(
   await pruneUploadStore(metaStore, chunkStore, chunkCount);
   for (let index = 0; index < chunkCount; index += 1) {
     const chunk = buffer.subarray(index * RAW_CHUNK_BYTES, (index + 1) * RAW_CHUNK_BYTES);
-    await chunkStore.register(
-      buildChunkKey(record.id, index),
-      toPluginJsonValue({
-        id: record.id,
-        index,
-        dataBase64: chunk.toString("base64"),
-      }),
-    );
+    await chunkStore.register(buildChunkKey(record.id, index), {
+      id: record.id,
+      index,
+      dataBase64: chunk.toString("base64"),
+    });
   }
   await metaStore.register(
     buildMetaKey(record.id),
@@ -154,7 +146,16 @@ async function readUploadRows(
     }
     chunks.push(Buffer.from(chunk.dataBase64, "base64"));
   }
-  return recordToUpload(meta, Buffer.concat(chunks, meta.byteLength));
+  const buffer = Buffer.concat(chunks, meta.byteLength);
+  return {
+    id: meta.id,
+    buffer,
+    filename: meta.filename,
+    contentType: meta.contentType,
+    conversationId: meta.conversationId,
+    consentCardActivityId: meta.consentCardActivityId,
+    createdAt: meta.createdAt,
+  };
 }
 
 async function pruneUploadStore(
@@ -196,11 +197,6 @@ async function pruneUploadStore(
   }
 }
 
-/**
- * Persist a pending upload record so another process can read it back.
- * Pass in the pre-generated id (same as the one placed in the consent card
- * context) so the in-memory and FS stores share the same key.
- */
 export async function storePendingUploadFs(
   upload: Omit<PendingUpload, "createdAt">,
 ): Promise<void> {
@@ -261,9 +257,6 @@ export async function setPendingUploadActivityIdFs(id: string, activityId: strin
     if (!record || Date.now() - record.createdAt > PENDING_UPLOAD_TTL_MS) {
       return;
     }
-    await metaStore.register(
-      buildMetaKey(id),
-      toPluginJsonValue({ ...record, consentCardActivityId: activityId }),
-    );
+    await metaStore.register(buildMetaKey(id), { ...record, consentCardActivityId: activityId });
   });
 }

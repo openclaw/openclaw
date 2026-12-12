@@ -180,6 +180,23 @@ describe("A2A outbound channel delivery", () => {
     await expect(send()).resolves.toMatchObject({ messageId: "current-task" });
   });
 
+  it.each(["", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
+    "uses the local delivery ID while preserving peer task ID %j",
+    async (taskId) => {
+      fetchMock.mockImplementationOnce(async (_url, init) => {
+        const request = parseA2aRequestBody(init?.body);
+        return Response.json({ jsonrpc: "2.0", id: request.id, result: { task: { id: taskId } } });
+      });
+      const sent = await send();
+      const request = parseA2aRequestBody(fetchMock.mock.calls[0]?.[1]?.body) as {
+        params: { message: { messageId: string } };
+      };
+      expect(sent.messageId).toBe(request.params.message.messageId);
+      expect(sent.taskId).toBe(taskId);
+      expect(sent.reportedTaskId).toBe(taskId);
+    },
+  );
+
   it("returns its generated message ID when the peer omits a task ID", async () => {
     fetchMock.mockResolvedValue(Response.json({ jsonrpc: "2.0", result: {} }));
 

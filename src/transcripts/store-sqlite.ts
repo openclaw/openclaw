@@ -2,6 +2,7 @@ import { toUSVString } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
+import { engineNullSafeEqual } from "../infra/database-engine/scalar.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -13,8 +14,7 @@ import type {
   TranscriptSessionDescriptor,
   TranscriptSourceLocator,
   TranscriptUtterance,
-} from "./provider-types.js";
-import type { TranscriptsSummary } from "./summary.js";
+} from "./types.js";
 
 type MeetingTranscriptsDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -23,9 +23,6 @@ type MeetingTranscriptsDatabase = Pick<
 
 export type MeetingTranscriptSessionRow = Selectable<
   OpenClawStateKyselyDatabase["meeting_transcript_sessions"]
->;
-type MeetingTranscriptSummaryRow = Selectable<
-  OpenClawStateKyselyDatabase["meeting_transcript_summaries"]
 >;
 type MeetingTranscriptUtteranceRow = Selectable<
   OpenClawStateKyselyDatabase["meeting_transcript_utterances"]
@@ -98,16 +95,6 @@ export function readStoredTranscriptSummaryRevision(
       .where("session_started_at", "=", session.startedAt),
   );
   return row ? sha256Hex(JSON.stringify(row)) : undefined;
-}
-
-export function readTranscriptSummaryKeys(database: EngineConnection): Set<string> {
-  const rows = executeSqliteQuerySync(
-    database,
-    meetingTranscriptDb(database)
-      .selectFrom("meeting_transcript_summaries")
-      .select(["session_id", "session_started_at"]),
-  ).rows;
-  return new Set(rows.map((row) => `${row.session_id}\0${row.session_started_at}`));
 }
 
 export function readRecentStoppedTranscriptSession(
@@ -184,13 +171,33 @@ export function appendMeetingTranscriptUtterance(params: {
       meetingTranscriptUtteranceQuery(database, session)
         .select("sequence")
         .where("utterance_id", "=", utterance.id)
-        .where("started_at", "is", utterance.startedAt ?? null)
-        .where("ended_at", "is", utterance.endedAt ?? null)
-        .where("speaker_id", "is", utterance.speaker?.id ?? null)
-        .where("speaker_label", "is", utterance.speaker?.label ?? null)
         .where("text", "=", utterance.text)
-        .where("final", "is", utterance.final === undefined ? null : utterance.final ? 1 : 0)
-        .where("metadata_json", "is", params.metadataJson)
+        .where((eb) =>
+          eb.and([
+            engineNullSafeEqual(
+              database,
+              eb.ref("started_at"),
+              eb.val(utterance.startedAt ?? null),
+            ),
+            engineNullSafeEqual(database, eb.ref("ended_at"), eb.val(utterance.endedAt ?? null)),
+            engineNullSafeEqual(
+              database,
+              eb.ref("speaker_id"),
+              eb.val(utterance.speaker?.id ?? null),
+            ),
+            engineNullSafeEqual(
+              database,
+              eb.ref("speaker_label"),
+              eb.val(utterance.speaker?.label ?? null),
+            ),
+            engineNullSafeEqual(
+              database,
+              eb.ref("final"),
+              eb.val(utterance.final === undefined ? null : utterance.final ? 1 : 0),
+            ),
+            engineNullSafeEqual(database, eb.ref("metadata_json"), eb.val(params.metadataJson)),
+          ]),
+        )
         .limit(1),
     )
   ) {
@@ -277,8 +284,4 @@ export function utteranceFromRow(row: MeetingTranscriptUtteranceRow): Transcript
     ...(row.final === null ? {} : { final: row.final === 1 }),
     ...(metadata ? { metadata } : {}),
   };
-}
-
-export function summaryFromRow(row: MeetingTranscriptSummaryRow): TranscriptsSummary | undefined {
-  return row.summary_json ? (JSON.parse(row.summary_json) as TranscriptsSummary) : undefined;
 }

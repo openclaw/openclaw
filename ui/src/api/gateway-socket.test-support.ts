@@ -65,6 +65,20 @@ export class MockWebSocket {
       handler({ data: payload });
     }
   }
+
+  emitConnectChallenge(payload: unknown) {
+    this.emitMessage({ type: "event", event: "connect.challenge", payload });
+  }
+}
+
+export class HealthRespondingWebSocket extends MockWebSocket {
+  override send(data: string) {
+    super.send(data);
+    const frame: { id: string; method: string } = JSON.parse(data);
+    if (frame.method === "health") {
+      queueMicrotask(() => this.emitMessage({ type: "res", id: frame.id, ok: true, payload: {} }));
+    }
+  }
 }
 
 export function stubWindowGlobals(storage?: ReturnType<typeof createStorageMock>) {

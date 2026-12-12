@@ -15,6 +15,8 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
+import { gatewayOwnerPayload } from "../../infra/gateway-owner-payload.test-support.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { heartbeatNotifications } from "../../infra/heartbeat-events.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
@@ -31,7 +33,7 @@ import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
 import * as lifecycleState from "../session-lifecycle-state.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
-import { sessionAbortHandlers } from "./sessions-abort.js";
+import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
 import type { RespondFn } from "./types.js";
 
 const log = createMockSubsystemLogger("sessions-abort-durability-test");
@@ -51,13 +53,7 @@ it.each([
       // Subscriptions and session writers share the serving Gateway's state custody.
       const stateOwner = acquireGatewayStateOwner({
         databasePath: resolveOpenClawStateSqlitePath(state.env),
-        payload: {
-          pid: process.pid,
-          createdAt: new Date().toISOString(),
-          configPath: state.configPath,
-          stateDir: state.stateDir,
-          role: "gateway",
-        },
+        payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
       });
       await using _ = {
         [Symbol.asyncDispose]: () => state.restoreEnv().finally(stateOwner.release),
@@ -70,7 +66,10 @@ it.each([
         sessionKey: "agent:main:abort-durability",
       };
       const sessionId = "abort-durability-session";
+      // A serving Gateway has initialized shared state before its subscriptions start.
+      await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
       const runId = "abort-durability-run";
+      const identity = { sessionKey: target.sessionKey, sessionId, agentId: target.agentId };
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const aborted = createDeferred();
       const embeddedState = {
@@ -91,9 +90,7 @@ it.each([
       const registration = mode.startsWith("controller")
         ? registerChatAbortController({
             target: controllerTarget,
-            sessionKey: target.sessionKey,
-            sessionId,
-            agentId: target.agentId,
+            ...identity,
             runId,
             kind: "agent",
             timeoutMs: 60_000,
@@ -119,9 +116,7 @@ it.each([
         ? registration?.entry?.input.claim?.operation
         : createReplyOperation({
             target: controllerTarget,
-            sessionKey: target.sessionKey,
-            sessionId,
-            agentId: target.agentId,
+            ...identity,
             resetTriggered: false,
           });
       if (mode !== "controller") {
@@ -167,7 +162,6 @@ it.each([
         expect(loadSessionEntry(target)?.status).toBeUndefined();
       };
       try {
-        await replaceSessionEntry(target, { sessionId, updatedAt: 1_000 });
         const startEvent = {
           runId,
           sessionId,
@@ -202,17 +196,13 @@ it.each([
             });
         }
         request = Promise.resolve(
-          sessionAbortHandlers["sessions.abort"]!({
-            req: { type: "req", id: "abort-durability", method: "sessions.abort" },
-            params: {
-              key: target.sessionKey,
-              ...(mode.endsWith("session") ? {} : { runId }),
-            },
+          stopSession(
+            target.sessionKey,
             respond,
             context,
-            client: null,
-            isWebchatConnect: () => false,
-          }),
+            mode.endsWith("session") ? {} : { runId },
+            null,
+          ),
         );
         void request.catch(() => {});
         await aborted.promise;

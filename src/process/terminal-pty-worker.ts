@@ -1,6 +1,11 @@
+import { writeSync } from "node:fs";
+import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
+import { hasErrnoCode } from "../infra/errors.js";
+import { enterAgentExecCgroup } from "./linux-exec-cgroup.js";
 import type { TerminalPtyControl, TerminalPtyEvent } from "./terminal-pty-protocol.js";
-import { prepareTerminalPty, spawnTerminalPty, type TerminalPtyHandle } from "./terminal-pty.js";
+import { prepareTerminalPty, type TerminalPtyHandle } from "./terminal-pty.js";
 
+const outputRetry = new Int32Array(new SharedArrayBuffer(4));
 let pty: TerminalPtyHandle | undefined;
 let starting = false;
 let parentLost = false;
@@ -13,6 +18,22 @@ function report(message: TerminalPtyEvent, done?: () => void): void {
     return;
   }
   process.send?.(message, () => done?.());
+}
+
+/** Stock Bun cannot pause a PTY read, so the helper blocks until its host drains the pipe. */
+function writeBunOutput(data: string): void {
+  const bytes = Buffer.from(data);
+  for (let offset = 0; offset < bytes.length;) {
+    try {
+      offset += writeSync(1, bytes, offset);
+    } catch (error) {
+      if (!hasErrnoCode(error, "EAGAIN")) {
+        close();
+        return;
+      }
+      Atomics.wait(outputRetry, 0, 0, 2);
+    }
+  }
 }
 
 function finish(message: TerminalPtyEvent): void {
@@ -47,37 +68,44 @@ process.on("message", (message: TerminalPtyControl) => {
       return;
     }
     starting = true;
-    if (process.versions.bun) {
+    if (process.versions.bun && !isStandaloneRuntimeExecutable()) {
       finish({
         type: "error",
         message: "Terminal worker requires Node; PATH resolves node to Bun.",
       });
       return;
     }
-    const startup =
-      message.type === "prepare"
-        ? prepareTerminalPty(message.params).then(
-            (launch) =>
-              new Promise<TerminalPtyHandle>((resolve, reject) => {
-                authorizeLaunch = () => {
-                  try {
-                    if (parentLost || finished) {
-                      throw new Error("Terminal host retired before launch");
-                    }
-                    resolve(launch());
-                  } catch (error) {
-                    reject(error instanceof Error ? error : new Error(String(error)));
-                  }
-                };
-                report({ type: "prepared" });
-              }),
-          )
-        : spawnTerminalPty(message.params);
+    if (message.params.executionIntent === "agent-tool") {
+      enterAgentExecCgroup(message.params.executionScopeKey);
+    }
+    const startup = prepareTerminalPty(message.params).then((launch) => {
+      if (message.type === "start") {
+        if (parentLost || finished) {
+          throw new Error("Terminal host retired before launch");
+        }
+        return launch();
+      }
+      return new Promise<TerminalPtyHandle>((resolve, reject) => {
+        authorizeLaunch = () => {
+          try {
+            if (parentLost || finished) {
+              throw new Error("Terminal host retired before launch");
+            }
+            resolve(launch());
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        };
+        report({ type: "prepared" });
+      });
+    });
     void startup.then(
       (handle) => {
         pty = handle;
         pty.onData((data) => {
-          if (!process.stdout.write(data)) {
+          if (process.versions.bun) {
+            writeBunOutput(data);
+          } else if (!process.stdout.write(data)) {
             handle.pause();
           }
         });

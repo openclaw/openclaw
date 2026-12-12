@@ -1,35 +1,33 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
+import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.ts";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { GatewaySessionRow } from "../api/types.ts";
-import type { NavigationRouteId } from "../app-navigation.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import type { NavigationRouteId, SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "../app/context.ts";
+import type { CatalogOpenTarget } from "../app/settings.ts";
 import type { PresenceActivity } from "../lib/presence-users.ts";
 import type {
   SessionMethodAccess,
   SessionMethodAccessRequest,
 } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
-import type { CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ContributionsElement } from "../plugins/control-ui-contributions.solid.tsx";
-import type {
-  CatalogBackingSessionDisplay,
-  CatalogSessionMenuRequest,
-  SidebarSessionCatalog,
-} from "./app-sidebar-session-catalogs.ts";
+import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
 import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import type {
   SidebarSessionProjection,
   SidebarVisibleSections,
 } from "./app-sidebar-session-projection.ts";
-import "./mcp-app-catalog.tsx";
 import "./menu-surface.ts";
 import type {
+  SidebarSavedPinTime,
   SidebarRecentSession,
   SidebarToolActivity,
+  SidebarSessionSortMode,
   SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
@@ -40,6 +38,12 @@ import type { ChannelAvatarProps } from "./solid/channel-avatar.tsx";
 import "./tooltip.ts";
 
 export interface SessionListHost {
+  prepareSessionNavigation(
+    sessionKey: string,
+    pathname: string,
+    profileRelation?: SessionCatalogProfileRelation,
+  ): void;
+  loadMoreSidebarSessions(): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -47,6 +51,9 @@ export interface SessionListHost {
   readonly sessionDataContext:
     | Pick<ApplicationContext, "gateway" | "agentSelection" | "agents" | "sessions">
     | undefined;
+  readonly gatewayPinTime?: number;
+  readonly gatewayPinWindow?: SessionsListResult | null;
+  readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sidebarLiveActivity: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowPreview: boolean;
@@ -54,24 +61,30 @@ export interface SessionListHost {
   readonly sidebarNarrationLines: ReadonlyMap<string, string>;
   readonly sidebarTools: ReadonlyMap<string, SidebarToolActivity>;
   readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
-  readonly sessionProjection: Pick<SidebarSessionProjection, "resolveSubtitle" | "mountCatalogRow">;
+  readonly sessionProjection: Pick<
+    SidebarSessionProjection,
+    "resolveSubtitle" | "heldSubtitle" | "mountCatalogRow"
+  >;
   readonly selectedSessionKeys: ReadonlySet<string>;
   readonly connected: boolean;
   readonly sessionData: Pick<
     SessionDataOwner,
     | "childSessionErrorsByParent"
-    | "dismissSessionMutationError"
+    | "dismissSessionListError"
     | "loadMoreSessionCatalog"
     | "loadMoreSidebarSessions"
     | "presenceInstanceId"
     | "presencePayload"
     | "refreshSessionCatalogs"
+    | "refreshSidebarSessions"
     | "retryChildSessions"
+    | "wakeSidebarSessions"
     | "sessionCatalogRefreshStatus"
-    | "sessionMutationError"
+    | "sessionListError"
     | "visibleSessionLimits"
   >;
   readonly sessionsGrouping: SidebarSessionsGrouping;
+  readonly sessionsNestProjectGroups: boolean;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOrganizer: Pick<
     SessionOrganizer,
@@ -83,19 +96,20 @@ export interface SessionListHost {
     | "handleSessionListDragLeave"
     | "handleSessionListDragOver"
     | "handleSessionListDrop"
+    | "handleSidebarZoneDragLeave"
+    | "sidebarZoneDropTarget"
     | "sectionDragLeave"
-    | "sectionDragOver"
-    | "sectionDrop"
+    | "sectionDrag"
     | "sessionDropTarget"
     | "sidebarSectionDropTarget"
     | "sessionListRemovalDrop"
-    | "setSessionsStatusFilter"
     | "startSessionDrag"
     | "startSidebarSectionDrag"
     | "archiveSessionWithUndo"
     | "patchSession"
+    | "restorePromotionFocus"
     | "isPersonalSessionPin"
-    | "reorderSidebarSection"
+    | "setPersonalSessionPin"
     | "sectionHeaders"
   >;
   readonly sidebarMenus: Pick<
@@ -103,6 +117,7 @@ export interface SessionListHost {
     | "catalogMenu"
     | "catalogMenuView"
     | "catalogViewMenuPosition"
+    | "closeSessionMenu"
     | "openCatalogViewMenu"
     | "openSessionGroupMenu"
     | "openSessionMenu"
@@ -113,6 +128,8 @@ export interface SessionListHost {
     | "togglePositionedMenu"
   >;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionOwnerFilterPending: boolean;
+  readonly sessionOwnerSelfId: string | undefined;
   readonly sessionOwnerFilterActive: boolean;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionInvolvingMeFilterActive: boolean;
@@ -134,88 +151,41 @@ export interface SessionListHost {
   sidebarSessionHref(session: SidebarRecentSession): string;
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession): void;
   toggleSessionChildren(session: SidebarRecentSession): void;
-  toggleSessionPin(session: SidebarRecentSession): void;
-  toggleSessionMenu(
-    session: SidebarRecentSession,
-    trigger: HTMLElement,
-    catalogMenu?: CatalogSessionMenuRequest,
-  ): void;
+  toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void;
   showMoreChildren(sessionKey: string): void;
   toggleSection(sectionId: string): void;
   expandedAgentId(): string;
-  /** Unadmitted New session handoff; presentation only, never a saved selection. */
-  pendingSessionCreate():
-    | Readonly<{ creation: Readonly<{ sessionKey: string }>; displayName?: string }>
-    | undefined;
   readNewSessionAccess(): SessionMethodAccess;
   readSessionMutationAccess(request: SessionMethodAccessRequest): SessionMethodAccess;
   requestOpenNewSession(agentId: string, target?: NewSessionTarget): void;
   setVisibleSessionLimit(sectionId: string, limit: number): void;
+  resetVisibleSessionLimit(sectionId: string): void;
   clearSessionSelection(): void;
 }
 
-export type SessionCatalogGroupsParams = {
-  sectionHeaders: Map<string, HTMLElement>;
+export type SessionCatalogRenderSnapshot = {
   catalogs: readonly SidebarSessionCatalog[];
   basePath: string;
   routeSessionKey: string;
   newSessionAgentId: string;
   mainKey: string;
-  collapsedSections: ReadonlySet<string>;
   loadingMoreCatalogIds: ReadonlySet<string>;
-  visibleSessionLimits: ReadonlyMap<string, number>;
   projectGrouping: CatalogProjectGrouping;
-  liveRows: readonly GatewaySessionRow[];
-  isRunVisuallyActive: (row: GatewaySessionRow) => boolean;
-  renderLiveRow: (
-    row: () => GatewaySessionRow,
-    display: CatalogBackingSessionDisplay,
-  ) => SolidJSX.Element;
-  onToggleSection: (sectionId: string) => void;
-  draggingSectionId: string | null;
-  sectionDropTarget: {
-    sectionId: string;
-    position: "before" | "after";
-  } | null;
-  onSectionDragOver: (event: DragEvent, sectionId: string) => void;
-  onSectionDragLeave: (event: DragEvent, sectionId: string) => void;
-  onSectionDrop: (event: DragEvent, sectionId: string) => void;
-  onStartSectionDrag: (sectionId: string) => void;
-  onFinishSectionDrag: () => void;
-  onReorderSection: (source: string, target: string, position: "before" | "after") => Promise<void>;
-  viewMenuOpenCatalogId: string | null;
-  ownerFilterActive: boolean;
-  onOpenViewMenu: (
-    catalogId: string,
-    trigger: HTMLElement,
-    position?: {
-      x: number;
-      y: number;
-    },
-  ) => void;
-  onLoadMore: (catalogId: string) => void;
-  onSetVisibleSessionLimit: (sectionId: string, limit: number) => void;
-  onOpenNewSession?: (agentId: string, target?: NewSessionTarget) => void;
-  newSessionDisabledReason?: string;
-  sectionDragDisabledReason?: string;
-  onNavigate?: (routeId: NavigationRouteId, options?: ApplicationNavigationOptions) => void;
-  catalogOpenTarget: "viewer" | "terminal";
+  projectedRows: ReadonlyMap<string, SidebarRecentSession>;
+  catalogOpenTarget: CatalogOpenTarget;
   terminalAvailable: boolean;
-  onOpenTerminal: (key: CatalogSessionKey, agentId: string) => void;
-  onOpenMenu: (
-    request: CatalogSessionMenuRequest,
-    x: number,
-    y: number,
-    trigger?: HTMLElement,
-  ) => void;
-  onCatalogMenuTriggerRendered: (key: CatalogSessionKey, element: Element | undefined) => void;
-  onMountRow: (sessionKey: string) => () => void;
-  isMenuOpen: (key: CatalogSessionKey) => boolean;
+};
+export type SessionCatalogGroupsParams = {
+  host: SessionListHost;
+  snapshot: SessionCatalogRenderSnapshot;
+  catalog: SidebarSessionCatalog;
 };
 
 export type RenderableSessionSection = SidebarVisibleSections["sections"][number];
 export type SidebarSessionListHost = SessionListHost & {
   readonly sidebarAgentsMode: "chip" | "roster";
+  effectiveSessionsGrouping(): SidebarSessionsGrouping;
+  effectiveSessionSortMode(): SidebarSessionSortMode;
   readonly sessionData: SessionListHost["sessionData"] &
     Pick<
       SessionDataOwner,
@@ -228,6 +198,10 @@ export type SidebarSessionListHost = SessionListHost & {
       | "loadingMoreSessionCatalogIds"
     >;
   projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
+  reconciledSidebarZone(): {
+    entries: readonly SidebarZoneEntry[];
+    sessionRows: ReadonlyMap<string, SidebarRecentSession>;
+  };
 };
 
 export type PersonHeaders = {
@@ -244,9 +218,7 @@ declare module "@solidjs/web" {
   namespace JSX {
     interface IntrinsicElements {
       "openclaw-sidebar-session-filter-popover": HTMLAttributes<HTMLElement>;
-      "openclaw-sidebar-collapse-toggle": HTMLAttributes<HTMLElement> & {
-        "prop:onToggle"?: () => void;
-      };
+      "openclaw-sidebar-collapse-toggle": HTMLAttributes<HTMLElement>;
       "openclaw-agent-avatar": BridgeAttributes<AgentAvatarProps>;
       "openclaw-catalog-session-menu": HTMLAttributes<
         HTMLElementTagNameMap["openclaw-catalog-session-menu"]
@@ -256,24 +228,14 @@ declare module "@solidjs/web" {
           "prop:onClose"?: HTMLElementTagNameMap["openclaw-catalog-session-menu"]["onClose"];
         };
       "openclaw-channel-avatar": BridgeAttributes<ChannelAvatarProps>;
-      "openclaw-mcp-app-catalog": HTMLAttributes<
-        HTMLElementTagNameMap["openclaw-mcp-app-catalog"]
-      > &
-        Properties<HTMLElementTagNameMap["openclaw-mcp-app-catalog"]> &
-        Partial<Pick<HTMLElementTagNameMap["openclaw-mcp-app-catalog"], "surface">>;
       "openclaw-menu-surface": HTMLAttributes<HTMLElementTagNameMap["openclaw-menu-surface"]> &
         Properties<HTMLElementTagNameMap["openclaw-menu-surface"]>;
       "openclaw-plugin-contributions": HTMLAttributes<ContributionsElement> &
         Properties<ContributionsElement> & {
           "prop:agentId"?: ContributionsElement["agentId"];
           "prop:navigationMenus"?: ContributionsElement["navigationMenus"];
-        };
-      "openclaw-theme-mode-toggle": HTMLAttributes<
-        HTMLElementTagNameMap["openclaw-theme-mode-toggle"]
-      > &
-        Properties<HTMLElementTagNameMap["openclaw-theme-mode-toggle"]> & {
-          "prop:menuAttributes"?: HTMLElementTagNameMap["openclaw-theme-mode-toggle"]["menuAttributes"];
-          "prop:onChange"?: HTMLElementTagNameMap["openclaw-theme-mode-toggle"]["onChange"];
+          "prop:composer"?: ContributionsElement["composer"];
+          "prop:bindActionMenu"?: ContributionsElement["bindActionMenu"];
         };
     }
   }

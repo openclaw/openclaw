@@ -25,20 +25,6 @@ import {
   type listWorkSessions,
 } from "./work-sessions.js";
 
-type TeamReportsHttpOptions = {
-  basePath: string;
-  displayTimezone: string;
-  sessionRouting: () => Pick<PageContext, "controlUiBasePath" | "mainKey">;
-  workSessions: typeof listWorkSessions;
-  /** The plugin's shipped `assets` directory; the dist bundle flattens `src/`, so callers resolve it from the plugin root. */
-  assetsDir: string;
-  getStore: () => TeamReportsStore | undefined | Promise<TeamReportsStore | undefined>;
-  status: () => Promise<unknown>;
-  health: () => Promise<TeamReportsHealth>;
-  orgs: () => string[];
-  people: () => Person[];
-};
-
 const assets = new Map<string, Buffer>();
 
 function readAsset(assetsDir: string, name: "crab.avif" | "icon.png"): Buffer {
@@ -125,7 +111,19 @@ function visiblePeople(configured: Person[], recentReports: ReportPerson[]): Per
   );
 }
 
-export function createTeamReportsHttpHandler(options: TeamReportsHttpOptions) {
+export function createTeamReportsHttpHandler(options: {
+  basePath: string;
+  displayTimezone: string;
+  sessionRouting: () => Pick<PageContext, "controlUiBasePath" | "mainKey">;
+  workSessions: typeof listWorkSessions;
+  /** The plugin's shipped `assets` directory; the dist bundle flattens `src/`, so callers resolve it from the plugin root. */
+  assetsDir: string;
+  getStore: () => TeamReportsStore | undefined | Promise<TeamReportsStore | undefined>;
+  status: () => Promise<unknown>;
+  health: () => Promise<TeamReportsHealth>;
+  orgs: () => string[];
+  people: () => Person[];
+}) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const nonce = randomBytes(16).toString("base64url");
     const send = async (
@@ -241,16 +239,18 @@ export function createTeamReportsHttpHandler(options: TeamReportsHttpOptions) {
         const latest = await store.latestPeople();
         person = visiblePeople(options.people(), latest?.members ?? []).find((candidate) =>
           candidate.github.some((alias) => alias.toLowerCase() === login.toLowerCase()),
-        ) ?? { github: [login] };
+        );
       }
+      const subject = person ?? (login ? { github: [login] } : undefined);
       return html(
         renderWorkSessionsPage(
           ctx,
-          person
-            ? await personWorkSessions(person, offset, WORK_SESSIONS_PAGE_SIZE)
+          subject
+            ? await personWorkSessions(subject, offset, WORK_SESSIONS_PAGE_SIZE)
             : await options.workSessions(offset, WORK_SESSIONS_PAGE_SIZE),
           offset,
-          person?.github[0],
+          subject?.github[0],
+          Boolean(person),
         ),
       );
     }

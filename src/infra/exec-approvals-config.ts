@@ -1,5 +1,4 @@
 // Parses and normalizes the persisted exec approval policy.
-import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
@@ -8,7 +7,8 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
-import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
+import { resolveStateDir } from "../config/state-dir.js";
+import { LEGACY_IMPLICIT_AGENT_ID } from "../routing/session-key.js";
 import type {
   ExecApprovalsAgent,
   ExecApprovalsDefaults,
@@ -17,7 +17,7 @@ import type {
   ExecSecurity,
 } from "./exec-approvals-core.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
-import { expandHomePrefix, resolveHomeRelativePath } from "./home-dir.js";
+import { resolveHomeRelativePath } from "./home-dir.js";
 
 const execSecuritySchema = z.enum(["allowlist", "full", "deny"]);
 const execAskSchema = z.enum(["always", "off", "on-miss"]);
@@ -91,12 +91,19 @@ const persistedExecApprovalsSchema = createExecApprovalsSchema(
 const legacyExecApprovalsSchema = createExecApprovalsSchema(legacyExecAllowlistEntrySchema, true);
 export const LEGACY_EXEC_APPROVALS_DIAGNOSTIC =
   "Legacy exec approval policy requires Doctor repair";
+export const LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR =
+  "Exec approvals no longer accept agents.default. Use agents.main.";
+
+export function getLegacyExecApprovalsAgentError(file: { agents?: unknown }): string | undefined {
+  return isRecord(file.agents) && Object.hasOwn(file.agents, "default")
+    ? LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR
+    : undefined;
+}
 
 export const DEFAULT_SECURITY: ExecSecurity = "full";
 export const DEFAULT_ASK: ExecAsk = "off";
 export const DEFAULT_EXEC_APPROVAL_ASK_FALLBACK: ExecSecurity = "deny";
 export const DEFAULT_AUTO_ALLOW_SKILLS = false;
-const DEFAULT_EXEC_APPROVALS_STATE_DIR = "~/.openclaw";
 const EXEC_APPROVALS_FILE = "exec-approvals.json";
 const EXEC_APPROVALS_SOCKET = "exec-approvals.sock";
 function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
@@ -111,9 +118,10 @@ function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
       displayPath: resolved,
     };
   }
+  const stateDir = resolveStateDir(env);
   return {
-    path: expandHomePrefix(DEFAULT_EXEC_APPROVALS_STATE_DIR, { env }),
-    displayPath: DEFAULT_EXEC_APPROVALS_STATE_DIR,
+    path: stateDir,
+    displayPath: env.OPENCLAW_HOME?.trim() ? stateDir : `~/${path.basename(stateDir)}`,
   };
 }
 
@@ -128,9 +136,7 @@ export function resolveExecApprovalsSocketPath(env: NodeJS.ProcessEnv = process.
 export function resolveExecApprovalsDisplayPath(env: NodeJS.ProcessEnv = process.env): string {
   const stateDir = resolveExecApprovalsStateDir(env).displayPath;
   const locator = path.join("state", "openclaw.sqlite#exec_approvals_config");
-  return stateDir === DEFAULT_EXEC_APPROVALS_STATE_DIR
-    ? `${stateDir}/${locator}`
-    : path.join(stateDir, locator);
+  return stateDir.startsWith("~/") ? `${stateDir}/${locator}` : path.join(stateDir, locator);
 }
 
 export function createFailClosedExecApprovalsFallback(): ExecApprovalsFile {
@@ -279,7 +285,17 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
 /** Doctor imports historical documents before ordinary readers accept their canonical shape. */
 export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile, string> {
   const parsed = parseExecApprovals(raw, legacyExecApprovalsSchema);
-  return parsed.ok ? ok(normalizeExecApprovalsInternal(parsed.value)) : parsed;
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const agents = parsed.value.agents;
+  if (agents?.default) {
+    const main = agents[LEGACY_IMPLICIT_AGENT_ID];
+    const legacyDefault = agents.default;
+    agents[LEGACY_IMPLICIT_AGENT_ID] = main ? mergeLegacyAgent(main, legacyDefault) : legacyDefault;
+    delete agents.default;
+  }
+  return ok(normalizeExecApprovalsInternal(parsed.value));
 }
 
 /** Parse only structurally valid persisted approvals without inventing fallback policy. */
@@ -411,12 +427,6 @@ export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApp
   const socketPath = rawSocketPath?.trim();
   const token = rawValue?.trim();
   const agents = { ...file.agents };
-  const legacyDefault = agents.default;
-  if (legacyDefault) {
-    const main = agents[DEFAULT_AGENT_ID];
-    agents[DEFAULT_AGENT_ID] = main ? mergeLegacyAgent(main, legacyDefault) : legacyDefault;
-    delete agents.default;
-  }
   for (const [key, agent] of Object.entries(agents)) {
     const coerced = coerceAllowlistEntries(agent.allowlist);
     const allowlist = normalizeAllowlistMetadata(coerced);
@@ -446,26 +456,4 @@ export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApp
     defaults: sanitizedDefaults,
     agents,
   };
-}
-
-export function mergeExecApprovalsSocketDefaults(params: {
-  normalized: ExecApprovalsFile;
-  current?: ExecApprovalsFile;
-}): ExecApprovalsFile {
-  const currentSocketPath = params.current?.socket?.path?.trim();
-  const currentToken = params.current?.socket?.token?.trim();
-  const socketPath =
-    params.normalized.socket?.path?.trim() ?? currentSocketPath ?? resolveExecApprovalsSocketPath();
-  const token = params.normalized.socket?.token?.trim() ?? currentToken ?? generateToken();
-  return {
-    ...params.normalized,
-    socket: {
-      path: socketPath,
-      token,
-    },
-  };
-}
-
-export function generateToken(): string {
-  return randomBytes(24).toString("base64url");
 }

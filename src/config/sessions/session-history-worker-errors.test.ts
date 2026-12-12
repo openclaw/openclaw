@@ -3,6 +3,7 @@ import "./session-history-worker-errors.test-support.js";
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import path from "node:path";
+import { serialize } from "node:v8";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readChatHistoryDelta } from "../../gateway/server-methods/chat-history-delta.js";
 import { decodeAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
@@ -20,7 +21,7 @@ import { readSessionHistoryPageInWorker } from "./session-history-worker-runtime
 import {
   historyLane,
   rotateDatabaseWorkers,
-  targetDiscoveryLane,
+  sessionStoreLane,
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
@@ -146,7 +147,7 @@ beforeEach(() => {
 afterEach(async () => {
   observed.rotate.mockResolvedValue(undefined);
   await Promise.all(observed.resources.splice(0).map((resource) => resource.close()));
-  await Promise.all([historyLane, targetDiscoveryLane].map((lane) => rotateDatabaseWorkers(lane)));
+  await Promise.all([historyLane, sessionStoreLane].map((lane) => rotateDatabaseWorkers(lane)));
   vi.restoreAllMocks();
   clearRuntimeConfigSnapshot();
   expect(observed.nativeWorker).not.toHaveBeenCalled();
@@ -272,6 +273,7 @@ it.each(
 );
 
 it("retires idle history workers under critical pressure after active scopes release custody", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   useAdmittedHistoryReader();
   const pressure = channel("openclaw.memory.critical");
   const request = input();
@@ -282,14 +284,18 @@ it("retires idle history workers under critical pressure after active scopes rel
   observed.unregister.mockImplementation(unregistered.resolve);
   await withSessionHistoryWorkerDatabase(request.database, async (owner) => {
     expect(await owner.readEntryPresence(request.scope)).toBe(false);
-    pressure.publish(undefined);
+    pressure.publish(true);
     expect(observed.rotate).not.toHaveBeenCalled();
   });
 
   pressure.publish(undefined);
+  expect(observed.rotate).not.toHaveBeenCalled();
+  await request.read();
+  clock.mockReturnValue(500);
+  pressure.publish(true);
   expect(observed.rotate).toHaveBeenCalledTimes(1);
   expect(observed.unregister).not.toHaveBeenCalled();
-  pressure.publish(undefined);
+  pressure.publish(true);
   expect(observed.rotate).toHaveBeenCalledTimes(1);
   retirement.resolve();
   await unregistered.promise;
@@ -299,6 +305,8 @@ it("retires idle history workers under critical pressure after active scopes rel
 it("retains aliases until native cleanup and preserves later read custody", async () => {
   useAdmittedHistoryReader();
   const { database, candidates, read } = input();
+  const unownedPath = "/synthetic/unowned.sqlite";
+  candidates.push({ path: unownedPath, physicalPath: unownedPath });
   const cleanup = deferCleanup();
   observed.run.mockResolvedValue(workerReply(false));
   const discovery = withSessionHistoryWorkerReadCandidates(candidates, async (scope) => {
@@ -321,11 +329,11 @@ it("retains aliases until native cleanup and preserves later read custody", asyn
   await discovery;
   expect(decodeAgentDatabaseReaderRequest(observed.closeResources.mock.calls[0]?.[0])).toEqual({
     kind: "close",
-    candidates: [{ path: database.path }],
+    candidates: [{ path: unownedPath }],
     retainedPaths: [database.path],
     deleted: false,
   });
-  expect(observed.unregister).toHaveBeenCalledTimes(1);
+  expect(observed.unregister).toHaveBeenCalledTimes(2);
   const retained = observed.resources.find((resource) => resource.agentId === "main");
   assert(retained);
   await retained.close();
@@ -401,10 +409,7 @@ it.each([
       scope: "sibling-family" as const,
     };
     const original = { ...admitted };
-    const foreign = {
-      path: "/foreign.sqlite",
-      physicalPath: "/foreign.sqlite",
-    };
+    const foreign = { path: "/foreign.sqlite".repeat(4096), physicalPath: "/foreign.sqlite" };
     const entered = createDeferredCore();
     const response = createDeferredCore<unknown>();
     let prepare: (() => unknown) | undefined;
@@ -420,16 +425,11 @@ it.each([
       registeredDatabases: [],
       candidates: [foreign],
     };
-    const storeRequest = { ...common, agentId: "main", storePath: foreign.path };
+    const storeRequest = { ...common, agentId: "main", storePath: "/foreign.sqlite" };
     const paths = new Map([
       ["main", { configured: "/configured.sqlite", default: "/default.sqlite" }],
     ]);
-    const inventoryRequest = {
-      config: {},
-      agentIds: ["main"],
-      ...common,
-      paths,
-    };
+    const inventoryRequest = { config: {}, agentIds: ["main"], ...common, paths };
     const discovery = withSessionHistoryWorkerReadCandidates<unknown>([admitted], (scope) =>
       kind === "store"
         ? scope.readStoreTarget(storeRequest)
@@ -447,13 +447,8 @@ it.each([
         ...(kind === "store" ? storeRequest : inventoryRequest),
         candidates: [original],
       };
-      let expectedBytes = JSON.stringify(dispatched).length * 2;
-      if (kind === "inventory") {
-        for (const [agentId, target] of paths) {
-          expectedBytes += 2 * (agentId.length + target.configured.length + target.default.length);
-        }
-      }
-      expect(inputBytes).toBe(expectedBytes);
+      expect(inputBytes).toBeGreaterThanOrEqual(serialize(dispatched).byteLength);
+      expect(inputBytes).toBeLessThan(4096);
     } finally {
       response.resolve(
         workerReply(

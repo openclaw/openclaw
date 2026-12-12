@@ -1,7 +1,12 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  takeControlUiScreenshotFrame,
+  waitForControlUiProofSurface,
+} from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { selectAgentFileWorkspace } from "./agent-file-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -57,7 +62,7 @@ function fileGetResponses(mainContent: string) {
 
 type FileOptions = Pick<
   NonNullable<Parameters<typeof installMockGateway>[1]>,
-  "deferredMethods" | "methodResponses"
+  "deferredMethods" | "methodResponses" | "operatorScopes"
 > & { writer?: boolean };
 
 function withFilePage(
@@ -78,7 +83,7 @@ function withFilePage(
 async function prepareFilePage(page: Page, content: string, options: FileOptions) {
   const gateway = await installMockGateway(page, {
     featureMethods: ["agents.files.get", "agents.files.list", "agents.files.set", "agents.list"],
-    operatorScopes: ["operator.admin", "operator.read", "operator.write"],
+    operatorScopes: options.operatorScopes ?? ["operator.admin", "operator.read", "operator.write"],
     deferredMethods: options.deferredMethods,
     methodResponses: {
       "agents.list": {
@@ -118,6 +123,413 @@ async function prepareFilePage(page: Page, content: string, options: FileOptions
 }
 
 suite.define(() => {
+  it("wraps long file paths and keeps the actions at the trailing edge", async () => {
+    const workspace = "/worktrees/" + "0123456789abcdef".repeat(4) + "/review";
+    const content = "# Example file";
+    const file = { name: "AGENTS.md", path: workspace + "/AGENTS.md", missing: false };
+    await withFilePage(
+      content,
+      async ({ page, editor, save }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect.poll(() => editor.inputValue()).toBe(content);
+        for (const [selector, expected] of [
+          [".agent-files-workspace", workspace],
+          [".agent-file-sub", file.path],
+        ] as const) {
+          const label = page.locator(selector);
+          expect(await label.textContent()).toBe(expected);
+          expect(
+            await label.evaluate((element) => {
+              const bounds = element.closest(".settings-section")!.getBoundingClientRect();
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return Array.from(range.getClientRects()).every(
+                (rect) => rect.left >= bounds.left && rect.right <= bounds.right,
+              );
+            }),
+          ).toBe(true);
+        }
+        expect(
+          await editor.evaluate((element) => {
+            const card = element.closest(".settings-group")!.getBoundingClientRect();
+            return element.getBoundingClientRect().right <= card.right;
+          }),
+        ).toBe(true);
+        const editorBounds = (await editor.boundingBox())!;
+        const saveBounds = (await save.boundingBox())!;
+        expect(
+          Math.abs(saveBounds.x + saveBounds.width - editorBounds.x - editorBounds.width),
+        ).toBeLessThanOrEqual(1);
+      },
+      {
+        methodResponses: {
+          "agents.files.list": { agentId: "main", workspace, files: [file] },
+          "agents.files.get": { agentId: "main", workspace, file: { ...file, content } },
+        },
+      },
+    );
+  });
+
+  it("keeps keyboard retries on the same file action after a refusal", async () => {
+    const name = "BOOTSTRAP.md";
+    const original = "Violet baseline";
+    const draft = "Violet draft";
+    const canonical = "Violet canonical revision";
+    const originalHash = "a".repeat(64);
+    const { workspace, files } = fileList("main");
+    const file = { name, path: `${workspace}/${name}`, missing: false };
+    const match = { agentId: "main", name };
+    await withFilePage(
+      original,
+      async ({ page, gateway, editor }) => {
+        const save = page.locator(".agent-file-header .primary");
+        const reload = page.getByRole("button", { name: "Reload", exact: true });
+        const overwrite = page.getByRole("button", { name: "Overwrite", exact: true });
+        const alert = page.locator("openclaw-agents-page").getByRole("alert");
+        const focused = (control: typeof save) =>
+          control.evaluate((element) => element === document.activeElement);
+        const traverseBack = async (control: typeof save) => {
+          for (let i = 0; i < 12 && !(await focused(control)); i++) {
+            await page.keyboard.press("Shift+Tab");
+          }
+          expect(await focused(control)).toBe(true);
+        };
+        const write = async (expectedHash: string) => {
+          const after = await gateway.deferNext("agents.files.set", match);
+          await page.keyboard.press("Enter");
+          expect(
+            (await gateway.waitForRequest("agents.files.set", { after, match })).params,
+          ).toEqual({
+            ...match,
+            content: draft,
+            expectedWorkspace: workspace,
+            expectedHash,
+          });
+          await expect.poll(() => save.textContent()).toBe("Saving…");
+          expect(await focused(save)).toBe(true);
+        };
+        const conflict = {
+          message: "Synthetic stale file",
+          code: "INVALID_REQUEST",
+          details: { type: "agent_file_conflict", name },
+        };
+        await page.getByRole("tab", { name: "BOOTSTRAP", exact: true }).click();
+        await expect.poll(() => editor.inputValue()).toBe(original);
+        await editor.click();
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.insertText(draft);
+        await page.keyboard.press("Shift+Tab");
+        expect(await focused(save)).toBe(true);
+        await write(originalHash);
+        await page.keyboard.press("Enter");
+        await save.click({ force: true });
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(1);
+        await gateway.rejectDeferred("agents.files.set", {
+          message: "Synthetic write refused",
+          code: "UNAVAILABLE",
+        });
+        await expect.poll(() => alert.textContent()).toContain("Synthetic write refused");
+        expect(await editor.inputValue()).toBe(draft);
+        await write(originalHash);
+        await gateway.rejectDeferred("agents.files.set", conflict);
+        await expect.poll(() => alert.textContent()).toContain(conflict.message);
+        await traverseBack(reload);
+        for (const accepted of [false, true]) {
+          const after = await gateway.deferNext("agents.files.get", match);
+          await page.keyboard.press("Enter");
+          expect(
+            (await gateway.waitForRequest("agents.files.get", { after, match })).params,
+          ).toEqual(match);
+          expect(await reload.evaluate((element) => element === document.activeElement)).toBe(true);
+          if (accepted) {
+            await gateway.resolveDeferred("agents.files.get", {
+              agentId: "main",
+              workspace,
+              file: { ...file, content: canonical, hash: "b".repeat(64) },
+            });
+          } else {
+            await gateway.rejectDeferred("agents.files.get", {
+              code: "UNAVAILABLE",
+              message: "Synthetic reload refused",
+            });
+            await expect.poll(() => alert.textContent()).toContain("Synthetic reload refused");
+            expect(await editor.inputValue()).toBe(draft);
+            expect(await reload.evaluate((element) => element === document.activeElement)).toBe(
+              true,
+            );
+          }
+        }
+        await expect.poll(() => editor.inputValue()).toBe(canonical);
+        await expect
+          .poll(() => editor.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+        expect(await reload.count()).toBe(0);
+
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.insertText(draft);
+        await page.keyboard.press("Shift+Tab");
+        await write("b".repeat(64));
+        await gateway.rejectDeferred("agents.files.set", conflict);
+        await traverseBack(overwrite);
+        const readAfter = await gateway.deferNext("agents.files.get", match);
+        const writeAfter = await gateway.deferNext("agents.files.set", match);
+        await page.keyboard.press("Enter");
+        expect(
+          (await gateway.waitForRequest("agents.files.get", { after: readAfter, match })).params,
+        ).toEqual(match);
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(writeAfter);
+        const newHash = "c".repeat(64);
+        await gateway.resolveDeferred("agents.files.get", {
+          agentId: "main",
+          workspace,
+          file: { ...file, content: canonical, hash: newHash },
+        });
+        expect(
+          (await gateway.waitForRequest("agents.files.set", { after: writeAfter, match })).params,
+        ).toEqual({
+          ...match,
+          content: draft,
+          expectedWorkspace: workspace,
+          expectedHash: newHash,
+        });
+        await expect.poll(() => save.textContent()).toBe("Saving…");
+        expect(await focused(save)).toBe(true);
+        await page.keyboard.press("Enter");
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(writeAfter + 1);
+        await gateway.rejectDeferred("agents.files.set", {
+          code: "UNAVAILABLE",
+          message: "Synthetic overwrite refused",
+        });
+        await expect.poll(() => alert.textContent()).toContain("Synthetic overwrite refused");
+        expect(await focused(save)).toBe(true);
+        expect(await editor.inputValue()).toBe(draft);
+        await write(newHash);
+        await gateway.resolveDeferred("agents.files.set", {
+          agentId: "main",
+          workspace,
+          file: { ...file, content: draft, hash: "d".repeat(64) },
+        });
+        await expect
+          .poll(() => save.evaluate((element) => element.matches(":disabled")))
+          .toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await focused(editor)).toBe(true);
+      },
+      {
+        methodResponses: {
+          "agents.files.list": { agentId: "main", workspace, files: [...files, file] },
+          "agents.files.get": {
+            cases: [
+              {
+                match,
+                response: {
+                  agentId: "main",
+                  workspace,
+                  file: { ...file, content: original, hash: originalHash },
+                },
+              },
+              { response: fileGet("main", original) },
+            ],
+          },
+        },
+      },
+    );
+  });
+
+  it("keeps the pending file draft across agent navigation and reconnect", async () => {
+    const original = "Original instructions";
+    const draft = "Unsaved instructions";
+    await withFilePage(
+      original,
+      async ({ page, gateway, editor, save }) => {
+        await expect.poll(() => editor.inputValue()).toBe(original);
+        await editor.fill(draft);
+        const match = { agentId: "main", name: "AGENTS.md" };
+        const after = await gateway.deferNext("agents.files.set", match);
+        await save.click();
+        const pending = page.getByRole("button", { name: /^Saving/ });
+        await expect.poll(() => pending.getAttribute("aria-disabled")).toBe("true");
+        expect(
+          (await gateway.waitForRequest("agents.files.set", { after, match })).params,
+        ).toMatchObject({ ...match, content: draft });
+
+        await selectAgentFileWorkspace(page, "Writer");
+        expect(new URL(page.url()).pathname).toMatch(/\/agents\/writer\/files$/);
+        await expect.poll(() => editor.inputValue()).toBe("# Writer instructions\n");
+        await selectAgentFileWorkspace(page, "Main");
+        await expect.poll(() => editor.inputValue()).toBe(draft);
+
+        await reconnectMockGateway(page, gateway);
+        await expect.poll(() => editor.inputValue()).toBe(draft);
+        await expect.poll(() => save.isEnabled()).toBe(true);
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(after + 1);
+      },
+      { writer: true },
+    );
+  });
+
+  it("does not ask users to load agent files while the inventory read is already running", async () => {
+    await withFilePage(
+      "# Synthetic agent instructions",
+      async ({ page, gateway, editor }) => {
+        await gateway.waitForRequest("agents.files.list");
+        await page.getByRole("heading", { name: "Core files", exact: true }).waitFor();
+        const manualHints = await page
+          .getByText("Load the agent workspace files to edit core instructions.", { exact: true })
+          .count();
+        await gateway.resolveDeferred("agents.files.list", fileList("main"));
+        await expect.poll(() => editor.inputValue()).toBe("# Synthetic agent instructions");
+        expect(manualHints).toBe(0);
+      },
+      { deferredMethods: ["agents.files.list"] },
+    );
+  });
+
+  it("keeps failed inventory recovery and a genuinely empty workspace reachable", async () => {
+    await withFilePage(
+      "",
+      async ({ page, gateway, editor, refresh }) => {
+        await gateway.waitForRequest("agents.files.list");
+        await page.getByRole("heading", { name: "Core files", exact: true }).waitFor();
+        await gateway.rejectDeferred("agents.files.list", {
+          message: "Workspace inventory unavailable",
+        });
+        const error = page.locator(".agents-main").getByRole("alert");
+        await expect.poll(() => error.textContent()).toContain("Workspace inventory unavailable");
+        expect(await refresh.isEnabled()).toBe(true);
+        expect(await editor.count()).toBe(0);
+        const after = await gateway.deferNext("agents.files.list");
+        await refresh.click();
+        await gateway.waitForRequest("agents.files.list", { after });
+        await gateway.resolveDeferred("agents.files.list", { ...fileList("main"), files: [] });
+        await page.getByText("No files yet.", { exact: true }).waitFor();
+        expect(await error.count()).toBe(0);
+        expect(await editor.count()).toBe(0);
+        expect(await refresh.isEnabled()).toBe(true);
+      },
+      { deferredMethods: ["agents.files.list"] },
+    );
+  });
+
+  it.each([false, true])(
+    "announces a failed file save (conflict: %s) without losing the draft",
+    async (conflict) => {
+      const draft = "# Garden helper\n\nKeep these synthetic instructions.";
+      const message = conflict
+        ? "Synthetic workspace changed; Reload or Overwrite to recover."
+        : "Synthetic write rejected; retry Save.";
+      await withFilePage(
+        "Original synthetic instructions",
+        async ({ page, gateway, editor, save, confirmSave }) => {
+          await expect.poll(() => editor.inputValue()).toBe("Original synthetic instructions");
+          expect(await page.locator(".agents-main").getByRole("alert").count()).toBe(0);
+          await editor.fill(draft);
+          await gateway.deferNext("agents.files.set", { agentId: "main", name: "AGENTS.md" });
+          await save.click();
+          await gateway.waitForRequest("agents.files.set");
+          await editor.fill(draft + "\nA newer edit.");
+          await gateway.resolveDeferred("agents.files.set", {
+            __mockError: {
+              code: conflict ? "INVALID_REQUEST" : "UNAVAILABLE",
+              message,
+              ...(conflict ? { details: { type: "agent_file_conflict", name: "AGENTS.md" } } : {}),
+            },
+          });
+          await page.getByText(message, { exact: true }).waitFor();
+          expect(await editor.inputValue()).toBe(draft + "\nA newer edit.");
+          expect(await editor.isEnabled()).toBe(true);
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator(".agents-main"),
+            [editor, page.getByText(message, { exact: true })],
+            { animations: "disabled" },
+          );
+          writeFileSync(
+            path.join(suite.artifactDir, conflict ? "save-conflict.png" : "save-failure.png"),
+            frame.png,
+          );
+          writeFileSync(
+            path.join(
+              suite.artifactDir,
+              conflict ? "save-conflict.aria.txt" : "save-failure.aria.txt",
+            ),
+            await page.locator(".agents-main").ariaSnapshot(),
+          );
+          const alert = page.locator(".agents-main").getByRole("alert");
+          await expect.poll(() => alert.count()).toBe(1);
+          expect(await alert.textContent()).toContain(message);
+          if (conflict) {
+            expect(
+              await alert.getByRole("button", { name: "Reload", exact: true }).isEnabled(),
+            ).toBe(true);
+            expect(
+              await alert.getByRole("button", { name: "Overwrite", exact: true }).isEnabled(),
+            ).toBe(true);
+          }
+          await confirmSave(draft + "\nA newer edit.");
+          await save.click();
+          await expect.poll(() => save.isDisabled()).toBe(true);
+          expect(await alert.count()).toBe(0);
+          expect(await editor.inputValue()).toBe(draft + "\nA newer edit.");
+        },
+      );
+    },
+  );
+  it("does not show another file's read error when returning to a loaded file", async () => {
+    const content = "# Garden helper\n\nWater the seedlings before noon.";
+    const error = "Could not read SOUL.md from the workspace.";
+    const main = fileList("main");
+    await withFilePage(
+      content,
+      async ({ page, gateway, editor }) => {
+        const agents = page.getByRole("tab", { name: "AGENTS", exact: true });
+        const soul = page.getByRole("tab", { name: "SOUL", exact: true });
+        const alert = page.locator(".agents-main").getByRole("alert");
+        await expect.poll(() => editor.inputValue()).toBe(content);
+        expect(await alert.count()).toBe(0);
+
+        await soul.click();
+        await alert.filter({ hasText: error }).waitFor();
+        expect(await soul.getAttribute("aria-selected")).toBe("true");
+        expect(await editor.isDisabled()).toBe(true);
+
+        await agents.click();
+        await expect.poll(() => editor.inputValue()).toBe(content);
+        expect(await agents.getAttribute("aria-selected")).toBe("true");
+        expect(await agents.evaluate((tab) => tab === document.activeElement)).toBe(true);
+        expect(
+          (await gateway.getRequests("agents.files.get")).map((request) => request.params),
+        ).toEqual([
+          { agentId: "main", name: "AGENTS.md" },
+          { agentId: "main", name: "SOUL.md" },
+        ]);
+        expect(await gateway.getRequests("agents.files.set")).toEqual([]);
+        expect(await alert.allTextContents()).toEqual([]);
+      },
+      {
+        operatorScopes: ["operator.read"],
+        methodResponses: {
+          "agents.files.list": {
+            ...main,
+            files: [
+              ...main.files,
+              { name: "SOUL.md", path: main.workspace + "/SOUL.md", missing: false },
+            ],
+          },
+          "agents.files.get": {
+            cases: [
+              {
+                match: { agentId: "main", name: "SOUL.md" },
+                response: { __mockError: { code: "INTERNAL_ERROR", message: error } },
+              },
+              ...fileGetResponses(content).cases,
+            ],
+          },
+        },
+      },
+    );
+  });
+
   it("keeps preview tooltip aligned with its expand state", async () => {
     const content = "# Preview tooltip fixture\n\nSynthetic preview instructions.\n";
     await withFilePage(content, async ({ page, gateway, editor, preview }) => {
@@ -287,6 +699,111 @@ suite.define(() => {
     );
   });
 
+  it("requires explicit recovery before saving a draft to a replacement workspace", async () => {
+    const draft = "Draft from workspace A";
+    await withFilePage(
+      "Shared starter instructions",
+      async ({ page, gateway, editor, refresh, save }) => {
+        await expect.poll(() => editor.inputValue()).toBe("Shared starter instructions");
+        await editor.fill(draft);
+        const replacement = {
+          ...fileGet("main", "Shared starter instructions"),
+          workspace: "/tmp/openclaw-e2e/workspace-b",
+          file: {
+            ...fileGet("main", "Shared starter instructions").file,
+            path: "/tmp/openclaw-e2e/workspace-b/AGENTS.md",
+          },
+        };
+        await gateway.setMethodResponse("agents.files.list", {
+          ...replacement,
+          files: [replacement.file],
+        });
+        await gateway.setMethodResponse("agents.files.get", replacement);
+        await gateway.setMethodResponse("agents.files.set", {
+          cases: [
+            {
+              match: { expectedWorkspace: fileList("main").workspace },
+              response: {
+                __mockError: {
+                  code: "INVALID_REQUEST",
+                  message:
+                    'Agent workspace changed since "AGENTS.md" was read. Reload to use the current workspace file, or Overwrite to save this draft there.',
+                  details: { type: "agent_file_conflict", name: "AGENTS.md" },
+                },
+              },
+            },
+            {
+              response: { ok: true, ...replacement, file: { ...replacement.file, content: draft } },
+            },
+          ],
+        });
+        await refresh.click();
+        await page.locator(".agent-file-sub").filter({ hasText: "workspace-b" }).waitFor();
+        await expect.poll(() => refresh.isEnabled()).toBe(true);
+        await save.click();
+        const conflict = page.locator(".callout.danger");
+        await expect
+          .poll(async () => (await conflict.count()) > 0 || (await save.isDisabled()))
+          .toBe(true);
+        const frame = await takeControlUiScreenshotFrame(page, editor, [editor], {
+          animations: "disabled",
+        });
+        writeFileSync(path.join(suite.artifactDir, "workspace-change.png"), frame.png);
+        await conflict.filter({ hasText: "workspace changed" }).waitFor();
+        expect(await editor.inputValue()).toBe(draft);
+        await conflict.getByRole("button", { name: "Overwrite", exact: true }).click();
+        await expect.poll(() => save.isDisabled()).toBe(true);
+        expect(await conflict.count()).toBe(0);
+        const writes = await gateway.getRequests("agents.files.set");
+        expect(writes.map((request) => request.params)).toMatchObject([
+          { expectedWorkspace: fileList("main").workspace, content: draft },
+          { expectedWorkspace: replacement.workspace, content: draft },
+        ]);
+      },
+    );
+  });
+
+  it("blocks draft actions during a refresh and recovers after a failed inventory read", async () => {
+    const draft = "Unsaved example instructions";
+    const listError = "Synthetic inventory refresh refused";
+    const writeError = "Synthetic save refused";
+    await withFilePage("Original example instructions", async (fixture) => {
+      const { page, gateway, editor, refresh, reset, save, waitForRequests } = fixture;
+      const alert = page.locator(".agents-main").getByRole("alert");
+      await expect.poll(() => editor.inputValue()).toBe("Original example instructions");
+      await editor.fill(draft);
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      await expect.poll(() => reset.isEnabled()).toBe(true);
+
+      await gateway.deferNext("agents.files.list", { agentId: "main" });
+      await refresh.click();
+      await waitForRequests("agents.files.list", 2);
+      await expect.poll(() => save.isDisabled()).toBe(true);
+      expect(await reset.isDisabled()).toBe(true);
+      expect(await gateway.getRequests("agents.files.set")).toHaveLength(0);
+
+      await gateway.rejectDeferred("agents.files.list", {
+        code: "UNAVAILABLE",
+        message: listError,
+      });
+      await expect.poll(() => alert.textContent()).toContain(listError);
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      await expect.poll(() => reset.isEnabled()).toBe(true);
+      expect(await editor.inputValue()).toBe(draft);
+
+      await gateway.deferNext("agents.files.set", { agentId: "main", name: "AGENTS.md" });
+      await save.click();
+      await waitForRequests("agents.files.set", 1);
+      await gateway.rejectDeferred("agents.files.set", {
+        code: "UNAVAILABLE",
+        message: writeError,
+      });
+      await expect.poll(() => alert.textContent()).toContain(writeError);
+      expect(await alert.textContent()).not.toContain(listError);
+      expect(await editor.inputValue()).toBe(draft);
+    });
+  });
+
   it("preserves drafts and confirmed saves across overlapping refreshes", async () => {
     await withFilePage("server revision 1", async (fixture) => {
       const { page, gateway, editor, refresh, reset, save } = fixture;
@@ -311,13 +828,18 @@ suite.define(() => {
       await expect.poll(() => reset.isDisabled()).toBe(true);
       await expect.poll(() => save.isDisabled()).toBe(true);
 
+      await editor.fill("Saved latest instructions");
+      await gateway.deferNext("agents.files.set", { agentId: "main", name: "AGENTS.md" });
+      await save.click();
+      await waitForRequests("agents.files.set", 1);
       await gateway.deferNext("agents.files.get", { agentId: "main", name: "AGENTS.md" });
       await refresh.click();
       await waitForRequests("agents.files.get", 4);
-      await editor.fill("Saved latest instructions");
-      await confirmSave("Saved latest instructions");
       await respondWith("Saved latest instructions");
-      await save.click();
+      await gateway.resolveDeferred("agents.files.set", {
+        ok: true,
+        ...fileGet("main", "Saved latest instructions"),
+      });
       await expect.poll(() => save.isDisabled()).toBe(true);
       await gateway.resolveDeferred("agents.files.get", fileGet("main", "server revision 3"));
       await expect.poll(() => refresh.isEnabled()).toBe(true);
@@ -337,11 +859,14 @@ suite.define(() => {
       await refresh.click();
       await waitForRequests("agents.files.list", listsBeforeSave + 1);
       await editor.fill("Saved latest instructions");
+      expect(await save.isDisabled()).toBe(true);
+      expect(await reset.isDisabled()).toBe(true);
+      await gateway.resolveDeferred("agents.files.list", missingList);
+      await expect.poll(() => refresh.isEnabled()).toBe(true);
+      await confirmSave("Saved latest instructions");
       await respondWith("Saved latest instructions");
       await save.click();
       await expect.poll(() => missingHint.count()).toBe(0);
-      await gateway.resolveDeferred("agents.files.list", missingList);
-      await expect.poll(() => refresh.isEnabled()).toBe(true);
       await page.locator(".agents-refresh-btn").click();
       await expect.poll(() => page.locator(".agents-refresh-btn").isEnabled()).toBe(true);
       await expect.poll(() => editor.inputValue()).toBe("Saved latest instructions");

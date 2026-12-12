@@ -15,9 +15,13 @@ import {
   resolveSessionAgentIds,
 } from "./agent-scope.js";
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "./auth-profiles/store-runtime.js";
-import { resolveOptionalMediaToolFactoryPlan } from "./openclaw-tools.media-factory-plan.js";
+import { resolveCapturedOpenClawToolsFsPolicy } from "./openclaw-tools.fs-policy.js";
+import {
+  createBuiltInToolFactoryPolicyMatcher,
+  resolveOptionalMediaToolFactoryPlan,
+} from "./openclaw-tools.media-factory-plan.js";
+import type { ListedFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import { prepareProgressCardToolForOpenClawTools } from "./openclaw-tools.registration.js";
-import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
 import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 import { hasGenerationToolAvailabilityAsync } from "./tools/media-tool-shared.js";
@@ -25,10 +29,17 @@ import { createOpenClawDelegateToolsForRunAsync } from "./tools/openclaw-delegat
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export async function prepareOpenClawTools(
-  options: OpenClawToolsOptions | undefined,
+  options: ListedFactoryOptions,
   shared: PreparedToolConstruction,
 ) {
-  const captured = { ...options, config: shared.config };
+  const captured: ListedFactoryOptions = { ...options, config: shared.config };
+  captured.webSearchEnabled =
+    captured.webSearchEnabled !== false &&
+    createBuiltInToolFactoryPolicyMatcher({
+      config: captured.config,
+      toolAllowlist: captured.pluginToolAllowlist,
+      toolDenylist: captured.pluginToolDenylist,
+    })("web_search");
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey: captured.runSessionKey ?? captured.agentSessionKey,
     config: captured.config,
@@ -41,21 +52,19 @@ export async function prepareOpenClawTools(
     captured.agentDir ?? resolveAgentDir(captured.config ?? {}, sessionAgentId),
     { allowKeychainPrompt: false },
   );
+  captured.fsPolicy = resolveCapturedOpenClawToolsFsPolicy(captured, sessionAgentId);
   const delegated = isEmbeddedMode()
     ? []
     : await createOpenClawDelegateToolsForRunAsync({ ...captured, sessionAgentId }, shared);
   shared.assertCurrent();
   captured.assertInvocationCurrent?.();
   const webSearchConfigured =
-    captured.webSearchEnabled === false || captured.config?.tools?.web?.search?.enabled === false
+    !captured.webSearchEnabled || captured.config?.tools?.web?.search?.enabled === false
       ? undefined
       : await prepareWebSearchConfiguration({
           config: captured.config,
           agentDir: captured.agentDir ?? resolveAgentDir(captured.config ?? {}, sessionAgentId),
           authStore: captured.authProfileStore,
-          ...(captured.authProfileStoreSource !== undefined
-            ? { resolveAuthProfileStoreSource: () => captured.authProfileStoreSource === true }
-            : {}),
           runtimeWebSearch: getActiveRuntimeWebToolsMetadataFromState()?.search,
         });
   shared.assertCurrent();
@@ -73,6 +82,9 @@ export async function prepareOpenClawTools(
       : resolveAgentWorkspaceDir(captured.config, sessionAgentId);
   const workspaceDir = resolveWorkspaceRoot(captured.workspaceDir ?? inferredWorkspaceDir);
   const mediaPlan = resolveOptionalMediaToolFactoryPlan({
+    sandboxed: captured.sandboxed,
+    sandboxRoot: captured.sandboxRoot,
+    sandboxFsBridge: captured.sandboxFsBridge,
     config: availabilityConfig,
     workspaceDir,
     authStore: captured.authProfileStore,
@@ -94,7 +106,6 @@ export async function prepareOpenClawTools(
       agentDir: captured.agentDir,
       workspaceDir,
       authStore: captured.authProfileStore,
-      authProfileStoreSource: captured.authProfileStoreSource,
       modelConfig: availabilityConfig?.agents?.defaults?.mediaModels?.[kind],
       providerKey,
       providers: captured.preparedModelRuntime?.mediaCapabilityProviders?.[providerKey],

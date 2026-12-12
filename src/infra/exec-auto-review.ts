@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { BoardWidgetDeclared } from "../../packages/gateway-protocol/src/schema/board.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatErrorMessage } from "./errors.js";
 
@@ -11,8 +12,9 @@ type ExecAutoReviewRisk = "unknown" | "low" | "medium" | "high";
  * `ask` requests human approval. Plugin consumers must handle `deny` explicitly:
  * do not run, return the rationale and rejection guidance to the agent, and never
  * escalate that denial to human approval. The configured exec reviewer maps
- * provider failures, timeouts, and invalid responses to `ask`; detected
- * reviewer-directed prompt injection maps to `deny` with high risk.
+ * provider failures, timeouts, and invalid responses to `ask`. The reviewer
+ * model is instructed to return `deny` with high risk if it detects prompt
+ * injection aimed at the review.
  */
 export type ExecAutoReviewDecision =
   | {
@@ -56,10 +58,14 @@ export type ExecAutoReviewTranscript = {
 export type ExecAutoReviewInput = {
   transcript?: ExecAutoReviewTranscript;
   command: string;
+  /** Exact prepared shell command when execution is on another host. */
+  executionCommand?: string;
   argv?: readonly string[];
   resolvedPath?: string | null;
   cwd?: string | null;
   envKeys?: readonly string[];
+  /** Subset of envKeys added by the host alone, never a reason to skip command review. */
+  hostAddedEnvKeys?: readonly string[];
   host: ExecAutoReviewHost;
   reason:
     | "approval-required"
@@ -86,7 +92,7 @@ export type ExecAutoReviewInput = {
 export type BoardWidgetAutoReviewInput = {
   kind: "board-widget";
   name: string;
-  declared: { netOrigins?: string[]; tools?: string[] };
+  declared: BoardWidgetDeclared;
   agent?: { id?: string | null; sessionKey?: string | null };
 };
 

@@ -8,7 +8,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
-import { loadAgentTrajectoryOperations } from "../../state/openclaw-agent-execution-operations.js";
+import { createAgentWorkerTestLoaders } from "../../state/openclaw-agent-execution-operations.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   beginTrajectoryRuntimeRetention,
@@ -132,8 +132,11 @@ it.each([
       } else if (interleaving === "foreign after") {
         refreshHistory(competing);
       }
-      const unchanged = interleaving === "metadata" || interleaving === "replacement";
-      if (unchanged || interleaving === "rollback" || interleaving === "revoked lease") {
+      const evict =
+        interleaving === "metadata" ||
+        interleaving === "replacement" ||
+        interleaving === "rollback";
+      if (evict || interleaving === "revoked lease") {
         expect(events()).toEqual(before);
       }
       const batch = selectTrajectoryRuntimeRetentionBatch(database.db, { sweepId, snapshot });
@@ -142,12 +145,12 @@ it.each([
         options,
       );
       expect(result).toMatchObject({
-        complete: unchanged,
-        refresh: !unchanged,
-        deleted: unchanged ? 1 : 0,
+        complete: !interleaving.startsWith("foreign") && interleaving !== "revoked lease",
+        refresh: interleaving.startsWith("foreign") || interleaving === "revoked lease",
+        deleted: evict ? 1 : 0,
       });
       expect(events().map((row) => row.session_id)).toEqual(
-        unchanged ? ["original"] : ["history", "original"],
+        evict ? ["original"] : ["history", "original"],
       );
     } finally {
       Atomics.store(lease, 0, 0);
@@ -181,7 +184,6 @@ it.each([
         ('history', 0, 'run', '{"type":"expired"}', 1)`);
       const prepared = readSessionEntrySelectionSnapshot(f.database, f.scope.sessionKey, false);
       const writeBase = prepared[0]!.entry;
-      const operations = await loadAgentTrajectoryOperations();
       const lease = new Int32Array(new SharedArrayBuffer(4));
       Atomics.store(lease, 0, 1);
       const sweepId = beginTrajectoryRuntimeRetention(f.database.db, lease);
@@ -207,6 +209,8 @@ it.each([
         writeTransaction: (operationLabel, _owner, write) =>
           runOpenClawAgentWriteTransaction(write, options, { operationLabel }),
       };
+      const operations =
+        await createAgentWorkerTestLoaders(context)["trajectory.retention.delete"]();
       const counter = trackSqliteStatementExecutions(f.database.db, ["trajectory"], (sql) =>
         /^select\b/i.test(sql) && sql.includes('"trajectory_runtime_events"') ? "trajectory" : null,
       );
@@ -248,7 +252,7 @@ it.each([
         }
         expect(counter.counts.trajectory).toBe(0);
         counter.restore();
-        const retained = mode === "commit" || mode === "replacement";
+        const retained = mode !== "foreign";
         expect(
           operations["trajectory.retention.delete"]({ sweepId, snapshot }, context),
         ).toMatchObject({ complete: retained, refresh: !retained, deleted: retained ? 1 : 0 });

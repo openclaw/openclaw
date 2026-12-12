@@ -3,32 +3,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { streamWithIdleTimeout } from "../../../../src/agents/embedded-agent-runner/run/llm-idle-timeout.js";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { isResponsesOutputLimitToolCallError } from "../providers/openai-responses-terminal-usage.js";
-
-type SdkResponse = { data: AsyncIterable<unknown>; response: Response };
+import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 
 const sseState = vi.hoisted(() => ({
-  outcomes: [] as SdkResponse[],
+  outcomes: [] as Array<Error | SdkResponse>,
   signal: undefined as AbortSignal | undefined,
 }));
 
-vi.mock("openai", () => {
-  class MockOpenAI {
-    responses = {
-      create: (_params: unknown, options?: { signal?: AbortSignal }) => {
-        sseState.signal = options?.signal;
-        return {
-          withResponse: async () => {
-            const outcome = sseState.outcomes.shift();
-            if (!outcome) {
-              throw new Error("Unexpected SSE request");
-            }
-            return outcome;
-          },
-        };
-      },
-    };
-  }
-  return { default: MockOpenAI, AzureOpenAI: MockOpenAI };
+vi.mock("openai", async () => {
+  const { createResponsesSdkMock } = await import("./openai-responses-sdk.test-support.js");
+  return createResponsesSdkMock(sseState, {
+    dequeueOnResponse: true,
+    onCreate: (_provider, signal) => {
+      sseState.signal = signal;
+    },
+  });
 });
 
 vi.mock("openai/resources/responses/ws.js", () => ({
@@ -97,6 +86,15 @@ function terminalEvent(
 function probe(id: string, args = "", status = "in_progress") {
   return { ...wireCall(id, "probe", args), status };
 }
+
+function expectWarning(detail: string) {
+  expect(logWarn).toHaveBeenCalledWith(
+    "openai-transport",
+    expect.stringContaining(detail),
+    undefined,
+  );
+}
+
 beforeEach(() => {
   for (const log of [logWarn, logDebug, logInfo]) {
     log.mockClear();
@@ -109,6 +107,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   sseState.signal = undefined;
   configureAiTransportHost(initialHost);
 });
@@ -116,7 +115,7 @@ afterEach(() => {
 it("logs the actual output budget, served tier, and usage after a long incomplete stream", async () => {
   vi.stubEnv("OPENCLAW_DEBUG_SSE", "peek");
   let now = 1_000;
-  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  vi.spyOn(Date, "now").mockImplementation(() => now);
   queueStream(async function* () {
     yield { type: "response.created", response: { id: "resp_long", service_tier: "default" } };
     yield {
@@ -139,24 +138,20 @@ it("logs the actual output budget, served tier, and usage after a long incomplet
       },
     });
   });
-  try {
-    const stream = await run({ maxTokens: 4096, serviceTier: "priority" });
-    expect((await stream.result()).stopReason).toBe("length");
-    const messages = [
-      ...logDebug.mock.calls.map(([, build]) => build()?.message),
-      ...logInfo.mock.calls.map(([, message]) => message),
-    ];
-    const done = messages.find((message) => message?.startsWith("[responses] stream_done "));
-    expect(done).toContain("requestedTier=priority max_output_tokens=4096");
-    expect(done).toContain("responseId=resp_long servedTier=default");
-    expect(done).toContain("outputTokens=4096 reasoningTokens=4000");
-    expect(done).toContain("streamDurationMs=1095000 elapsedMs=1095000");
-    expect(done).toContain("terminal=response.incomplete incompleteReason=max_output_tokens");
-    expect(done).not.toContain("test-key");
-    expect(messages.join(" ")).not.toContain("private-response-content");
-  } finally {
-    clock.mockRestore();
-  }
+  const stream = await run({ maxTokens: 4096, serviceTier: "priority" });
+  expect((await stream.result()).stopReason).toBe("length");
+  const messages = [
+    ...logDebug.mock.calls.map(([, build]) => build()?.message),
+    ...logInfo.mock.calls.map(([, message]) => message),
+  ];
+  const done = messages.find((message) => message?.startsWith("[responses] stream_done "));
+  expect(done).toContain("requestedTier=priority max_output_tokens=4096");
+  expect(done).toContain("responseId=resp_long servedTier=default");
+  expect(done).toContain("outputTokens=4096 reasoningTokens=4000");
+  expect(done).toContain("streamDurationMs=1095000 elapsedMs=1095000");
+  expect(done).toContain("terminal=response.incomplete incompleteReason=max_output_tokens");
+  expect(done).not.toContain("test-key");
+  expect(messages.join(" ")).not.toContain("private-response-content");
 });
 
 it.each(["filtered", "failed", "eof", "aborted"])(
@@ -167,12 +162,10 @@ it.each(["filtered", "failed", "eof", "aborted"])(
       Object.assign(probe(`parallel_${index}`, args, "completed"), { async: true }),
     );
     queueStream(async function* () {
-      for (const [output_index, item] of calls.entries()) {
-        yield outputItem("added", { ...item, arguments: "", status: "in_progress" }, output_index);
-      }
-      for (const [output_index, item] of calls.entries()) {
-        yield outputItem("done", item, output_index);
-      }
+      yield* calls.map((item, index) =>
+        outputItem("added", { ...item, arguments: "", status: "in_progress" }, index),
+      );
+      yield* calls.map((item, index) => outputItem("done", item, index));
       if (ending === "aborted") {
         controller.abort(
           Object.assign(new Error("superseded"), {
@@ -243,6 +236,46 @@ it.each(["filtered", "failed", "eof", "aborted"])(
   },
 );
 
+it("skips payload summaries when explicit transport debugging is promoted to disabled info", async () => {
+  vi.stubEnv("OPENCLAW_DEBUG_MODEL_TRANSPORT", "1");
+  configureAiTransportHost({ logWarn, logDebug, logInfo, isLogEnabled: () => false });
+  sseState.outcomes.push(
+    Object.assign(new Error("private response"), { code: "rate_limit_exceeded" }),
+  );
+  expect((await (await run()).result()).stopReason).toBe("error");
+  expect(logInfo).not.toHaveBeenCalled();
+  expect(logWarn).not.toHaveBeenCalled();
+});
+
+it("logs exactly one bounded warning per rate-limited provider attempt", async () => {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    sseState.outcomes.push(
+      Object.assign(new Error("private provider response body"), {
+        status: 429,
+        code: "rate_limit_exceeded",
+        type: "tokens",
+        request_id: `req_${attempt}`,
+      }),
+    );
+    expect((await (await run()).result()).stopReason).toBe("error");
+  }
+  expect(logWarn.mock.calls).toEqual(
+    [1, 2, 3].map((attempt) => [
+      "provider-error",
+      "Model request failed",
+      {
+        provider: model.provider,
+        model: model.id,
+        name: "Error",
+        status: 429,
+        code: "rate_limit_exceeded",
+        type: "tokens",
+        requestId: `req_${attempt}`,
+      },
+    ]),
+  );
+});
+
 it("logs the idle-timeout reason at warning level when the stream throws a generic abort", async () => {
   vi.useFakeTimers();
   queueStream(async function* () {
@@ -260,11 +293,7 @@ it("logs the idle-timeout reason at warning level when the stream throws a gener
   const result = stream.result();
   await vi.advanceTimersByTimeAsync(50);
   expect((await result).stopReason).toBe("aborted");
-  expect(logWarn).toHaveBeenCalledWith(
-    "openai-transport",
-    expect.stringContaining("abortReason=idle_timeout"),
-    undefined,
-  );
+  expectWarning("abortReason=idle_timeout");
   const line = logWarn.mock.calls.find(([, message]) =>
     message.startsWith("[responses] error "),
   )?.[1];
@@ -287,13 +316,14 @@ it("omits provider error messages, headers, and bodies from transport logs", asy
     });
   });
   expect((await (await run()).result()).stopReason).toBe("error");
-  const line = logWarn.mock.calls.find(([, message]) =>
-    message.startsWith("[responses] error "),
-  )?.[1];
-  expect(line).toContain("name=SyntaxError status=503 code=service_unavailable");
-  expect(line).not.toContain("abortReason=");
-  expect(line).not.toContain("message=");
-  expect(line).not.toContain("\n");
+  expect(logWarn).toHaveBeenCalledExactlyOnceWith("provider-error", "Model request failed", {
+    provider: model.provider,
+    model: model.id,
+    name: "SyntaxError",
+    status: 503,
+    code: "service_unavailable",
+    responseId: "resp_error",
+  });
   const logs = JSON.stringify(logWarn.mock.calls);
   expect(logs).not.toContain(privateText);
   expect(logs).not.toMatch(/private-(?:key|request|response|cookie)/u);
@@ -345,6 +375,28 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "reports deadline expiry without length recovery (active tool: %s)",
+  async (activeTool) => {
+    const reason = "reasoning_deadline_exceeded";
+    queueEvents(
+      ...(activeTool ? [outputItem("added", probe("expired"))] : []),
+      terminalEvent("resp_expired", reason, { status: "incomplete" }),
+    );
+    const result = await (await run()).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("Start a new turn");
+    expect(isResponsesOutputLimitToolCallError(result)).toBe(false);
+    expect(result.diagnostics).toContainEqual(
+      terminalDiagnostic({
+        stopReason: "error",
+        incompleteReason: reason,
+        ...(activeTool ? { incompleteToolCallId: "call_expired|fc_expired" } : {}),
+      }),
+    );
+  },
+);
+
 it.each([
   { reason: "content_filter", activeTool: false },
   { reason: "content_filter", activeTool: true },
@@ -376,9 +428,9 @@ it.each([
     expect(JSON.stringify(result.diagnostics)).not.toContain("provider-private-reason");
     if (result.stopReason === "error") {
       expect(logWarn).toHaveBeenCalledWith(
-        "openai-transport",
-        expect.stringContaining(`incompleteReason=${incompleteReason}`),
-        undefined,
+        "provider-error",
+        "Model request failed",
+        expect.objectContaining({ incompleteReason }),
       );
       expect(JSON.stringify(logWarn.mock.calls)).not.toContain("provider-private-reason");
     }

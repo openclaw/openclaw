@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,7 @@ import {
   collectDatabaseFirstLegacyStoreViolations,
 } from "../../scripts/check-database-first-legacy-stores.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const parser = createNativeTypeScriptParser();
 afterAll(() => parser.close());
@@ -85,11 +87,13 @@ const writeFileCase = importedSourceCase(writeFileImport);
 const requireCase = importedSourceCase(requireImport);
 const privateStoreCase = importedSourceCase(privateStoreImport);
 const fsPathCase = importedSourceCase(filesystemImport, ['import path from "node:path";']);
-const fsPersistCase = importedSourceCase(
-  filesystemImport,
-  ["function persist(filePath: string) {"],
-  ["}", 'await persist("sessions.json");'],
-);
+const fsWrapperCase = (parameters: string, args: string) =>
+  importedSourceCase(
+    filesystemImport,
+    [`function persist(${parameters}) {`],
+    ["}", `await persist(${args});`],
+  );
+const fsPersistCase = fsWrapperCase("filePath: string", '"sessions.json"');
 const atomicPersistCase = importedSourceCase(
   atomicImport,
   ["function persist(params: { filePath: string }) {"],
@@ -105,15 +109,6 @@ const writeFileOptionsCase = importedSourceCase(writeFileImport, [
   '  return writeFile(params.filePath, "{}\\n");',
   "}",
 ]);
-
-function namedCases(cases: Record<string, UnnamedViolationCase>) {
-  return Object.entries(cases).map(([name, { source, filename, expected }]) => ({
-    name,
-    source,
-    filename,
-    expected,
-  }));
-}
 
 function branchDefaultCase(unknown: boolean) {
   return createSourceCase(`
@@ -165,25 +160,91 @@ async function collectFixtureSources(filenames: string[], roots: string[]) {
 }
 
 describe("check-database-first-legacy-stores", () => {
-  it("skips generated extension asset, renderer, and dist bundles", async () => {
+  it("checks committed production changes and scans the full tree for analysis changes or unavailable diffs", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-legacy-store-diff-"));
+    try {
+      const env = {
+        ...createNestedGitEnv(),
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.test",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.test",
+      };
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+      const commit = (...files: string[]) => {
+        git("add", "--all", "--", ...files);
+        git("commit", "-qm", "fixture");
+        return git("rev-parse", "HEAD");
+      };
+      const run = (base: string) =>
+        spawnSync(
+          "node",
+          [
+            "--preserve-symlinks-main",
+            "--import",
+            "./scripts/tsx.mjs",
+            "scripts/check-database-first-legacy-stores.mts",
+            "--base",
+            base,
+          ],
+          { cwd: root, env, encoding: "utf8" },
+        );
+      const write = (file: string, destination: string) =>
+        fs.writeFile(
+          path.join(root, file),
+          `import { writeFile } from "node:fs/promises";\nawait writeFile(${JSON.stringify(destination)}, "{}");\n`,
+        );
+
+      git("init", "-q");
+      await fs.mkdir(path.join(root, "src"));
+      for (const directory of ["scripts", "node_modules"]) {
+        await fs.symlink(path.resolve(directory), path.join(root, directory), "junction");
+      }
+      await write("src/existing.ts", "sessions.json");
+      await write("src/deleted.ts", "sessions.json");
+      const base = commit("src");
+
+      await fs.rm(path.join(root, "src/deleted.ts"));
+      await write("src/change.test.ts", "sessions.json");
+      await write("src/change.ts", "events.jsonl.zst");
+      const allowed = commit("src");
+      const scopedPass = run(base);
+      expect(scopedPass.status, scopedPass.stderr).toBe(0);
+      expect(scopedPass.stdout).toContain("1 changed production files");
+
+      await write("src/change.ts", "events.jsonl");
+      const beforeInputChange = commit("src/change.ts");
+      const scopedFailure = run(allowed);
+      expect(scopedFailure.status, scopedFailure.stderr).toBe(1);
+      expect(scopedFailure.stderr).toContain("src/change.ts:2 legacy store filesystem write");
+      expect(scopedFailure.stderr).not.toContain("src/existing.ts");
+
+      await fs.writeFile(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      commit("pnpm-lock.yaml");
+      for (const fullBase of [beforeInputChange, "missing-base", ""]) {
+        const full = run(fullBase);
+        expect(full.status, full.stderr).toBe(1);
+        expect(full.stderr).toContain("src/existing.ts:2 legacy store filesystem write");
+      }
+    } finally {
+      await fs.rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("skips generated extension assets and dist bundles", async () => {
     expect(
       await collectFixtureSources(
         [
           "extensions/diffs/assets/viewer-runtime.js",
           "extensions/diffs/dist/assets/viewer-runtime.js",
           "extensions/diffs/src/runtime.js",
-          "extensions/canvas/src/host/a2ui/a2ui.bundle.js",
-          "extensions/canvas/src/host/a2ui/bootstrap.js",
           "packages/plugin-sdk/dist/index.js",
           "packages/plugin-sdk/src/index.js",
         ],
         ["extensions", "packages"],
       ),
-    ).toEqual([
-      "extensions/canvas/src/host/a2ui/bootstrap.js",
-      "extensions/diffs/src/runtime.js",
-      "packages/plugin-sdk/src/index.js",
-    ]);
+    ).toEqual(["extensions/diffs/src/runtime.js", "packages/plugin-sdk/src/index.js"]);
   });
 
   it("keeps legacy restart sentinel filesystem access in its sole migration owner", () => {
@@ -252,9 +313,11 @@ describe("check-database-first-legacy-stores", () => {
   });
 
   it("keeps transcript bridge markers out of runtime while permitting migration owners", () => {
-    const source = 'const transcriptLocator = "sqlite-transcript://legacy";';
+    const source =
+      'const transcriptLocator = "sqlite-transcript://legacy";\nconst dynamicLocator = `sqlite-transcript://${sessionId}`;';
     expect(violations(source, "src/runtime/fixture.ts")).toEqual([
       { kind: "legacy transcript bridge marker", line: 1 },
+      { kind: "legacy transcript bridge marker", line: 2 },
     ]);
     expect(violations(source, "src/commands/doctor/fixture.ts")).toEqual([]);
     expect(
@@ -264,7 +327,7 @@ describe("check-database-first-legacy-stores", () => {
 
   // Legacy paths and literal propagation.
   it.each(
-    namedCases({
+    Object.entries({
       "allows the CLI preflight to detect exact legacy restart sentinel inputs": sourceCase`
         import fs from "node:fs";
         [
@@ -342,16 +405,19 @@ describe("check-database-first-legacy-stores", () => {
       "allows read-only fs open calls and flags write modes": fsPromisesCase`
         await fs.open("sessions.json");
         await fs.open("sessions.json", "r");
-        await fs.open("sessions.json", "r+");
         await fs.open("sessions.json", "w");
-      `(filesystemWriteViolations(5, 6)),
+      `(filesystemWriteViolations(5)),
       "allows fs copy calls reading from legacy store paths": fsPromisesCase`
-        import syncFs from "node:fs";
         await fs.copyFile("sessions.json", "state/openclaw.sqlite.import");
-        await fs.cp("cron/jobs.json", "state/openclaw.sqlite.import");
-        syncFs.copyFileSync("auth-profiles.json", "state/openclaw.sqlite.import");
-        syncFs.cpSync("cache/models.json", "state/openclaw.sqlite.import");
       `(),
+      "flags only the exact retired trajectory events filename": sourceCase`
+        import { root } from "../infra/fs-safe.js";
+        const archive = await root(outputDir);
+        await archive.create("run/events.jsonl.zst", bytes);
+        await archive.create("run/events.jsonl", bytes);
+        await archive.create("run\\\\events.jsonl", bytes);
+        await archive.create("events.jsonl", bytes);
+      `(filesystemWriteViolations(5, 6, 7)),
       "flags legacy paths destructured from for-of tuple entries": sourceCase`
         import path from "node:path";
         import { root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
@@ -374,9 +440,8 @@ describe("check-database-first-legacy-stores", () => {
       "flags bracketed fs writes": sourceCase`
         import fs from "node:fs";
         await fs["writeFile"]("sessions.json", "{}\\n");
-        await fs.promises["writeFile"]("cron/runs/job.jsonl", "{}\\n");
         require("node:fs")["writeFileSync"]("sessions.json", "{}\\n");
-      `(filesystemWriteViolations(3, 4, 5)),
+      `(filesystemWriteViolations(3, 4)),
       "flags dynamic fs import write aliases": sourceCase`
         const { writeFile } = await import("node:fs/promises");
         const { promises } = await import("node:fs");
@@ -488,8 +553,10 @@ describe("check-database-first-legacy-stores", () => {
           }
           return inner();
       `(filesystemWriteViolations(15)),
-      "flags legacy paths after exhaustive nested object wrapper assignments": fsCase`
-        function persist(filePath: string, useJson: boolean) {
+      "flags legacy paths after exhaustive nested object wrapper assignments": fsWrapperCase(
+        "filePath: string, useJson: boolean",
+        '"sessions.json", true',
+      )`
           let writer: { inner(nextPath: string): Promise<void> };
           if (useJson) {
             writer = {
@@ -505,24 +572,19 @@ describe("check-database-first-legacy-stores", () => {
             };
           }
           return writer.inner(filePath);
-        }
-        await persist("sessions.json", true);
       `(filesystemWriteViolations(20)),
-      "flags legacy paths after exhaustive nested object wrapper parameter assignments": fsCase`
-        function persist(
-          filePath: string,
-          writer: { inner?: (nextPath: string) => Promise<void> },
-          useJson: boolean,
-        ) {
+      "flags legacy paths after exhaustive nested object wrapper parameter assignments":
+        fsWrapperCase(
+          "filePath: string, writer: { inner?: (nextPath: string) => Promise<void> }, useJson: boolean",
+          '"sessions.json", {}, true',
+        )`
           if (useJson) {
             writer.inner = (nextPath: string) => fs.writeFile(nextPath, "{}\\n");
           } else {
             writer.inner = (nextPath: string) => fs.writeFile(nextPath, "[]\\n");
           }
           return writer.inner?.(filePath);
-        }
-        await persist("sessions.json", {}, true);
-      `(filesystemWriteViolations(15)),
+      `(filesystemWriteViolations(11)),
       "keeps wrapper object property paths after for-of reassignment": atomicPersistCase`
           for (const item of items) {
             params.filePath = currentSqlitePath;
@@ -594,16 +656,16 @@ describe("check-database-first-legacy-stores", () => {
         const copy = { ...writer.nested };
         await copy.save({ filePath: "sessions.json" });
       `(filesystemWriteViolations(11)),
-      "does not use destructured wrapper defaults after unknown spreads": fsCase`
-        function persist(filePath: string, options: { save?: () => Promise<void> }) {
+      "does not use destructured wrapper defaults after unknown spreads": fsWrapperCase(
+        "filePath: string, options: { save?: () => Promise<void> }",
+        '"sessions.json", { save: async () => {} }',
+      )`
           const writer = { save: undefined, ...options };
           const { save = () => fs.writeFile(filePath, "{}\\n") } = writer;
           return save();
-        }
-        await persist("sessions.json", { save: async () => {} });
       `(),
-      "keeps branch-only property assigned object wrapper methods after exhaustive merge": fsCase`
-        function persist(filePath: string, enabled: boolean) {
+      "keeps branch-only property assigned object wrapper methods after exhaustive merge":
+        fsWrapperCase("filePath: string, enabled: boolean", '"sessions.json", true')`
           let writer = {};
           if (enabled) {
             writer.save = () => fs.writeFile(filePath, "{}\\n");
@@ -611,19 +673,17 @@ describe("check-database-first-legacy-stores", () => {
             writer = {};
           }
           return writer.save?.();
-        }
-        await persist("sessions.json", true);
       `(filesystemWriteViolations(12)),
-      "keeps prior nested wrapper values when only one branch assigns": fsCase`
-        function persist(filePath: string, disabled: boolean) {
+      "keeps prior nested wrapper values when only one branch assigns": fsWrapperCase(
+        "filePath: string, disabled: boolean",
+        '"sessions.json", false',
+      )`
           let save = (nextPath: string) => fs.writeFile(nextPath, "{}\\n");
           if (disabled) {
             save = async () => {};
           } else {
           }
           return save(filePath);
-        }
-        await persist("sessions.json", false);
       `(filesystemWriteViolations(11)),
       "copies unknown computed property facts through object spreads": writeFileCase`
         declare const key: string;
@@ -692,18 +752,6 @@ describe("check-database-first-legacy-stores", () => {
         filename: "src/runtime/truncated-filesystem-writer-fact.ts",
         expected: filesystemWriteViolations(3),
       },
-      "does not merge branch-local computed property effects after their scope exits": sourceCase`
-        function update(groupId: string) {
-          if (named) {
-            const groups = {};
-            groups[groupId] = {};
-          } else {
-            const groups = {};
-            groups[groupId] = {};
-          }
-        }
-        update(event.groupId ?? "");
-      `(),
       "applies legacy object defaults to possibly undefined arguments": writeFileCase`
         function persist(params = { filePath: "sessions.json" }) {
           return writeFile(params.filePath, "{}\\n");
@@ -763,15 +811,8 @@ describe("check-database-first-legacy-stores", () => {
         options.paths = { nested: loadNested() };
         await persist(options);
       `(),
-      "flags legacy transcript bridge markers in runtime source": sourceCase`
-        export const transcriptLocator = "sqlite-transcript://session";
-        export const dynamicLocator = \`sqlite-transcript://\${sessionId}\`;
-      `([
-        { kind: "legacy transcript bridge marker", line: 2 },
-        { kind: "legacy transcript bridge marker", line: 3 },
-      ]),
     }),
-  )("$name", ({ source, filename, expected }) => {
+  )("%s", (_name, { source, filename, expected }) => {
     expect(violations(source, filename)).toEqual(expected);
   });
 

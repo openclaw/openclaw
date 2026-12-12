@@ -5,6 +5,7 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-policy.js";
+import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import { isTransientBackupPath, isVolatileBackupPath } from "../infra/backup-volatile-filter.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { walkDirectory } from "../infra/fs-safe.js";
@@ -20,6 +21,7 @@ export type BackupAgentRoot = Readonly<{
 }>;
 
 export type BackupRegenerableKind =
+  | "worktree template"
   | "agent temporary files"
   | "managed state"
   | "plugin skills"
@@ -35,7 +37,10 @@ export type BackupCoreDatabase = Readonly<
   {
     sourcePath: string;
     identity?: BigIntStats;
-  } & ({ role: "global" | "quarantine" | "client" } | { role: "agent"; agentId: string })
+  } & (
+    | { role: "global" | "quarantine" | "client" | "services" }
+    | { role: "agent"; agentId: string }
+  )
 >;
 
 /** Ephemeral coverage of a captured canonical image; never part of the archive manifest. */
@@ -50,6 +55,8 @@ type BackupResourcePolicy = Readonly<{
   stateDir: string;
   agentRoots: readonly BackupAgentRoot[];
   regenerableRoots: readonly BackupRegenerableRoot[];
+  /** Owner selection for absolute paths; traversal separately enforces filesystem privacy. */
+  isIncludedByOwner: (sourcePath: string) => boolean;
   isIncluded: (sourcePath: string) => boolean;
   isTraversable: (sourcePath: string) => boolean;
   isPackageContent: (sourcePath: string) => boolean;
@@ -73,11 +80,22 @@ export type BackupResourceInventory = BackupResourcePolicy &
     ) => BackupCoreDatabase | { role: "plugin" } | { role: "unresolvable-link" } | undefined;
   }>;
 
-const MANAGED_STATE_ROOTS = ["dev", "git", "npm", "npm-runtime", "tmp", "tools"] as const;
+const MANAGED_STATE_ROOTS = [
+  "dev",
+  "git",
+  "git-install",
+  "npm",
+  "npm-runtime",
+  // Legacy bundled-plugin dependency cache (before 2026.5.2): never read, kept on disk.
+  "plugin-runtime-deps",
+  "tmp",
+  "tools",
+] as const;
 
 async function listDefaultAgentTemporaryRoots(
   stateDir: string,
   agentRoots: readonly BackupAgentRoot[],
+  onProgress?: ReportBackupProgress,
 ): Promise<string[]> {
   // Name-based scratch ownership belongs only to the shipped default layout;
   // a configured custom root keeps its durable tmp trees even when nested there.
@@ -87,28 +105,52 @@ async function listDefaultAgentTemporaryRoots(
   const isCustomAgentPath = (candidate: string) =>
     customAgentRoots.some(({ sourcePath }) => isPathInside(sourcePath, candidate));
   const temporaryRoots: string[] = [];
+  const discovery = { directories: 0, files: 0, probes: 0 };
+  const report = (phase: "start" | "progress" | "done") =>
+    onProgress?.({ stage: "agent-temporary-discovery", phase, discovery: { ...discovery } });
+  report("start");
   let agentDirectories: Dirent[];
   try {
     agentDirectories = await fs.readdir(path.join(stateDir, "agents"), { withFileTypes: true });
   } catch (error) {
     if (isNotFoundPathError(error)) {
+      report("done");
       return temporaryRoots;
     }
     throw error;
   }
+  discovery.directories += 1;
   for (const directory of agentDirectories) {
     const agentRoot = path.join(stateDir, "agents", directory.name, "agent");
     if (!directory.isDirectory() || isCustomAgentPath(agentRoot)) {
       continue;
     }
+    discovery.directories += 1;
     const scan = await walkDirectory(agentRoot, {
       symlinks: "skip",
-      include: (entry) =>
-        entry.kind === "directory" &&
-        (entry.name === "tmp" || entry.name === ".tmp") &&
-        !isCustomAgentPath(entry.path),
-      descend: (entry) =>
-        entry.name !== "tmp" && entry.name !== ".tmp" && !isCustomAgentPath(entry.path),
+      include: (entry) => {
+        if (entry.kind === "file") {
+          discovery.files += 1;
+          if (discovery.files % 256 === 0) {
+            report("progress");
+          }
+        }
+        return (
+          entry.kind === "directory" &&
+          (entry.name === "tmp" || entry.name === ".tmp") &&
+          !isCustomAgentPath(entry.path)
+        );
+      },
+      descend: (entry) => {
+        if (entry.name === "tmp" || entry.name === ".tmp" || isCustomAgentPath(entry.path)) {
+          return false;
+        }
+        discovery.directories += 1;
+        if (discovery.directories % 64 === 0) {
+          report("progress");
+        }
+        return true;
+      },
     });
     const failure = scan.failedDirs.find(({ error }) => !isNotFoundPathError(error));
     if (failure) {
@@ -116,6 +158,7 @@ async function listDefaultAgentTemporaryRoots(
     }
     temporaryRoots.push(...scan.entries.map((entry) => entry.path));
   }
+  report("done");
   return temporaryRoots;
 }
 
@@ -126,10 +169,14 @@ export async function createBackupResourcePlan(params: {
   oauthDirs: readonly string[];
   workspaceDirs: readonly string[];
   excludedWorkspaceDirs: readonly string[];
+  excludedWorktreeTemplateDirs?: readonly string[];
+  excludedMigrationBackupPaths?: readonly string[];
   agentRoots: readonly BackupAgentRoot[];
   pluginResources: readonly ResolvedPluginBackupResource[];
   pluginRoots: readonly string[];
   onlyConfig?: boolean;
+  localCompanion?: boolean;
+  onProgress?: ReportBackupProgress;
 }): Promise<BackupResourcePlan> {
   const stateDir = path.resolve(params.stateDir);
   const pluginResourceRoots: string[] = [];
@@ -159,12 +206,22 @@ export async function createBackupResourcePlan(params: {
     for (const root of MANAGED_STATE_ROOTS) {
       exclude("managed state", path.join(stateDir, root));
     }
-    for (const temporaryRoot of await listDefaultAgentTemporaryRoots(stateDir, agentRoots)) {
+    for (const templateDir of params.excludedWorktreeTemplateDirs ?? []) {
+      exclude("worktree template", templateDir);
+    }
+    for (const temporaryRoot of await listDefaultAgentTemporaryRoots(
+      stateDir,
+      agentRoots,
+      params.onProgress,
+    )) {
       exclude("agent temporary files", temporaryRoot);
     }
     exclude("plugin skills", path.join(stateDir, "plugin-skills"));
 
     for (const resource of params.pluginResources) {
+      if (resource.profile === "local-companion" && !params.localCompanion) {
+        continue;
+      }
       const anchors = resource.scope === "state" ? [{ sourcePath: stateDir }] : agentRoots;
       for (const anchor of anchors) {
         const sourcePath = path.resolve(anchor.sourcePath, ...resource.relativePath.split("/"));
@@ -194,11 +251,15 @@ export async function createBackupResourcePlan(params: {
     (resource) => `${resource.kind}\0${resource.sourcePath}`,
   );
   const protectedPaths = [...protectedPathSet].toSorted();
-  // Workspace exclusions stop traversal but are not regenerable resources;
-  // protected nested owners remain reachable through isIncluded below.
+  // Workspace exclusions and requested migration-original omissions stop traversal
+  // but are not regenerable resources; protected nested owners remain reachable.
   const excludedPaths = [
     ...uniqueRegenerableRoots.map((resource) => resource.sourcePath),
-    ...new Set(params.excludedWorkspaceDirs.map((dir) => path.resolve(dir))),
+    ...new Set(
+      [...params.excludedWorkspaceDirs, ...(params.excludedMigrationBackupPaths ?? [])].map(
+        (excluded) => path.resolve(excluded),
+      ),
+    ),
   ].toSorted((left, right) => right.length - left.length || left.localeCompare(right));
 
   const resources = {
@@ -300,6 +361,7 @@ function createBackupPathPolicy({
     stateDir,
     agentRoots,
     regenerableRoots,
+    isIncludedByOwner,
     isIncluded,
     isTraversable,
     isPackageContent,

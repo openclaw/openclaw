@@ -4,6 +4,11 @@ import type {
   WizardNextResult as ProtocolWizardNextResult,
   WizardStep as ProtocolWizardStep,
 } from "../../packages/gateway-protocol/src/index.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import {
+  readProviderAuthFailure,
+  type ProviderAuthFailureReason,
+} from "../plugins/provider-auth-failure.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import {
   DEVICE_CODE_PHISHING_WARNING,
@@ -79,36 +84,23 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
       id: randomUUID(),
     };
   }
+
+  async function note(message: string, title?: string): Promise<void> {
+    await prompt({
+      type: "note",
+      title,
+      message,
+      executor: "client",
+    });
+  }
+
   return {
     cancel(message) {
       throw new WizardCancelledError(message);
     },
-    async intro(title: string): Promise<void> {
-      await prompt({
-        type: "note",
-        title,
-        message: "",
-        executor: "client",
-      });
-    },
-
-    async outro(message: string): Promise<void> {
-      await prompt({
-        type: "note",
-        title: "Done",
-        message,
-        executor: "client",
-      });
-    },
-
-    async note(message: string, title?: string): Promise<void> {
-      await prompt({
-        type: "note",
-        title,
-        message,
-        executor: "client",
-      });
-    },
+    intro: (title) => note("", title),
+    outro: (message) => note(message, "Done"),
+    note,
 
     async deviceCode(params): Promise<void> {
       const externalUrl = session.consumeExternalUrl(true);
@@ -203,9 +195,10 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
       let stopped = false;
       session.pushProgress(label, undefined, label);
       return {
-        update: (message) => {
-          if (!stopped) {
-            session.pushProgress(message, undefined, message);
+        update: (message, reason) => {
+          // A refusal outlives the spinner: the prompt that replaced it still shows why.
+          if (!stopped || reason) {
+            session.pushProgress(message, undefined, message, reason);
           }
         },
         stop: (message) => {
@@ -252,10 +245,14 @@ export class WizardSession {
   >();
   private status: WizardSessionStatus = "running";
   private error: string | undefined;
+  private failureReason: ProviderAuthFailureReason | undefined;
   private configuredAccounts: Array<{ channel: string; accountId: string }> | undefined;
   private preparedModelRef: string | undefined;
   private modelActivation: ProtocolWizardNextResult["modelActivation"];
-  private activationRejection: ProtocolWizardNextResult["activationRejection"];
+  private activationFailure?: Pick<
+    ProtocolWizardNextResult,
+    "activationRejection" | "activationRecovery"
+  >;
 
   constructor(
     private runner: (
@@ -310,6 +307,7 @@ export class WizardSession {
       done: true,
       status: this.status,
       error: this.error,
+      ...(this.failureReason ? { reason: this.failureReason } : {}),
       ...(this.configuredAccounts
         ? {
             channels: [...new Set(this.configuredAccounts.map((entry) => entry.channel))],
@@ -322,9 +320,7 @@ export class WizardSession {
       ...(this.status === "done" && this.modelActivation
         ? { modelActivation: this.modelActivation }
         : {}),
-      ...(this.status === "error" && this.activationRejection
-        ? { activationRejection: this.activationRejection }
-        : {}),
+      ...(this.status === "error" ? this.activationFailure : {}),
     };
   }
 
@@ -344,8 +340,14 @@ export class WizardSession {
   }
 
   /** Only the activation owner can distinguish rejection from possibly committed failure. */
-  setActivationRejection(rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>) {
-    this.activationRejection = rejection;
+  setActivationRejection(
+    rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>,
+    recovery?: ProtocolWizardNextResult["activationRecovery"],
+  ) {
+    this.activationFailure = {
+      activationRejection: rejection,
+      ...(recovery ? { activationRecovery: recovery } : {}),
+    };
   }
 
   async answer(stepId: string, value: unknown): Promise<string | undefined> {
@@ -385,6 +387,7 @@ export class WizardSession {
     this.status = "cancelled";
     this.error = "cancelled";
     this.abortController.abort(new WizardCancelledError());
+    materializeErrorStack(this.abortController.signal.reason);
     this.rejectPendingAnswers();
     this.consumeExternalUrl();
     this.progressSteps = [];
@@ -398,7 +401,10 @@ export class WizardSession {
     if (this.status !== "running") {
       return;
     }
-    this.inputClosedError ??= error;
+    if (!this.inputClosedError) {
+      materializeErrorStack(error);
+      this.inputClosedError = error;
+    }
     this.consumeExternalUrl();
     if (!this.cancellationLocked && !this.preparationCancellationLocked) {
       this.abortController.abort(this.inputClosedError);
@@ -427,6 +433,13 @@ export class WizardSession {
   lockCancellationForPreparation() {
     this.signal.throwIfAborted();
     this.preparationCancellationLocked = true;
+    // Saving starts only after the browser sign-in returned. Retire its code and tab so the
+    // remaining setup never asks the user to enter a code they already approved.
+    if (this.pendingExternalUrl || this.devicePresentation.deviceCode) {
+      this.consumeExternalUrl();
+      const message = "Signed in. Finishing setup…";
+      this.pushProgress(message, undefined, message);
+    }
   }
 
   /** Resume cancellation after preparation, before more input or verification. */
@@ -456,8 +469,14 @@ export class WizardSession {
     message: string,
     presentation?: Pick<WizardStep, "title" | "deviceCode">,
     progressMessage?: string,
+    reason?: ProviderAuthFailureReason,
   ) {
     if (this.status !== "running") {
+      return;
+    }
+    if (reason && this.currentStep && wizardStepAwaitsInput(this.currentStep)) {
+      // The open prompt keeps its id, so an answer in flight still settles it.
+      this.currentStep = { ...this.currentStep, progressMessage: message, reason };
       return;
     }
     clearImmediate(this.externalUrlImmediate);
@@ -478,6 +497,7 @@ export class WizardSession {
           : message,
       executor: "gateway",
       ...(progressMessage !== undefined ? { progressMessage } : {}),
+      ...(reason ? { reason } : {}),
       ...(this.pendingExternalUrl ? { externalUrl: this.pendingExternalUrl } : {}),
     };
     if (this.stepDeferred) {
@@ -548,6 +568,7 @@ export class WizardSession {
       } else {
         this.status = "error";
         this.error = coerceErrorMessage(error);
+        this.failureReason = readProviderAuthFailure(error)?.reason;
       }
     } finally {
       this.settled = true;

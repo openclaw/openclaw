@@ -23,7 +23,8 @@ type ConfiguredPluginInstallHealthIssue =
       kind:
         | "missing-installed-payload"
         | "repairable-installed-plugin"
-        | "stale-version-bound-runtime";
+        | "stale-version-bound-runtime"
+        | "source-checkout-copy";
       pluginId: string;
       installPath?: string;
       installSpec?: string;
@@ -54,7 +55,6 @@ function recordedInstallIdentity(record: PluginInstallRecord | undefined) {
 export async function detectConfiguredPluginInstallHealthIssues(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  baselineRecords?: Record<string, PluginInstallRecord>;
 }): Promise<ConfiguredPluginInstallHealthIssue[]> {
   const env = params.env ?? process.env;
   const pluginIds = collectConfiguredPluginIds(params.cfg, env);
@@ -66,7 +66,6 @@ export async function detectConfiguredPluginInstallHealthIssues(params: {
     configuredPluginIds: pluginIds,
     configuredChannelIds: channelIds,
     blockedPluginIds,
-    baselineRecords: params.baselineRecords,
   });
   const {
     configuredPluginIdsWithStaleDescriptors: staleDescriptorPluginIds,
@@ -127,7 +126,15 @@ export async function detectConfiguredPluginInstallHealthIssues(params: {
     }
     const record = records[candidate.pluginId];
     const installSpec = resolvePluginInstallSources(candidate)[0]?.spec;
-    if (repair.shouldReplaceBrokenOfficialInstall || record) {
+    if (repair.repairReason === "source-checkout-replacement") {
+      issues.push({
+        kind: "source-checkout-copy",
+        pluginId: candidate.pluginId,
+        installPath: context.sourceCheckoutReplacements.get(candidate.pluginId),
+        installSpec,
+        installSource: "path",
+      });
+    } else if (repair.shouldReplaceBrokenOfficialInstall || record) {
       const installPath = resolveRecordInstallPath(record, env);
       issues.push({
         kind: repair.shouldReplaceBrokenOfficialInstall
@@ -176,6 +183,12 @@ const CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS = {
     message: "is older than this OpenClaw version.",
     fixHint: "Run `openclaw doctor --fix` to refresh the configured runtime plugin.",
     action: "would-refresh-configured-runtime-plugin",
+  },
+  "source-checkout-copy": {
+    message:
+      "still uses a copy from an OpenClaw source checkout that this install does not bundle.",
+    fixHint: null,
+    action: "would-reinstall-configured-plugin",
   },
   "stale-channel-config-descriptor": {
     message: "has stale channel config metadata.",

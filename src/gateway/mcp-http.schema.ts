@@ -1,11 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { SESSIONS_HISTORY_MAX_BYTES } from "../agents/tools/sessions-history-limits.js";
 import { logWarn } from "../logger.js";
 import { mergeLiteralSchemas } from "../shared/json-schema-literals.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const MCP_LOOPBACK_LOG_PREFIX = "mcp-loopback";
+
+type McpToolSchemaMeta = {
+  "anthropic/maxResultSizeChars": number;
+};
 
 export type McpLoopbackTool = Awaited<
   ReturnType<typeof resolveGatewayScopedTools>
@@ -15,6 +20,7 @@ export type McpToolSchemaEntry = {
   name: string;
   description: string | undefined;
   inputSchema: Record<string, unknown>;
+  _meta?: McpToolSchemaMeta;
 };
 
 export function readMcpLoopbackToolName(tool: McpLoopbackTool): string | undefined {
@@ -147,10 +153,16 @@ export function buildMcpToolSchema(tools: McpLoopbackTool[]): McpToolSchemaEntry
     if (!raw.properties) {
       raw.properties = {};
     }
-    return {
+    const entry: McpToolSchemaEntry = {
       name,
       description: typeof tool.description === "string" ? tool.description : undefined,
       inputSchema: raw,
     };
+    if (name === "sessions_history") {
+      entry._meta = {
+        "anthropic/maxResultSizeChars": SESSIONS_HISTORY_MAX_BYTES,
+      };
+    }
+    return entry;
   });
 }

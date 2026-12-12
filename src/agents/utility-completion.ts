@@ -13,18 +13,28 @@ import {
   prepareModelCatalogDecisions,
   type ModelCatalogDecisionParams,
 } from "./model-catalog-decisions.js";
-import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-runtime.js";
+import { createModelCatalogSnapshotView } from "./model-catalog-view.js";
+import type { ModelFallbackResultClassifier } from "./model-fallback-attempt.js";
+import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
+import { materializePreparedModelCatalogOwner } from "./prepared-model-catalog.js";
+import {
+  getPreparedModelRuntimeAuthStore,
+  getPreparedModelRuntimeAuthMaterializations,
+} from "./prepared-model-runtime-auth.js";
+import { acquirePreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
+import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 import { resolveAutomaticUtilityRuntimeOverride } from "./utility-model.js";
 
 export type UtilityCompletionAttempt = Pick<
   Parameters<typeof runIsolatedCompletion>[0],
-  "provider" | "model" | "authProfileId"
+  "provider" | "model" | "authProfileId" | "agentHarnessRuntimeOverride"
 >;
 
 function resolveUtilityCompletionForAgent(
   params: Parameters<typeof resolveSimpleCompletionSelectionForAgent>[0] & {
     preferredProfile?: string;
+    sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   },
 ) {
   const selection = resolveSimpleCompletionSelectionForAgent(params);
@@ -37,6 +47,7 @@ function resolveUtilityCompletionForAgent(
         agentId: params.agentId,
         utilityProvider: selection.provider,
         utilityModelId: selection.modelId,
+        sessionPrimary: params.sessionPrimary,
         ...(params.manifestPlugins
           ? {
               metadataSnapshot:
@@ -66,10 +77,13 @@ export async function runUtilityCompletion(
   params: Parameters<typeof runIsolatedCompletion>[0] & {
     useUtilityModel?: boolean;
     onAttempt?: (attempt: UtilityCompletionAttempt) => void;
+    classifyResult?: ModelFallbackResultClassifier<
+      Awaited<ReturnType<typeof runIsolatedCompletion>>
+    >;
   },
   run?: typeof runIsolatedCompletion,
 ) {
-  const { onAttempt, ...request } = params;
+  const { onAttempt, classifyResult, ...request } = params;
   const complete = run ?? (await import("./isolated-completion.js")).runIsolatedCompletion;
   const attempt = (candidate: Parameters<typeof runIsolatedCompletion>[0]) => {
     onAttempt?.(candidate);
@@ -89,6 +103,22 @@ export async function runUtilityCompletion(
     return await attempt(request);
   }
   const { runWithModelFallback } = await import("./model-fallback-runner.js");
+  // The caller's currency guard cancels its own work: carry that as the caller-cancel
+  // fact the fallback chain already honors, so a stale task never tries the next model.
+  const cancel = new AbortController();
+  const { assertCurrent } = params;
+  const guarded = assertCurrent
+    ? {
+        assertCurrent: () => {
+          try {
+            assertCurrent();
+          } catch (error) {
+            cancel.abort(error);
+            throw error;
+          }
+        },
+      }
+    : {};
   const result = await runWithModelFallback({
     cfg: params.config,
     agentId: params.agentId,
@@ -97,7 +127,9 @@ export async function runUtilityCompletion(
     model: params.model,
     requestedRouteResolution: "resolved",
     fallbacksOverride: fallbacks,
-    abortSignal: params.abortSignal,
+    abortSignal: params.abortSignal
+      ? AbortSignal.any([params.abortSignal, cancel.signal])
+      : cancel.signal,
     operatorAuthority: params.operatorAuthority,
     resolveAgentHarnessRuntimeOverride: (provider, model) =>
       provider === params.provider && model === params.model
@@ -105,14 +137,18 @@ export async function runUtilityCompletion(
         : undefined,
     // Isolated completion already owns credential selection and profile rotation.
     skipAuthProfileRuntime: true,
+    classifyResult,
     run: (provider, model, options) =>
       attempt({
         ...request,
+        ...guarded,
         provider,
         model,
         ...(options?.modelRoutingProvenance.stage === "fallback"
           ? {
-              authProfileId: provider === params.provider ? params.authProfileId : undefined,
+              authProfileId:
+                options.configuredFallbackProfileId ??
+                (provider === params.provider ? params.authProfileId : undefined),
               agentHarnessRuntimeOverride: undefined,
             }
           : {}),
@@ -142,7 +178,6 @@ export async function prepareUtilityCompletionForAgent(
   return prepared;
 }
 
-/** Provider-neutral route of a utility completion, as the Gateway reports it. */
 export type UtilityCompletionRuntime = Static<typeof GatewayCompletionRouteSchema>;
 
 export type UtilityCompletionRuntimeParams = Pick<
@@ -160,31 +195,34 @@ export type UtilityCompletionRuntimeParams = Pick<
   | "isCurrent"
 >;
 
-/**
- * Planned utility runtime from the same prepared generation as the caller's
- * catalog. An unavailable auth plan or retired owner has no route to report.
- */
 export async function resolveUtilityCompletionRuntimeForAgent(
   params: UtilityCompletionRuntimeParams,
+  preparedModel?: ReturnType<typeof resolveUtilityCompletionForAgent>,
 ): Promise<UtilityCompletionRuntime | undefined> {
   return await withPluginRuntimeGenerationScope(params, async () => {
     try {
       if (params.isCurrent?.() === false) {
         return undefined;
       }
-      const prepared = resolveUtilityCompletionForAgent({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        manifestPlugins: params.metadataSnapshot,
-        useUtilityModel: true,
-      });
+      const prepared =
+        preparedModel ??
+        resolveUtilityCompletionForAgent({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          manifestPlugins: params.metadataSnapshot,
+          useUtilityModel: true,
+        });
       const { provider } = resolveIsolatedCompletionProvider(prepared);
-      const entry = [...params.snapshot.entries, ...(params.snapshot.staticEntries ?? [])].find(
-        (candidate) => candidate.provider === provider && candidate.id === prepared.model,
-      );
+      const entry =
+        [...params.snapshot.entries, ...(params.snapshot.staticEntries ?? [])].find(
+          (candidate) => candidate.provider === provider && candidate.id === prepared.model,
+        ) ?? (preparedModel ? { provider, id: prepared.model, name: prepared.model } : undefined);
       if (!entry) {
         return undefined;
       }
+      const variants = createModelCatalogSnapshotView(params.cfg, params.snapshot).variantsOf(
+        entry,
+      );
       const decisions = await prepareModelCatalogDecisions({
         ...params,
         preferredProfileId: prepared.authProfileId,
@@ -195,7 +233,7 @@ export async function resolveUtilityCompletionRuntimeForAgent(
         prepared.agentHarnessRuntimeOverride &&
         prepared.agentHarnessRuntimeOverride !== "claude-cli"
       ) {
-        const direct = decisions.evaluateEntry(entry, params.snapshot.routeVariants, "openclaw");
+        const direct = decisions.evaluateEntry(entry, variants, "openclaw");
         if (direct.availability === true) {
           delete prepared.agentHarnessRuntimeOverride;
         }
@@ -209,11 +247,12 @@ export async function resolveUtilityCompletionRuntimeForAgent(
       if (!runtime) {
         return undefined;
       }
-      const host = decisions.evaluateEntry(entry, params.snapshot.routeVariants, runtime.id);
-      const available = decisions.evaluateNative(entry, host, runtime.id).availability;
-      // A selected engine is not evidence that its prepared account is usable.
-      // Reuse catalog readiness, including CLI/native observations, before publishing it.
-      return available === true && decisions.isCurrent()
+      const host = decisions.evaluateEntry(entry, variants, runtime.id);
+      const available = decisions.evaluateNative(entry, host, runtime.id);
+      // Preflight leaves temporary credential cooldowns to the execution retry owner.
+      return (available.availability === true ||
+        (preparedModel && available.unavailableReason === "cooldown")) &&
+        decisions.isCurrent()
         ? {
             id: runtime.id,
             kind: runtime.kind,
@@ -223,5 +262,50 @@ export async function resolveUtilityCompletionRuntimeForAgent(
     } catch {
       return undefined;
     }
+  });
+}
+
+export async function hasAvailableUtilityCompletionAuth(
+  params: Awaited<ReturnType<typeof prepareUtilityCompletionForAgent>>,
+) {
+  await using lease = await acquirePreparedModelRuntimeSnapshot(params);
+  return await lease.run(async () => {
+    const snapshot = materializePreparedModelCatalogOwner(lease.snapshot);
+    const setting = readUtilityModelSetting(params.config, params.agentId);
+    const candidates = resolveModelCandidateChain({
+      ...params,
+      cfg: params.config,
+      fallbacksOverride: setting.kind === "disabled" ? [] : setting.fallbacks,
+      requestedRouteResolution: "resolved",
+      manifestPlugins: snapshot.metadataSnapshot,
+      allowPluginNormalization: false,
+    });
+    const preparedAuthStore = getPreparedModelRuntimeAuthStore(snapshot);
+    if (!preparedAuthStore) {
+      return true;
+    }
+    const runtimeParams = {
+      ...snapshot,
+      cfg: snapshot.config,
+      agentId: params.agentId,
+      snapshot: snapshot.modelCatalog,
+      preparedAuthStore,
+      preparedRuntimeAuthModes: snapshot.authModes,
+      preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(snapshot),
+    };
+    for (const [index, candidate] of candidates.entries()) {
+      const prepared = {
+        ...params,
+        ...candidate,
+        authProfileId:
+          candidate.configuredFallbackProfileId ??
+          (candidate.provider === params.provider ? params.authProfileId : undefined),
+        agentHarnessRuntimeOverride: index === 0 ? params.agentHarnessRuntimeOverride : undefined,
+      };
+      if (await resolveUtilityCompletionRuntimeForAgent(runtimeParams, prepared)) {
+        return true;
+      }
+    }
+    return !snapshot.isCurrent();
   });
 }

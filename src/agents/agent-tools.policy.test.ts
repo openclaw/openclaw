@@ -12,15 +12,20 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "./agent-tools.policy.js";
+import { resolveRequesterConversationToolPolicy } from "./requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 
+const sessionConversation = vi.hoisted(() => ({
+  parents: {} as Record<string, { base: string; parents: string[] }>,
+}));
+// mock-isolation: Per-test parent candidates stand in for each channel's session grammar.
 vi.mock("../channels/plugins/session-conversation.js", () => ({
   resolveSessionConversation: ({ rawId }: { rawId: string }) => ({
     id: rawId,
     threadId: undefined,
-    baseConversationId: rawId,
-    parentConversationCandidates: [],
+    baseConversationId: sessionConversation.parents[rawId]?.base ?? rawId,
+    parentConversationCandidates: sessionConversation.parents[rawId]?.parents ?? [],
   }),
 }));
 vi.mock("../channels/plugins/index.js", () => ({
@@ -84,40 +89,90 @@ describe("resolveGroupToolPolicy group context validation", () => {
     }),
     tools: { allow: ["read"] },
   };
-  function groupPolicy(params: Omit<Parameters<typeof resolveGroupToolPolicy>[0], "config">) {
-    return resolveGroupToolPolicy({ config, messageProvider: "whatsapp", ...params });
+  function requesterPolicy(params: {
+    sessionKey: string;
+    groupId: string;
+    spawnedBy?: string;
+    admitted: boolean;
+  }) {
+    const facts = {
+      messageProvider: "whatsapp",
+      chatType: "group" as const,
+      groupId: params.groupId,
+    };
+    return resolveRequesterConversationToolPolicy({
+      config,
+      sessionKey: params.sessionKey,
+      spawnedBy: params.spawnedBy,
+      ...(params.admitted
+        ? { requesterOrigin: { sessionKey: params.sessionKey, ...facts } }
+        : facts),
+    });
   }
 
-  it("rejects forged groupId when the session has no group context", () => {
+  it.each([
+    ["forged groupId", "main", "trusted-group", undefined, false, undefined],
+    [
+      "session overrides caller",
+      "whatsapp:group:safe-room",
+      "trusted-group",
+      undefined,
+      false,
+      ["read"],
+    ],
+    [
+      "spawnedBy group",
+      "main",
+      "trusted-group",
+      "agent:main:whatsapp:group:trusted-group",
+      false,
+      ["exec", "read", "write", "edit"],
+    ],
+    [
+      "specific session overrides parent",
+      "whatsapp:group:room:sender:alice",
+      "room",
+      undefined,
+      false,
+      ["read"],
+    ],
+    ["admitted group in a forked session", "fork:7a0f6c7e", "safe-room", undefined, true, ["read"]],
+    ["admitted group in the main session", "main", "safe-room", undefined, true, ["read"]],
+    [
+      "session group before admitted group",
+      "whatsapp:group:safe-room",
+      "trusted-group",
+      undefined,
+      true,
+      ["read"],
+    ],
+  ] as const)("%s", (_name, session, groupId, spawnedBy, admitted, allow) => {
     expect(
-      groupPolicy({ sessionKey: "agent:main:main", groupId: "trusted-group" }),
-    ).toBeUndefined();
+      requesterPolicy({ sessionKey: `agent:main:${session}`, groupId, spawnedBy, admitted }),
+    ).toEqual(allow ? { allow } : undefined);
   });
 
-  it("uses session-derived group policy when caller groupId disagrees", () => {
+  it("prefers the topic policy over the base group for a topic-sender session", () => {
+    // Feishu reports parents narrowest first; the first matching policy wins.
+    sessionConversation.parents["oc_team:topic:om_42:sender:ou_alice"] = {
+      base: "oc_team",
+      parents: ["oc_team:topic:om_42", "oc_team"],
+    };
+    const feishuCfg = {
+      channels: {
+        feishu: {
+          groups: {
+            oc_team: { tools: { allow: ["exec", "read"] } },
+            "oc_team:topic:om_42": { tools: { allow: ["read"] } },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
     expect(
-      groupPolicy({
-        sessionKey: "agent:main:whatsapp:group:safe-room",
-        groupId: "trusted-group",
-      }),
-    ).toEqual({ allow: ["read"] });
-  });
-
-  it("accepts caller groupId when spawnedBy provides the trusted group context", () => {
-    expect(
-      groupPolicy({
-        sessionKey: "agent:main:main",
-        spawnedBy: "agent:main:whatsapp:group:trusted-group",
-        groupId: "trusted-group",
-      }),
-    ).toEqual({ allow: ["exec", "read", "write", "edit"] });
-  });
-
-  it("keeps specific session group policy ahead of trusted parent caller groupId", () => {
-    expect(
-      groupPolicy({
-        sessionKey: "agent:main:whatsapp:group:room:sender:alice",
-        groupId: "room",
+      resolveGroupToolPolicy({
+        config: feishuCfg,
+        sessionKey: "agent:main:feishu:group:oc_team:topic:om_42:sender:ou_alice",
+        messageProvider: "feishu",
       }),
     ).toEqual({ allow: ["read"] });
   });
@@ -148,6 +203,30 @@ describe("resolveGroupToolPolicy group context validation", () => {
       );
     },
   );
+
+  it("names the missing creator channel when a DM-key scheduled account cannot resolve a channel", () => {
+    const params = {
+      config,
+      sessionKey: "agent:ailybot:telegram:direct:alex",
+      accountId: "ailybot",
+      requireConfiguredAccount: true,
+    };
+    expect(() => resolveGroupToolPolicy(params)).toThrow(
+      'Scheduled account "ailybot" is unavailable: the job has no recorded creator channel',
+    );
+  });
+
+  it("identifies an unlisted account without implying there is a scoped registry", () => {
+    const params = {
+      config,
+      sessionKey: "agent:main:whatsapp:group:safe-room",
+      accountId: "removed",
+      requireConfiguredAccount: true,
+    };
+    expect(() => resolveGroupToolPolicy(params)).toThrow(
+      'Scheduled account "removed" is unavailable on channel "whatsapp". Process registry: account not listed; scoped registry: no scope.',
+    );
+  });
 
   it("preserves scheduled deny-all", () => {
     expect(

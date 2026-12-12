@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { resolveChatAttachmentMaxBytes } from "../gateway/chat-attachment-policy.js";
+import { FsSafeError } from "../infra/fs-safe.js";
+import { resolveStagedInputMaxBytes } from "../media/configured-max-bytes.js";
 import { readLocalMediaFile } from "../media/local-media-access.js";
 import { resolveMediaReferenceLocalPath } from "../media/media-reference.js";
 import {
-  STAGED_INPUT_MAX_BYTES,
   ensureStagedInputDirectory,
+  formatRemoteStagingUnavailable,
   stagedInputDirectory,
   stagedInputFileName,
 } from "../media/staged-inputs.js";
@@ -55,6 +56,7 @@ export async function prepareWorkspaceAttachments(
     },
   };
   const paths = new Map<string, string>();
+  const unavailable: string[] = [];
   for (const fact of turn.media ?? []) {
     assertCurrent();
     const ref = resolveMediaFactLocalRef(fact);
@@ -70,9 +72,28 @@ export async function prepareWorkspaceAttachments(
       continue;
     }
     // Inbound store and channel remote-cache only, not arbitrary workspace files.
-    const data = await readLocalMediaFile(source, [getMediaDir()], {
-      maxBytes: Math.max(STAGED_INPUT_MAX_BYTES, resolveChatAttachmentMaxBytes(turn.config ?? {})),
-    });
+    const maxBytes = resolveStagedInputMaxBytes(turn.config ?? {});
+    let data: Buffer;
+    try {
+      data = await readLocalMediaFile(source, [getMediaDir()], { maxBytes });
+    } catch (error) {
+      const sizeBytes =
+        error instanceof FsSafeError && error.code === "too-large"
+          ? error.details?.sizeBytes
+          : undefined;
+      if (turn.requirePreparation || typeof sizeBytes !== "number") {
+        throw error;
+      }
+      paths.set(source, "");
+      unavailable.push(
+        formatRemoteStagingUnavailable(
+          path.basename(fact.fileName?.trim() || source),
+          sizeBytes,
+          maxBytes,
+        ),
+      );
+      continue;
+    }
     assertCurrent();
     const directory = stagedInputDirectory(createHash("sha256").update(source).digest("hex"));
     await ensureStagedInputDirectory(root, directory, signal);
@@ -91,7 +112,9 @@ export async function prepareWorkspaceAttachments(
     paths.set(source, remotePath);
   }
   assertCurrent();
-  return paths.size
-    ? [...paths.values()].map((file) => `[media attached: ${file}]`).join("\n")
-    : undefined;
+  const lines = [
+    ...[...paths.values()].filter(Boolean).map((file) => `[media attached: ${file}]`),
+    ...unavailable,
+  ];
+  return lines.length ? lines.join("\n") : undefined;
 }

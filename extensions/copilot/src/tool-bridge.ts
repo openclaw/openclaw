@@ -19,11 +19,13 @@ import {
   isSubagentSessionKey,
   isToolResultError,
   resolveEmbeddedAttemptToolConstructionPlan,
-  resolveModelAuthModeAsync,
   sanitizeToolResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  boundAgentHarnessToolResult,
+  getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
+  readToolExecutionRefusal,
   type AgentHarnessToolSurfaceRuntime,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { toStringifiedError as toCopilotToolError } from "openclaw/plugin-sdk/error-runtime";
@@ -56,9 +58,12 @@ type CopilotToolCompletion = {
   parentToolCallId?: string;
   args: Record<string, unknown>;
   result?: unknown;
+  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
   isError: boolean;
   error?: string;
   startedAt: number;
+  /** The turn refused this tool before it ran; no tool-call hook may observe it. */
+  pureGate?: true;
 };
 
 interface CopilotToolBridgeInput {
@@ -92,6 +97,7 @@ interface CopilotToolBridgeInput {
 
 interface CopilotToolBridge {
   cleanup?: () => void;
+  settle?: () => Promise<void>;
   codeModeEngaged?: boolean;
   promptToolPolicy: {
     requireExplicitMessageTarget?: boolean;
@@ -132,6 +138,7 @@ export async function createCopilotToolBridge(
   }
 
   const toolSurfaceRuntime = await createAgentHarnessToolSurfaceRuntimeAsync({
+    runtimePlan: attemptParams.runtimePlan,
     abortSignal: attemptParams.abortSignal,
     agentId: input.agentId,
     config: attemptParams.config,
@@ -178,13 +185,13 @@ export async function createCopilotToolBridge(
     throw new Error("Copilot tool construction requires a current host capability");
   }
   const sourceTools = await createToolSurfaceAsync(toolOptions, bindingOptions);
-  const boundSourceTools = new Set(sourceTools);
 
   const allowedSourceTools = applyEmbeddedAttemptToolsAllow(
     sourceTools,
     toolSurfaceRuntime.runtimeToolAllowlist,
     { toolMeta: getPluginToolMeta },
   );
+  const boundSourceTools = new Set(allowedSourceTools);
   const compactedTools = toolSurfaceRuntime.compactTools(allowedSourceTools, {
     localModelLeanApplied: true,
   });
@@ -200,6 +207,7 @@ export async function createCopilotToolBridge(
   for (let index = 0; index < newlyConstructedTools.length; index += 1) {
     newlyBoundTools.set(newlyConstructedTools[index]!, boundNewlyConstructedTools[index]!);
   }
+  const needsBinding = new Set(newlyConstructedTools.map((tool) => tool.name));
   const exposedTools = compactedTools.tools.map((tool) => newlyBoundTools.get(tool) ?? tool);
 
   // Run duplicate detection after filtering so a duplicate in a
@@ -215,7 +223,11 @@ export async function createCopilotToolBridge(
   const runInAttemptContext = AsyncLocalStorage.snapshot();
   let sequentialBarrier = Promise.resolve();
   const pendingCalls = new Set<Promise<void>>();
+  let acceptingCalls = true;
   const scheduleToolExecution: ScheduleToolExecution = (executionMode, execute) => {
+    if (!acceptingCalls) {
+      return Promise.reject(new Error("[copilot-tool-bridge] attempt is closing"));
+    }
     // SDK handlers arrive independently. An exclusive call waits for earlier
     // work across the attempt and blocks later calls, regardless of tool name.
     const ready = executionMode === "sequential" ? Promise.all(pendingCalls) : sequentialBarrier;
@@ -231,11 +243,13 @@ export async function createCopilotToolBridge(
     }
     return run;
   };
-  const sdkTools = exposedTools.map((sourceTool) =>
-    convertOpenClawToolToSdkTool(sourceTool, input, scheduleToolExecution),
-  );
+
   return {
     cleanup: toolSurfaceRuntime.cleanup,
+    settle: async () => {
+      acceptingCalls = false;
+      await Promise.all(pendingCalls);
+    },
     // Report the resolved auto mode, which only the tool-surface owner knows.
     codeModeEngaged: toolSurfaceRuntime.codeModeControlsEnabled,
     promptToolPolicy: {
@@ -249,9 +263,17 @@ export async function createCopilotToolBridge(
             forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
           }).runtimeToolAllowlist,
         });
-        const directToolNames = new Set(result.tools.map((tool) => tool.name));
         return {
-          tools: sdkTools.filter((tool) => directToolNames.has(tool.name)),
+          tools: result.tools.map((tool) =>
+            convertOpenClawToolToSdkTool(
+              newlyBoundTools.get(tool) ??
+                (needsBinding.has(tool.name)
+                  ? hostCapabilities.bindToolSurface([tool], bindingOptions)[0]!
+                  : tool),
+              input,
+              scheduleToolExecution,
+            ),
+          ),
           callableToolNames: result.callableToolNames,
           toolSchemaDirectoryPrompt: result.toolSchemaDirectoryPrompt,
         };
@@ -294,6 +316,7 @@ async function buildOpenClawCodingToolsOptions(
   return {
     agentId: input.agentId,
     policyAgentId: a.sandboxAgentId ?? input.agentId,
+    spillOwner: resolveCopilotSpillOwner(input),
     ...buildEmbeddedAttemptToolRunContext(a),
     exec: {
       ...a.execOverrides,
@@ -329,6 +352,7 @@ async function buildOpenClawCodingToolsOptions(
     modelId: input.modelId,
     includeCoreTools: toolPlan.includeCoreTools,
     includeToolSearchControls: toolSurfaceRuntime?.includeToolSearchControls,
+    toolSearchConfig: toolSurfaceRuntime?.toolSearchConfig,
     toolSearchCatalogRef: toolSurfaceRuntime?.toolSearchCatalogRef,
     toolSearchCatalogExecutor: toolSurfaceRuntime?.toolSearchCatalogExecutor,
     runtimeToolAllowlist: toolPlan.runtimeToolAllowlist,
@@ -337,21 +361,11 @@ async function buildOpenClawCodingToolsOptions(
     modelApi: model?.api,
     modelContextWindowTokens: a.contextTokenBudget ?? model?.contextWindow,
     delegationCapability: a.delegationCapability,
-    modelAuthMode: await resolveModelAuthModeAsync(
-      input.modelProvider,
-      a.config,
-      a.toolAuthProfileStore ?? a.authProfileStore,
-      {
-        workspaceDir,
-      },
-    ),
     modelHasVision,
     requireExplicitMessageTarget:
       a.requireExplicitMessageTarget ?? isSubagentSessionKey(liveSessionKey),
     disableMessageTool: a.disableMessageTool,
     forceMessageTool: a.forceMessageTool,
-    enableHeartbeatTool: a.enableHeartbeatTool,
-    forceHeartbeatTool: a.forceHeartbeatTool,
     authProfileStore: a.toolAuthProfileStore ?? a.authProfileStore,
     computerContextEpoch: input.computerContextEpoch,
     onToolOutcome: a.onToolOutcome,
@@ -368,6 +382,18 @@ async function buildOpenClawCodingToolsOptions(
       void target?.abort?.();
     },
   };
+}
+
+/** Where a bounded result's full output goes so this run's own `read` can open it. */
+function resolveCopilotSpill(input: CopilotToolBridgeInput) {
+  const sandbox = input.sandbox;
+  return sandbox?.enabled && sandbox.fsBridge
+    ? { sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge } }
+    : { owner: resolveCopilotSpillOwner(input) };
+}
+
+function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
+  return { agentId: input.agentId, sessionId: input.sessionId };
 }
 
 function convertOpenClawToolToSdkTool(
@@ -420,6 +446,7 @@ function convertOpenClawToolToSdkTool(
       toolName: sourceTool.name,
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? executedArgs),
+      resultContentSource: getInternalToolResultContentSource(error),
       isError: true,
       error: errorMessage,
       startedAt,
@@ -450,9 +477,9 @@ function convertOpenClawToolToSdkTool(
       );
     }
 
-    let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
+    let rawResult: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     try {
-      result = await sourceTool.execute(
+      rawResult = await sourceTool.execute(
         invocation.toolCallId,
         preparedArgs,
         input.attemptParams.abortSignal,
@@ -469,6 +496,12 @@ function convertOpenClawToolToSdkTool(
       );
     }
 
+    // The SDK forwards content unbounded: apply the one fresh tool-result bound here.
+    const result = await boundAgentHarnessToolResult(
+      rawResult,
+      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
+      resolveCopilotSpill(input),
+    );
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
     // The SDK only marks fulfilled tool results as failures when isError is forwarded.
@@ -480,7 +513,7 @@ function convertOpenClawToolToSdkTool(
     const terminal = input.attemptParams.observeToolTerminal?.({
       toolCallId: invocation.toolCallId,
       toolName: sourceTool.name,
-      result,
+      result: rawResult,
       arguments: preparedArgs,
       executionStarted: true,
       outcome: resultIsError ? "failure" : "success",
@@ -493,8 +526,10 @@ function convertOpenClawToolToSdkTool(
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? preparedArgs),
       result: sanitizedResult,
+      resultContentSource: getInternalToolResultContentSource(rawResult),
       isError: resultIsError,
       ...(resultError ? { error: resultError } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return sdkResult;
@@ -567,6 +602,7 @@ async function executeCatalogTool(
       result: sanitizedResult,
       isError,
       ...(error ? { error } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return result;

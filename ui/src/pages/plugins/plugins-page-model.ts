@@ -3,6 +3,7 @@ import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-ma
 import type {
   PluginCatalogItem,
   PluginDiscoveryDetailResult,
+  PluginDiscoveryEntry,
   PluginListResult,
   PluginInstallRequest,
   PluginsInspectResult,
@@ -21,13 +22,21 @@ export type PluginsPageDetail = {
   tools?: PluginToolPreview[];
   pluginId: string;
   inspection: PluginsInspectResult | null;
-  error: string | null;
 };
 
 export type PluginsPageCatalogDetail = {
   id: string;
+  preview?: PluginCatalogIdentity;
   result: PluginDiscoveryDetailResult | null;
-  error: string | null;
+  error?: string;
+};
+
+export type PluginCatalogIdentity = {
+  id: string;
+  catalog: Pick<
+    PluginDiscoveryEntry["catalog"],
+    "name" | "summary" | "author" | "official" | "imageUrl"
+  >;
 };
 
 export function createPluginsPageState(): {
@@ -76,15 +85,36 @@ export function mergePluginCatalogItem(
 export function pluginMutationBlockedReason(params: {
   connected: boolean;
   hasAdminAccess: boolean;
+  actorKind: "member" | "browser";
   mutationAllowed: boolean | undefined;
 }): string | null {
   if (!params.connected) {
     return t("pluginsPage.connectToChange");
   }
   if (!params.hasAdminAccess) {
-    return t("pluginsPage.adminRequired");
+    return t(
+      params.actorKind === "member"
+        ? "pluginsPage.adminAccessRequired"
+        : "pluginsPage.adminRequired",
+    );
   }
   return params.mutationAllowed === false ? t("pluginsPage.changesDisabled") : null;
+}
+
+export function dictationInstall(result: PluginDiscoveryDetailResult | null | undefined) {
+  const contracts = result?.detail.contracts;
+  const ids = contracts?.selectDictationOnInstall;
+  const provider = ids?.length === 1 ? ids[0] : undefined;
+  if (!provider || !contracts?.realtimeTranscriptionProviders?.includes(provider)) {
+    return undefined;
+  }
+  const download = contracts.downloadDictationModelOnInstall?.includes(provider) ?? false;
+  return {
+    approval: { provider, download },
+    notice: t(download ? "pluginsPage.installDictationDownload" : "pluginsPage.installDictation", {
+      provider,
+    }),
+  };
 }
 
 export function installRequestForDiscoveryDetail(

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { createOAuthManager } from "../agents/auth-profiles/oauth-manager.js";
+import { mockOAuthProviderOperations } from "../agents/auth-profiles/oauth-native-provider.test-support.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import type { OAuthCredential } from "../agents/auth-profiles/types.js";
@@ -12,7 +13,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-pr
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import * as bundledStamp from "../model-catalog/bundled-catalog-stamp.js";
 import { refreshRemoteModelCatalog } from "../model-catalog/remote-refresh.js";
-import { readRemoteModelCatalog } from "../model-catalog/remote-store.js";
+import { readRemoteModelCatalog } from "../model-catalog/remote-store.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   handleSessionStateSessionDeleted,
@@ -338,16 +339,14 @@ it.for(["personal", "shared-peer"] as const)(
       refresh: "synthetic-refresh-new",
       expires: Date.now() + 600_000,
     };
-    const manager = createOAuthManager({
-      canRefreshCredential: async () => true,
+    mockOAuthProviderOperations({
       refreshCredential: async () => {
         accepted.resolve();
         await release.promise;
         return replacement;
       },
-      buildApiKey: async (_provider, value) => value.access,
-      readBootstrapCredential: () => null,
     });
+    const manager = createOAuthManager();
     const resolving = context
       .trackConnection(() =>
         manager.resolveOAuthAccess({

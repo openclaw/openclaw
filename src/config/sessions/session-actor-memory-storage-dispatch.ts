@@ -6,12 +6,10 @@ import {
   readSessionActorProgressCard,
   executeSessionActorProgressCardCommand,
 } from "../../session-cards/session-actor-progress-card-memory.js";
-import { SessionGoalOperationError } from "./goals-operations.types.js";
 import {
   readSessionActorMemoryCollaboration,
   mutateSessionActorMemoryCollaboration,
 } from "./session-actor-memory-collaboration.js";
-import { readSessionActorMemoryCompletion } from "./session-actor-memory-completion.js";
 import {
   readSessionActorMemoryConversationDelivery,
   beginSessionActorMemoryConversationDelivery,
@@ -96,8 +94,6 @@ export function readSessionActorMemoryStorage(
       return readSessionActorMemoryCorpus(context, query);
     case "session.history.search":
       return readSessionActorMemorySearch(context, query.input);
-    case "session.completion.read":
-      return readSessionActorMemoryCompletion(context.state, query.input, context);
     case "session.turn.prepare":
       return prepareSessionActorMemoryTurn(context, query.input);
     case "session.lifecycle.artifacts":
@@ -125,25 +121,6 @@ export function readSessionActorMemoryStorage(
       return createSessionActorMemoryPending(window ?? context.state, context).receipts(
         query.input,
       );
-    }
-    case "session.goal.receipt": {
-      if (query.input.sessionKey !== context.state.hot.target.sessionKey) {
-        throw new Error("Goal receipt does not target this session actor");
-      }
-      const window = resolveSessionActorMemoryWindow(context.state, query.input.expectedSessionId);
-      const receipt =
-        window &&
-        createSessionActorMemoryGoals({ ...context, state: window }).readReceipt(
-          query.input.expectedSessionId,
-          query.input.operation,
-        );
-      if (receipt && query.input.expectedSessionId !== context.state.hot.entry?.sessionId) {
-        throw new SessionGoalOperationError(
-          "session-rebound",
-          "Session changed after the Goal operation",
-        );
-      }
-      return receipt;
     }
     default:
       return readSessionActorMemoryHistoryQuery(context.state, query, context);
@@ -184,6 +161,7 @@ export function mutateSessionActorMemoryStorage(
     case "session.conversation.delivery.transition":
       return transitionSessionActorMemoryConversationDelivery(context, command.input);
     case "session.collaboration.add":
+    case "session.collaboration.set-access":
     case "session.collaboration.remove":
     case "session.collaboration.participant":
     case "session.collaboration.owner.assign":
@@ -202,8 +180,6 @@ export function mutateSessionActorMemoryStorage(
     case "session.outbox.complete":
     case "session.outbox.recordFailure":
     case "session.outbox.discardIntent":
-    case "session.heartbeat.persist":
-    case "session.heartbeat.claim":
     case "session.messageToolOutcome.record":
     case "session.trajectory.append":
       return mutateSessionActorMemorySideEffects(context, command);
@@ -244,18 +220,7 @@ export function mutateSessionActorMemoryStorage(
           : context.state;
       return createSessionActorMemoryPending(window, context).mutate(command.input);
     }
-    case "session.pendingInput.interruptHistory": {
-      if (!authority.isPendingInputProtected) {
-        throw new Error("Pending input reconciliation requires its live custody owner");
-      }
-      const window = editPendingWindow(context, command.input.sessionId);
-      return createSessionActorMemoryPending(window, context).interruptHistory(command.input, {
-        isProtected: (candidate) =>
-          authority.isPendingInputProtected!(candidate, context.state.hot.entry?.sessionId),
-        admit: (stage, grant) =>
-          context.admit(stage, { ...grant, currentSessionId: context.state.hot.entry?.sessionId }),
-      });
-    }
+
     case "session.goal.mutate":
       return createSessionActorMemoryGoals(context).mutate(command.input);
     default:

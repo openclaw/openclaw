@@ -1,6 +1,5 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { CONTROL_UI_OPERATOR_ROLE } from "../api/gateway.ts";
-import { retireStoredGoalOperations } from "../lib/chat/goal-operation-storage.ts";
+import { CONTROL_UI_OPERATOR_ROLE } from "../api/gateway-connect-plan.ts";
 import {
   clearDeviceAuthToken,
   loadDeviceAuthToken,
@@ -8,20 +7,17 @@ import {
 } from "../lib/nodes/index.ts";
 import { clearBootRecords } from "./boot-record.ts";
 import type { ApplicationGateway, ApplicationGatewayConnectOptions } from "./gateway.ts";
+import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { persistSessionToken } from "./settings.ts";
 
-type DeviceCredentialHost = {
+export function createDeviceCredentialMethods(host: {
   /** connect() replaces the store's connection object, so reads must be live. */
   gatewayUrl: () => string;
   connect: (overrides: ApplicationGatewayConnectOptions) => void;
   isStopped: () => boolean;
   retireOfflineAccess: () => void;
-};
-
-export function createDeviceCredentialMethods(
-  host: DeviceCredentialHost,
-): Required<Pick<ApplicationGateway, "hasStoredDeviceToken" | "forgetDeviceToken">> {
+}): Required<Pick<ApplicationGateway, "hasStoredDeviceToken" | "forgetDeviceToken">> {
   const storedOperatorDeviceId = () => {
     if (isRemoteControlUiIngress()) {
       return null;
@@ -59,7 +55,7 @@ export function createDeviceCredentialMethods(
       // rewrites that entry — without this explicit clear a reload would
       // restore the old sign-in the operator just confirmed forgetting.
       persistSessionToken(gatewayUrl, "");
-      retireStoredGoalOperations(gatewayUrl);
+      retirePluginRecoveryStorage(gatewayUrl);
       // A stopped gateway stays on the login gate; the cleared credential
       // simply won't be offered on the next explicit connect.
       if (!host.isStopped()) {

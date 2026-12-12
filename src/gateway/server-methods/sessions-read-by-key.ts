@@ -1,12 +1,24 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { validateSessionsDescribeParams } from "../../../packages/gateway-protocol/src/index.js";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import {
+  ErrorCodes,
+  errorShape,
+  validateSessionsDescribeParams,
+} from "../../../packages/gateway-protocol/src/index.js";
+import { CHAT_INPUT_RECEIPT_MAX_RUN_IDS } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import type { NativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/schema/native-subagents.js";
+import { NonEmptyString } from "../../../packages/gateway-protocol/src/schema/primitives.js";
+import { validateNativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/session-result-validators.js";
+import { captureAgentHarnessLifecycleHooks } from "../../agents/harness/registry-lifecycle.js";
+import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
-import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
+import { prepareSessionRowPublication } from "../session-row-presentation.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import {
   authorizeIncognitoSessionTarget,
@@ -14,18 +26,20 @@ import {
 } from "../session-sharing.js";
 import { readRecentSessionMessagesWithStatsAsync } from "../session-transcript-readers.js";
 import { createVisibleActiveSessionRunProjector } from "./session-active-runs.js";
+import { prepareSessionPinRead } from "./session-pin-requester.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
+const SessionInputRunIdsSchema = Type.Array(NonEmptyString, {
+  minItems: 1,
+  maxItems: CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
+  uniqueItems: true,
+});
+
 export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
-  "sessions.describe": async ({
-    params,
-    respond,
-    context,
-    client,
-    sessionMutationAuthorization,
-  }) => {
+  "sessions.describe": async (options) => {
+    const { params, respond, context, client, sessionMutationAuthorization, signal } = options;
     if (!assertValidParams(params, validateSessionsDescribeParams, "sessions.describe", respond)) {
       return;
     }
@@ -34,53 +48,191 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       return;
     }
     const projection = requireSessionRowProjection(context);
-    await withReadySessionRows(
-      projection,
-      (cfg) => {
-        const agent = resolveRequestedSessionAgentId(cfg, key, params.agentId);
-        const denied = authorizeIncognitoSessionTarget({
-          client: client ?? null,
-          sessionKey: key,
-          target: null,
+    const queries = (cfg: Parameters<typeof resolveRequestedSessionAgentId>[0]) => {
+      const agent = resolveRequestedSessionAgentId(cfg, key, params.agentId, "read");
+      const denied = authorizeIncognitoSessionTarget({
+        client: client ?? null,
+        sessionKey: key,
+        target: null,
+      });
+      return agent.ok && !denied ? [{ key, agentId: agent.agentId }] : [];
+    };
+    const pins = prepareSessionPinRead(options);
+    const presentationOptions = { ...params, personalPins: await pins.read() };
+    const selection = await withReadySessionRows(projection, queries, (read) => {
+      pins.assertCurrent?.();
+      sessionMutationAuthorization?.assertCurrent();
+      const requestedAgent = resolveRequestedSessionAgentId(
+        read.state.cfg,
+        key,
+        params.agentId,
+        "read",
+      );
+      if (!requestedAgent.ok) {
+        respond(false, undefined, requestedAgent.error);
+        return undefined;
+      }
+      const query = { key, agentId: requestedAgent.agentId };
+      const presentation = prepareSessionRowPublication(
+        projection,
+        Date.now(),
+        read,
+      )(
+        client,
+        createVisibleActiveSessionRunProjector(
+          read.state.rowContext.projectedAgentRuns,
+          undefined,
+          context.resolveGatewayContext,
+          read.physicalPaths,
+        ),
+      ).getPresentation();
+      const denied = presentation.authorizeDescription(query);
+      if (denied) {
+        respond(false, undefined, denied);
+        return undefined;
+      }
+      const record = read.describe(query);
+      if (
+        !record ||
+        (hasOperatorBoundary(client, read.state.policyConfig) &&
+          !presentation.sharing.canReadTarget(presentation.target(query)!))
+      ) {
+        respond(true, { session: null });
+        return undefined;
+      }
+      const recoverWorktree =
+        record.materialized.row.worktreeState === undefined &&
+        !record.privateSource &&
+        Boolean(record.entry.worktree);
+      if (recoverWorktree || params.includeNativeSubagents) {
+        return { record, entry: record.entry, recoverWorktree };
+      }
+      respond(true, { session: presentation.present(record, presentationOptions) });
+      return undefined;
+    });
+    if (!selection) {
+      return;
+    }
+    const { record: selected, entry, recoverWorktree } = selection;
+    try {
+      if (recoverWorktree) {
+        await projection.recoverMissingWorktree(selected, () => {
+          signal?.throwIfAborted();
+          sessionMutationAuthorization?.assertCurrent();
         });
-        return agent.ok && !denied ? [{ key, agentId: agent.agentId }] : [];
-      },
-      (read) => {
+      }
+      const readParams = {
+        agentId: selected.agentId,
+        sessionKey: selected.key,
+        sessionId: selected.entry.sessionId,
+        lifecycleRevision: selected.entry.lifecycleRevision,
+        storePath: selected.storeTarget.storePath,
+      };
+      // Observe retained work even when its parent's selected runtime has since changed.
+      const owners = params.includeNativeSubagents
+        ? captureAgentHarnessLifecycleHooks("readNativeSubagents")
+        : [];
+      let active = true;
+      const assertCurrent = () => {
+        signal?.throwIfAborted();
+        pins.assertCurrent?.();
         sessionMutationAuthorization?.assertCurrent();
-        const requestedAgent = resolveRequestedSessionAgentId(read.state.cfg, key, params.agentId);
-        if (!requestedAgent.ok) {
-          respond(false, undefined, requestedAgent.error);
-          return;
+        if (!projection.isCurrent(selected)) {
+          throw new Error("Session changed while reading native subagents");
         }
-        const query = { key, agentId: requestedAgent.agentId };
-        const presentation = prepareProjectedSessionPresentation(
-          read,
-          client,
-          Date.now(),
-          createVisibleActiveSessionRunProjector(
-            read.state.rowContext.projectedAgentRuns,
-            undefined,
-            context.resolveGatewayContext,
-            read.physicalPaths,
-          ),
+        if (!active || owners.some((owner) => !owner.isCurrent())) {
+          throw new Error("Native subagent observation owner changed");
+        }
+      };
+      try {
+        assertCurrent();
+        const snapshots = await Promise.all(
+          owners.map(async (owner) => {
+            const observed = await owner.prepare({ ...readParams, assertCurrent });
+            assertCurrent();
+            if (observed !== undefined && !validateNativeSubagentsSnapshot(observed)) {
+              throw new Error("Invalid native subagent observation");
+            }
+            return (
+              observed && {
+                coverage: observed.coverage,
+                children: observed.children.map((child) => ({
+                  id: `${owner.registration.harness.id}:${child.id}`,
+                  label: child.label,
+                  status: child.status,
+                })),
+                truncated: observed.truncated,
+              }
+            );
+          }),
         );
-        const denied = presentation.authorizeDescription(query);
-        if (denied) {
-          respond(false, undefined, denied);
-          return;
+        const available = snapshots.filter((observed) => observed !== undefined);
+        const children = available.flatMap((observed) => observed.children);
+        const nativeSubagents: NativeSubagentsSnapshot | undefined = available.length
+          ? {
+              coverage: "live",
+              children: children.slice(0, 128),
+              truncated: children.length > 128 || available.some((observed) => observed.truncated),
+            }
+          : undefined;
+        assertCurrent();
+        if (nativeSubagents !== undefined && !validateNativeSubagentsSnapshot(nativeSubagents)) {
+          throw new Error("Invalid combined native subagent observation");
         }
-        const record = read.describe(query);
-        if (
-          !record ||
-          (hasOperatorBoundary(client, read.state.policyConfig) &&
-            presentation.sharing.entryFilter?.(record.key, record.entry) === false)
-        ) {
-          respond(true, { session: null });
-          return;
-        }
-        respond(true, { session: presentation.present(record, params) });
-      },
-    );
+        await withReadySessionRows(projection, queries, (read) => {
+          assertCurrent();
+          sessionMutationAuthorization?.assertCurrent();
+          const presentation = prepareSessionRowPublication(
+            projection,
+            Date.now(),
+            read,
+          )(
+            client,
+            createVisibleActiveSessionRunProjector(
+              read.state.rowContext.projectedAgentRuns,
+              undefined,
+              context.resolveGatewayContext,
+              read.physicalPaths,
+            ),
+          ).getPresentation();
+          const query = { key, agentId: selected.agentId };
+          const denied = presentation.authorizeDescription(query);
+          if (denied) {
+            respond(false, undefined, denied);
+            return;
+          }
+          const current = read.describe(query, selected);
+          if (
+            !current ||
+            current.entry.sessionId !== entry.sessionId ||
+            current.entry.lifecycleRevision !== entry.lifecycleRevision ||
+            (hasOperatorBoundary(client, read.state.policyConfig) &&
+              !presentation.sharing.canReadTarget(presentation.target(query)!))
+          ) {
+            respond(true, { session: null });
+            return;
+          }
+          assertCurrent();
+          respond(true, {
+            session: presentation.present(current, presentationOptions),
+            ...(nativeSubagents === undefined ? {} : { nativeSubagents }),
+          });
+        });
+      } finally {
+        active = false;
+      }
+    } catch {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          params.includeNativeSubagents
+            ? "Unable to read native subagents"
+            : "Unable to describe session",
+        ),
+      );
+    }
   },
   "sessions.get": async ({
     params,
@@ -96,6 +248,19 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       return;
     }
     const limit = resolveIntegerOption(p.limit, 200, { min: 1 });
+    const inputRunIds = p.inputRunIds;
+    if (inputRunIds !== undefined && !Value.Check(SessionInputRunIdsSchema, inputRunIds)) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          `invalid sessions.get params: inputRunIds must contain 1 to ${CHAT_INPUT_RECEIPT_MAX_RUN_IDS} unique nonempty run IDs`,
+        ),
+      );
+      return;
+    }
+    const empty = { messages: [], ...(inputRunIds ? { inputReceipts: [] } : {}) };
 
     const projection = requireSessionRowProjection(context);
     const requestedAgent = () =>
@@ -103,6 +268,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         context.getRuntimeConfig(),
         key,
         normalizeOptionalString(p.agentId),
+        "read",
       );
     const queries = () => {
       const requested = requestedAgent();
@@ -118,10 +284,14 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       const record = read.describe({ key, agentId: requested.agentId });
       const policyConfig = read.state.policyConfig;
       const boundaryFilter = hasOperatorBoundary(client, policyConfig)
-        ? createSessionListEntryFilter({ client, cfg: policyConfig })
+        ? createSessionListEntryFilter({
+            client,
+            cfg: policyConfig,
+            membership: record?.membership,
+          })
         : undefined;
       if (!record?.entry.sessionId || boundaryFilter?.(record.key, record.entry) === false) {
-        respond(true, { messages: [] }, undefined);
+        respond(true, empty, undefined);
         return undefined;
       }
       return record;
@@ -150,6 +320,9 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             { kind: "recent", params: { target, ...limits } },
             signal,
           );
+    const inputReceipts = inputRunIds
+      ? await readSessionPendingInputReceiptsInWorker(target, { runIds: inputRunIds })
+      : undefined;
     await withReadySessionRows(projection, queries, (read) => {
       sessionMutationAuthorization?.assertCurrent();
       const requested = requestedAgent();
@@ -158,7 +331,11 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         : undefined;
       const policyConfig = read.state.policyConfig;
       const boundaryFilter = hasOperatorBoundary(client, policyConfig)
-        ? createSessionListEntryFilter({ client, cfg: policyConfig })
+        ? createSessionListEntryFilter({
+            client,
+            cfg: policyConfig,
+            membership: current?.membership,
+          })
         : undefined;
       if (
         !current ||
@@ -168,12 +345,15 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         current.entry.sessionId !== target.sessionId ||
         boundaryFilter?.(current.key, current.entry) === false
       ) {
-        respond(true, { messages: [] }, undefined);
+        respond(true, empty, undefined);
         return;
       }
       respond(
         true,
-        projectOperatorModelRead({ context, client, agentId: current.agentId }, { messages }),
+        projectOperatorModelRead(
+          { context, client, agentId: current.agentId },
+          { messages, ...(inputReceipts ? { inputReceipts } : {}) },
+        ),
         undefined,
       );
     });

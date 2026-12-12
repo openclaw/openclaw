@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
@@ -13,6 +14,7 @@ import type { PublicSessionCardFacts } from "./control-ui-public-session-card-fa
 import {
   publicSessionMessageEntry,
   publicSessionMessageText,
+  readPublicWidgetReceipt,
 } from "./control-ui-public-session-message.js";
 import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
 import type { PublicSessionShareLocator } from "./control-ui-public-session-token.js";
@@ -42,6 +44,15 @@ type PublicSessionShareReadResult = {
 
 const PUBLIC_SESSION_MAX_MESSAGES = 100;
 
+function oversizedMessageSequence(message: unknown): number | undefined {
+  const metadata = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+  return metadata?.truncated === true &&
+    metadata.reason === "oversized" &&
+    typeof metadata.seq === "number"
+    ? metadata.seq
+    : undefined;
+}
+
 async function readPublicSessionOpening(
   scope: Parameters<typeof readSessionMessagesPageWithStatsAsync>[0],
 ) {
@@ -66,7 +77,9 @@ async function readPublicSessionOpening(
       omittedOversized ||= history.omittedOversized;
     }
     const message = history.messages[0];
-    const entry = publicSessionMessageEntry(message);
+    const oversized = oversizedMessageSequence(message) !== undefined;
+    omittedOversized ||= oversized;
+    const entry = oversized ? undefined : publicSessionMessageEntry(message);
     if (entry?.role === "user" && publicSessionMessageText(entry)) {
       return { ...history, messages: [message], olderOffset: undefined, omittedOversized };
     }
@@ -131,7 +144,7 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
   let olderOffset: number | undefined;
   let readWindow: Awaited<ReturnType<typeof readSessionMessagesPageWithStatsAsync>>["readWindow"];
   while (messages.length < PUBLIC_SESSION_SCAN_ROWS && bytes <= PUBLIC_SESSION_READ_BYTES - 1024) {
-    const page = await readSessionMessagesPageWithStatsAsync(scope, {
+    let page = await readSessionMessagesPageWithStatsAsync(scope, {
       offset: nextOffset,
       maxMessages: Math.min(100, PUBLIC_SESSION_SCAN_ROWS - messages.length),
       maxBytes: PUBLIC_SESSION_READ_BYTES - bytes,
@@ -146,6 +159,24 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
     if (!readWindow) {
       totalMessages = page.totalMessages;
       readWindow = page.readWindow;
+    }
+    const placeholderIndex = page.messages.findLastIndex(
+      (message) => oversizedMessageSequence(message) !== undefined,
+    );
+    if (placeholderIndex >= 0) {
+      const sequence = oversizedMessageSequence(page.messages[placeholderIndex]);
+      if (sequence !== undefined) {
+        // Public media needs the bounded full row to recover its image descriptor.
+        // Keep newer rows first, then reuse the single-row media read below.
+        const newerMessages = page.messages.slice(placeholderIndex + 1);
+        const boundaryOffset = totalMessages - sequence + (newerMessages.length ? 0 : 1);
+        page = {
+          ...page,
+          messages: newerMessages,
+          omittedOversized: newerMessages.length === 0,
+          olderOffset: boundaryOffset < totalMessages ? boundaryOffset : undefined,
+        };
+      }
     }
     // Retry a row that did not fit the remaining budget with a fresh page budget.
     if (page.omittedOversized && messages.length > 0) {
@@ -376,5 +407,47 @@ export async function readPublicSessionMessage(
       !selected.oversized
       ? (asOptionalRecord(selected.message) ?? null)
       : null;
+  });
+}
+
+/** A saved inline receipt grants document disclosure only for its published generation. */
+export async function readPublicSessionWidget(
+  cfg: OpenClawConfig,
+  locator: PublicSessionShareLocator,
+  options: { docId: string; projection: SessionRowProjection },
+): Promise<boolean> {
+  const { projection } = options;
+  if (isIncognitoSessionKey(locator.sessionKey) || !listAgentIds(cfg).includes(locator.agentId)) {
+    return false;
+  }
+  const queries = () => [{ key: locator.sessionKey, agentId: locator.agentId }];
+  const initial = await withReadySessionRows(projection, queries, () =>
+    readAuthorizedTarget(cfg, locator, projection),
+  );
+  if (!initial) {
+    return false;
+  }
+  const selected = await findTranscriptEvent(
+    {
+      agentId: initial.source.agentId,
+      sessionKey: locator.sessionKey,
+      sessionId: locator.sessionId,
+      storePath: initial.source.path,
+      sessionEntry: initial.target.entry,
+    },
+    { kind: "canvas-widget", docId: options.docId },
+    undefined,
+    "public-session-widget",
+  );
+  return withReadySessionRows(projection, queries, () => {
+    const current = readAuthorizedTarget(cfg, locator, projection);
+    return Boolean(
+      selected &&
+      readPublicWidgetReceipt(asOptionalRecord(selected.event)?.message) &&
+      current &&
+      current.source.path === initial.source.path &&
+      current.source.databaseIdentity === initial.source.databaseIdentity &&
+      current.source.databaseBirthtime === initial.source.databaseBirthtime,
+    );
   });
 }

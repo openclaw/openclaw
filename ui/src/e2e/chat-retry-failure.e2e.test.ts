@@ -13,6 +13,8 @@ const suite = createControlUiE2eSuite({ name: "Control UI retry and terminal fai
 const sessionKey = "agent:main:main";
 const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
 const partial = "I found the relevant code. I’m checking the remaining call sites.";
+const resumeText =
+  "The Gateway restarted while you were working. Resume your work: check the current state of anything that was in progress (files, processes, subagents, external actions) before repeating it, then continue.";
 
 type Gateway = Awaited<ReturnType<typeof installMockGateway>>;
 type Payload = Record<string, unknown>;
@@ -34,8 +36,8 @@ function chat(gateway: Gateway, runId: string, state: string, payload: Payload) 
 function paragraph(page: Page, text: string) {
   return page.locator(".chat-thread").getByRole("paragraph").filter({ hasText: text });
 }
-async function openRun(page: Page) {
-  const gateway = await installMockGateway(page, { sessionKey });
+async function openRun(page: Page, installedGateway?: Gateway) {
+  const gateway = installedGateway ?? (await installMockGateway(page, { sessionKey }));
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await page.locator(".agent-chat__input textarea").fill(prompt);
   await page.getByRole("button", { name: "Send message" }).click();
@@ -63,7 +65,73 @@ async function receipt(
 }
 
 suite.define(() => {
-  it("preserves restart partials and a neutral durable recovery notice through reload", async () => {
+  it("keeps a parked message queued while the pane can stop a scheduled retry", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const now = Date.now();
+      const resetAt = now + 120_000;
+      await page.clock.install({ time: now });
+      const gateway = await installMockGateway(page, { sessionKey });
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
+      const { runId } = await openRun(page, gateway);
+      const composer = page.locator(".agent-chat__input textarea");
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      const parked = "Keep this message queued.";
+      const row = page.locator(".chat-queue__item").filter({ hasText: parked });
+      const steer = row.getByRole("button", { name: /Steer/i });
+      await stop.waitFor();
+      await composer.fill(parked);
+      await composer.press("Enter");
+      await steer.waitFor({ state: "attached" });
+      await gateway.setMethodDelay("chat.abort", "forever");
+      await stop.click();
+      await page.getByText("Queue paused", { exact: true }).waitFor();
+      const failed = {
+        key: sessionKey,
+        kind: "direct",
+        updatedAt: now,
+        status: "failed",
+        lastRunId: runId,
+      };
+      await gateway.setSessionsListResponse({ sessions: [failed] });
+      await gateway.setHistoryMessages([
+        message("user", prompt, now - 1, ["input", 1, runId]),
+        message("custom", summary, now, ["failure", 2, runId], {
+          customType: "run-failed-before-reply",
+          openclawRunError: {
+            runId,
+            summary,
+            cause: { provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt: resetAt },
+          },
+        }),
+      ]);
+      await chat(gateway, runId, "error", { errorMessage: summary });
+      await gateway.setMethodDelay("chat.abort", null);
+      const offer = page.getByRole("button", { name: /^Try at / });
+      await offer.waitFor();
+      await gateway.setMethodDelay("sessions.messages.subscribe", "forever");
+      await offer.click();
+      await page.getByText(/^Trying again at /).waitFor();
+      expect.soft(await steer.count(), "Steer on an idle chat").toBe(0);
+      await composer.press("Enter");
+      await page.clock.runFor(250);
+      expect(
+        await gateway.getRequests("chat.send", { message: parked }),
+        "parked sends after empty Enter",
+      ).toHaveLength(0);
+      await stop.click();
+      await offer.click();
+      await composer.press("Escape");
+      await gateway.setMethodDelay("sessions.messages.subscribe", null);
+      await page.clock.fastForward(121_000);
+      await page.clock.runFor(250);
+      expect(await gateway.getRequests("chat.send"), "only the original request").toHaveLength(1);
+      await row.waitFor();
+      await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+    });
+  });
+
+  it("preserves restart partials and the ordinary resume input through reload", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       // Synthetic Gateway I/O: this proves the UI contract, not an actual Gateway restart.
       const { gateway, runId } = await openRun(page);
@@ -76,10 +144,10 @@ suite.define(() => {
         }),
         message(
           "user",
-          "[System] Continue the interrupted turn.",
+          "[System] " + resumeText,
           now - 1,
           ["restart-recovery-input", 3, successorRunId],
-          { provenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } },
+          { provenance: { kind: "internal_system", sourceTool: "system-event" } },
         ),
         message("assistant", textContent("The review is complete."), now, [
           "restart-final",
@@ -101,16 +169,16 @@ suite.define(() => {
         seq: 2,
         message: historyMessages[1],
       });
-      await page.getByRole("button", { name: "Stop generating" }).waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
       expect(await partialOutput.count()).toBe(1);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
 
       // Recovery is admitted by the Gateway's durable system input, never a UI retry/send.
       await gateway.setHistoryMessages(historyMessages.slice(0, 3));
       await receipt(gateway, successorRunId, historyMessages[2], "restart-recovery-input", 3);
-      const notice = thread.locator(".chat-notice", { hasText: "System · restart recovery" });
+      const notice = thread.locator(".chat-notice", { hasText: resumeText });
       await notice.waitFor();
-      expect(await notice.locator(".chat-notice__body").count()).toBe(0);
+      expect(await notice.locator(".chat-notice__body").count()).toBe(1);
       expect(await notice.getAttribute("role")).toBeNull();
       expect(await notice.locator("button").count()).toBe(0);
       await chat(gateway, successorRunId, "delta", {
@@ -134,7 +202,7 @@ suite.define(() => {
       await answer.waitFor();
       await notice.waitFor();
       expect(await partialOutput.count()).toBe(1);
-      expect(await notice.locator(".chat-notice__body").count()).toBe(0);
+      expect(await notice.locator(".chat-notice__body").count()).toBe(1);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
@@ -144,7 +212,7 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       await page.clock.install();
       const { gateway, runId } = await openRun(page);
-      await page.getByRole("button", { name: "Stop generating" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       await pauseVirtualClock(page);
       const now = await page.evaluate(() => Date.now());
       await gateway.emitGatewayEvent("agent", {
@@ -159,14 +227,18 @@ suite.define(() => {
           retryAt: now + 8_000,
         },
       });
-      // Agent events publish through the presentation owner’s animation frame.
-      await page.clock.runFor(32);
       const status = page.locator(".chat-working-indicator__status");
-      await expect.poll(() => status.textContent()).toContain("Retrying in 8s");
+      // The first live event can load its owner before scheduling the presentation frame.
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(32);
+          return status.textContent();
+        })
+        .toContain("Retrying in 8s");
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
       expect(await status.locator(".chat-working-indicator__elapsed").count()).toBe(1);
       await page.clock.runFor(8_000);
-      await expect.poll(() => status.textContent()).toContain("Retrying…");
+      await expect.poll(() => status.textContent()).toContain("Retrying");
       await gateway.emitGatewayEvent("agent", {
         runId,
         sessionKey,
@@ -181,7 +253,7 @@ suite.define(() => {
         },
       });
       await page.clock.runFor(32);
-      await expect.poll(() => status.textContent()).toContain("Trying fallback model…");
+      await expect.poll(() => status.textContent()).toContain("Trying fallback model");
       await gateway.emitGatewayEvent("agent", {
         runId,
         sessionKey,
@@ -192,7 +264,7 @@ suite.define(() => {
       });
       await page.clock.runFor(32);
       await expect.poll(() => status.count()).toBe(0);
-      await page.getByRole("button", { name: "Stop generating" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       await gateway.emitChatFinal({ runId, text: "The review is complete." });
       await page.clock.runFor(32);
       await paragraph(page, "The review is complete.").waitFor();
@@ -203,7 +275,7 @@ suite.define(() => {
   it("renders one durable terminal notice, preserves partial output and offers safe recovery", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const { gateway, runId } = await openRun(page);
-      await page.getByRole("button", { name: "Stop generating" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       const now = Date.now();
       const historyMessages = [
         message("user", prompt, now - 3, ["input", 1, runId]),
@@ -240,30 +312,42 @@ suite.define(() => {
       expect(await page.locator(".chat-error").count()).toBe(0);
       expect(await notice.textContent()).not.toContain("⚠");
       await paragraph(page, partial).waitFor();
+      const toggle = notice.getByRole("button", { name: "Couldn’t finish this reply" });
       const copy = notice.getByRole("button", { name: "Copy error", exact: true });
+      const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
       const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
-      const copyOpacity = () => copy.evaluate((node) => getComputedStyle(node).opacity);
+      const conversation = () =>
+        page.evaluate(() => {
+          const thread = document.querySelector(".chat-thread")!;
+          const line = document.querySelector(".chat-run-failure")!.getBoundingClientRect();
+          return { top: line.top, scrollHeight: thread.scrollHeight, scrollTop: thread.scrollTop };
+        });
       await page.mouse.move(0, 0);
-      await expect.poll(copyOpacity).toBe("0");
+      expect(await copy.isVisible()).toBe(false);
       const titleBox = await notice.locator(".chat-run-failure__title").boundingBox();
       const retryBox = await retryButton.boundingBox();
-      const contentBox = await notice.locator(".chat-run-failure__content").boundingBox();
-      assert(titleBox && retryBox && contentBox);
-      expect(Math.abs(retryBox.x + retryBox.width - contentBox.x - contentBox.width)).toBeLessThan(
-        1,
-      );
+      assert(titleBox && retryBox);
       expect(
         Math.abs(titleBox.y + titleBox.height / 2 - retryBox.y - retryBox.height / 2),
       ).toBeLessThan(1);
-      await notice.hover();
-      await expect.poll(copyOpacity).toBe("1");
+      expect(retryBox.height).toBe(26);
+      const closed = await conversation();
+      await toggle.click();
+      await panel.waitFor();
+      expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(await conversation()).toEqual(closed);
+      await expect.poll(() => panel.getAttribute("data-phase")).toBe("open");
       const copyIcon = copy.locator(".chat-copy-btn__icon-copy svg");
       expect(await copyIcon.boundingBox()).toMatchObject({ width: 14, height: 14 });
-      await page.mouse.move(0, 0);
-      await copy.focus();
-      await expect.poll(copyOpacity).toBe("1");
-      await copy.evaluate((node) => node.blur());
-      await expect.poll(copyOpacity).toBe("0");
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(await toggle.evaluate((node) => node === document.activeElement)).toBe(true);
+      await toggle.click();
+      await panel.waitFor();
+      await page.mouse.click(5, 5);
+      await panel.waitFor({ state: "hidden" });
+      expect(await conversation()).toEqual(closed);
       expect(await notice.locator("details").count()).toBe(0);
       expect(await notice.getByRole("button", { name: "Change model", exact: true }).count()).toBe(
         0,
@@ -282,7 +366,8 @@ suite.define(() => {
           await touchPage.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
           const touchNotice = touchPage.locator(".chat-run-failure");
           const touchCopy = touchNotice.getByRole("button", { name: "Copy error", exact: true });
-          await touchCopy.waitFor();
+          await touchNotice.getByRole("button", { name: "Couldn’t finish this reply" }).tap();
+          await touchNotice.locator('[role="dialog"][data-phase="open"]').waitFor();
           expect(await touchPage.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
           expect(await touchCopy.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");
           expect(await touchCopy.evaluate((node) => node.getBoundingClientRect().width)).toBe(32);

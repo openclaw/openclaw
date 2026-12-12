@@ -8,11 +8,6 @@ import { createDeferredCore } from "../../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import {
-  createMediaGenerationOperation,
-  findMediaGenerationOperation,
-} from "../../media-generation-activity.js";
-import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
-import {
   createAssistant,
   createAssistantResultStream,
   createTestSession,
@@ -84,12 +79,13 @@ function createSettleFixture({
     }),
     markTimedOutDuringCompaction: vi.fn(),
     getRunAbortDeadlineAtMs: () => runAbortDeadlineAtMs,
+    onRunAbortDeadlineChanged: () => () => {},
     runAbortSignal: new AbortController().signal,
     isProbeSession: true,
     abortable: async <T>(promise: Promise<T>) => await promise,
     prePromptMessageCount: 0,
     nestedToolActivityState: createAttemptNestedToolActivityState(),
-    cache: { retention: undefined },
+    cache: { retention: undefined, promptCacheTtl: undefined },
     shouldFlushForContextEngine: false,
     ...overrides,
   } as unknown as SettleInput;
@@ -109,38 +105,6 @@ function settleWithPlugins(input: SettleInput) {
 describe("settleEmbeddedAttemptStream liveness", () => {
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it("settles cancellation with active media metadata", async () => {
-    resetGeneratedMediaTaskActivityForTests();
-    const sessionKey = "agent:main:cron:settle:run:cancel";
-    const task = createMediaGenerationOperation({
-      taskId: "stream-cancel",
-      runId: "stream-cancel",
-      task: "Stream cancellation proof",
-      requesterSessionKey: sessionKey,
-      taskKind: "image_generation",
-      status: "running",
-      createdAt: Date.now(),
-    });
-    const controller = new AbortController();
-    const input = createSettleFixture({
-      runAbortSignal: controller.signal,
-      attempt: { sessionKey },
-      subscription: {
-        toolMetas: [{ toolName: "image_generate", asyncStarted: true, asyncTaskRunId: task.runId }],
-      },
-    });
-    const settlement = settleEmbeddedAttemptStream(input);
-    try {
-      controller.abort();
-      const result = await settlement;
-      expect(result).toMatchObject({ promptError: null, sessionIdUsed: "sess-settle-1" });
-      expect(findMediaGenerationOperation(task.runId!)).toMatchObject({ status: "running" });
-    } finally {
-      await Promise.allSettled([settlement]);
-      resetGeneratedMediaTaskActivityForTests();
-    }
   });
 
   it.each([false, true])("settles block-reply flush (held=%s)", async (held) => {
@@ -192,6 +156,23 @@ describe("settleEmbeddedAttemptStream liveness", () => {
       cacheRead: 10_000,
       previousCacheRead: 10_000,
     });
+  });
+
+  it("expires the prompt cache one observed tier after the request that wrote it", async () => {
+    const model = { ...testModel, api: "anthropic-messages", provider: "anthropic" } as const;
+    const assistant = createAssistant(model, "done");
+    assistant.timestamp = 1_000_000;
+    assistant.usage = { ...assistant.usage, cacheWrite: 2_000, cacheWrite5m: 2_000 };
+    const sessionManager = SessionManager.inMemory();
+    sessionManager.appendMessage({ role: "user", content: "hi", timestamp: 999_000 });
+    sessionManager.appendMessage(assistant);
+    const input = createSettleFixture({
+      sessionManager,
+      attempt: { provider: model.provider, modelId: model.id, model },
+      subscription: { getCurrentAttemptAssistant: () => assistant },
+    });
+    const result = await settleEmbeddedAttemptStream(input);
+    expect(result.promptCache?.expiresAt).toBe(1_000_000 + 5 * 60_000);
   });
 
   it.each(["active provider failure", "aborted during admission", "storage failure"] as const)(
@@ -425,7 +406,6 @@ describe("attempt projection persistence through settlement", () => {
             images: [],
             modelPrompt: "continue",
             onFinalPromptText: () => {},
-            onSteeringAcknowledged: () => {},
             persistToolResultProjections: async () => {
               await persistToolResultProjections(projectionState, (customType, data) =>
                 manager.appendCustomEntryAsync(customType, data),

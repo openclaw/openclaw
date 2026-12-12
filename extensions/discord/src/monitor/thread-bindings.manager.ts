@@ -1,4 +1,5 @@
 import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { isPluginOwnedSessionBindingRecord } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import {
   resolveThreadBindingFarewellText,
   resolveThreadBindingThreadName,
@@ -18,6 +19,7 @@ import { registerSessionBindingAdapterV2 } from "openclaw/plugin-sdk/thread-bind
 import { warnPluginSdkDeprecation } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { createDiscordRestClient } from "../client.js";
 import { getChannel } from "../internal/discord.js";
+import { getOptionalDiscordRuntime } from "../runtime.js";
 import {
   createThreadForBinding,
   createWebhookForChannel,
@@ -57,6 +59,7 @@ import {
   resolvePreparedThreadBindingLifecycle,
   resolveThreadBindingMaxAgeMs,
   THREAD_BINDING_TOUCH_PERSIST_MIN_INTERVAL_MS,
+  THREAD_BINDINGS_STATE,
   shouldDefaultPersist,
 } from "./thread-bindings.state.js";
 import {
@@ -111,6 +114,8 @@ function createLoadedThreadBindingManager(
     return existing;
   }
 
+  THREAD_BINDINGS_STATE.ownerRuntime =
+    getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime;
   const persist = params.persist ?? shouldDefaultPersist();
   PERSIST_BY_ACCOUNT_ID.set(accountId, persist);
   const idleTimeoutMs = normalizeThreadBindingDurationMs(
@@ -160,6 +165,14 @@ function createLoadedThreadBindingManager(
   const runSweepOnce = async () => {
     const bindings = manager.listBindings();
     let rest: ReturnType<typeof createDiscordRestClient>["rest"] | null = null;
+    const resolveRest = () => {
+      rest ??= createDiscordRestClient({
+        cfg: resolveCurrentCfg(),
+        accountId,
+        token: resolveCurrentToken(),
+      }).rest;
+      return rest;
+    };
     for (const snapshotBinding of bindings) {
       // Re-read live state after any awaited work from earlier iterations.
       // This avoids unbinding based on stale snapshot data when activity touches
@@ -176,11 +189,23 @@ function createLoadedThreadBindingManager(
       });
       const { expiresAt, reason } = lifecycle;
       if (expiresAt != null && reason && now >= expiresAt) {
+        let sendFarewell = isDirectConversationBindingId(binding.threadId);
+        if (!sendFarewell) {
+          try {
+            const channel = await getChannel(resolveRest(), binding.threadId);
+            sendFarewell =
+              "thread_metadata" in channel && channel.thread_metadata?.archived === false;
+          } catch (err) {
+            logVerbose(
+              `discord thread binding expiry check failed for ${binding.threadId}: ${summarizeDiscordError(err)}`,
+            );
+          }
+        }
         await manager.unbindThread({
           threadId: binding.threadId,
           expected: binding,
           reason,
-          sendFarewell: true,
+          sendFarewell,
           farewellText: resolveThreadBindingFarewellText({
             reason,
             idleTimeoutMs: lifecycle.idleTimeoutMs,
@@ -192,16 +217,10 @@ function createLoadedThreadBindingManager(
       if (isDirectConversationBindingId(binding.threadId)) {
         continue;
       }
-      if (!rest) {
-        try {
-          rest = createDiscordRestClient({
-            cfg: resolveCurrentCfg(),
-            accountId,
-            token: resolveCurrentToken(),
-          }).rest;
-        } catch {
-          return;
-        }
+      try {
+        rest = resolveRest();
+      } catch {
+        return;
       }
       try {
         const channel = await getChannel(rest, binding.threadId);
@@ -220,7 +239,7 @@ function createLoadedThreadBindingManager(
             threadId: binding.threadId,
             expected: binding,
             reason: "thread-archived",
-            sendFarewell: true,
+            sendFarewell: false,
           });
         }
       } catch (err) {
@@ -299,7 +318,6 @@ function createLoadedThreadBindingManager(
     getIdleTimeoutMs: () => idleTimeoutMs,
     getMaxAgeMs: () => maxAgeMs,
     getByThreadId: (threadId) => getBinding(threadId)?.record,
-    getBySessionKey: (targetSessionKey) => manager.listBySessionKey(targetSessionKey)[0],
     listBySessionKey: (targetSessionKey) =>
       resolveBindingIdsForSession({
         targetSessionKey,
@@ -379,7 +397,9 @@ function createLoadedThreadBindingManager(
           if (!channelId) {
             return null;
           }
-          agentId ??= resolveSessionAgentIdStrict({ config: cfg, sessionKey: targetSessionKey });
+          if (!isPluginOwnedSessionBindingRecord(bindParams)) {
+            agentId ??= resolveSessionAgentIdStrict({ config: cfg, sessionKey: targetSessionKey });
+          }
           const threadName = resolveThreadBindingThreadName({
             agentId: bindParams.agentId,
             label: bindParams.label,
@@ -421,12 +441,16 @@ function createLoadedThreadBindingManager(
         const existingValue = manager.getByThreadId(threadId);
         const previous =
           existingValue?.targetSessionKey === targetSessionKey &&
-          existingValue.targetKind === targetKind
+          // ACP and ordinary targets share the public session kind, including legacy ACP-coerced rows.
+          (existingValue.targetKind === "subagent") === (targetKind === "subagent")
             ? existingValue
             : undefined;
+        const metadata = { ...previous?.metadata, ...bindParams.metadata };
         agentId ??=
           normalizeOptionalString(previous?.agentId) ??
-          resolveSessionAgentIdStrict({ config: cfg, sessionKey: targetSessionKey });
+          (isPluginOwnedSessionBindingRecord({ metadata })
+            ? undefined
+            : resolveSessionAgentIdStrict({ config: cfg, sessionKey: targetSessionKey }));
         let webhookId =
           normalizeOptionalString(bindParams.webhookId) ??
           normalizeOptionalString(existingValue?.webhookId) ??
@@ -476,7 +500,7 @@ function createLoadedThreadBindingManager(
               ? existingValue.idleTimeoutMs
               : idleTimeoutMs,
           maxAgeMs: typeof existingValue?.maxAgeMs === "number" ? existingValue.maxAgeMs : maxAgeMs,
-          metadata: { ...previous?.metadata, ...bindParams.metadata },
+          metadata,
         };
 
         // A confirmed native create must be published even if its initiator was revoked in flight.
@@ -594,7 +618,7 @@ function createLoadedThreadBindingManager(
     // Keep the production process free to exit, but avoid breaking fake-timer
     // sweeper tests where unref'd intervals may never fire.
     if (shouldDefaultPersist()) {
-      sweepTimer.unref?.();
+      sweepTimer.unref();
     }
   }
 

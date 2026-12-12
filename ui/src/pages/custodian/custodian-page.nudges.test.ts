@@ -3,11 +3,10 @@
 import type { SystemAgentChatResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
-import * as uuid from "../../lib/uuid.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { createContext, mountPage } from "./custodian-page.test-harness.ts";
+import { createContext, mountPage, pageHooks } from "./custodian-page.test-harness.ts";
 
 type Reply = SystemAgentChatResult;
 function chatReply(reply: string, patch: Partial<Reply> = {}): Reply {
@@ -98,14 +97,8 @@ function rejectAfterSend(
 }
 
 describe("custodian page nudges", () => {
-  beforeEach(() => {
-    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
-  });
-
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-  });
+  beforeEach(pageHooks.stubUuid);
+  afterEach(pageHooks.teardown);
 
   it("keeps a focused question answer usable across unrelated Gateway events", async () => {
     const initialReply = createDeferred<SystemAgentChatResult>();
@@ -330,11 +323,9 @@ describe("custodian page nudges", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
     pendingQuestion.resolve(chatReply("Moving on."));
 
-    await Promise.resolve();
-    await page.updateComplete;
     // The authoritative rejoin wins over the interrupted reply.
+    await waitForFast(() => expect(page.textContent).toContain("Welcome back."));
     expect(page.textContent).not.toContain("Moving on.");
-    expect(page.textContent).toContain("Welcome back.");
     const action = nudgeAction(page);
     expect(action.disabled).toBe(false);
   });

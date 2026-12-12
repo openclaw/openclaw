@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { readRemoteModelCatalog } from "../src/model-catalog/remote-store.js";
+import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.js";
+import { readRemoteModelCatalog } from "../src/model-catalog/remote-store.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../src/state/openclaw-state-schema.js";
 import {
   withCliHome,
@@ -19,12 +20,58 @@ async function seedPendingStateMigration(stateDir: string) {
   await fs.mkdir(path.dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
   try {
-    database.exec(OPENCLAW_STATE_SCHEMA_SQL);
-    database.exec("DROP INDEX idx_worker_session_placements_environment; PRAGMA user_version = 0;");
+    // A native startup checkpoint has no history or credentials requiring Doctor custody.
+    database.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "schema_meta"));
   } finally {
     database.close();
   }
 }
+
+it.each([
+  { group: "aliases", payload: { aliases: { reader: "fixture/primary" } } },
+  { group: "fallbacks", payload: { fallbacks: ["fixture/backup"] } },
+  { group: "image-fallbacks", payload: { fallbacks: ["fixture/image-backup"] } },
+])("lists $group with an unresolved provider credential", async ({ group, payload }) => {
+  await withCliHome(async (home) => {
+    const configPath = path.join(home, "openclaw.json");
+    await writeJson(configPath, {
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          model: { primary: "fixture/primary", fallbacks: ["fixture/backup"] },
+          imageModel: { fallbacks: ["fixture/image-backup"] },
+          models: { "fixture/primary": { alias: "reader" } },
+          modelPolicy: { allow: [] },
+        },
+      },
+      models: {
+        providers: {
+          fixture: {
+            baseUrl: "http://127.0.0.1:9914/v1",
+            api: "openai-completions",
+            apiKey: { source: "env", provider: "default", id: "OPENCLAW_FIXTURE_ABSENT_API_KEY" },
+            models: [],
+          },
+        },
+      },
+    });
+    const result = runIsolatedCli(home, ["models", group, "list", "--json"], {
+      inheritEnvironment: false,
+      env: { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_NO_RESPAWN: "1", NO_COLOR: "1" },
+      source: [
+        'import net from "node:net";',
+        'net.Socket.prototype.connect = function () { throw new Error("AUTOQA_NETWORK_FORBIDDEN"); };',
+        'globalThis.fetch = async () => { throw new Error("AUTOQA_NETWORK_FORBIDDEN"); };',
+      ],
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual(payload);
+  });
+});
 
 it.each([
   cliCase("models refresh --json", {}),

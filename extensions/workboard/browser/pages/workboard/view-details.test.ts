@@ -17,6 +17,7 @@ import {
   buttonByLabel,
   buttonByText,
   requireButton,
+  openCardMenu,
   textButton,
   sessionPicker,
 } from "./view.test-support.ts";
@@ -94,57 +95,6 @@ describe("WorkboardView", () => {
       expect(mount).not.toHaveBeenCalled();
       expect(open).toBeNull();
     }
-  });
-
-  it("preserves error visibility and dismissal through details dialogs", async () => {
-    const { state, container, renderView } = createWorkboardView();
-    const card = createWorkboardCard();
-    state.cards = [card];
-    state.detailCardId = card.id;
-    const pageError = "Metadata unavailable. Linked session unavailable.";
-    const expectError = async (message: string) => {
-      await waitForFast(() => {
-        const visible = container.querySelectorAll("openclaw-workboard-toast:not([hidden])");
-        expect(visible).toHaveLength(1);
-        expect(visible[0]?.querySelector('[role="alert"]')?.textContent).toBe(message);
-      });
-    };
-    renderView({ pageError });
-    await expectError(pageError);
-    state.error = "Save denied";
-    renderView({ pageError });
-    await expectError("Save denied");
-    state.error = null;
-    renderView({ pageError });
-    await expectError(pageError);
-    const dialogToast = expectDefined(
-      container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])"),
-      "openclaw-workboard-toast:not([hidden])",
-    );
-    expectDefined(
-      dialogToast?.querySelector<HTMLButtonElement>('button[aria-label="Close"]'),
-      'button[aria-label="Close"]',
-    ).click();
-    await waitForFast(() => {
-      expect(dialogToast?.querySelector('[role="alert"]')).toBeNull();
-    });
-    state.detailCardId = null;
-    state.bulkDialog = null;
-    state.draftOpen = false;
-    state.draftDiscardOpen = false;
-    renderView({ pageError });
-    const active = expectDefined(
-      container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])"),
-      "openclaw-workboard-toast:not([hidden])",
-    );
-    flush();
-    expect(active?.querySelector('[role="alert"]')).toBeNull();
-    // Recovery makes a subsequent identical failure a new visible outcome.
-    renderView({ pageError: undefined });
-    flush();
-    expect(active?.querySelector('[role="alert"]')).toBeNull();
-    renderView({ pageError });
-    await expectError(pageError);
   });
 
   it.each([
@@ -232,9 +182,6 @@ describe("WorkboardView", () => {
     expect(container.querySelector(".workboard-card__alert--error")?.textContent?.trim()).toBe(
       `${"x".repeat(158)}🚀tail [redacted]`,
     );
-    expect(container.querySelector(".workboard-card__alert")?.getAttribute("title")).toContain(
-      `${"x".repeat(158)}🚀tail`,
-    );
     const card = expectDefined(
       container.querySelector<HTMLElement>(".workboard-card"),
       ".workboard-card",
@@ -250,9 +197,7 @@ describe("WorkboardView", () => {
     expect(description.textContent).toContain("The supporting evidence is still missing.");
     expect(description.textContent).toContain("Boundary detail. [redacted]");
     expect(description.textContent).not.toContain(sentinel);
-    expect(container.querySelector(".workboard-card__alert")?.getAttribute("title")).not.toContain(
-      sentinel,
-    );
+    expect(card.querySelector("[title]")).toBeNull();
   });
 
   it("does not render Invalid Date for Date-invalid card timestamps", () => {
@@ -287,7 +232,7 @@ describe("WorkboardView", () => {
     expect(container.textContent).toContain("Bad timestamp card");
     expect(container.querySelector(".workboard-card__updated")).toBeNull();
     expect(container.textContent).not.toContain("Invalid Date");
-    buttonByLabel(container, "View details")!.click();
+    requireButton(openCardMenu(container), "View details").click();
     renderView();
     buttonByText(container.querySelector('[role="tablist"]')!, "Details")!.click();
     renderView();
@@ -328,9 +273,11 @@ describe("WorkboardView", () => {
       container.querySelector<HTMLElement>(".workboard-card"),
       ".workboard-card",
     );
+    expect(card.hasAttribute("title")).toBe(false);
+    expect(card.querySelector("[title]")).toBeNull();
     expect(card.getAttribute("aria-pressed")).toBeNull();
     expect(card.getAttribute("aria-haspopup")).toBe("dialog");
-    requireButton(card, "Open session").click();
+    requireButton(openCardMenu(card), "Open session").click();
     expect(onOpenSession).toHaveBeenCalledWith({ sessionKey: "agent:main:dashboard:1" });
     expect(state.detailCardId).toBeNull();
     expect(container.querySelector(".workboard-detail")).toBeNull();
@@ -394,6 +341,7 @@ describe("WorkboardView", () => {
       ],
     });
     state.cards = [createWorkboardCard({ status: "todo", sessionKey: "agent:main:queued" })];
+    const addListener = vi.spyOn(document, "addEventListener");
     renderView();
     const status = expectDefined(
       container.querySelector<HTMLElement>("openclaw-workboard-session-status"),
@@ -405,7 +353,7 @@ describe("WorkboardView", () => {
       container.querySelector(".workboard-card__session-marker .session-run-spinner"),
     ).toBeNull();
     expect(container.querySelector(".workboard-card__session-name")?.textContent?.trim()).toBe(
-      "Session",
+      "Untitled session",
     );
     flush();
     const trigger = expectDefined(
@@ -421,9 +369,11 @@ describe("WorkboardView", () => {
     }
     const removeListener = vi.spyOn(document, "removeEventListener");
     try {
-      // Pointer activation focuses the button before its click opens the explanation.
+      expect(addListener).not.toHaveBeenCalledWith("scroll", expect.any(Function), true);
       trigger.focus();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
       trigger.click();
+      expect(addListener).toHaveBeenCalledWith("scroll", expect.any(Function), true);
       expect(trigger.getAttribute("aria-expanded")).toBe("true");
       expect(state.detailCardId).toBeNull();
       panel.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
@@ -433,13 +383,20 @@ describe("WorkboardView", () => {
       container.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
       expect(document.activeElement).toBe(trigger);
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(removeListener).toHaveBeenCalledWith("scroll", expect.any(Function), true);
       trigger.click();
       expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      renderView();
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      trigger.click();
       state.cards = [];
       renderView();
       expect(status.isConnected).toBe(false);
       expect(removeListener).toHaveBeenCalledWith("pointerdown", expect.any(Function), true);
     } finally {
+      addListener.mockRestore();
       removeListener.mockRestore();
     }
   });
@@ -466,9 +423,7 @@ describe("WorkboardView", () => {
     ];
     renderView();
     expect(container.querySelector(".workboard-events")).toBeNull();
-    container
-      .querySelector<HTMLButtonElement>('button[aria-label="View details"]')
-      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    requireButton(openCardMenu(container), "View details").click();
     renderView();
     expect(container.querySelector(".workboard-detail")?.textContent).toContain("Moved to Done");
     expect(container.querySelector(".workboard-detail")?.textContent).toContain("Moved to Backlog");
@@ -527,9 +482,8 @@ describe("WorkboardView", () => {
       container.querySelector('.workboard-card__counts [aria-label="7 proof"]'),
     ).not.toBeNull();
     expect(container.querySelector(".workboard-card__alert")?.textContent).toContain("Stale");
-    expect(container.querySelector(".workboard-card__alert")?.getAttribute("title")).toContain(
-      "No recent activity.",
-    );
+    const alertId = container.querySelector(".workboard-card")?.getAttribute("aria-describedby");
+    expect(document.getElementById(alertId!)?.textContent).toContain("No recent activity.");
     expect(container.textContent).not.toContain("Archived task");
     const archivedToggle = expectDefined(
       container.querySelector<HTMLInputElement>('.workboard-filter-archived input[role="switch"]'),
@@ -540,9 +494,7 @@ describe("WorkboardView", () => {
     renderView();
     expect(container.textContent).toContain("Archived task");
     expect(archivedToggle.checked).toBe(true);
-    container
-      .querySelector<HTMLButtonElement>('button[aria-label="View details"]')
-      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    requireButton(openCardMenu(container), "View details").click();
     renderView();
     expect(container.querySelector(".workboard-detail")?.textContent).toContain("1 attempts");
     expect(container.querySelector(".workboard-detail")?.textContent).toContain("1 links");
@@ -578,8 +530,9 @@ describe("WorkboardView", () => {
     const article = container.querySelector<HTMLElement>(".workboard-card--archived");
     expect(article).not.toBeNull();
     expect(article?.getAttribute("draggable")).toBe("false");
-    expect(article?.querySelector(".workboard-card__move-select")).toBeNull();
-    expect(buttonByLabel(article!, "Restore from archive")).not.toBeNull();
+    const menu = openCardMenu(expectDefined(article, "archived card"));
+    expect(menu.querySelector(".workboard-card__move-select")).toBeNull();
+    expect(buttonByLabel(menu, "Restore from archive")).not.toBeNull();
     expect(
       article!.dispatchEvent(new Event("dragstart", { bubbles: true, cancelable: true })),
     ).toBe(false);
@@ -612,17 +565,7 @@ describe("WorkboardView", () => {
         createWorkboardCard({
           title: "Watch stale run",
           status: "running",
-          execution: {
-            id: "exec-1",
-            kind: "agent-session",
-            engine: "codex",
-            mode: "autonomous",
-            status: "running",
-            model: "openai/gpt-5.5",
-            sessionKey: "agent:main:dashboard:1",
-            startedAt: 1,
-            updatedAt: 1,
-          },
+          execution: createWorkboardExecution(),
         }),
       ];
       const { container, renderView } = createWorkboardView(

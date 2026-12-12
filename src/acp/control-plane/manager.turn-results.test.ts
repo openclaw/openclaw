@@ -6,14 +6,15 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime/errors.js";
+import { createAcceptedFixture } from "./manager.ownership.test-support.js";
 import {
   extractStatesFromUpserts,
   installAcpSessionManagerTestLifecycle,
-  managerFixture,
-  mockMutableSession,
   mockParentedAcpSessionEntries,
   readySessionMeta,
   resolvedIdentity,
+  runtimeHandle,
   runtimeTurn as turn,
 } from "./manager.test-helpers.js";
 
@@ -23,23 +24,17 @@ describe("AcpSessionManager turn results", () => {
   installAcpSessionManagerTestLifecycle();
 
   function setupRuntime(meta = readySessionMeta(), sessionKey = "agent:codex:acp:session-1") {
-    const f = managerFixture(sessionKey, meta);
-    const sessionMeta = { currentMeta: meta };
-    mockMutableSession(sessionKey, sessionMeta);
+    const f = createAcceptedFixture({ sessionKey, meta });
     const run = (overrides: Partial<Parameters<typeof f.manager.runTurn>[0]> = {}) =>
-      f.run({
-        text: "Do work",
-        requestId: "turn-result",
-        ...overrides,
-      });
+      f.run("turn-result", { text: "Do work", ...overrides });
     const start = (result: (requestId: string) => Partial<AcpRuntimeTurn> = () => ({})) => {
-      const startTurn = vi.fn<NonNullable<typeof f.runtimeState.runtime.startTurn>>((input) =>
+      const startTurn = vi.fn<NonNullable<typeof f.runtime.startTurn>>((input) =>
         turn(input.requestId, result(input.requestId)),
       );
-      f.runtimeState.runtime.startTurn = startTurn;
+      f.runtime.startTurn = startTurn;
       return startTurn;
     };
-    return { ...f.runtimeState, sessionKey, sessionMeta, run, start };
+    return { ...f, sessionKey, sessionMeta: f.persisted, run, start };
   }
 
   function parentSession(
@@ -53,29 +48,32 @@ describe("AcpSessionManager turn results", () => {
     });
   }
 
-  function setupPersistentRuntime() {
+  function setupPersistentRuntime(
+    cursors?: readonly [string | null | undefined, string | null | undefined],
+  ) {
     const sessionKey = "agent:claude:acp:binding:discord:default:retry-no-session";
-    const meta = {
-      currentMeta: readySessionMeta({
+    const state = setupRuntime(
+      readySessionMeta({
         agent: "claude",
         runtimeSessionName: sessionKey,
         identity: resolvedIdentity({ acpxSessionId: "acpx-sid-stale" }),
       }),
-    };
-    const state = setupRuntime(meta.currentMeta, sessionKey);
-    mockMutableSession(sessionKey, meta);
-    state.ensureSession.mockImplementation(async (input) => ({
-      sessionKey: input.sessionKey,
-      backend: "acpx",
-      runtimeSessionName: `${input.sessionKey}:${input.mode}:runtime`,
-      backendSessionId: input.resumeSessionId ? "acpx-sid-stale" : "acpx-sid-fresh",
-    }));
+      sessionKey,
+    );
+    const ensureMeta: (typeof state.sessionMeta.currentMeta)[] = [];
+    state.ensureSession.mockImplementation(async (input) => {
+      ensureMeta.push(state.sessionMeta.currentMeta);
+      return runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`, {
+        backendSessionId: input.resumeSessionId ? "acpx-sid-stale" : "acpx-sid-fresh",
+        lastRequestId: cursors?.[input.resumeSessionId ? 0 : 1],
+      });
+    });
     state.getStatus.mockResolvedValue({
       summary: "status=alive",
       backendSessionId: "acpx-sid-fresh",
       details: { status: "alive" },
     });
-    return { state, meta, sessionKey };
+    return { state, meta: state.sessionMeta, sessionKey, ensureMeta };
   }
 
   it("rejects expired admission before submitting to the runtime", async () => {
@@ -234,10 +232,7 @@ describe("AcpSessionManager turn results", () => {
         });
         expect(state.runTurn).not.toHaveBeenCalled();
         expect(closeStream).toHaveBeenCalledWith({ reason: `turn-result-${status}` });
-        expect(events).toEqual([
-          { type: "text_delta", stream: "output", text: "partial output" },
-          { type: "done", ...result },
-        ]);
+        expect(events).toEqual([output, { type: "done", ...result }]);
         const states = extractStatesFromUpserts();
         expect(states).toEqual(expect.arrayContaining(["running", "idle"]));
         expect(states).not.toContain("error");
@@ -279,6 +274,211 @@ describe("AcpSessionManager turn results", () => {
     expect(states).not.toContain("running");
     expect(states.at(-1)).toBe("error");
   });
+
+  const staleHandle = new AcpRuntimeError("ACP_TURN_FAILED", "stale record", {
+    detailCode: ACPX_STALE_HANDLE,
+  });
+  const failedBeforeSend = () => ({
+    promptStarted: Promise.reject(staleHandle),
+    result: Promise.resolve({ status: "failed" as const, error: staleHandle }),
+  });
+
+  it.each(["first", "drifted"])(
+    "retains the prior turn cursor after status eviction (rebound=%s)",
+    async (rebound) => {
+      const { state } = setupPersistentRuntime([undefined, rebound]);
+      state.getStatus.mockResolvedValue({ summary: "alive" });
+      const start = state.start();
+      await state.run({ requestId: "first" });
+      expect(start.mock.calls[0]?.[0].handle.lastRequestId).toBe("first");
+      if (rebound === "first") {
+        state.getStatus.mockRejectedValueOnce(staleHandle);
+      } else {
+        state.getStatus.mockResolvedValueOnce({
+          backendSessionId: "foreign",
+          lastRequestId: "drifted",
+        });
+      }
+      const ensure = state.ensureSession.getMockImplementation()!;
+      state.ensureSession.mockImplementationOnce(async (input) => ({
+        ...(await ensure(input)),
+        lastRequestId: "first",
+      }));
+      start.mockImplementationOnce((input) => {
+        input.handle.lastRequestId = undefined;
+        return turn(input.requestId, failedBeforeSend());
+      });
+      const next = state.run({ requestId: "second" });
+      if (rebound === "first") {
+        await next;
+        expect(start).toHaveBeenCalledTimes(3);
+        expect(start.mock.calls[2]?.[0].handle.lastRequestId).toBe("second");
+      } else {
+        await expect(next).rejects.toMatchObject({
+          detailCode: AcpRuntimeError.sessionChangedBeforeSend,
+        });
+        expect(start).toHaveBeenCalledTimes(2);
+      }
+      expect(state.ensureSession).toHaveBeenCalledTimes(3);
+      expect(state.ensureSession.mock.calls[2]?.[0].persistedHandle).toBeUndefined();
+    },
+  );
+
+  it("never resets the replacement when re-opening after an ownership eviction fails", async () => {
+    const { state } = setupPersistentRuntime();
+    state.getStatus.mockResolvedValue({ summary: "alive" });
+    await state.run({ requestId: "first" });
+    state.getStatus.mockRejectedValueOnce(staleHandle);
+    const missing = new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "missing target", {
+      detailCode: "SESSION_RESUME_REQUIRED",
+    });
+    state.ensureSession.mockRejectedValue(missing);
+    await expect(state.run({ requestId: "second" })).rejects.toMatchObject({
+      detailCode: "SESSION_RESUME_REQUIRED",
+    });
+    expect(state.ensureSession).toHaveBeenCalledTimes(2);
+    expect(state.ensureSession.mock.calls[1]?.[0].persistedHandle).toBeUndefined();
+    expect(state.ensureSession.mock.calls[1]?.[0].resumeSessionId).toBeUndefined();
+    expect(state.prepareFreshSession).not.toHaveBeenCalled();
+    expect(state.runTurn).toHaveBeenCalledOnce();
+    state.ensureSession.mockResolvedValueOnce(
+      runtimeHandle(state.sessionKey, "replacement", { lastRequestId: "someone-else" }),
+    );
+    await expect(state.run({ requestId: "third" })).rejects.toMatchObject({
+      detailCode: AcpRuntimeError.sessionChangedBeforeSend,
+    });
+    expect(state.ensureSession.mock.calls[2]?.[0].persistedHandle).toBeUndefined();
+    expect(state.close).not.toHaveBeenCalled();
+    expect(state.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("drops the old eviction guard when an accepted replacement prompt is cancelled", async () => {
+    const { state } = setupPersistentRuntime([undefined, "first"]);
+    state.getStatus.mockResolvedValue({ summary: "alive" });
+    const start = state.start();
+    await state.run({ requestId: "first" });
+    state.getStatus.mockRejectedValueOnce(staleHandle);
+    start.mockImplementationOnce((input) => {
+      input.handle.lastRequestId = input.requestId;
+      return turn(input.requestId, {
+        promptStarted: Promise.resolve(),
+        result: Promise.resolve({ status: "cancelled" }),
+      });
+    });
+    await state.run({ requestId: "second" });
+    await state.run({ requestId: "third" });
+    expect(state.ensureSession).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves the cursor recorded by the runtime when a later status omits it", async () => {
+    const { state } = setupPersistentRuntime();
+    state.getStatus.mockResolvedValue({ summary: "alive" });
+    const start = state.start();
+    start.mockImplementationOnce((input) => {
+      input.handle.lastRequestId = "adapter-checkpoint";
+      return turn(input.requestId);
+    });
+    await state.run({ requestId: "first" });
+    let observed: string | null | undefined;
+    start.mockImplementationOnce((input) => {
+      observed = input.handle.lastRequestId;
+      return turn(input.requestId);
+    });
+    await state.run({ requestId: "second" });
+    expect(observed).toBe("adapter-checkpoint");
+    expect(state.ensureSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(["authoritative", "legacy"])(
+    "does not replay stale ownership after %s submission",
+    async (kind) => {
+      const { state } = setupPersistentRuntime([null, "newer"]);
+      if (kind === "authoritative") {
+        state.start(() => ({
+          promptStarted: Promise.resolve(),
+          result: Promise.resolve({ status: "failed", error: staleHandle }),
+        }));
+      } else {
+        state.runTurn.mockImplementationOnce(async function* () {
+          yield {
+            type: "error",
+            code: "ACP_TURN_FAILED",
+            detailCode: ACPX_STALE_HANDLE,
+            message: "stale record",
+          };
+        });
+      }
+      await expect(state.run()).rejects.toMatchObject({ detailCode: ACPX_STALE_HANDLE });
+      expect(state.ensureSession).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("cancels instead of reporting drift when rebound ensure is aborted", async () => {
+    const { state } = setupPersistentRuntime([null, "newer"]);
+    const ctl = new AbortController();
+    const ensure = state.ensureSession.getMockImplementation()!;
+    state.ensureSession.mockImplementation(async (input) => {
+      const h = await ensure(input);
+      if (!input.persistedHandle) {
+        ctl.abort();
+      }
+      return h;
+    });
+    const start = state.start(failedBeforeSend);
+    await state.run({ signal: ctl.signal });
+    expect(start).toHaveBeenCalledOnce();
+    expect(state.ensureSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not clear metadata or retry when the first pre-send failure also aborts", async () => {
+    const { state } = setupPersistentRuntime();
+    state.getStatus.mockResolvedValue({ summary: "alive" });
+    const ctl = new AbortController();
+    state.start(() => {
+      ctl.abort();
+      return failedBeforeSend();
+    });
+    await expect(state.run({ signal: ctl.signal })).rejects.toThrow();
+    expect(state.ensureSession).toHaveBeenCalledOnce();
+    expect(state.sessionMeta.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-stale");
+  });
+
+  it.each([
+    [" original ", "original", false],
+    [undefined, "", false],
+    [undefined, "first-observed", false],
+    ["  ", null, false],
+    [null, "new", true],
+    [null, undefined, true],
+    ["original", "newer", true],
+  ] as const)(
+    "checks rebound cursor %j against %j (changed=%s)",
+    async (original, refreshed, advanced) => {
+      const { state, ensureMeta } = setupPersistentRuntime([original, refreshed]);
+      const start = state.start();
+      start.mockImplementationOnce((input) => turn(input.requestId, failedBeforeSend()));
+      if (advanced) {
+        await expect(state.run()).rejects.toMatchObject({
+          detailCode: "ACP_SESSION_CHANGED_BEFORE_SEND",
+          message: expect.stringContaining("Your message was not sent"),
+        });
+        expect(extractStatesFromUpserts().at(-1)).toBe("idle");
+        expect(state.manager.getObservabilitySnapshot().turns.failed).toBe(0);
+        expect(start).toHaveBeenCalledTimes(1);
+      } else {
+        await state.run();
+        expect(start.mock.calls[1]?.[0].handle.backendSessionId).toBe("acpx-sid-fresh");
+      }
+      expect(ensureMeta[1]?.runtimeSessionName).toBe(`${state.sessionKey}:persistent:runtime`);
+      expect(ensureMeta[1]?.identity).toBeUndefined();
+      expect(state.ensureSession).toHaveBeenCalledTimes(2);
+      expect(state.ensureSession.mock.calls[0]?.[0].resumeSessionId).toBe("acpx-sid-stale");
+      expect(state.ensureSession.mock.calls[1]?.[0].resumeSessionId).toBeUndefined();
+      expect(state.ensureSession.mock.calls[1]?.[0].persistedHandle).toBeUndefined();
+      expect(state.prepareFreshSession).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["event", "cause"] as const)(
     "discards stale persistent identity for a structured resume-required %s with generic wording",

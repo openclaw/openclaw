@@ -1,16 +1,19 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { hasNativeBrowserBridge } from "../../app/native-browser-bridge.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import type { LinkFaviconFetcher } from "../../pages/chat/link-favicon-cache.ts";
 import { createDockLayout } from "../dock-layout.ts";
 import { browserPanelLayout } from "../dock-panel-layout.ts";
 import { notifyPanelHostedTabsChanged } from "../panel-hosted-tabs.ts";
+import { createPanelPresentationLifecycle } from "../panel-presentation-lifecycle.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
   type BrowserPanelToggleDetail,
 } from "../panel-toggle-contract.ts";
-import { browserRequestReferencedTabs, type BrowserDashboardTarget } from "./browser-client.ts";
+import type { BrowserDashboardTarget } from "./browser-client.ts";
 import { createBrowserPanel, type BrowserPanelHost } from "./browser-panel-owner.ts";
 import { browserPanelHostedTabs } from "./browser-panel-tabs.ts";
+import { browserRequestReferencedTabs } from "./browser-session-tab-list.ts";
 import {
   browserTabKey,
   readBrowserTabTarget,
@@ -28,8 +31,11 @@ export type BrowserPanelInputs = {
   authToken: string | null;
   embedded: boolean;
   tabsInHeader: boolean;
+  mobilePresentation?: boolean;
+  fetchFavicon?: LinkFaviconFetcher;
   presented: boolean;
   refreshOnPresentation: boolean;
+  agentId?: string | null;
   sessionKey: string;
   sessionTabs: BrowserTabTarget[];
   preferredTab: BrowserTabSelection | undefined;
@@ -52,14 +58,10 @@ export function createBrowserPanelPresentation(
   element: HTMLElement & BrowserPanelInputs,
   scheduleAfterRender: (callback: () => void) => void,
 ) {
-  let connected = false;
   let activeSessionKey = "";
   let activeDashboardKey: string | undefined;
   let activeSessionTabsKey: string | undefined;
   let consumedPreferredRevision: string | undefined;
-  let completion: Promise<boolean> = Promise.resolve(true);
-  let complete: ((value: boolean) => void) | undefined;
-  let render: (() => void) | undefined;
   let changes = new Set<keyof BrowserPanelInputs>([
     "client",
     "available",
@@ -67,27 +69,25 @@ export function createBrowserPanelPresentation(
     "presented",
     "suppressed",
   ]);
-  function publish() {
-    if (!connected) {
-      return;
-    }
-    const needsCommit = !complete;
-    if (needsCommit) {
-      completion = new Promise((resolve) => {
-        complete = resolve;
-      });
-    }
-    const pending = complete;
-    render?.();
-    if (needsCommit) {
-      scheduleAfterRender(() => {
-        // Detach retires this receipt before a retained host starts another render.
-        if (complete === pending) {
-          rendered();
+  const lifecycle = createPanelPresentationLifecycle(scheduleAfterRender, () => {
+    const changed = changes;
+    changes = new Set();
+    updatePresentation(changed);
+  });
+  let stopToggle: (() => void) | undefined;
+  function syncToggleListener(): void {
+    if (lifecycle.active() && !element.embedded) {
+      stopToggle ??= listen(window, BROWSER_PANEL_TOGGLE_EVENT, (event) => {
+        if (!element.embedded) {
+          handleToggleRequest(event);
         }
       });
+    } else {
+      stopToggle?.();
+      stopToggle = undefined;
     }
   }
+  const publish = lifecycle.publish;
   const dockLayout = createDockLayout({
     notify: publish,
     isEmbedded: () => element.embedded,
@@ -124,13 +124,13 @@ export function createBrowserPanelPresentation(
       return element.authToken;
     },
     get isConnected() {
-      return connected && element.isConnected;
+      return lifecycle.active() && element.isConnected;
     },
     get renderRoot() {
       return element;
     },
     get updateComplete() {
-      return completion;
+      return lifecycle.updateComplete;
     },
     browserPanelIsOpen,
   };
@@ -278,10 +278,6 @@ export function createBrowserPanelPresentation(
         ? (event.detail as BrowserPanelToggleDetail) // SAFETY: shared panel event payload; consumed fields are validated below.
         : null;
     synchronizeBrowserContext();
-    const browserTab = readBrowserTabTarget(detail?.browserTab);
-    if (detail?.browserTab !== undefined && !browserTab) {
-      return;
-    }
     const normalizedRequestedUrl =
       typeof detail?.url === "string" ? normalizeBrowserUrlDraft(detail.url) : null;
     let shouldRefresh = true;
@@ -312,10 +308,6 @@ export function createBrowserPanelPresentation(
         newTab: true,
         native: detail?.native,
       });
-    } else if (browserTab) {
-      // Consume the current result so it cannot replace this explicit card choice.
-      consumedPreferredRevision = preferredRevision();
-      void browser.selectTab(browserTab.targetId, browserTab);
     } else if (detail?.newTab === true) {
       browser.beginNewTab();
     } else if (shouldRefresh && !followPreferredTab()) {
@@ -326,17 +318,6 @@ export function createBrowserPanelPresentation(
   function closePanel(): void {
     browser.suspendView();
     dockLayout.setOpen(false);
-  }
-  function rendered(): void {
-    if (!connected) {
-      return;
-    }
-    const resolve = complete;
-    complete = undefined;
-    const changed = changes;
-    changes = new Set();
-    updatePresentation(changed);
-    resolve?.(true);
   }
   return {
     inputs: element,
@@ -355,30 +336,23 @@ export function createBrowserPanelPresentation(
       return browser.activeTargetId;
     },
     get updateComplete() {
-      return completion;
+      return lifecycle.updateComplete;
     },
-    subscribe(listener: () => void) {
-      render = listener;
-      return () => {
-        render = undefined;
-      };
-    },
+    subscribe: lifecycle.subscribe,
     inputsChanged(key: keyof BrowserPanelInputs) {
+      // Property setters are synchronous; do not leave a gap before the next Solid commit.
+      if (key === "embedded") {
+        syncToggleListener();
+      }
       changes.add(key);
       publish();
     },
     attach() {
       // Native state must seed tabs before a restored dock can refresh them.
       const stopNative = browser.native.mount();
-      connected = true;
+      lifecycle.connect();
       dockLayout.connect();
-      const stops = [
-        listen(window, BROWSER_PANEL_TOGGLE_EVENT, (event) => {
-          if (!element.embedded) {
-            handleToggleRequest(event);
-          }
-        }),
-      ];
+      syncToggleListener();
       // A takeover already owning the viewport suppresses the restored dock first.
       dockLayout.setSuppressed(element.suppressed);
       if (!element.embedded && dockLayout.open) {
@@ -387,15 +361,13 @@ export function createBrowserPanelPresentation(
       // A retained owner must resume the view suspended by its previous root.
       changes.add("presented");
       publish();
-      return () => {
-        connected = false;
-        browser.suspendView();
-        stops.forEach((stop) => stop());
-        dockLayout.dispose();
-        stopNative?.();
-        complete?.(false);
-        complete = undefined;
-      };
+      return () =>
+        lifecycle.dispose(() => {
+          browser.suspendView();
+          syncToggleListener();
+          dockLayout.dispose();
+          stopNative?.();
+        });
     },
   };
 }

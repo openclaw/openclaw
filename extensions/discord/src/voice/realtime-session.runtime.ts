@@ -94,7 +94,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       assertCurrent: () => this.assertOpen(),
     });
     this.idleTimer = setInterval(() => this.releaseIdleSpeakers(), REALTIME_SPEAKER_IDLE_MS);
-    this.idleTimer.unref?.();
+    this.idleTimer.unref();
   }
 
   close(
@@ -249,7 +249,15 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       return;
     }
     if (this.warmSession === session) {
-      this.params.onTerminalError(toStringifiedError(error));
+      if (!this.idleTimer) {
+        this.params.onTerminalError(toStringifiedError(error));
+        return;
+      }
+      logger.warn(
+        `discord voice: realtime standby connection failed: ${formatErrorMessage(error)}`,
+      );
+      this.warmSession = undefined;
+      void this.closeSpeaker(session);
       return;
     }
     for (const speaker of this.sessions) {
@@ -266,7 +274,12 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   }
 
   private notify(text: string): void {
-    const session = this.warmSession ?? this.sessions.values().next().value?.session;
+    let session = this.warmSession ?? this.sessions.values().next().value?.session;
+    if (!session && this.preparedProvider) {
+      const warm = this.createSession(this.preparedProvider);
+      this.warmSession = session = warm;
+      void warm.connect().catch((error: unknown) => this.handleSpeakerFailure(warm, error));
+    }
     session?.notify(text);
   }
 

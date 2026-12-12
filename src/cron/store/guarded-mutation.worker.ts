@@ -1,17 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
+import { requestSessionEntryCurrentAdmission } from "../../config/sessions/session-entry-current-admission.worker.js";
+import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
+import { consumeOperatorApprovalAllowOnceInDatabase } from "../../gateway/operator-approval-store.transitions.worker.js";
+import { snapshotFromExecApprovalsDatabase } from "../../infra/exec-approvals-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
+import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
+import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
+import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
@@ -20,7 +32,10 @@ import {
 } from "./run-receipt-store.js";
 import { retireCronRunTriggerStateInDatabase } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
-import type { CronRuntimeWorkerOperations } from "./runtime-worker.types.js";
+import type {
+  CronStreamMutationAdmissionFacts,
+  CronRuntimeWorkerOperations,
+} from "./runtime-worker.types.js";
 import { CronJobsStoreChangedError } from "./save-error.js";
 import {
   loadCronStoreForChanges,
@@ -81,9 +96,18 @@ function applyCronReceiptMutation(
     }
     const current = changes.previousById.get(mutation.jobId);
     if (current?.state.runningAtMs !== undefined) {
-      // Each committed edit must remain distinct when a passive editor observed an older run.
-      nextJob.state.runningScheduleChangeId = randomUUID();
-    } else {
+      // The first Enable of the same one-shot fences stale completion, but the running
+      // receipt still owns the occurrence. A replacement (even a round trip) does not.
+      const { runningReceiptId, runningScheduleChangeId } = current.state;
+      nextJob.state.runningScheduleChangeId =
+        runningReceiptId &&
+        runningScheduleChangeId === undefined &&
+        current.schedule.kind === "at" &&
+        nextJob.enabled &&
+        cronSchedulingInputsEqual({ ...current, enabled: true }, nextJob)
+          ? runningReceiptId
+          : randomUUID();
+    } else if (!isRecurringTimeSchedule(nextJob.schedule)) {
       delete nextJob.state.runningScheduleChangeId;
     }
   }
@@ -127,15 +151,19 @@ function cancelChangedQueuedRuns(
       jobId: previous.id,
     });
     const error = current
-      ? "cron: queued job schedule changed or was disabled"
-      : "cron: queued job was removed";
+      ? current.enabled
+        ? CRON_QUEUED_JOB_RESCHEDULED
+        : "cron: queued job schedule changed or was disabled"
+      : CRON_QUEUED_JOB_REMOVED;
     if (receipt && receipt.startedAtMs === previous.state.queuedAtMs) {
       finishCronRunReceiptInDatabase({
         database: db,
         receiptSchema,
         handle: receipt,
         pendingReceiptId:
-          current?.state.runningAtMs === undefined ? undefined : current.state.runningReceiptId,
+          current?.state.runningAtMs === undefined
+            ? receipt.receiptId
+            : current.state.runningReceiptId,
         status: "skipped",
         finishedAtMs: input.snapshot.nowMs,
         error,
@@ -213,7 +241,43 @@ export function mutateCronJobsInWorker(
               throw new CronJobsStoreChangedError(input.storeKey);
             }
           }
+          // Before startup recovery, an edit or a declaration upsert can replace the evidence for this job.
+          const recoveredEnd =
+            expectedCurrent !== undefined &&
+            input.jobMutation.kind !== "remove" &&
+            restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
+          const streamSecurity = input.streamSecurity;
+          const unchangedDeclaration =
+            input.jobMutation.kind === "add" && plan.created === false && plan.updated === false;
+          const streamFacts: CronStreamMutationAdmissionFacts | undefined =
+            streamSecurity && plan.job
+              ? {
+                  mutation: {
+                    method: streamSecurity.method,
+                    job: plan.job,
+                    previousJob: previous.jobs.find((job) => job.id === plan.job?.id),
+                  },
+                  unchangedDeclaration,
+                  ...(streamSecurity.checkExecPolicy && !unchangedDeclaration
+                    ? {
+                        execApprovals: snapshotFromExecApprovalsDatabase(
+                          db,
+                          getSqliteWorkerStateContext().environment,
+                        ).file,
+                      }
+                    : {}),
+                }
+              : undefined;
+          if (streamSecurity) {
+            if (!streamFacts) {
+              throw new Error("Stream mutation has no planned job");
+            }
+            requestSessionEntryCurrentAdmission(streamSecurity.sessionEntryCurrentSource, {
+              stage: "transaction",
+              facts: streamFacts,
+            });
+          }
           const changes = prepareCronStoreChanges(previous, plan.next);
           const hooks: CronAdmittedStoreTransactionHooks = {
             receiptSchema,
@@ -233,11 +297,54 @@ export function mutateCronJobsInWorker(
             hooks,
           );
           cancelChangedQueuedRuns(db, input, changes, previous.jobs, store, receiptSchema);
+          const approval = streamSecurity
+            ? operatorApprovalPublication.capture(db, () => {
+                if (
+                  !streamSecurity.approval ||
+                  !streamFacts ||
+                  streamFacts.unchangedDeclaration ||
+                  streamSecurity.approval.binding !==
+                    cronStreamExecApprovalBinding(streamFacts.mutation)
+                ) {
+                  return undefined;
+                }
+                const consumption = consumeOperatorApprovalAllowOnceInDatabase({
+                  ...streamSecurity.approval.input,
+                  databaseOptions: { database },
+                });
+                if (consumption.outcome !== "consumed") {
+                  throw new Error(
+                    "Stream approval expired or was already consumed; ask for approval again.",
+                  );
+                }
+                return consumption.record;
+              })
+            : undefined;
+          if (streamSecurity) {
+            deferSqliteWorkerCommitReceipt(
+              db,
+              {
+                approvalFacts: operatorApprovalPublication.bound(approval!.receipt),
+                consumedStreamApproval: approval?.result,
+              },
+              "commit",
+            );
+            requestSessionEntryCurrentAdmission(streamSecurity.sessionEntryCurrentSource, {
+              stage: "commit",
+              facts: streamFacts,
+            });
+          }
           return {
             outcome: {
               store,
+              configRevisions: new Map(
+                input.includeConfigRevisions
+                  ? store.jobs.map((job) => [job.id, captureCronJobConfigRevision(job)])
+                  : [],
+              ),
+              ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
               names: inventory.names,
-              changed: changes.changedIds.size > 0,
+              changed: changes.changedIds.size > 0 || recoveredEnd,
               notifications: plan.notifications,
               logs: plan.logs,
             },

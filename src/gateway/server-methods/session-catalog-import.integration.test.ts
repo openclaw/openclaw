@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorCodes,
@@ -12,7 +13,8 @@ import {
 } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import * as transcriptRuntime from "../../plugin-sdk/session-transcript-runtime.js";
+import * as transcriptLock from "../../plugin-sdk/session-transcript-lock-runtime.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -26,6 +28,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { projectChatDisplayMessagesWithState } from "../chat-display-projection.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import {
   type PreparedGatewayModelCatalogSnapshot,
@@ -37,6 +40,7 @@ import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { listProjectedSessions } from "../session-utils-list.js";
 import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
+import { catalogHost, catalogSession } from "./session-catalog.fixtures.test-support.js";
 import { sessionCatalogHandlers } from "./session-catalog.js";
 import {
   createSessionMutationTestClient,
@@ -147,24 +151,18 @@ async function createCatalog(restricted: boolean) {
       throw new Error("Unrestricted import must not enumerate the catalog");
     }
     return [
-      {
+      catalogHost({
         hostId: "node:fixture",
         label: "Fixture node",
         kind: "node",
-        connected: true,
         sessions: [
-          {
-            threadId: `thread-${id}`,
+          catalogSession(`thread-${id}`, {
             sourceHomeId: "home-a",
             sessionKey: nativeKey,
             name: "Native source",
-            status: "stored",
-            archived: false,
-            canContinue: true,
-            canArchive: false,
-          },
+          }),
         ],
-      },
+      }),
     ];
   });
   const provider: SessionCatalogProvider = { id: "claude", label: "Claude", list, read };
@@ -241,7 +239,7 @@ async function createCatalog(restricted: boolean) {
   const transcriptFor = async (sessionKey: string) => {
     const stored = loadSessionEntryReadOnly(entryRef(sessionKey));
     return stored
-      ? transcriptRuntime.readVisibleSessionTranscriptMessageEntries({
+      ? readVisibleSessionTranscriptMessageEntries({
           agentId: "main",
           sessionKey,
           sessionId: stored.sessionId,
@@ -305,6 +303,125 @@ async function createCatalog(restricted: boolean) {
 }
 
 describe("sessions.catalog.import with durable Gateway owners", () => {
+  it.each([false, true])(
+    "rechecks Draft creation policy after import preparation (existing=%s)",
+    (existing) =>
+      withCatalog(async (fixture) => {
+        if (existing) {
+          expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
+        }
+        let current = fixture.config;
+        vi.spyOn(fixture.context, "getRuntimeConfig").mockImplementation(() => current);
+        const createGatewaySession = sessionCreation.createGatewaySession;
+        vi.spyOn(sessionCreation, "createGatewaySession").mockImplementationOnce(async (params) => {
+          current = {
+            ...fixture.config,
+            session: { ...fixture.config.session, sharing: { drafts: false } },
+          };
+          setRuntimeConfigSnapshot(current);
+          return createGatewaySession(params);
+        });
+        const response = await fixture.call();
+        if (existing) {
+          expectSuccess(response, { created: false, importedItems: 0 });
+          expect(fixture.entry()?.visibility).toBe("draft");
+        } else {
+          expectFailure(response, {
+            code: "INVALID_REQUEST",
+            details: { code: "SESSION_VISIBILITY_DISABLED", visibility: "draft" },
+          });
+          expect(fixture.entry()).toBeUndefined();
+          expect(await fixture.transcript()).toEqual([]);
+        }
+      }),
+  );
+
+  it("keeps the configured import default when Draft creation starts disabled", () =>
+    withCatalog(async (fixture) => {
+      fixture.config.session = { sharing: { drafts: false } };
+      expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
+      expect(fixture.entry()?.visibility ?? "shared").toBe("shared");
+    }));
+
+  it("reopens preserved tool records through the shared display conversion", () =>
+    withCatalog(async (fixture) => {
+      fixture.source.splice(
+        0,
+        fixture.source.length,
+        {
+          id: "failed",
+          activity: {
+            itemId: "tool:failed",
+            toolCallId: "failed",
+            name: "bash",
+            kind: "tool",
+            phase: "end",
+            title: "Run false",
+            status: "failed",
+            commandBearing: true,
+          },
+          type: "toolResult",
+          toolName: "bash",
+          toolCallId: "failed",
+          toolInput: { command: "false" },
+          text: "failure",
+          isError: true,
+          exitCode: 1,
+        },
+        {
+          id: "unknown",
+          type: "toolResult",
+          toolName: "custom",
+          toolCallId: "unknown",
+          text: "error-shaped text without a recorded outcome",
+        },
+      );
+      expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
+      const stored = await fixture.transcript();
+      expect(stored[1]?.message).toMatchObject({
+        content: [{ type: "text", text: "Tool result\n\nfailure" }],
+      });
+      const display = projectChatDisplayMessagesWithState(
+        stored.map(({ message, entryId }) =>
+          Object.assign({}, message, {
+            __openclaw: {
+              ...asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]),
+              id: entryId,
+            },
+          }),
+        ),
+      );
+      expect(display.activity).toMatchObject([
+        { items: [{ name: "bash", status: "failed", title: "Run false" }] },
+      ]);
+      expect(display.messages.slice(1)).toMatchObject([
+        {
+          content: [
+            { type: "toolCall", id: "failed", name: "bash", arguments: { command: "false" } },
+            {
+              type: "toolResult",
+              toolCallId: "failed",
+              name: "bash",
+              isError: true,
+              content: [{ type: "text", text: "failure" }],
+              details: { exitCode: 1 },
+            },
+          ],
+        },
+        {
+          content: [
+            {
+              type: "toolResult",
+              name: "custom",
+              toolCallId: "unknown",
+              content: [{ type: "text", text: "error-shaped text without a recorded outcome" }],
+              __openclaw: { toolOutput: { outcome: "unknown" } },
+            },
+          ],
+        },
+      ]);
+    }));
+
   it("imports and re-imports without waiting on model catalog publication", () =>
     withCatalog(async (fixture) => {
       const loadCatalog = vi
@@ -336,6 +453,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
           client,
           opts: { agentId: "main" },
         });
+      const listed = expect.arrayContaining([expect.objectContaining({ key: fixture.key })]);
       const canReadHistory = async (client: GatewayClient) => {
         const respond = vi.fn<RespondFn>();
         const read = await prepareChatHistorySessionRead({
@@ -348,12 +466,8 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
         read?.release();
         return { allowed: Boolean(read), respond };
       };
-      expect((await listFor(fixture.client)).sessions).toEqual(
-        expect.arrayContaining([expect.objectContaining({ key: fixture.key })]),
-      );
-      expect((await listFor(fixture.other)).sessions).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({ key: fixture.key })]),
-      );
+      expect((await listFor(fixture.client)).sessions).toEqual(listed);
+      expect((await listFor(fixture.other)).sessions).not.toEqual(listed);
       expect((await canReadHistory(fixture.client)).allowed).toBe(true);
       const hiddenHistory = await canReadHistory(fixture.other);
       expect(hiddenHistory.allowed).toBe(false);
@@ -381,9 +495,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       expectSuccess(await fixture.call(), { created: false, importedItems: 1 });
       expect(fixture.entry()?.visibility).toBe("shared");
       expect(await fixture.transcript()).toHaveLength(4);
-      expect((await listFor(fixture.other)).sessions).toEqual(
-        expect.arrayContaining([expect.objectContaining({ key: fixture.key })]),
-      );
+      expect((await listFor(fixture.other)).sessions).toEqual(listed);
       expect((await canReadHistory(fixture.other)).allowed).toBe(true);
     }, true));
 
@@ -393,7 +505,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       const first = await fixture.transcript();
       expect(first).toHaveLength(3);
       expect(JSON.stringify(first)).toContain("Synthetic imported question");
-      expect(JSON.stringify(first)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(JSON.stringify(first)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect(fixture.entry()?.displayName).toBe("Preserved investigation");
       fixture.locator.displayName = "Changed source title";
       await fixture.expectImport(false, 0);
@@ -501,9 +613,9 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       expect(loadSessionEntryReadOnly({ agentId: "main", sessionKey })).toMatchObject({
         displayName: "Copied catalog session",
       });
-      const transcript = await fixture.transcriptFor(sessionKey);
-      expect(JSON.stringify(transcript)).toContain("Synthetic imported question");
-      expect(JSON.stringify(transcript)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      const transcript = JSON.stringify(await fixture.transcriptFor(sessionKey));
+      expect(transcript).toContain("Synthetic imported question");
+      expect(transcript).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect((await listSessionStateEventsSince(sessionKey, "main", 0)).events).toEqual(
         expect.arrayContaining([expect.objectContaining({ kind: "adopted" })]),
       );
@@ -582,8 +694,8 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
         { id: "later-2", type: "agentMessage", text: "Revoked later reply" },
       );
       let revoked = false;
-      const withWrite = transcriptRuntime.withSessionTranscriptWrite;
-      vi.spyOn(transcriptRuntime, "withSessionTranscriptWrite").mockImplementation((params, run) =>
+      const withWrite = transcriptLock.withSessionTranscriptWrite;
+      vi.spyOn(transcriptLock, "withSessionTranscriptWrite").mockImplementation((params, run) =>
         withWrite(params, (transcript) =>
           run({
             ...transcript,

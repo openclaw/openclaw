@@ -1,6 +1,7 @@
 // Draft stream loop tests cover incremental draft updates while channel replies stream.
 import { setImmediate as nextMacrotask } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createDraftStreamLoop } from "./draft-stream-loop.js";
 
 const flushMicrotasks = async () => {
@@ -23,10 +24,7 @@ async function waitForBackgroundFlushError(
   }
 }
 
-async function captureUnhandledRejections(
-  run: (rejections: unknown[]) => Promise<void>,
-  settle: () => Promise<void> = flushMacrotask,
-) {
+async function captureUnhandledRejections(run: (rejections: unknown[]) => Promise<void>) {
   const rejections: unknown[] = [];
   const onUnhandledRejection = (reason: unknown) => {
     rejections.push(reason);
@@ -34,7 +32,7 @@ async function captureUnhandledRejections(
   process.on("unhandledRejection", onUnhandledRejection);
   try {
     await run(rejections);
-    await settle();
+    await flushMacrotask();
   } finally {
     process.off("unhandledRejection", onUnhandledRejection);
   }
@@ -46,10 +44,7 @@ describe("createDraftStreamLoop", () => {
     async (outcome) => {
       vi.useFakeTimers();
       vi.setSystemTime(10_000);
-      let releaseFirst!: () => void;
-      const first = new Promise<void>((resolve) => {
-        releaseFirst = resolve;
-      });
+      const { promise: first, resolve: releaseFirst } = createDeferred();
       const error = new Error("send rejected");
       const onBackgroundFlushError = vi.fn();
       const send = vi.fn(async () => {
@@ -86,13 +81,56 @@ describe("createDraftStreamLoop", () => {
     },
   );
 
+  it.each(["declined", "rejected"] as const)(
+    "sends a newer coalesced draft after an explicit flush is %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(10_000);
+      const olderSend = createDeferred();
+      const failure = new Error("older draft send failed");
+      const send = vi.fn(async (value: string) => {
+        if (value === "Older draft") {
+          await olderSend.promise;
+          if (outcome === "rejected") {
+            throw failure;
+          }
+          return false;
+        }
+        return true;
+      });
+      const loop = createDraftStreamLoop({
+        throttleMs: 1_000,
+        coalesceInFlight: true,
+        isStopped: () => false,
+        sendOrEditStreamMessage: send,
+      });
+      loop.update("Initial draft");
+      await loop.flush();
+      loop.update("Older draft");
+      const flush = loop.flush();
+      const settled =
+        outcome === "rejected"
+          ? expect(flush).rejects.toBe(failure)
+          : expect(flush).resolves.toBeUndefined();
+      try {
+        expect(send).toHaveBeenLastCalledWith("Older draft");
+        loop.update("Latest draft");
+      } finally {
+        olderSend.resolve();
+        await settled;
+      }
+      await vi.advanceTimersByTimeAsync(999);
+      expect(send.mock.calls).toEqual([["Initial draft"], ["Older draft"]]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send.mock.calls).toEqual([["Initial draft"], ["Older draft"], ["Latest draft"]]);
+      loop.stop();
+    },
+  );
+
   it("coalesces updates arriving during a send without delaying explicit attention flushes", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
-    let releaseFirst!: () => void;
-    const first = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    const { promise: first, resolve: releaseFirst } = createDeferred();
     const send = vi.fn(async () => {
       if (send.mock.calls.length === 1) {
         await first;
@@ -134,10 +172,7 @@ describe("createDraftStreamLoop", () => {
   it("takes the latest queued text without interrupting the in-flight send", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
-    let releaseSend: (() => void) | undefined;
-    const sendPending = new Promise<void>((resolve) => {
-      releaseSend = resolve;
-    });
+    const { promise: sendPending, resolve: releaseSend } = createDeferred();
     const sendOrEditStreamMessage = vi.fn(async () => {
       await sendPending;
       return true;
@@ -198,10 +233,7 @@ describe("createDraftStreamLoop", () => {
     type Update = { text: string; blocks: string[] };
     const initial = { text: "initial", blocks: ["initial-blocks"] };
     const latest = { text: "latest", blocks: ["latest-blocks"] };
-    let releaseFirst: (() => void) | undefined;
-    const firstSend = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    const { promise: firstSend, resolve: releaseFirst } = createDeferred();
     const sendOrEditStreamMessage = vi
       .fn<(update: Update) => Promise<boolean>>()
       .mockImplementationOnce(async () => {

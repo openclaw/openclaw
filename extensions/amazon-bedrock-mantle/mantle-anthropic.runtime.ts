@@ -15,24 +15,15 @@ import {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
+  supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveAnthropicThinkingEffort } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   buildGuardedModelFetch,
   copyProviderAcceptanceObserver,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 
 const MANTLE_ANTHROPIC_BETA = "fine-grained-tool-streaming-2025-05-14";
-
-function resolveMantleAnthropicBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.replace(/\/+$/, "");
-  if (trimmed.endsWith("/anthropic")) {
-    return trimmed;
-  }
-  if (trimmed.endsWith("/v1")) {
-    return `${trimmed.slice(0, -"/v1".length)}/anthropic`;
-  }
-  return `${trimmed}/anthropic`;
-}
 
 function isClaudeMythosPreviewModel(model: Model): boolean {
   return [model.id, model.name, model.params?.canonicalModelId]
@@ -51,9 +42,6 @@ function resolveMantleReasoning(
   model: Model,
   options: SimpleStreamOptions | undefined,
 ): NonNullable<SimpleStreamOptions["reasoning"]> | undefined {
-  if (model.id.includes("claude-opus-4-7")) {
-    return undefined;
-  }
   const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
   const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
   const mythosPreview = isClaudeMythosPreviewModel(model);
@@ -75,50 +63,20 @@ function resolveMantleReasoning(
   return mythosPreview && (reasoning === "xhigh" || reasoning === "max") ? "high" : reasoning;
 }
 
-function mapModernClaudeEffort(
-  reasoning: NonNullable<SimpleStreamOptions["reasoning"]>,
-): "low" | "medium" | "high" | "xhigh" | "max" {
-  if (reasoning === "minimal" || reasoning === "low") {
-    return "low";
-  }
-  if (reasoning === "medium" || reasoning === "xhigh" || reasoning === "max") {
-    return reasoning;
-  }
-  return "high";
-}
-
-function buildMantleAnthropicBaseOptions(
-  model: Model,
-  options: SimpleStreamOptions | undefined,
-  apiKey: string,
-) {
-  return copyProviderAcceptanceObserver(options, {
-    ...(requiresClaudeDefaultSampling(model) ? {} : { temperature: options?.temperature }),
-    maxTokens:
-      options?.maxTokens ||
-      (resolveClaudeOpus5ModelIdentity(model) ||
-      resolveClaudeSonnet5ModelIdentity(model) ||
-      resolveClaudeMythos5ModelIdentity(model)
-        ? model.maxTokens
-        : Math.min(model.maxTokens, 32_000)),
-    signal: options?.signal,
-    apiKey,
-    cacheRetention: options?.cacheRetention,
-    sessionId: options?.sessionId,
-    onPayload: options?.onPayload,
-    onResponse: options?.onResponse,
-    maxRetryDelayMs: options?.maxRetryDelayMs,
-    metadata: options?.metadata,
-  });
-}
-
 export function createMantleAnthropicStreamFn(): StreamFn {
   return (model, context, options) => {
+    const messagesModel = model as Model<"anthropic-messages">;
     const apiKey = options?.apiKey ?? "";
+    const trimmed = model.baseUrl.replace(/\/+$/, "");
+    const baseURL = trimmed.endsWith("/anthropic")
+      ? trimmed
+      : trimmed.endsWith("/v1")
+        ? `${trimmed.slice(0, -"/v1".length)}/anthropic`
+        : `${trimmed}/anthropic`;
     const client = new Anthropic({
       apiKey: null,
       authToken: apiKey,
-      baseURL: resolveMantleAnthropicBaseUrl(model.baseUrl),
+      baseURL,
       dangerouslyAllowBrowser: true,
       defaultHeaders: {
         accept: "application/json",
@@ -129,13 +87,30 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       },
       fetch: buildGuardedModelFetch(model),
     });
-    const base = buildMantleAnthropicBaseOptions(model, options, apiKey);
+    const base = copyProviderAcceptanceObserver(options, {
+      ...(requiresClaudeDefaultSampling(model) ? {} : { temperature: options?.temperature }),
+      maxTokens:
+        options?.maxTokens ||
+        (resolveClaudeOpus5ModelIdentity(model) ||
+        resolveClaudeSonnet5ModelIdentity(model) ||
+        resolveClaudeMythos5ModelIdentity(model)
+          ? model.maxTokens
+          : Math.min(model.maxTokens, 32_000)),
+      signal: options?.signal,
+      apiKey,
+      cacheRetention: options?.cacheRetention,
+      sessionId: options?.sessionId,
+      onPayload: options?.onPayload,
+      onResponse: options?.onResponse,
+      maxRetryDelayMs: options?.maxRetryDelayMs,
+      metadata: options?.metadata,
+    });
     const reasoning = resolveMantleReasoning(model, options);
     const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
     const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
     const mythos5 = resolveClaudeMythos5ModelIdentity(model) !== undefined;
     if (!reasoning || reasoning === "off") {
-      return stream(model as Model<"anthropic-messages">, context, {
+      return stream(messagesModel, context, {
         ...base,
         client,
         thinkingEnabled: false,
@@ -143,11 +118,28 @@ export function createMantleAnthropicStreamFn(): StreamFn {
     }
 
     if (opus5 || sonnet5 || mythos5) {
-      return stream(model as Model<"anthropic-messages">, context, {
+      const effort =
+        opus5 || sonnet5
+          ? reasoning === "minimal" || reasoning === "low"
+            ? "low"
+            : reasoning === "medium" || reasoning === "xhigh" || reasoning === "max"
+              ? reasoning
+              : "high"
+          : reasoning;
+      return stream(messagesModel, context, {
         ...base,
         client,
         thinkingEnabled: true,
-        effort: opus5 || sonnet5 ? mapModernClaudeEffort(reasoning) : reasoning,
+        effort,
+      });
+    }
+
+    if (supportsClaudeAdaptiveThinking(model)) {
+      return stream(messagesModel, context, {
+        ...base,
+        client,
+        thinkingEnabled: true,
+        effort: resolveAnthropicThinkingEffort(messagesModel, reasoning),
       });
     }
 
@@ -161,18 +153,13 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       // Mantle's xhigh budget is independent of a custom high budget.
       ...(reasoning === "xhigh" ? { high: thinkingBudgets.xhigh } : {}),
     });
-    const adaptiveThinking = isClaudeMythosPreviewModel(model);
-    const thinkingEnabled = adaptiveThinking || adjusted.thinkingBudget >= 1024;
-    return stream(model as Model<"anthropic-messages">, context, {
+    const thinkingEnabled = adjusted.thinkingBudget >= 1024;
+    return stream(messagesModel, context, {
       ...base,
       client,
       maxTokens: adjusted.maxTokens,
       thinkingEnabled,
-      ...(adaptiveThinking
-        ? { effort: reasoning }
-        : thinkingEnabled
-          ? { thinkingBudgetTokens: adjusted.thinkingBudget }
-          : {}),
+      ...(thinkingEnabled ? { thinkingBudgetTokens: adjusted.thinkingBudget } : {}),
     });
   };
 }

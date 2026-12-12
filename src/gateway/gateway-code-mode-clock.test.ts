@@ -42,7 +42,9 @@ it(
         tempHome,
         ".openclaw",
         "test-device-identities",
-        `${GATEWAY_CLIENT_NAMES.TEST}-${GATEWAY_CLIENT_MODES.TEST}-${process.platform}-none-operator.sqlite`,
+        `${GATEWAY_CLIENT_NAMES.TEST}-${GATEWAY_CLIENT_MODES.TEST}-${process.platform}-none-operator`,
+        "client",
+        "credentials.sqlite",
       ),
     });
     const token = nextGatewayId("code-mode-clock-token");
@@ -289,10 +291,7 @@ it(
           type: "function_call_output",
           output: expect.any(String),
         });
-        const result = JSON.parse(String((output as { output?: unknown }).output)) as {
-          status?: unknown;
-        };
-        expect(result.status).toBe("completed");
+        expect((output as { output?: unknown }).output).toBe("CODE_MODE_APPROVAL_OK");
       } finally {
         await disconnectGatewayClient(client);
         await server.close({ reason: "Code Mode clock rollback proof complete" });

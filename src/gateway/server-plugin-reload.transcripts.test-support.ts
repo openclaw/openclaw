@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { expect, vi } from "vitest";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { OpenClawConfig } from "../config/config.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import type { createPluginRegistryOwner } from "../plugins/runtime.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawPluginApi } from "../plugins/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { createDeferredWorkTracker } from "../shared/async-work-scope.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { activeSessions } from "../transcripts/capture-startup.js";
 import type {
@@ -12,27 +13,26 @@ import type {
   TranscriptSourceProvider,
   TranscriptStartRequest,
 } from "../transcripts/provider-types.js";
-import type { reloadGatewayPlugins } from "./server-plugin-reload.js";
-import type { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-generation.js";
+import type { RecoveryFixtureFactory } from "./server-plugin-reload.recovery.test-support.js";
 import {
   installGatewayStartupModuleMocks,
   installGatewaySubagentModuleLoad,
 } from "./server-startup-module-mocks.test-support.js";
 import { startGatewayPostAttachRuntime } from "./server-startup-post-attach.js";
+import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
-export async function startTranscriptReloadFixtureSidecars(
-  fixture: {
-    runtime: Parameters<typeof reloadGatewayPlugins>[0]["runtime"];
-    getConfig: () => OpenClawConfig;
-    registryOwner: ReturnType<typeof createPluginRegistryOwner>;
-    owner: ReturnType<typeof createGatewayPluginRuntimeGeneration>;
-  },
+async function startTranscriptReloadFixtureSidecars(
+  fixture: Pick<
+    Awaited<ReturnType<RecoveryFixtureFactory>>,
+    "runtime" | "getConfig" | "registryOwner" | "owner"
+  >,
   workspaceDir: string,
   log: Parameters<typeof startGatewayPostAttachRuntime>[0]["logHooks"],
   cleanups: Array<() => Promise<void>>,
   waitForPostReadyWork?: () => Promise<void>,
 ) {
-  const { runtime } = fixture;
+  const { runtime, getConfig, registryOwner, owner } = fixture;
+  const idle = async () => {};
   const startupWork = new AsyncWorkScope();
   const startupModuleRestorers: Array<() => void> = [];
   const sidecars = runtime.runtimeState.gatewayLifetimeSidecars;
@@ -43,20 +43,11 @@ export async function startTranscriptReloadFixtureSidecars(
       await runtime.runtimeState.postReadySidecars.stop().catch(() => {});
       await startupWork.drain();
     } finally {
-      for (const restore of startupModuleRestorers.toReversed()) {
-        restore();
-      }
+      startupModuleRestorers.toReversed().forEach((restore) => restore());
     }
   });
-  await installGatewaySubagentModuleLoad(
-    async () => {},
-    async () => {},
-    startupModuleRestorers,
-  );
-  const config = fixture.getConfig();
-  const unusedRecovery = async (): Promise<never> => {
-    throw new Error("unexpected main-session recovery");
-  };
+  await installGatewaySubagentModuleLoad(idle, idle, startupModuleRestorers);
+  const config = getConfig();
   installGatewayStartupModuleMocks(
     {
       logGatewayStartup: () => {},
@@ -68,9 +59,9 @@ export async function startTranscriptReloadFixtureSidecars(
           installReceipt: null,
         }),
         start: () => {},
-        stop: async () => {},
+        stop: idle,
       }),
-      warmSystemCa: async () => {},
+      warmSystemCa: idle,
     },
     startupModuleRestorers,
   );
@@ -78,8 +69,13 @@ export async function startTranscriptReloadFixtureSidecars(
     scheduler: runtime.scheduler,
     minimalTestGateway: false,
     cfgAtStart: config,
-    getConfig: fixture.getConfig,
-    getReadiness: () => ({ ready: true, failing: [], uptimeMs: 0 }),
+    getConfig,
+    getReadiness: createPreparedReadinessFixture(() => ({
+      ready: true,
+      coreReady: true,
+      failing: [],
+      uptimeMs: 0,
+    })),
     port: 0,
     log,
     isNixMode: false,
@@ -88,43 +84,29 @@ export async function startTranscriptReloadFixtureSidecars(
     gatewayPluginConfigAtStart: config,
     activationSourceConfig: config,
     pluginManifestRecords: [],
-    pluginRegistry: fixture.registryOwner.registry,
+    pluginRegistry: registryOwner.registry,
     defaultWorkspaceDir: workspaceDir,
     deps: {},
-    startChannels: async () => {},
-    mainSessionRecoveryStartupCheckedStorePaths: new Set<string>(),
-    recoveryRuntime: {
-      prepareRestartRecovery: unusedRecovery,
-      dispatchSessionMethod: unusedRecovery,
-      dispatchAgent: unusedRecovery,
-      waitForAgent: unusedRecovery,
-      sendRecoveryNotice: unusedRecovery,
-      resumeChatInput: unusedRecovery,
-    },
+    startChannels: idle,
     resolveGatewayContext: () => undefined,
     logHooks: log,
     logChannels: log,
     unlockStartupMethods: () => {},
     waitForPostReadyWork,
     isClosing: () => startupWork.isClosing,
-    getCurrentPluginRegistry: () => fixture.registryOwner.registry,
+    getCurrentPluginRegistry: () => registryOwner.registry,
     shouldStartPluginServices: () =>
-      fixture.owner.currentServices() === null && fixture.owner.getReloadStatus() === undefined,
+      owner.currentServices() === null && owner.getReloadStatus() === undefined,
     onPostReadySidecars: runtime.runtimeState.postReadySidecars.publish,
     onGatewayLifetimeSidecars: sidecars.publish,
     unregisterConnectionDependentSidecar: vi.fn(),
-    trackStartupWork: (run) => {
-      const operation = Promise.resolve().then(() => run(startupWork.signal));
-      return startupWork.track(() => operation);
-    },
+    trackStartupWork: createDeferredWorkTracker(startupWork),
   });
-  cleanups.push(async () => {
-    await startup.stopGatewayUpdateCheck();
-  });
+  cleanups.push(() => startup.stopGatewayUpdateCheck());
   return sidecars;
 }
 
-export function registerTranscriptFixture(api: OpenClawPluginApi, owner: "first" | "sibling") {
+function registerTranscriptFixture(api: OpenClawPluginApi, owner: "first" | "sibling") {
   const watches: TranscriptOccupancyWatchRequest[] = [];
   const captures: TranscriptStartRequest[] = [];
   let nextCapture = createDeferredCore();
@@ -187,7 +169,7 @@ export function registerTranscriptFixture(api: OpenClawPluginApi, owner: "first"
   };
 }
 
-export function createTranscriptFixtures() {
+function createTranscriptFixtures() {
   const providers = {
     first: [] as ReturnType<typeof registerTranscriptFixture>[],
     sibling: [] as ReturnType<typeof registerTranscriptFixture>[],
@@ -198,4 +180,72 @@ export function createTranscriptFixtures() {
       providers[owner].push(registerTranscriptFixture(api, owner));
     },
   };
+}
+
+type TranscriptProvider = ReturnType<typeof registerTranscriptFixture>;
+
+export async function createTranscriptRecoveryFixture(
+  {
+    createRecoveryFixture,
+    log,
+    cleanups,
+  }: {
+    createRecoveryFixture: RecoveryFixtureFactory;
+    log: Parameters<typeof startTranscriptReloadFixtureSidecars>[2];
+    cleanups: Array<() => Promise<void>>;
+  },
+  stateDir: string,
+  config: OpenClawConfig,
+  options: NonNullable<Parameters<RecoveryFixtureFactory>[0]> & {
+    ready?: Promise<void>;
+    onlySibling?: boolean;
+  } = {},
+) {
+  const { ready, onlySibling, ...fixtureOptions } = options;
+  const { providers, register } = createTranscriptFixtures();
+  const fixture = await createRecoveryFixture({
+    config,
+    abortOnCandidateStart: false,
+    register: (api, owner) => {
+      if (!onlySibling || owner === "sibling") {
+        register(api, owner);
+      }
+    },
+    ...fixtureOptions,
+  });
+  const sidecars = await withPluginRuntimeRegistryScope(fixture.registryOwner.registry, () =>
+    startTranscriptReloadFixtureSidecars(
+      fixture,
+      stateDir,
+      log,
+      cleanups,
+      ready ? () => ready : undefined,
+    ),
+  );
+  return {
+    fixture,
+    sidecars,
+    providers,
+    first: providers.first[0]!,
+    sibling: providers.sibling[0]!,
+  };
+}
+
+export function expectWatch(
+  provider: TranscriptProvider,
+  config: OpenClawConfig,
+  channelId: string,
+  index = -1,
+) {
+  const watch = provider.watches.at(index);
+  expect([watch?.cfg, watch?.source.channelId]).toEqual([config, channelId]);
+}
+
+export async function stopTranscripts(
+  sidecars: Awaited<ReturnType<typeof createTranscriptRecoveryFixture>>["sidecars"],
+  sibling: TranscriptProvider,
+) {
+  await sidecars.stop();
+  expect(activeSessions.size).toBe(0);
+  expect(sibling.unwatch).toHaveBeenCalledOnce();
 }

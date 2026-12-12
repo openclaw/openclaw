@@ -10,6 +10,7 @@ import {
   createProjectOptions,
   createWarmProvider,
   managedBinary,
+  type CommandCall,
 } from "./crabbox-worker-warm-image.test-support.js";
 
 afterEach(() => vi.useRealTimers());
@@ -40,13 +41,6 @@ function availability(available = false) {
   });
 }
 
-function useCliVersion(version = "0.79.0") {
-  vi.mocked(managedBinary.ensureManagedCrabboxBinary).mockResolvedValue({
-    binary: "crabbox",
-    version,
-  });
-}
-
 function preparation(purpose: "session" | "reserve" = "session") {
   return { key: "c".repeat(64), cacheKey: "d".repeat(64), purpose, demandAtMs: Date.now() };
 }
@@ -54,6 +48,9 @@ function preparation(purpose: "session" | "reserve" = "session") {
 function current() {
   return openWarmImageStore().entries()[0]!.value;
 }
+
+const checkpoints = (calls: CommandCall[], action: string) =>
+  calls.filter(({ argv }) => argv[2] === action);
 
 function pendingCapture(
   inspect: (argv: string[]) => ReturnType<typeof commandResult>,
@@ -68,7 +65,6 @@ function pendingCapture(
     }
     return undefined;
   });
-  useCliVersion();
   return fixture;
 }
 
@@ -98,69 +94,58 @@ it.each([
 });
 
 describe("Crabbox first capture without upload wait", () => {
-  it.each([
-    { version: "0.77.0", nonBlocking: false },
-    { version: "0.78.0-rc.1", nonBlocking: false },
-    { version: "0.78.0", nonBlocking: false },
-    { version: "0.78.0+build-1", nonBlocking: false },
-    { version: "0.78.1", nonBlocking: false },
-    { version: "0.78.1-rc.1", nonBlocking: false },
-    { version: "0.79.0-rc.1", nonBlocking: false },
-    { version: "0.79.0", nonBlocking: true },
-    { version: "0.79.0+build-1", nonBlocking: true },
-    { version: "1.0.0", nonBlocking: true },
-  ])(
-    "enrolls safely with CLI $version (non-blocking=$nonBlocking)",
-    async ({ version, nonBlocking }) => {
-      const prepared = preparation();
-      const { options, observe } = createProjectOptions([], undefined, prepared);
-      const statuses: { phase?: string }[] = [];
-      const { provider, calls } = createWarmProvider((call) => {
-        observe(call);
-        if (call.argv[2] === "create") {
-          return captureResult(call.argv, nonBlocking ? "pending" : "available", true);
-        }
-        return undefined;
-      });
-      useCliVersion(version);
-      const enroll = options.beginNodeEnrollment.getMockImplementation()!;
-      options.beginNodeEnrollment.mockImplementation(async () => {
-        const record = current();
-        expect(record.operation).toBeUndefined();
-        expect(record.image).toMatchObject({
-          checkpointId: CHECKPOINT_ID,
-          state: nonBlocking ? "pending" : "available",
-          baseCommit: BASE_COMMIT,
-          runtimeIdentity: options.nodeRuntimeIdentity,
-          preparationKey: prepared.key,
-          cacheKey: prepared.cacheKey,
-          purpose: "session",
-        });
-        expect(statuses.some((status) => status.phase === "saving")).toBe(true);
-        expect(statuses.at(-1)?.phase).not.toBe("saving");
-        return enroll();
-      });
-      await provider.provision(PROFILE, "first-capture", {
-        ...options,
-        reportStartStatus: (status) => statuses.push(status),
-      });
-      expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
-      const argv = calls.find((call) => call.argv[2] === "create")!.argv;
-      if (nonBlocking) {
-        expect(argv).toContain("--wait=false");
-        expect(argv).not.toContain("--wait");
-        expect(argv).not.toContain("--wait-timeout");
-      } else {
-        expect(argv).toEqual(expect.arrayContaining(["--wait", "--wait-timeout", "2700000ms"]));
+  it("enrolls safely while an established capture uploads", async () => {
+    const prepared = preparation();
+    const { options, observe } = createProjectOptions([], undefined, prepared);
+    const statuses: { phase?: string; startupPhase?: string }[] = [];
+    const { provider, calls } = createWarmProvider((call) => {
+      observe(call);
+      if (call.argv[2] === "create") {
+        return captureResult(call.argv, "pending", true);
       }
-      const captureCallIndex = calls.findIndex((call) => call.argv[2] === "create");
-      expect(
-        calls.slice(captureCallIndex + 1).filter((call) => call.argv[1] === "inspect"),
-      ).toHaveLength(nonBlocking ? 0 : 1);
-      expect(managedBinary.ensureManagedCrabboxBinary).toHaveBeenCalledOnce();
-      expect(Object.values(current().allocations)[0]?.phase).toBe("enrolled");
-    },
-  );
+      return undefined;
+    });
+    const enroll = options.beginNodeEnrollment.getMockImplementation()!;
+    options.beginNodeEnrollment.mockImplementation(async () => {
+      const record = current();
+      expect(record.operation).toBeUndefined();
+      expect(record.image).toMatchObject({
+        checkpointId: CHECKPOINT_ID,
+        state: "pending",
+        baseCommit: BASE_COMMIT,
+        runtimeIdentity: options.nodeRuntimeIdentity,
+        preparationKey: prepared.key,
+        cacheKey: prepared.cacheKey,
+        purpose: "session",
+      });
+      expect(statuses.some((status) => status.phase === "saving")).toBe(true);
+      expect(statuses.at(-1)?.phase).not.toBe("saving");
+      return enroll();
+    });
+    await provider.provision(PROFILE, "first-capture", {
+      ...options,
+      reportStartStatus: (status) => statuses.push(status),
+    });
+    expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+    expect(statuses.map((status) => status.startupPhase)).toEqual([
+      "allocating",
+      "preparing-repository",
+      "saving",
+      "preparing-repository",
+      "enrolling",
+      "starting",
+    ]);
+    const argv = checkpoints(calls, "create")[0]!.argv;
+    expect(argv).toContain("--wait=false");
+    expect(argv).not.toContain("--wait");
+    expect(argv).not.toContain("--wait-timeout");
+    const captureCallIndex = calls.findIndex((call) => call.argv[2] === "create");
+    expect(
+      calls.slice(captureCallIndex + 1).filter((call) => call.argv[1] === "inspect"),
+    ).toHaveLength(0);
+    expect(managedBinary.ensureManagedCrabboxBinary).toHaveBeenCalledOnce();
+    expect(Object.values(current().allocations)[0]?.phase).toBe("enrolled");
+  });
 
   it.each([undefined, false])(
     "waits for the exact checkpoint before enrollment without attestation (%s)",
@@ -186,7 +171,7 @@ describe("Crabbox first capture without upload wait", () => {
       expect(options.beginNodeEnrollment).not.toHaveBeenCalled();
       expect(current().image).toBeUndefined();
       await vi.advanceTimersByTimeAsync(4_999);
-      expect(calls.filter((call) => call.argv[2] === "inspect")).toHaveLength(1);
+      expect(checkpoints(calls, "inspect")).toHaveLength(1);
       available = true;
       await vi.advanceTimersByTimeAsync(1);
       await provisioning;
@@ -233,12 +218,9 @@ describe("Crabbox first capture without upload wait", () => {
       await vi.advanceTimersByTimeAsync(5_000);
       await rejected;
       expect(options.beginNodeEnrollment).not.toHaveBeenCalled();
-      expect(current().operation).toMatchObject({
-        type: "capture",
-        phase: "uncertain",
-      });
+      expect(current().operation).toMatchObject({ type: "capture", phase: "uncertain" });
       expect(current().image).toBeUndefined();
-      expect(calls.filter((call) => call.argv[2] === "create")).toHaveLength(1);
+      expect(checkpoints(calls, "create")).toHaveLength(1);
     },
   );
 
@@ -253,12 +235,12 @@ describe("Crabbox first capture without upload wait", () => {
     );
     const whileUploading = await provision(provider, "upload-pending", prepared);
     expect(whileUploading.node).toBeDefined();
-    expect(calls.some((call) => call.argv[2] === "fork")).toBe(false);
-    expect(calls.filter((call) => call.argv[2] === "create")).toHaveLength(1);
+    expect(checkpoints(calls, "fork")).toHaveLength(0);
+    expect(checkpoints(calls, "create")).toHaveLength(1);
     expect(current().image?.state).toBe("pending");
     available = true;
     await provision(provider, "upload-ready", prepared);
-    expect(calls.find((call) => call.argv[2] === "fork")?.argv[3]).toBe(CHECKPOINT_ID);
+    expect(checkpoints(calls, "fork")[0]?.argv[3]).toBe(CHECKPOINT_ID);
     expect(current().image?.state).toBe("available");
   });
 
@@ -281,7 +263,6 @@ describe("Crabbox first capture without upload wait", () => {
         }),
       });
     });
-    useCliVersion();
     const prepared = preparation("reserve");
     await provision(provider, "refresh-source", prepared);
     const next = createProjectOptions([], undefined, prepared).options;
@@ -293,13 +274,9 @@ describe("Crabbox first capture without upload wait", () => {
     const refresh = provider.provision(PROFILE, "refresh-replacement", next);
     try {
       await entered.promise;
-      expect(
-        calls
-          .filter((call) => call.argv[2] === "create")
-          .every((call) => call.argv.includes("--wait")),
-      ).toBe(true);
+      expect(checkpoints(calls, "create").every(({ argv }) => argv.includes("--wait"))).toBe(true);
       expect(current().image?.checkpointId).toBe(CHECKPOINT_ID);
-      expect(calls.some((call) => call.argv[2] === "delete")).toBe(false);
+      expect(checkpoints(calls, "delete")).toHaveLength(0);
       expect(next.beginNodeEnrollment).not.toHaveBeenCalled();
     } finally {
       finish.resolve();

@@ -1,19 +1,19 @@
-import { spawnSync } from "node:child_process";
+import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
-import { runInNewContext } from "node:vm";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
+  evaluateWorkflowCondition,
+  evaluateWorkflow,
   readCiWorkflow,
   readWorkflowOutputs,
   requiredWorkflowStep,
-  evaluateWorkflow,
+  runWorkflowCommand,
   type WorkflowStep,
 } from "./ci-workflow.test-support.js";
 
-type Step = WorkflowStep & { "timeout-minutes"?: number };
 const job = readCiWorkflow().jobs["macos-swift"];
-const steps: Step[] = job.steps;
+const steps: WorkflowStep[] = job.steps;
 const temps = useAutoCleanupTempDirTracker(afterEach);
 const step = (name: string) => requiredWorkflowStep(steps, name);
 const clock = step("Start Swift cache clock");
@@ -21,106 +21,133 @@ const budget = step("Check Swift cache save budget");
 const packageSave = step("Save SwiftPM cache");
 const metadata = step("Record Swift build input timestamps");
 const buildSave = step("Save Swift build directory cache");
+const saves = [packageSave, metadata, buildSave];
 
-function runClockStep(owner: Step, now: number, started = "") {
-  const output = path.join(temps.make("swift-cache-budget-"), "output");
-  const code = owner.run?.match(/^python3 -I -S - <<'PYTHON'\n([\s\S]*)\nPYTHON\n?$/)?.[1];
-  const script = `import time\ntime.monotonic = lambda: ${now}\n${code}`;
-  const result = spawnSync("python3", ["-I", "-S", "-c", script], {
-    encoding: "utf8",
-    env: { ...process.env, CACHE_STARTED: started, GITHUB_OUTPUT: output },
+function runClockStep(owner: WorkflowStep, now: number, context: Context = {}) {
+  const cwd = temps.make("swift-cache-budget-");
+  const output = path.join(cwd, "output");
+  if (owner === metadata) {
+    mkdirSync(path.join(cwd, "apps/macos/.build"), { recursive: true });
+    symlinkSync(path.resolve("scripts"), path.join(cwd, "scripts"), "dir");
+  }
+  const code = owner.run!.replace(
+    "<<'PYTHON'",
+    `<<'PYTHON'\nimport time\ntime.time = time.monotonic = lambda: ${now}`,
+  );
+  const env = Object.fromEntries(
+    Object.entries(owner.env ?? {}).map(([key, expression]) => [
+      key,
+      String(evaluateWorkflow(expression, workflowContext(context))),
+    ]),
+  );
+  const result = runWorkflowCommand("bash", ["-e", "-c", code], {
+    cwd,
+    env: { ...process.env, ...env, GITHUB_OUTPUT: output },
   });
   expect(result.status, result.stderr).toBe(0);
   return readWorkflowOutputs(output);
 }
 
 type Context = Partial<
-  Record<"cacheMode" | "allowed" | "phase" | "primary" | "metadataOutcome", string> &
-    Record<"authorized" | "historical" | "hit" | "requiredPassed", boolean>
+  Record<"allowed" | "cutoff" | "minutes" | "started" | "phase" | "primary", string> &
+    Record<"authorized" | "historical" | "hit" | "packageHit", boolean> & {
+      eventName: "push" | "schedule" | "workflow_dispatch";
+      metadataOutcome: "success" | "failure" | "cancelled" | "skipped" | "";
+    }
 >;
-function selected(owner: Step, context: Context = {}) {
-  // These steps intentionally retain Actions' implicit success() condition.
+function workflowContext(context: Context) {
   const outputs = (value: Record<string, string>) => ({ outputs: value });
-  const result = runInNewContext((owner.if ?? "true").replace(/\.([a-zA-Z_][\w-]*)/g, '["$1"]'), {
-    needs: {
-      preflight: outputs({
-        cache_mode: context.cacheMode ?? "restore",
-        cache_write_allowed: String(context.authorized ?? true),
-      }),
-    },
+  return {
+    eventName: context.eventName ?? ("schedule" as const),
+    repository: "openclaw/openclaw",
+    runAttempt: 1,
+    preflightOutputs: { cache_write_allowed: String(context.authorized ?? true) },
     matrix: { phase: context.phase ?? "tests" },
     env: {
       MACOS_PRIMARY_PHASE: context.primary ?? "tests",
       HISTORICAL_TARGET: String(context.historical ?? false),
     },
     steps: {
-      "swift-cache-budget": outputs({ allowed: context.allowed ?? "true" }),
-      "swiftpm-cache": outputs({ "cache-hit": String(context.hit ?? false) }),
+      "swift-cache-clock": outputs({ started: context.started ?? "1000" }),
+      "swift-cache-budget": outputs({
+        allowed: context.allowed ?? "true",
+        build_cutoff: context.cutoff ?? "2500",
+      }),
+      "swiftpm-cache": outputs({ "cache-hit": String(context.packageHit ?? context.hit ?? false) }),
       "swift-build-cache": outputs({ "cache-hit": String(context.hit ?? false) }),
-      "record-swift-build-cache-metadata": { outcome: context.metadataOutcome ?? "success" },
+      "record-swift-build-cache-metadata": {
+        outputs: { minutes: context.minutes ?? "2" },
+        outcome:
+          context.metadataOutcome === "" ? undefined : (context.metadataOutcome ?? "success"),
+      },
     },
-  });
-  return context.requiredPassed !== false && Boolean(result);
+  };
+}
+function selected(owner: WorkflowStep, context: Context = {}) {
+  return evaluateWorkflowCondition(owner.if ?? "true", workflowContext(context));
 }
 
-it("bounds optional Swift cache writes after required artifacts", () => {
+it("bounds the optional cache tail after required Swift work", () => {
   expect(steps[0]).toBe(clock);
   expect(clock).toMatchObject({ "continue-on-error": true, "timeout-minutes": 1 });
-  const started = runClockStep(clock, 1234.5).started;
+  const outputs = runClockStep(clock, 1234.5);
+  const started = outputs.started;
   expect(started).toBe("1234.5");
-  expect(runClockStep(budget, 1235, started).allowed).toBe("true");
-  for (const name of [
-    "Swift test",
-    "Upload default-profile chat menu captures",
-    "Upload named-profile chat menu captures",
-    "Render isolated macOS health fixtures",
-    "Upload macOS health component renders",
-  ]) {
-    const required = step(name);
-    expect(steps.indexOf(required)).toBeLessThan(steps.indexOf(budget));
-    expect(required["continue-on-error"]).not.toBe(true);
-  }
-  expect(budget.env?.CACHE_STARTED).toBe("${{ steps.swift-cache-clock.outputs.started }}");
-  const jobTimeout = evaluateWorkflow(job["timeout-minutes"], {
+  expect(runClockStep(budget, 1235, { started }).allowed).toBe("true");
+  const tail = steps.slice(steps.indexOf(budget));
+  expect(steps.indexOf(step("Swift test"))).toBeLessThan(steps.indexOf(budget));
+  const minutes = tail.reduce((sum, owner) => {
+    expect(owner["continue-on-error"], owner.name).toBe(true);
+    const cap = owner["timeout-minutes"];
+    const limit = typeof cap === "number" ? cap : evaluateWorkflow(cap, workflowContext({}));
+    expect(limit, owner.name).toBeGreaterThan(0);
+    return sum + limit;
+  }, 0);
+  const timeout = evaluateWorkflow(job["timeout-minutes"], {
     preflightOutputs: { validation_tier: "main" },
     matrix: { phase: "tests" },
   });
-  expect(jobTimeout).toBe(30);
-  const tail = [budget, packageSave, metadata, buildSave];
-  expect(steps.slice(steps.indexOf(budget))).toEqual(tail);
-  let minutes = 0;
-  for (const owner of tail) {
-    expect(owner["continue-on-error"], owner.name).toBe(true);
-    expect(owner["timeout-minutes"], owner.name).toBeGreaterThan(0);
-    minutes += owner["timeout-minutes"]!;
-  }
-  expect(minutes).toBe(5);
-  expect(20 + minutes).toBeLessThanOrEqual(jobTimeout - 5);
+  expect(20 + minutes).toBeLessThanOrEqual(timeout - 5);
+  expect(
+    evaluateWorkflow(step("Swift test").env?.MACOS_SWIFT_JOB_DEADLINE, {
+      steps: { "swift-cache-clock": { outputs } },
+    }),
+  ).toBe(String(1234 + timeout * 60));
 });
 
 it.each([
-  [0, "1000", "true"],
-  [1199, "1000", "true"],
-  [1200, "1000", "false"],
-  [-1, "1000", "false"],
-  [1, "", "false"],
-  [1, "broken", "false"],
-  [1, "nan", "false"],
-  [1, "inf", "false"],
-])("admits elapsed %s / clock %s as %s", (elapsed, started, expected) => {
-  const allowed = runClockStep(budget, 1000 + elapsed, started).allowed;
-  expect(allowed).toBe(expected);
-  for (const owner of [packageSave, metadata, buildSave]) {
-    expect(selected(owner, { allowed }), owner.name).toBe(expected === "true");
-  }
-});
+  [1199, "1000", 65, true, 2],
+  [1200, "1000", 5, false, 2],
+  [23 * 60 + 43, "1000", 5, false, 1],
+  [23 * 60 + 43, "1000", 18, false, 0],
+  [24 * 60 + 53, "1000", null, false, 0],
+  [27 * 60 + 52, "1000", null, false, 0],
+  [-1, "1000", null, false, 0],
+  [1, "", null, false, 0],
+  [1, "broken", null, false, 0],
+  [1, "nan", null, false, 0],
+] as const)(
+  "budgets elapsed %s / clock %s / work seconds %s",
+  (elapsed, started, work, early, limit) => {
+    const now = 1000 + elapsed;
+    const { allowed, build_cutoff } = runClockStep(budget, now, { started });
+    const context = { allowed, cutoff: build_cutoff ?? "", packageHit: true };
+    expect(selected(packageSave, { ...context, packageHit: false })).toBe(early);
+    expect(selected(metadata, context)).toBe(work !== null);
+    const minutes = work === null ? "" : runClockStep(metadata, now + work, context).minutes;
+    const after = { ...context, minutes };
+    expect(selected(buildSave, after)).toBe(limit > 0);
+    if (limit) {
+      expect(evaluateWorkflow(buildSave["timeout-minutes"], workflowContext(after))).toBe(limit);
+    }
+  },
+);
 
-it.each([packageSave, metadata, buildSave])("guards $name cache writes", (owner) => {
+it.each(saves)("guards $name cache writes", (owner) => {
   for (const context of [
     { authorized: false },
-    { requiredPassed: false },
     { hit: true },
-    { allowed: "" },
+    { allowed: "", cutoff: "", minutes: "" },
   ]) {
     expect(selected(owner, context), JSON.stringify(context)).toBe(false);
   }
@@ -134,30 +161,29 @@ it("retains phase ownership and historical metadata compatibility", () => {
   expect(selected(buildSave, { primary: "release" })).toBe(true);
   expect(selected(metadata, { historical: true })).toBe(false);
   expect(selected(buildSave, { historical: true, metadataOutcome: "skipped" })).toBe(true);
-});
-
-it("requires successful current-target metadata", () => {
-  for (const outcome of ["failure", "cancelled", "skipped", ""]) {
-    expect(selected(buildSave, { metadataOutcome: outcome }), outcome).toBe(false);
+  for (const context of [
+    { eventName: "workflow_dispatch" },
+    { eventName: "workflow_dispatch", phase: "release" },
+    { historical: true },
+  ] as const) {
+    expect(runClockStep(budget, 1000 + 23 * 60, context)).toEqual({ allowed: "false" });
   }
 });
 
-it("keeps pinned cache restore/save ownership, paths, and primary keys", () => {
+it.each(["failure", "cancelled", "skipped", ""] as const)(
+  "refuses current metadata outcome %s",
+  (outcome) => {
+    expect(selected(buildSave, { metadataOutcome: outcome })).toBe(false);
+  },
+);
+
+it("saves the restored cache paths and primary keys", () => {
   for (const [restoreName, save] of [
     ["Restore SwiftPM cache", packageSave],
     ["Restore Swift build directory cache", buildSave],
   ] as const) {
     const restore = step(restoreName);
-    for (const phase of ["tests", "release", "packages"]) {
-      expect(selected(restore, { phase }), `${restoreName}: ${phase}`).toBe(
-        phase !== "packages" || save === packageSave,
-      );
-      expect(selected(restore, { phase, cacheMode: "off" })).toBe(false);
-    }
-    expect(restore.uses).toBe("actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
-    expect(save.uses).toBe("actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
     expect(save.with?.path).toBe(restore.with?.path);
     expect(save.with?.key).toBe(`\${{ steps.${restore.id}.outputs.cache-primary-key }}`);
   }
-  expect(metadata.run).toBe("python3 -I -S scripts/swift-build-cache-metadata.py record");
 });

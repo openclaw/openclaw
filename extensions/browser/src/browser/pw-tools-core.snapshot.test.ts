@@ -90,9 +90,11 @@ function makeNativeSnapshotLocator() {
 
 const mod = await import("./pw-tools-core.snapshot.js");
 
-const target = { cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
-function snapshot(options: Omit<Parameters<typeof mod.snapshotRoleViaPlaywright>[0], "cdpUrl">) {
-  return mod.snapshotRoleViaPlaywright({ cdpUrl: target.cdpUrl, ...options });
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
+function snapshot(
+  options: Omit<Parameters<typeof mod.snapshotRoleViaPlaywright>[0], "cdpUrl" | "cdpPolicy">,
+) {
+  return mod.snapshotRoleViaPlaywright({ cdpPolicy: {}, cdpUrl: target.cdpUrl, ...options });
 }
 function captureFailure() {
   let failure: unknown;
@@ -138,7 +140,8 @@ describe("pw-tools-core aria snapshot storage", () => {
     });
     expect(publishRefs).toHaveBeenCalledWith({
       page,
-      ...target,
+      cdpUrl: target.cdpUrl,
+      targetId: target.targetId,
       refs: {
         ax1: { role: "button", name: "OK", nth: 0, domMarker: true },
         ax2: { role: "button", name: "OK", nth: 1, domMarker: true },
@@ -275,6 +278,13 @@ describe("pw-tools-core aria snapshot storage", () => {
     expect(locator.count).toHaveBeenCalledOnce();
     expect(ariaSnapshot).not.toHaveBeenCalled();
     expect(page.evaluate).not.toHaveBeenCalled();
+    expect(publishRefs).toHaveBeenCalledExactlyOnceWith({
+      page,
+      cdpUrl: target.cdpUrl,
+      targetId: target.targetId,
+      refs: {},
+      mode: "role",
+    });
   });
 
   it("times out a stalled selector probe without publishing late refs", async () => {
@@ -410,7 +420,8 @@ describe("pw-tools-core aria snapshot storage", () => {
     expect(result.refs).toEqual({ e1: { role: "button", name: "Visible" } });
     expect(publishRefs).toHaveBeenLastCalledWith({
       page,
-      ...target,
+      cdpUrl: target.cdpUrl,
+      targetId: target.targetId,
       refs: { e1: { role: "button", name: "Visible" } },
       mode: "aria",
     });

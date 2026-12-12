@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../api/types.ts";
+import { nativeRuntime } from "../test-helpers/chat-model.ts";
 import {
   createNewSessionPageE2eSuite,
   installMockGateway,
@@ -46,13 +47,7 @@ function models(available = true, restoredLabel?: string): ModelCatalogEntry[] {
     runtimeChoices: restoredLabel ? [] : [choice],
   };
   if (!restoredLabel) {
-    model.agentRuntime = {
-      id: "openclaw",
-      source: "model",
-      cloudPlacementSupported: true,
-      cloudPlacementExecutionMode: "worker-turn",
-      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
-    };
+    model.agentRuntime = nativeRuntime();
   }
   return [model];
 }
@@ -179,8 +174,10 @@ suite.define(() => {
       expect(
         await page.locator('[data-value="runtime:agentsapi"]').getAttribute("aria-pressed"),
       ).toBe("true");
-      expect(await page.locator('[data-value="gateway"]').getAttribute("aria-disabled")).toBe(
-        "true",
+      const local = page.locator('[data-value="gateway"]');
+      expect(await local.getAttribute("aria-disabled")).toBe("true");
+      expect(await local.getAttribute("aria-description")).toBe(
+        "Choose a model that can run outside a hosted workspace to use this option.",
       );
     }));
 });

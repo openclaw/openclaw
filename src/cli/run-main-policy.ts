@@ -8,7 +8,9 @@ import {
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import type {
@@ -16,7 +18,7 @@ import type {
   resolveManifestCliCommandSurfaceOwner,
   resolveManifestToolOwner,
 } from "../plugins/manifest-command-aliases.runtime.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
+import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
 import { isSimpleCommandHelpInvocation, rewriteUpdateFlagArgv } from "./argv.js";
 import {
   resolveCliCommandPathPolicy,
@@ -27,26 +29,59 @@ import {
   consumeGatewayFastPathRootOptionToken,
   consumeGatewayRunOptionToken,
 } from "./gateway-run-argv.js";
-import { getCoreCliParentDefaultHelpCommands } from "./program/core-command-descriptors.js";
+import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
 
 export const TUI_REQUIRES_TTY =
   "OpenClaw TUI needs an interactive TTY. Use `openclaw agent --local ...` for automation.";
-const ROOT_HELP_ALIASES = new Set(["tools", "help"]);
+
+export function requireInteractiveTty(message: string): boolean {
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    return true;
+  }
+  console.error(message);
+  process.exitCode = 1;
+  return false;
+}
+
+const ROOT_HELP_ALIASES = new Set(["help"]);
 const SETUP_ONBOARD_CONFIGURE_HELP_COMMANDS = new Set(["setup", "onboard", "configure"]);
 const BARE_PARENT_DEFAULT_HELP_COMMANDS = new Set([
-  ...getCoreCliParentDefaultHelpCommands(),
+  ...getCoreCliCommandDescriptors()
+    .filter((descriptor) => descriptor.parentDefaultHelp)
+    .map((descriptor) => descriptor.name),
   ...getSubCliCommandMetadata()
     .filter((descriptor) => descriptor.parentDefaultHelp)
     .map((descriptor) => descriptor.name),
 ]);
+export async function loadCliStartupDotEnv(
+  invocation: ReturnType<typeof resolveCliArgvInvocation>,
+  loadGlobalEnv: boolean,
+): Promise<void> {
+  if (isRemoteAgentDispatchInvocation(invocation)) {
+    const { loadGatewayDispatchCliDotEnv } = await import("./gateway-dispatch-dotenv.js");
+    await loadGatewayDispatchCliDotEnv();
+  } else {
+    const { loadCliDotEnv } = await import("./dotenv.js");
+    loadCliDotEnv({ loadGlobalEnv });
+  }
+}
+
 export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
   const cwd = tryProcessCwd();
   if (cwd && existsSync(path.join(cwd, ".env"))) {
     return true;
   }
-  return loadGlobalEnv && existsSync(path.join(resolveStateDir(), ".env"));
+  if (!loadGlobalEnv) {
+    return false;
+  }
+  const stateEnvPath = path.join(resolveStateDir(), ".env");
+  if (existsSync(stateEnvPath)) {
+    return true;
+  }
+  const gatewayEnvPath = resolveGatewayDotEnvPath(stateEnvPath, resolveEffectiveHomeDir());
+  return gatewayEnvPath !== undefined && existsSync(gatewayEnvPath);
 }
 
 export function isGatewayRunFastPathArgv(argv: string[]): boolean {
@@ -88,10 +123,6 @@ export function isGatewayRunFastPathArgv(argv: string[]): boolean {
   }
 
   return sawGateway;
-}
-
-export function isRemoteAgentDispatchInvocation(argv: string[], primary: string | null): boolean {
-  return primary === "agent" && !argv.includes("--local");
 }
 
 export function isAgentExecInvocation(commandPath: string[]): boolean {

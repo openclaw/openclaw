@@ -72,6 +72,9 @@ export function resolveA2aOutboundPeer(
   const peerName = params.to.replace(/^a2a:/i, "").trim();
   const peer = account.config.peers?.[peerName];
   if (!peer?.url) {
+    // Both guards below depend only on loaded config, so no retry can succeed;
+    // the typed non-retryable rejection lets the delivery queue settle the send
+    // permanently instead of minting replay turns for a deterministic failure.
     throw new PlatformMessageNotDispatchedError(
       `peer ${peerName} has no url configured for outbound A2A`,
       { cause: undefined, retryable: false },
@@ -247,11 +250,19 @@ export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise
       generation,
     });
   }
+  const reportedTaskId = result.data.task?.id;
+  const normalizedTaskId = reportedTaskId?.trim().toLowerCase();
+  const deliveryId =
+    reportedTaskId &&
+    normalizedTaskId &&
+    !["unknown", "skipped", "suppressed"].includes(normalizedTaskId)
+      ? reportedTaskId
+      : messageId;
   return {
     to: params.to,
-    messageId: result.data.task?.id ?? messageId,
+    messageId: deliveryId,
     taskId,
-    reportedTaskId: result.data.task?.id,
+    reportedTaskId,
     contextId: result.data.task?.contextId ?? contextId,
   };
 }

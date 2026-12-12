@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { getOwedHarnessCompletionTask } from "../../agents/agent-harness-completion-recovery.js";
-import { resolveMessageReceiptPrimaryId } from "../../channels/message/receipt.js";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  resolveMessageReceiptPrimaryId,
+  resolveReceiptSourceId,
+} from "../../channels/message/receipt.js";
 import {
   ConversationDeliveryMissingError,
   markConversationDeliveryQueued,
@@ -29,6 +32,7 @@ import {
 import type { PendingFinalDeliverySettlementInput } from "../../config/sessions/session-pending-final-settlement.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import { resolveStateDir } from "../../config/state-dir.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   isSameOpenClawAgentDatabasePath,
@@ -40,8 +44,11 @@ import {
   resolveDeliveryQueueStateEnv,
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
+import { formatErrorMessage } from "../errors.js";
 import { isGatewayExternallySupervised } from "../gateway-supervision.js";
-import { SqliteWorkerError } from "../sqlite-worker-contract.js";
+import { wrapSqliteWorkerError } from "../sqlite-worker-contract.js";
+import { resolveSystemEventQueueKey } from "../system-event-ownership.js";
+import { enqueueSystemEvent } from "../system-events.js";
 import {
   countPhysicalOutboundSends,
   type OutboundDeliveryBatch as DeliveryEvidenceBatch,
@@ -49,10 +56,14 @@ import {
 } from "./deliver-types.js";
 import {
   captureDeliveryPlacementEvidence,
+  deliveryPlacementMatchesContext,
+  resolveDeliveryPlacementEvidence,
+  isConcreteDeliveryMessageId,
   type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
 import type { DurableDeliveryCompletion } from "./delivery-queue-types.js";
-import { normalizeTargetForProvider } from "./target-normalization.js";
+
+const log = createSubsystemLogger("outbound/delivery-completion");
 
 /** In-process locator captured before delivery preparation; never queue payload data. */
 export type ConversationDeliveryTarget = Pick<
@@ -153,11 +164,10 @@ export async function settlePendingFinalDelivery(
     identifiedResult?: OutboundDeliveryResult;
     batch?: DeliveryEvidenceBatch;
     /** Delivery has settled; durable queue owners must retain their receipt until ACK. */
-    clearAfterSettled?: { recoveryRunId?: string };
+    clearAfterSettled?: true;
   } = {},
 ): Promise<DurableDeliveryCompletionResult> {
   let settled: DurableDeliveryCompletionResult["state"] = "stale";
-  let wakeRecovery = false;
   const scope = {
     agentId: completion.agentId,
     sessionKey: completion.sessionKey,
@@ -174,7 +184,6 @@ export async function settlePendingFinalDelivery(
       ? {
           cleanup: {
             sessionKey: completion.sessionKey,
-            recoveryRunId: options.clearAfterSettled.recoveryRunId,
             now: Date.now(),
             preserveActivity: options.preserveActivity,
           },
@@ -182,7 +191,6 @@ export async function settlePendingFinalDelivery(
       : {}),
   };
   const authority = completion.sessionWriterDeliveryAuthority;
-  const claim = authority?.harnessCompletion;
   if (
     completion.agentId !== undefined &&
     authority?.agentId !== undefined &&
@@ -191,41 +199,24 @@ export async function settlePendingFinalDelivery(
     return { state: "stale" };
   }
   let refused = false;
-  let preimage: SessionEntry | undefined;
-  const hasCurrentClaim = (entry: SessionEntry | undefined, previous = entry) =>
-    !claim ||
-    Boolean(
-      entry &&
-      previous &&
-      entry.sessionId === completion.sessionId &&
-      entry.pendingFinalDelivery?.intentId === completion.intentId &&
-      entry.pendingFinalDelivery.deliveries?.some(({ id }) => id === completion.deliveryId) &&
-      authority &&
-      authority.sessionKey === completion.sessionKey &&
-      (authority.storePath === undefined || authority.storePath === completion.storePath) &&
-      claim.requesterSessionKey === completion.sessionKey &&
-      claim.sessionId === completion.sessionId &&
-      authority.expectedSessionId === completion.sessionId &&
-      (authority.agentId === undefined || authority.agentId === claim.requesterAgentId) &&
-      (completion.agentId === undefined ||
-        normalizeAgentId(claim.requesterAgentId) === normalizeAgentId(completion.agentId)) &&
-      (authority.expectedLifecycleRevision === undefined ||
-        authority.expectedLifecycleRevision === entry.lifecycleRevision) &&
-      (authority.expectedWriterRunId === undefined ||
-        authority.expectedWriterRunId === entry.activeWriterRunId) &&
-      getOwedHarnessCompletionTask(claim, previous),
-    );
   const evidence = (entry: SessionEntry | undefined): SessionActorDeliveryEvidence => ({
-    ...(claim ? { claim } : {}),
     result: resolvePendingFinalResultEvidence(options, entry?.pendingFinalDelivery?.context),
   });
   const live: SessionActorAuthority = {
     assertCurrent() {},
-    authorize(stage, facts) {
-      if (stage === "transaction" || !preimage) {
-        preimage = facts.entry;
-      }
-      if (!hasCurrentClaim(facts.entry, preimage)) {
+    authorize(_stage, facts) {
+      const entry = facts.entry;
+      if (
+        authority &&
+        (!entry ||
+          authority.sessionKey !== completion.sessionKey ||
+          (authority.storePath !== undefined && authority.storePath !== completion.storePath) ||
+          authority.expectedSessionId !== entry.sessionId ||
+          (authority.expectedLifecycleRevision !== undefined &&
+            authority.expectedLifecycleRevision !== entry.lifecycleRevision) ||
+          (authority.expectedWriterRunId !== undefined &&
+            authority.expectedWriterRunId !== entry.activeWriterRunId))
+      ) {
         refused = true;
         throw new Error("Pending final delivery authority was revoked");
       }
@@ -260,32 +251,83 @@ export async function settlePendingFinalDelivery(
       if (outcome.kind === "rolled-back" && (refused || outcome.reason === "stale-state")) {
         return;
       }
-      throw new SqliteWorkerError(
+      throw wrapSqliteWorkerError(
         outcome.error.message,
         outcome.kind === "unknown" ? "outcome-unknown" : "unavailable",
+        outcome.error,
       );
     }
     if (!("state" in outcome.value)) {
       throw new Error("Pending final delivery returned another settlement");
     }
     settled = outcome.value.state;
-    wakeRecovery = outcome.value.wakeRecovery;
     if (outcome.failure) {
       throw new Error(outcome.failure.message);
     }
   });
-  if (wakeRecovery) {
-    const { scheduleMainSessionRecoveryPendingTarget } =
-      await import("../../agents/main-session-recovery/main-session-recovery-owner-release.js");
-    scheduleMainSessionRecoveryPendingTarget({
-      ...(completion.agentId !== undefined ? { agentId: completion.agentId } : {}),
-      sessionId: completion.sessionId,
-      sessionKey: completion.sessionKey,
-      ...(options.stateDir !== undefined ? { stateDir: options.stateDir } : {}),
-      storePath: completion.storePath,
-    });
-  }
   return { state: settled };
+}
+
+export function resolveConfirmedDeliveryEvidence(
+  batch: DeliveryEvidenceBatch,
+  destination: Parameters<typeof deliveryPlacementMatchesContext>[1],
+): { canonicalTo?: string } | undefined {
+  if (batch.payloadCount <= 0 || batch.payloadOutcomes.length !== batch.payloadCount) {
+    return undefined;
+  }
+  const indices = new Set<number>();
+  let sent = false;
+  let canonicalTo: string | undefined;
+  for (const outcome of batch.payloadOutcomes) {
+    if (
+      !Number.isInteger(outcome.index) ||
+      outcome.index < 0 ||
+      outcome.index >= batch.payloadCount ||
+      indices.has(outcome.index)
+    ) {
+      return undefined;
+    }
+    indices.add(outcome.index);
+    if (outcome.status === "suppressed") {
+      if (
+        outcome.reason === "adapter_returned_no_send" ||
+        outcome.reason === "adapter_returned_no_identity"
+      ) {
+        return undefined;
+      }
+      continue;
+    }
+    if (
+      outcome.status !== "sent" ||
+      outcome.incompleteReason ||
+      outcome.results.length === 0 ||
+      (!outcome.reportedPlacement &&
+        !outcome.results.every((result) =>
+          isConcreteDeliveryMessageId(resolveReceiptSourceId(result)),
+        ))
+    ) {
+      return undefined;
+    }
+    const placements = outcome.reportedPlacement
+      ? [outcome.reportedPlacement]
+      : outcome.results.map((result) =>
+          captureDeliveryPlacementEvidence(result, destination.channel),
+        );
+    for (const placement of placements) {
+      const proof = resolveDeliveryPlacementEvidence(placement, destination);
+      if (
+        !proof ||
+        (canonicalTo !== undefined &&
+          proof.canonicalTo !== undefined &&
+          canonicalTo !== proof.canonicalTo)
+      ) {
+        return undefined;
+      }
+      canonicalTo ??= proof.canonicalTo;
+    }
+    sent = true;
+  }
+  return sent ? (canonicalTo !== undefined ? { canonicalTo } : {}) : undefined;
 }
 
 /** Keep contradictions until every physical send has been checked against captured routing. */
@@ -296,15 +338,9 @@ function resolvePendingFinalResultEvidence(
   if (!context?.channel || !context.to || !options.identifiedResult) {
     return undefined;
   }
-  const expectedTarget = normalizeTargetForProvider(context.channel, context.to);
+  const destination = { channel: context.channel, to: context.to, threadId: context.threadId };
   const matchesPlacement = (placement: DeliveryPlacementEvidence | undefined): boolean =>
-    !placement ||
-    (!placement.invalid &&
-      placement.channels.every((channel) => channel === context.channel) &&
-      placement.targets.every(
-        (target) => normalizeTargetForProvider(context.channel!, target) === expectedTarget,
-      ) &&
-      placement.threads.every((thread) => thread === String(context.threadId ?? "").trim()));
+    deliveryPlacementMatchesContext(placement, destination);
   const matches = (result: OutboundDeliveryResult): boolean =>
     result.channel === context.channel &&
     result.outcome !== "not_sent" &&
@@ -348,6 +384,38 @@ function readPlatformMessageId(result: OutboundDeliveryResult): string | undefin
   return receiptId ?? (result.messageId.trim() || undefined);
 }
 
+/**
+ * A plugin notice has no owner record to update; its owner is the posting plugin, which must
+ * still be loaded and enabled in this process. The returned check reads the live registry on
+ * each call, so recovery can repeat it synchronously right before transport I/O.
+ */
+export async function preparePluginNoticeOwnerCheck(pluginId: string): Promise<() => void> {
+  const [{ getActivePluginRegistry }, { isPluginRecordActive }] = await Promise.all([
+    import("../../plugins/runtime.js"),
+    import("../../plugins/registry-lifecycle.js"),
+  ]);
+  return () => {
+    const registry = getActivePluginRegistry();
+    const record = registry?.plugins.find((plugin) => plugin.id === pluginId);
+    if (!registry || !record || !isPluginRecordActive(registry, record)) {
+      throw new Error(`plugin "${pluginId}" that posted this notice is no longer active`);
+    }
+  };
+}
+
+async function pluginNoticeOwnerState(
+  completion: Extract<DurableDeliveryCompletion, { kind: "plugin-notice" }>,
+): Promise<DurableDeliveryCompletionResult> {
+  try {
+    (await preparePluginNoticeOwnerCheck(completion.pluginId))();
+    return { state: "queued" };
+  } catch (error) {
+    const rejectionError = formatErrorMessage(error);
+    log.warn(`Refusing a queued plugin notice: ${rejectionError}`);
+    return { state: "rejected", rejectionError };
+  }
+}
+
 /** Records queue ownership before either the live sender or recovery crosses platform I/O. */
 export async function markDurableDeliveryQueued(
   completion: DurableDeliveryCompletion,
@@ -357,6 +425,9 @@ export async function markDurableDeliveryQueued(
   stateContext?: DeliveryQueueStateContext,
   target?: ConversationDeliveryTarget,
 ): Promise<DurableDeliveryCompletionResult> {
+  if (completion.kind === "plugin-notice") {
+    return await pluginNoticeOwnerState(completion);
+  }
   return completion.kind === "pending-final"
     ? // The reply dispatcher may have claimed direct custody ("queued") before the
       // durable enqueue; both states still belong to this send attempt.
@@ -408,37 +479,54 @@ export async function settleDurableDelivery(
       : "platformSendStarted" in evidence && evidence.platformSendStarted
         ? "unknown"
         : "suppressed";
-  return completion.kind === "pending-final"
-    ? await settlePendingFinalDelivery(completion, state, undefined, {
-        stateDir,
-        stateContext,
-        ...("result" in evidence
-          ? { identifiedResult: evidence.result, batch: evidence.batch }
-          : {}),
-      })
-    : conversationResult(
-        completion,
-        (scope) => {
-          if ("result" in evidence) {
-            return markConversationDeliverySent(
-              scope,
-              completion.operationId,
-              readPlatformMessageId(evidence.result),
-            );
-          }
-          if ("rejectionError" in evidence) {
-            return markConversationDeliveryRejected(
-              scope,
-              completion.operationId,
-              evidence.rejectionError,
-            );
-          }
-          return evidence.platformSendStarted
-            ? markConversationDeliveryUnknown(scope, completion.operationId)
-            : markConversationDeliverySuppressed(scope, completion.operationId);
+  if (completion.kind === "plugin-notice") {
+    // The posting plugin keeps no delivery record; the queue row is the only state.
+    return { state };
+  }
+  if (completion.kind === "pending-final") {
+    const settled = await settlePendingFinalDelivery(completion, state, undefined, {
+      stateDir,
+      stateContext,
+      ...("result" in evidence ? { identifiedResult: evidence.result, batch: evidence.batch } : {}),
+    });
+    if ("rejectionError" in evidence && settled.state === "suppressed") {
+      // The transcript already holds the reply, so tell the next turn it never arrived.
+      // The intent context key dedupes settlement replays. Accepted edges: system events
+      // are in-memory, so a restart before the next turn loses this notice (the agent then
+      // behaves as before), and a session with 20 pending events refuses it.
+      enqueueSystemEvent(
+        `Your previous reply was not delivered: ${truncateUtf16Safe(evidence.rejectionError, 500)}`,
+        {
+          sessionKey: resolveSystemEventQueueKey(completion.sessionKey, completion.agentId),
+          contextKey: `pending-final-rejected:${completion.intentId}`,
         },
-        stateDir,
-        stateContext,
-        target,
       );
+    }
+    return settled;
+  }
+  return conversationResult(
+    completion,
+    (scope) => {
+      if ("result" in evidence) {
+        return markConversationDeliverySent(
+          scope,
+          completion.operationId,
+          readPlatformMessageId(evidence.result),
+        );
+      }
+      if ("rejectionError" in evidence) {
+        return markConversationDeliveryRejected(
+          scope,
+          completion.operationId,
+          evidence.rejectionError,
+        );
+      }
+      return evidence.platformSendStarted
+        ? markConversationDeliveryUnknown(scope, completion.operationId)
+        : markConversationDeliverySuppressed(scope, completion.operationId);
+    },
+    stateDir,
+    stateContext,
+    target,
+  );
 }

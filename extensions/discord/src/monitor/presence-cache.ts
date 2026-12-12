@@ -4,7 +4,7 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 /**
  * In-memory cache of Discord user presence data.
  * Populated by GUILD_CREATE snapshots and PRESENCE_UPDATE when GuildPresences is enabled.
- * Per-account maps are capped to prevent unbounded growth (#4948).
+ * Per-account maps are capped to prevent unbounded growth.
  */
 const MAX_PRESENCE_PER_ACCOUNT = 5000;
 const presenceCache = new Map<string, Map<string, GatewayPresenceUpdate>>();
@@ -37,12 +37,4 @@ export function clearPresences(accountId?: string): void {
     return;
   }
   presenceCache.clear();
-}
-
-export function presenceCacheSize(): number {
-  let total = 0;
-  for (const accountCache of presenceCache.values()) {
-    total += accountCache.size;
-  }
-  return total;
 }

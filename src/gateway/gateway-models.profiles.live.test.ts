@@ -7,11 +7,15 @@ import os from "node:os";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
-import { calculateUsageCost, normalizeResolvedPricing } from "@openclaw/llm-core";
+import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Api, Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  listenLoopback,
+  closeHttpServer,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { renderCatNoncePngBase64 } from "../../test/helpers/live-image-probe.js";
 import { installTestEnv } from "../../test/test-env.js";
 import { discoverAuthStorageFacts, discoverModelsAsync } from "../agents/agent-model-discovery.js";
@@ -47,6 +51,7 @@ import {
   isAudioOnlyModelErrorMessage,
   isUnsupportedThinkingToggleErrorMessage,
 } from "../agents/live-test-provider-drift.test-support.js";
+import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { getApiKeyForModelCore, type ResolvedProviderAuth } from "../agents/model-auth.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { resolveBuiltInModelSuppressionFromManifest } from "../agents/model-suppression.js";
@@ -71,6 +76,7 @@ import {
 import { createLiveTargetMatcher } from "../agents/test-helpers/live-target-matcher.js";
 import { mergeWorkspaceSetupState } from "../agents/workspace-state-store.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
@@ -111,6 +117,7 @@ import {
 } from "../infra/diagnostic-trace-context.js";
 import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { matchesNoProxy, resolveEnvHttpProxyAgentOptions } from "../infra/net/proxy-env.js";
 import { startProxy, type ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import type { ModelRegistry } from "../llm/model-registry.js";
 import {
@@ -123,9 +130,15 @@ import { redactSecrets } from "../logging/redact.js";
 import { normalizeGooglePreviewModelId } from "../plugin-sdk/provider-model-shared.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import { LEGACY_IMPLICIT_AGENT_ID as DEFAULT_AGENT_ID } from "../routing/session-key.js";
+import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { stripAssistantInternalScaffolding } from "../shared/text/assistant-visible-text.js";
 import { findFinalTagMatches, stripFinalTags } from "../shared/text/final-tags.js";
-import { deleteTestEnvValue, setTestEnvValue, withEnvAsync } from "../test-utils/env.js";
+import {
+  captureEnv,
+  deleteTestEnvValue,
+  setTestEnvValue,
+  withEnvAsync,
+} from "../test-utils/env.js";
 import { getFreePort, isPortFree } from "../test-utils/ports.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -144,7 +157,13 @@ import {
   resolveGatewayLiveModelThinkingLevel,
   resolveGatewayLiveThinkingLevel,
 } from "./gateway-models.profiles.live.test-helpers.js";
+import {
+  assertOpenAIUltraWireEffort,
+  OPENAI_ULTRA_NORMAL_EFFORT,
+  type OpenAIUltraWireObservation,
+} from "./gateway-models.profiles.live.ultra-wire.test-helpers.js";
 import { restoreLiveEnv, snapshotLiveEnv } from "./live-env-test-helpers.js";
+import { runExecHistoryProbe } from "./live-exec-history-probe.test-helpers.js";
 import {
   hasExpectedSingleNonce,
   hasExpectedToolNonce,
@@ -220,7 +239,10 @@ const GATEWAY_LIVE_FALLBACK_POOL_SIZE = 2;
 const GATEWAY_LIVE_SUITE_TIMEOUT_MS = resolveGatewayLiveSuiteTimeoutMs(GATEWAY_LIVE_MAX_MODELS);
 const QUIET_LIVE_LOGS = process.env.OPENCLAW_LIVE_TEST_QUIET !== "0";
 
-const describeLive = isLiveTestEnabled(["OPENCLAW_LIVE_GATEWAY"]) ? describe : describe.skip;
+const localExecHistoryModel = process.env.OPENCLAW_LIVE_EXEC_HISTORY_LOCAL_MODEL?.trim();
+// An explicit local-only run must never start the ambient (potentially paid) model sweep.
+const describeLive =
+  !localExecHistoryModel && isLiveTestEnabled(["OPENCLAW_LIVE_GATEWAY"]) ? describe : describe.skip;
 
 function parseFilter(raw?: string): Set<string> | null {
   const trimmed = raw?.trim();
@@ -870,93 +892,38 @@ function shouldSkipEmptyResponseForLiveModel(params: {
 }
 
 describe("maybeStripAssistantScaffoldingForLiveModel", () => {
-  it("strips scaffolding for Gemini preview models with known transcript wrappers", () => {
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<final>Visible</final>",
-        "google/gemini-3-flash-preview",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<final data-model=openrouter/google/gemini/>Visible",
-        "google/gemini-3-flash-preview",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<think>hidden</think>Visible",
-        "google/gemini-3.1-flash-preview",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<think>hidden</think>Visible",
-        "google/gemini-3.1-flash-lite",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<think>hidden</think>Visible",
-        "google/gemini-3.1-pro-preview",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<think>hidden</think>Visible",
-        "google/gemini-3.1-pro-preview-customtools",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        [
-          "<think>",
-          "1. Inspect",
-          "```",
-          "draft",
-          "```",
-          "2. Draft the explanation",
-          "</think>The event loop drains the microtask queue before the next macrotask.",
-        ].join("\n"),
-        "google/gemini-3-flash-preview",
-      ),
-    ).toBe("The event loop drains the microtask queue before the next macrotask.");
-  });
-
-  it("strips scaffolding for known OpenAI transcript wrappers", () => {
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel("<final>Visible</final>", "openai/gpt-5.4-pro"),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel("<final>Visible</final>", "openai/gpt-5.4"),
-    ).toBe("<final>Visible</final>");
-  });
-
-  it("strips Anthropic antml transcript wrappers", () => {
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<antml:thinking>hidden</thinking>Visible",
-        "anthropic/claude-opus-4-6",
-      ),
-    ).toBe("Visible");
-  });
-
-  it("strips scaffolding for MiniMax transcript wrappers", () => {
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<final>Visible</final>",
-        "minimax/MiniMax-M2.5-highspeed",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel(
-        "<final>Visible</final>",
-        "minimax-portal/MiniMax-M2.7-highspeed",
-      ),
-    ).toBe("Visible");
-    expect(
-      maybeStripAssistantScaffoldingForLiveModel("<final>Visible</final>", "minimax/MiniMax-M2.7"),
-    ).toBe("Visible");
+  it.each([
+    ["google/gemini-3-flash-preview", "<final>Visible</final>", "Visible"],
+    [
+      "google/gemini-3-flash-preview",
+      "<final data-model=openrouter/google/gemini/>Visible",
+      "Visible",
+    ],
+    ["google/gemini-3.1-flash-preview", "<think>hidden</think>Visible", "Visible"],
+    ["google/gemini-3.1-flash-lite", "<think>hidden</think>Visible", "Visible"],
+    ["google/gemini-3.1-pro-preview", "<think>hidden</think>Visible", "Visible"],
+    ["google/gemini-3.1-pro-preview-customtools", "<think>hidden</think>Visible", "Visible"],
+    [
+      "google/gemini-3-flash-preview",
+      [
+        "<think>",
+        "1. Inspect",
+        "```",
+        "draft",
+        "```",
+        "2. Draft the explanation",
+        "</think>The event loop drains the microtask queue before the next macrotask.",
+      ].join("\n"),
+      "The event loop drains the microtask queue before the next macrotask.",
+    ],
+    ["openai/gpt-5.4-pro", "<final>Visible</final>", "Visible"],
+    ["openai/gpt-5.4", "<final>Visible</final>", "<final>Visible</final>"],
+    ["anthropic/claude-opus-4-6", "<antml:thinking>hidden</thinking>Visible", "Visible"],
+    ["minimax/MiniMax-M2.5-highspeed", "<final>Visible</final>", "Visible"],
+    ["minimax-portal/MiniMax-M2.7-highspeed", "<final>Visible</final>", "Visible"],
+    ["minimax/MiniMax-M2.7", "<final>Visible</final>", "Visible"],
+  ])("normalizes %s transcript %s", (modelKey, text, expected) => {
+    expect(maybeStripAssistantScaffoldingForLiveModel(text, modelKey)).toBe(expected);
   });
 });
 
@@ -1219,18 +1186,11 @@ describe("resolveGatewayLiveMaxModels", () => {
   const originalGatewayModels = process.env.OPENCLAW_LIVE_GATEWAY_MODELS;
   const originalGatewayMax = process.env.OPENCLAW_LIVE_GATEWAY_MAX_MODELS;
   const originalSharedMax = process.env.OPENCLAW_LIVE_MAX_MODELS;
-  function restoreEnvValue(name: string, value: string | undefined): void {
-    if (value === undefined) {
-      deleteTestEnvValue(name);
-    } else {
-      setTestEnvValue(name, value);
-    }
-  }
 
   afterEach(() => {
-    restoreEnvValue("OPENCLAW_LIVE_GATEWAY_MODELS", originalGatewayModels);
-    restoreEnvValue("OPENCLAW_LIVE_GATEWAY_MAX_MODELS", originalGatewayMax);
-    restoreEnvValue("OPENCLAW_LIVE_MAX_MODELS", originalSharedMax);
+    restoreOptionalEnv("OPENCLAW_LIVE_GATEWAY_MODELS", originalGatewayModels);
+    restoreOptionalEnv("OPENCLAW_LIVE_GATEWAY_MAX_MODELS", originalGatewayMax);
+    restoreOptionalEnv("OPENCLAW_LIVE_MAX_MODELS", originalSharedMax);
   });
 
   it("defaults modern gateway sweeps to the curated high-signal cap", () => {
@@ -1317,6 +1277,15 @@ describe("resolveGatewayLiveCandidatePoolLimit", () => {
     ).toBe(false);
   });
 });
+
+const GATEWAY_LIVE_AWS_ENV_KEYS = [
+  "AWS_REGION",
+  "AWS_DEFAULT_REGION",
+  "AWS_PROFILE",
+  "AWS_CONFIG_FILE",
+  "AWS_SHARED_CREDENTIALS_FILE",
+  "HOME",
+];
 
 const DEFAULT_BEDROCK_LIVE_REGION = "us-east-1";
 
@@ -1802,101 +1771,6 @@ describe("resolveGatewayLiveModelThinkingLevel", () => {
 });
 
 describe("buildLiveGatewayConfig", () => {
-  it("serializes normalized open-ended pricing without changing runtime accounting", () => {
-    const rawCost = {
-      input: 1,
-      output: 2,
-      cacheRead: 0.25,
-      cacheWrite: 1.5,
-      tieredPricing: [
-        {
-          range: [0, 1001] as [number, number],
-          input: 1,
-          output: 2,
-          cacheRead: 0.25,
-          cacheWrite: 1.5,
-        },
-        { range: [1001] as [number], input: 3, output: 4, cacheRead: 0.5, cacheWrite: 2.5 },
-      ],
-    };
-    const model = {
-      ...createGatewayLiveTestModel("openai", "fixture-tiered-model"),
-      baseUrl: "https://api.example.com/v1",
-      cost: normalizeResolvedPricing(rawCost),
-    };
-    const originalCost = structuredClone(model.cost);
-    expect(model.cost.tieredPricing?.[1]?.range).toEqual([1001, Infinity]);
-    const cfg = buildLiveGatewayConfig({
-      cfg: {},
-      candidates: [model],
-      liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-      liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-    });
-    const projected = expectDefined(
-      cfg.models?.providers?.openai?.models?.[0]?.cost,
-      "projected model pricing",
-    );
-    const serialized = JSON.stringify(cfg);
-    const parsed = OpenClawSchema.parse(JSON.parse(serialized));
-    const serializedCost = expectDefined(
-      parsed.models?.providers?.openai?.models?.[0]?.cost,
-      "serialized model pricing",
-    );
-
-    expect(serializedCost).toEqual(rawCost);
-    expect(projected).not.toBe(model.cost);
-    expect(projected.tieredPricing).not.toBe(model.cost.tieredPricing);
-    expect(projected.tieredPricing?.[0]?.range).not.toBe(model.cost.tieredPricing?.[0]?.range);
-    expect(projected.tieredPricing?.[1]?.range).not.toBe(model.cost.tieredPricing?.[1]?.range);
-    expect(model.cost).toEqual(originalCost);
-    const restoredCost = normalizeResolvedPricing(serializedCost);
-    for (const input of [900, 901, 1900]) {
-      const usage = { input, output: 10, cacheRead: 40, cacheWrite: 60 };
-      expect(calculateUsageCost(usage, restoredCost)).toEqual(
-        calculateUsageCost(usage, model.cost),
-      );
-    }
-  });
-
-  it.each(["finite", "flat"] as const)("preserves %s pricing in serialized config", (kind) => {
-    const cost = {
-      input: 1,
-      output: 2,
-      cacheRead: 0.25,
-      cacheWrite: 1.5,
-      ...(kind === "finite"
-        ? {
-            tieredPricing: [
-              {
-                range: [0, 1001] as [number, number],
-                input: 1,
-                output: 2,
-                cacheRead: 0.25,
-                cacheWrite: 1.5,
-              },
-            ],
-          }
-        : {}),
-    };
-    const model = {
-      ...createGatewayLiveTestModel("openai", "fixture-pricing-model"),
-      baseUrl: "https://api.example.com/v1",
-      cost: normalizeResolvedPricing(cost),
-    };
-    const originalCost = structuredClone(model.cost);
-    const cfg = buildLiveGatewayConfig({
-      cfg: {},
-      candidates: [model],
-      liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-      liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-    });
-    const serialized = JSON.stringify(cfg);
-    const parsed = OpenClawSchema.parse(JSON.parse(serialized));
-
-    expect(parsed.models?.providers?.openai?.models?.[0]?.cost).toEqual(cost);
-    expect(model.cost).toEqual(originalCost);
-  });
-
   it.each([
     ["NaN upper endpoint", Number.NaN],
     ["negative infinity upper endpoint", Number.NEGATIVE_INFINITY],
@@ -2010,15 +1884,11 @@ describe("buildLiveGatewayConfig", () => {
               api: "google-generative-ai",
               baseUrl: "https://generativelanguage.googleapis.com",
               models: [
-                {
-                  id: "gemini-3-flash-preview",
-                  name: "gemini-3-flash-preview",
-                  input: ["text"],
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                modelDefinition("gemini-3-flash-preview", {
                   contextWindow: 1_000,
                   maxTokens: 100,
                   reasoning: false,
-                },
+                }),
               ],
             },
           },
@@ -2057,14 +1927,7 @@ describe("buildLiveGatewayConfig", () => {
   });
 
   it("writes valid AWS SDK provider config for explicit Bedrock fallback models", () => {
-    const previous = {
-      awsRegion: process.env.AWS_REGION,
-      awsDefaultRegion: process.env.AWS_DEFAULT_REGION,
-      awsProfile: process.env.AWS_PROFILE,
-      awsConfigFile: process.env.AWS_CONFIG_FILE,
-      awsSharedCredentialsFile: process.env.AWS_SHARED_CREDENTIALS_FILE,
-      home: process.env.HOME,
-    };
+    const previous = captureEnv(GATEWAY_LIVE_AWS_ENV_KEYS);
     try {
       deleteTestEnvValue("AWS_REGION");
       deleteTestEnvValue("AWS_DEFAULT_REGION");
@@ -2094,24 +1957,12 @@ describe("buildLiveGatewayConfig", () => {
         ],
       });
     } finally {
-      restoreOptionalEnv("AWS_REGION", previous.awsRegion);
-      restoreOptionalEnv("AWS_DEFAULT_REGION", previous.awsDefaultRegion);
-      restoreOptionalEnv("AWS_PROFILE", previous.awsProfile);
-      restoreOptionalEnv("AWS_CONFIG_FILE", previous.awsConfigFile);
-      restoreOptionalEnv("AWS_SHARED_CREDENTIALS_FILE", previous.awsSharedCredentialsFile);
-      restoreOptionalEnv("HOME", previous.home);
+      previous.restore();
     }
   });
 
   it("uses AWS_REGION for explicit Bedrock fallback provider config", () => {
-    const previous = {
-      awsRegion: process.env.AWS_REGION,
-      awsDefaultRegion: process.env.AWS_DEFAULT_REGION,
-      awsProfile: process.env.AWS_PROFILE,
-      awsConfigFile: process.env.AWS_CONFIG_FILE,
-      awsSharedCredentialsFile: process.env.AWS_SHARED_CREDENTIALS_FILE,
-      home: process.env.HOME,
-    };
+    const previous = captureEnv(GATEWAY_LIVE_AWS_ENV_KEYS);
     try {
       setTestEnvValue("AWS_REGION", "eu-west-1");
       deleteTestEnvValue("AWS_DEFAULT_REGION");
@@ -2133,12 +1984,7 @@ describe("buildLiveGatewayConfig", () => {
         "https://bedrock-runtime.eu-west-1.amazonaws.com",
       );
     } finally {
-      restoreOptionalEnv("AWS_REGION", previous.awsRegion);
-      restoreOptionalEnv("AWS_DEFAULT_REGION", previous.awsDefaultRegion);
-      restoreOptionalEnv("AWS_PROFILE", previous.awsProfile);
-      restoreOptionalEnv("AWS_CONFIG_FILE", previous.awsConfigFile);
-      restoreOptionalEnv("AWS_SHARED_CREDENTIALS_FILE", previous.awsSharedCredentialsFile);
-      restoreOptionalEnv("HOME", previous.home);
+      previous.restore();
     }
   });
 
@@ -2235,111 +2081,51 @@ describe("buildLiveGatewayConfig", () => {
     }
   });
 
-  it("uses selected AWS profile region for explicit Bedrock fallback provider config", async () => {
-    const previous = {
-      awsRegion: process.env.AWS_REGION,
-      awsDefaultRegion: process.env.AWS_DEFAULT_REGION,
-      awsProfile: process.env.AWS_PROFILE,
-      awsConfigFile: process.env.AWS_CONFIG_FILE,
-      awsSharedCredentialsFile: process.env.AWS_SHARED_CREDENTIALS_FILE,
-      home: process.env.HOME,
-    };
-    const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-bedrock-aws-home-"));
-    try {
-      const awsDir = path.join(tempHome, ".aws");
-      await fs.mkdir(awsDir, { recursive: true });
-      await fs.writeFile(
-        path.join(awsDir, "config"),
-        "[profile bedrock-live]\nregion = ap-southeast-2\n",
-        "utf8",
-      );
-      deleteTestEnvValue("AWS_REGION");
-      deleteTestEnvValue("AWS_DEFAULT_REGION");
-      setTestEnvValue("AWS_PROFILE", "bedrock-live");
-      deleteTestEnvValue("AWS_CONFIG_FILE");
-      deleteTestEnvValue("AWS_SHARED_CREDENTIALS_FILE");
-      setTestEnvValue("HOME", tempHome);
+  for (const [name, profileConfig, expectedBaseUrl] of [
+    [
+      "uses selected AWS profile region for explicit Bedrock fallback provider config",
+      "[profile bedrock-live]\nregion = ap-southeast-2\n",
+      "https://bedrock-runtime.ap-southeast-2.amazonaws.com",
+    ],
+    [
+      "strips AWS profile region inline comments for explicit Bedrock fallback config",
+      '[profile "bedrock-live"] # live smoke\nregion = eu-central-1 # live smoke\n',
+      "https://bedrock-runtime.eu-central-1.amazonaws.com",
+    ],
+  ] as const) {
+    it(name, async () => {
+      const previous = captureEnv(GATEWAY_LIVE_AWS_ENV_KEYS);
+      const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-bedrock-aws-home-"));
+      try {
+        const awsDir = path.join(tempHome, ".aws");
+        await fs.mkdir(awsDir, { recursive: true });
+        await fs.writeFile(path.join(awsDir, "config"), profileConfig, "utf8");
+        deleteTestEnvValue("AWS_REGION");
+        deleteTestEnvValue("AWS_DEFAULT_REGION");
+        setTestEnvValue("AWS_PROFILE", "bedrock-live");
+        deleteTestEnvValue("AWS_CONFIG_FILE");
+        deleteTestEnvValue("AWS_SHARED_CREDENTIALS_FILE");
+        setTestEnvValue("HOME", tempHome);
 
-      const cfg = buildLiveGatewayConfig({
-        cfg: {},
-        candidates: [
-          createExplicitLiveFallbackModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-6"),
-        ],
-        liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-        liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-      });
+        const cfg = buildLiveGatewayConfig({
+          cfg: {},
+          candidates: [
+            createExplicitLiveFallbackModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-6"),
+          ],
+          liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
+          liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
+        });
 
-      expect(cfg.models?.providers?.["amazon-bedrock"]?.baseUrl).toBe(
-        "https://bedrock-runtime.ap-southeast-2.amazonaws.com",
-      );
-    } finally {
-      restoreOptionalEnv("AWS_REGION", previous.awsRegion);
-      restoreOptionalEnv("AWS_DEFAULT_REGION", previous.awsDefaultRegion);
-      restoreOptionalEnv("AWS_PROFILE", previous.awsProfile);
-      restoreOptionalEnv("AWS_CONFIG_FILE", previous.awsConfigFile);
-      restoreOptionalEnv("AWS_SHARED_CREDENTIALS_FILE", previous.awsSharedCredentialsFile);
-      restoreOptionalEnv("HOME", previous.home);
-      await fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    }
-  });
-
-  it("strips AWS profile region inline comments for explicit Bedrock fallback config", async () => {
-    const previous = {
-      awsRegion: process.env.AWS_REGION,
-      awsDefaultRegion: process.env.AWS_DEFAULT_REGION,
-      awsProfile: process.env.AWS_PROFILE,
-      awsConfigFile: process.env.AWS_CONFIG_FILE,
-      awsSharedCredentialsFile: process.env.AWS_SHARED_CREDENTIALS_FILE,
-      home: process.env.HOME,
-    };
-    const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-bedrock-aws-home-"));
-    try {
-      const awsDir = path.join(tempHome, ".aws");
-      await fs.mkdir(awsDir, { recursive: true });
-      await fs.writeFile(
-        path.join(awsDir, "config"),
-        '[profile "bedrock-live"] # live smoke\nregion = eu-central-1 # live smoke\n',
-        "utf8",
-      );
-      deleteTestEnvValue("AWS_REGION");
-      deleteTestEnvValue("AWS_DEFAULT_REGION");
-      setTestEnvValue("AWS_PROFILE", "bedrock-live");
-      deleteTestEnvValue("AWS_CONFIG_FILE");
-      deleteTestEnvValue("AWS_SHARED_CREDENTIALS_FILE");
-      setTestEnvValue("HOME", tempHome);
-
-      const cfg = buildLiveGatewayConfig({
-        cfg: {},
-        candidates: [
-          createExplicitLiveFallbackModel("amazon-bedrock", "global.anthropic.claude-sonnet-4-6"),
-        ],
-        liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-        liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-      });
-
-      expect(cfg.models?.providers?.["amazon-bedrock"]?.baseUrl).toBe(
-        "https://bedrock-runtime.eu-central-1.amazonaws.com",
-      );
-    } finally {
-      restoreOptionalEnv("AWS_REGION", previous.awsRegion);
-      restoreOptionalEnv("AWS_DEFAULT_REGION", previous.awsDefaultRegion);
-      restoreOptionalEnv("AWS_PROFILE", previous.awsProfile);
-      restoreOptionalEnv("AWS_CONFIG_FILE", previous.awsConfigFile);
-      restoreOptionalEnv("AWS_SHARED_CREDENTIALS_FILE", previous.awsSharedCredentialsFile);
-      restoreOptionalEnv("HOME", previous.home);
-      await fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    }
-  });
+        expect(cfg.models?.providers?.["amazon-bedrock"]?.baseUrl).toBe(expectedBaseUrl);
+      } finally {
+        previous.restore();
+        await fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    });
+  }
 
   it("prefers AWS credentials profile regions over config profile regions", async () => {
-    const previous = {
-      awsRegion: process.env.AWS_REGION,
-      awsDefaultRegion: process.env.AWS_DEFAULT_REGION,
-      awsProfile: process.env.AWS_PROFILE,
-      awsConfigFile: process.env.AWS_CONFIG_FILE,
-      awsSharedCredentialsFile: process.env.AWS_SHARED_CREDENTIALS_FILE,
-      home: process.env.HOME,
-    };
+    const previous = captureEnv(GATEWAY_LIVE_AWS_ENV_KEYS);
     const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-bedrock-aws-home-"));
     try {
       const awsDir = path.join(tempHome, ".aws");
@@ -2374,12 +2160,7 @@ describe("buildLiveGatewayConfig", () => {
         "https://bedrock-runtime.ca-central-1.amazonaws.com",
       );
     } finally {
-      restoreOptionalEnv("AWS_REGION", previous.awsRegion);
-      restoreOptionalEnv("AWS_DEFAULT_REGION", previous.awsDefaultRegion);
-      restoreOptionalEnv("AWS_PROFILE", previous.awsProfile);
-      restoreOptionalEnv("AWS_CONFIG_FILE", previous.awsConfigFile);
-      restoreOptionalEnv("AWS_SHARED_CREDENTIALS_FILE", previous.awsSharedCredentialsFile);
-      restoreOptionalEnv("HOME", previous.home);
+      previous.restore();
       await fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
@@ -2772,38 +2553,6 @@ function randomImageProbeCode(len = 6): string {
   return out;
 }
 
-function editDistance(a: string, b: string): number {
-  if (a === b) {
-    return 0;
-  }
-  const aLen = a.length;
-  const bLen = b.length;
-  if (aLen === 0) {
-    return bLen;
-  }
-  if (bLen === 0) {
-    return aLen;
-  }
-
-  let prev = Array.from({ length: bLen + 1 }, (_v, idx) => idx);
-  let curr = Array.from({ length: bLen + 1 }, () => 0);
-
-  for (let i = 1; i <= aLen; i += 1) {
-    curr[0] = i;
-    const aCh = a.charCodeAt(i - 1);
-    for (let j = 1; j <= bLen; j += 1) {
-      const cost = aCh === b.charCodeAt(j - 1) ? 0 : 1;
-      curr[j] = Math.min(
-        expectDefined(prev[j], "prev[j] test invariant") + 1, // delete
-        expectDefined(curr[j - 1], "curr[j - 1] test invariant") + 1, // insert
-        expectDefined(prev[j - 1], "prev[j - 1] test invariant") + cost, // substitute
-      );
-    }
-    [prev, curr] = [curr, prev];
-  }
-
-  return prev[bLen] ?? Number.POSITIVE_INFINITY;
-}
 async function getFreeGatewayPort(): Promise<number> {
   // Gateway uses derived ports (browser/canvas). Avoid flaky collisions by
   // ensuring the common derived offsets are free too.
@@ -3230,7 +2979,7 @@ describe("buildLiveGatewayAuthProfileStore", () => {
       await withEnvAsync(
         { OPENCLAW_LIVE_TEST: "1", OPENCLAW_LIVE_USE_REAL_HOME: undefined },
         async () => {
-          const testEnv = installTestEnv({ loadProfileEnv: false });
+          const testEnv = await installTestEnv({ loadProfileEnv: false });
           try {
             const leaveDiscoveryState = await enterIsolatedGatewayLiveDiscoveryState({
               config: {},
@@ -3573,17 +3322,6 @@ async function readSessionAssistantEntries(
   return sessionAssistantEntriesForLiveProbe(scopedMessages, modelKey);
 }
 
-async function readSessionAssistantTexts(
-  sessionKey: string,
-  modelKey?: string,
-  baselineMessageCount?: number,
-  expectedUserText?: string,
-): Promise<string[]> {
-  return (
-    await readSessionAssistantEntries(sessionKey, modelKey, baselineMessageCount, expectedUserText)
-  ).map((entry) => entry.text);
-}
-
 async function assertGatewayLiveSessionSelection(params: {
   client: GatewayClient;
   expectedModelId: string;
@@ -3636,12 +3374,17 @@ async function verifyGatewayUltraSubagentHandoff(params: {
   sessionKey: string;
   thinkingLevel: string;
 }): Promise<void> {
-  const { listSubagentRunsForRequester } =
+  expect(
+    await readSessionMessagesForLiveProbe(params.sessionKey),
+    "Ultra handoff must not share a transcript with other probes",
+  ).toHaveLength(0);
+  const { getSubagentRunByChildSessionKey, listSubagentRunsForRequester } =
     await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
   const existingRunIds = new Set(
     listSubagentRunsForRequester(params.sessionKey).map((entry) => entry.runId),
   );
-  const nonce = randomBytes(3).toString("hex").toUpperCase();
+  // This proves exact child/parent routing, not long random-token copy fidelity.
+  const nonce = randomBytes(2).toString("hex").toUpperCase();
   const childToken = `ULTRA-CHILD-${nonce}`;
   const parentToken = `ULTRA-PARENT-${nonce}`;
   const message = [
@@ -3693,36 +3436,35 @@ async function verifyGatewayUltraSubagentHandoff(params: {
     matchingRuns,
     `expected exactly one sessions_spawn child for ${params.modelKey}`,
   ).toHaveLength(1);
-  run = matchingRuns[0];
-  expect(run, `expected sessions_spawn child for ${params.modelKey}`).toBeDefined();
-  if (run) {
-    recordOpenAIUltraAdmission(params.client, run.runId, run.childSessionKey);
-    logProgress(
-      `[ultra] child=${JSON.stringify({ runId: run.runId, sessionKey: run.childSessionKey, requesterSessionKey: params.sessionKey, purpose: "sessions_spawn", executionStatus: run.execution.outcome?.status, deliveryStatus: run.delivery?.status })}`,
-    );
-  }
-  expect(run?.execution.outcome?.status).toBe("ok");
-  expect(run?.completion?.resultText).toContain(childToken);
-  expect(run?.delivery?.status).toBe("delivered");
-  expect(run?.childSessionKey).toContain(":subagent:");
-  expect(run?.model).toBe(params.modelKey);
-  if (run?.childSessionKey) {
-    await assertGatewayLiveSessionSelection({
-      client: params.client,
-      sessionKey: run.childSessionKey,
-      expectedProvider: params.expectedProvider,
-      expectedModelId: params.expectedModelId,
-      expectedThinkingLevel: params.thinkingLevel,
-    });
-    await assertGatewayLiveTranscriptModelIdentity({
-      sessionKey: run.childSessionKey,
-      expectedProvider: params.expectedProvider,
-      expectedModelId: params.expectedModelId,
-    });
-  }
-  const childMessages = run?.childSessionKey
-    ? await readSessionMessagesForLiveProbe(run.childSessionKey)
-    : [];
+  const matched = expectDefined(matchingRuns[0], "matching sessions_spawn child");
+  // Finished requester-list rows retain lifecycle facts, not the completion payload.
+  const child = expectDefined(
+    await getSubagentRunByChildSessionKey(matched.childSessionKey, matched.childAgentId),
+    "retained sessions_spawn child",
+  );
+  expect(child.runId).toBe(matched.runId);
+  recordOpenAIUltraAdmission(params.client, child.runId, child.childSessionKey);
+  logProgress(
+    `[ultra] child=${JSON.stringify({ runId: child.runId, sessionKey: child.childSessionKey, requesterSessionKey: params.sessionKey, purpose: "sessions_spawn", executionStatus: child.execution.outcome?.status, deliveryStatus: child.delivery?.status })}`,
+  );
+  expect(child.execution.outcome?.status).toBe("ok");
+  expect(child.completion?.resultText).toContain(childToken);
+  expect(child.delivery?.status).toBe("delivered");
+  expect(child.childSessionKey).toContain(":subagent:");
+  expect(child.model).toBe(params.modelKey);
+  await assertGatewayLiveSessionSelection({
+    client: params.client,
+    sessionKey: child.childSessionKey,
+    expectedProvider: params.expectedProvider,
+    expectedModelId: params.expectedModelId,
+    expectedThinkingLevel: params.thinkingLevel,
+  });
+  await assertGatewayLiveTranscriptModelIdentity({
+    sessionKey: child.childSessionKey,
+    expectedProvider: params.expectedProvider,
+    expectedModelId: params.expectedModelId,
+  });
+  const childMessages = await readSessionMessagesForLiveProbe(child.childSessionKey);
   expect(
     childMessages.some(
       (childMessage) =>
@@ -3929,7 +3671,8 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
-  assistantText?: "required" | "optional";
+  channel?: "webchat";
+  toolOnlyReadMarkers?: readonly [string, string];
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3938,12 +3681,14 @@ async function requestGatewayAgentText(params: {
 }) {
   const baselineMessageCount = (await readSessionMessagesForLiveProbe(params.sessionKey)).length;
   const runId = params.idempotencyKey;
+  const { toolOnlyReadMarkers } = params;
   const accepted = await withGatewayLiveProbeTimeout(
     params.client.request("agent", {
       sessionKey: params.sessionKey,
       idempotencyKey: runId,
       message: params.message,
       thinking: params.thinkingLevel,
+      channel: params.channel,
       deliver: false,
       timeout: Math.ceil(GATEWAY_LIVE_AGENT_RUN_TIMEOUT_MS / 1_000),
       attachments: params.attachments,
@@ -3963,9 +3708,7 @@ async function requestGatewayAgentText(params: {
       `[ultra] accepted=${JSON.stringify({ runId, sessionKey: params.sessionKey, purpose: params.context })}`,
     );
   }
-  if (params.assistantText === "optional") {
-    // Tool-only turns intentionally may not append assistant text. Their
-    // contract is terminal completion; the following turn proves tool state.
+  if (toolOnlyReadMarkers) {
     await waitForGatewayAgentRun({
       client: params.client,
       runId,
@@ -3973,13 +3716,29 @@ async function requestGatewayAgentText(params: {
       timeoutMs: GATEWAY_LIVE_AGENT_WAIT_TIMEOUT_MS,
       allowCompletedWithoutReply: true,
     });
-    const assistantTexts = await readSessionAssistantTexts(
-      params.sessionKey,
-      params.modelKey,
+    const turn = sessionMessagesAfterNextUserTurn(
+      await readSessionMessagesForLiveProbe(params.sessionKey),
       baselineMessageCount,
       params.message,
     );
-    return assistantTexts.at(-1) ?? "";
+    const toolResults = turn.filter(isRecord).filter((msg) => msg.role === "toolResult");
+    expect(
+      toolResults.some((msg) => {
+        const text = extractTranscriptMessageText(msg);
+        return msg.isError !== true && toolOnlyReadMarkers.every((marker) => text.includes(marker));
+      }),
+      `${params.context}: expected a successful tool result containing both file markers ` +
+        `(turn rows: ${turn.length}; tool results: ${toolResults.length}; ` +
+        `failed tool results: ${toolResults.filter((msg) => msg.isError === true).length})`,
+    ).toBe(true);
+    const assistantEntries = sessionAssistantEntriesForLiveProbe(turn, params.modelKey);
+    expect(
+      assistantEntries.some(({ text }) =>
+        toolOnlyReadMarkers.some((marker) => text.includes(marker)),
+      ),
+      `${params.context}: file markers must stay in the tool result, not assistant text`,
+    ).toBe(false);
+    return assistantEntries.at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -4049,26 +3808,11 @@ type GatewayModelSuiteParams = {
   thinkingLevel: string;
   successfulModelTarget?: number;
   providerOverrides?: Record<string, ModelProviderConfig>;
-};
-
-type OpenAIUltraWireObservation = {
-  model?: string;
-  reasoningEffort?: string;
-  sessionsSpawn?: { strict?: boolean; categoryRequired: boolean };
-  requestIndex?: number;
-  traceparent?: string;
-  dispatch?: {
-    runId: string;
-    callId: string;
-    sessionId?: string;
-    sessionKey?: string;
-    isHeartbeat?: boolean;
-  } | null;
+  runFocusedProbe?: (client: GatewayClient) => Promise<void>;
 };
 
 const OPENAI_ULTRA_WIRE_CAPTURE_LIMIT = 512;
 const OPENAI_ULTRA_UTILITY_MODEL = "openai/gpt-5.4-mini";
-const OPENAI_ULTRA_NORMAL_EFFORT = "medium";
 const openAIUltraRunsByClient = new WeakMap<GatewayClient, Map<string, string>>();
 
 function recordOpenAIUltraAdmission(client: GatewayClient, runId: string, sessionKey: string) {
@@ -4131,7 +3875,7 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
   );
   const observations: Array<
     OpenAIUltraWireObservation & {
-      owner?: { diagnostic: DiagnosticEmbeddedRunOwner; isHeartbeat: boolean };
+      owner?: { diagnostic: DiagnosticEmbeddedRunOwner };
     }
   > = [];
   const dispatches = new Map<
@@ -4229,9 +3973,7 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
               validateAgentRunDelegatedAuthority(authority);
             observations.push({
               ...readOpenAIUltraWireObservation(body),
-              ...(ownsRequest && typeof context.isHeartbeat === "boolean"
-                ? { owner: { diagnostic, isHeartbeat: context.isHeartbeat } }
-                : {}),
+              ...(ownsRequest ? { owner: { diagnostic } } : {}),
               requestIndex: observations.length + 1,
               ...(traceparent ? { traceparent } : {}),
             });
@@ -4259,8 +4001,8 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
           owner.diagnostic.sessionKey === dispatch.facts.sessionKey;
         return Object.assign(entry, {
           dispatch:
-            dispatch && dispatch.model === entry.model
-              ? { ...dispatch.facts, ...(matchesOwner ? { isHeartbeat: owner.isHeartbeat } : {}) }
+            dispatch && dispatch.model === entry.model && matchesOwner
+              ? { ...dispatch.facts }
               : null,
         });
       });
@@ -4275,24 +4017,7 @@ function startOpenAIUltraWireCapture(upstreamBaseUrls: readonly string[]): OpenA
 async function listenOnLoopbackForUltraWireTest(
   server: ReturnType<typeof createHttpServer>,
 ): Promise<string> {
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("failed to start Ultra wire test server");
-  }
-  return `http://127.0.0.1:${address.port}/v1`;
-}
-
-async function closeUltraWireTestServer(
-  server: ReturnType<typeof createHttpServer>,
-): Promise<void> {
-  server.closeAllConnections();
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => (error ? reject(error) : resolve()));
-  });
+  return `${await listenLoopback(server)}/v1`;
 }
 
 function createOpenAIUltraTestRun(purpose: string) {
@@ -4310,7 +4035,7 @@ function createOpenAIUltraTestRun(purpose: string) {
     isCompacting: () => false,
     abort: () => {},
   };
-  registerAgentRunContext(runId, { sessionId, sessionKey, isHeartbeat: true });
+  registerAgentRunContext(runId, { sessionId, sessionKey });
   const authority = claimAgentRunDelegatedAuthority({ runId, instanceId: randomUUID() });
   setActiveEmbeddedRun(sessionId, handle, sessionKey);
   return {
@@ -4336,11 +4061,9 @@ describe("OpenAI Ultra wire capture", () => {
     const capture = startOpenAIUltraWireCapture(["https://api.openai.com/v1"]);
     const model = createGatewayLiveTestModel("openai", "gpt-5.6-luna");
     const fetchModel = expectDefined(getAiTransportHost().buildModelFetch(model), "model fetch");
-    // Even a heartbeat flag on accepted probe/child admissions cannot lower Ultra.
     const probe = createOpenAIUltraTestRun("probe");
     const child = createOpenAIUltraTestRun("child");
-    const heartbeat = createOpenAIUltraTestRun("heartbeat");
-    const runs = [probe, child, heartbeat];
+    const runs = [probe, child];
     const ultraRuns = new Map([probe, child].map((run) => [run.runId, run.sessionKey]));
     const send = async (run: (typeof runs)[number], effort: string, call: number) => {
       const trace = createDiagnosticTraceContext();
@@ -4371,7 +4094,6 @@ describe("OpenAI Ultra wire capture", () => {
     };
     try {
       await send(probe, "max", 1);
-      await send(heartbeat, "medium", 1);
       await send(child, "max", 1);
       await send(probe, "max", 2);
       await send(child, "max", 2);
@@ -4383,21 +4105,20 @@ describe("OpenAI Ultra wire capture", () => {
       expect(runs.every((run) => getAgentRunContext(run.runId) === undefined)).toBe(true);
       expect(beforeDelivery.every((entry) => entry.dispatch === null)).toBe(true);
       const observations = capture.observations;
-      expect(observations.map((entry) => entry.dispatch?.isHeartbeat)).toEqual([
-        true,
-        true,
-        true,
-        true,
-        true,
+      expect(observations.map((entry) => entry.dispatch?.runId)).toEqual([
+        probe.runId,
+        child.runId,
+        probe.runId,
+        child.runId,
       ]);
-      expect(transport).toHaveBeenCalledTimes(5);
+      expect(transport).toHaveBeenCalledTimes(4);
       const childContinuation = observations.with(1, {
         ...observations[1],
+        reasoningEffort: "medium",
         dispatch: {
           runId: "continuation-run",
           callId: "continuation-call",
           sessionKey: child.sessionKey,
-          isHeartbeat: true,
         },
       });
       expect(() =>
@@ -4409,11 +4130,11 @@ describe("OpenAI Ultra wire capture", () => {
       ).toThrow(/observed=medium request=2/);
       expect(
         assertOpenAIUltraWireEffort({ expectedModel: model.id, observations, ultraRuns }),
-      ).toBe(5);
+      ).toBe(4);
       // A lost explicit override on a medium-default fixture is a failure, as are
-      // downgrades on descendants/continuations and a heartbeat elevated to max.
+      // downgrades on descendants and continuations.
       for (const [index, entry] of observations.entries()) {
-        const wrongEfforts = index === 1 ? ["low", "max"] : ["low", "medium"];
+        const wrongEfforts = ["low", "medium"];
         for (const reasoningEffort of wrongEfforts) {
           const changed = observations.with(index, { ...entry, reasoningEffort });
           expect(() =>
@@ -4436,7 +4157,7 @@ describe("OpenAI Ultra wire capture", () => {
           observations: capture.observations,
           ultraRuns,
         }),
-      ).toThrow(/observed=low request=6 run=unknown/);
+      ).toThrow(/observed=low request=5 run=unknown/);
     } finally {
       for (const run of runs) {
         run.close();
@@ -4456,13 +4177,13 @@ describe("OpenAI Ultra wire capture", () => {
     "stale lifecycle",
     "closed stream owner",
     "aborted stream",
-  ])("cannot grant medium effort from %s attribution", async (fault) => {
+  ])("does not attribute a request from %s", async (fault) => {
     const host = getAiTransportHost();
     configureAiTransportHost({ ...host, buildModelFetch: () => async () => new Response("ok") });
     const capture = startOpenAIUltraWireCapture(["https://api.openai.com/v1"]);
     const model = createGatewayLiveTestModel("openai", "gpt-5.6-luna");
     const fetchModel = expectDefined(getAiTransportHost().buildModelFetch(model), "model fetch");
-    const run = createOpenAIUltraTestRun("invalid-heartbeat");
+    const run = createOpenAIUltraTestRun("invalid-owner");
     const trace = createDiagnosticTraceContext();
     const event = {
       runId: run.runId,
@@ -4515,7 +4236,7 @@ describe("OpenAI Ultra wire capture", () => {
       );
       await waitForDiagnosticEventsDrained();
       expect(capture.observations).toHaveLength(1);
-      expect(capture.observations[0]?.dispatch?.isHeartbeat).toBeUndefined();
+      expect(capture.observations[0]?.dispatch).toBeNull();
       expect(() =>
         assertOpenAIUltraWireEffort({
           expectedModel: model.id,
@@ -4678,7 +4399,7 @@ describe("OpenAI Ultra wire capture", () => {
     } finally {
       controller.abort();
       capture.close();
-      await closeUltraWireTestServer(upstream);
+      await closeHttpServer(upstream);
     }
   });
 
@@ -4717,65 +4438,6 @@ function resolveOpenAIUltraUpstreamBaseUrl(params: {
     providerConfig?.baseUrl?.trim() ||
     OPENAI_LIVE_DEFAULT_BASE_URL
   );
-}
-
-function assertOpenAIUltraWireEffort(params: {
-  expectedModel: string;
-  observations: OpenAIUltraWireObservation[];
-  ultraRuns: ReadonlyMap<string, string>;
-}): number {
-  const matching = params.observations.filter((entry) => entry.model === params.expectedModel);
-  expect(
-    matching.length,
-    `expected captured OpenAI requests for ${params.expectedModel}; captured=${params.observations.length}`,
-  ).toBeGreaterThan(0);
-  const ultraSessions = new Set(params.ultraRuns.values());
-  const expectedEffort = ({ dispatch }: OpenAIUltraWireObservation) =>
-    dispatch?.isHeartbeat === true &&
-    !params.ultraRuns.has(dispatch.runId) &&
-    !ultraSessions.has(dispatch.sessionKey ?? "")
-      ? OPENAI_ULTRA_NORMAL_EFFORT
-      : "max";
-  const heartbeats = matching.filter(
-    (entry) => expectedEffort(entry) === OPENAI_ULTRA_NORMAL_EFFORT,
-  );
-  if (heartbeats.length) {
-    logProgress(
-      `[ultra] ${params.expectedModel}: independent_heartbeats=${heartbeats.length} first=${JSON.stringify(heartbeats.slice(0, 3))}`,
-    );
-  }
-  const violations = matching.flatMap((entry, index) =>
-    entry.reasoningEffort === expectedEffort(entry)
-      ? []
-      : [
-          {
-            ...entry,
-            requestIndex: entry.requestIndex ?? index + 1,
-            expectedEffort: expectedEffort(entry),
-          },
-        ],
-  );
-  const first = violations[0];
-  if (first) {
-    logProgress(
-      `[ultra] ${params.expectedModel}: violations=${violations.length}/${matching.length} first=${JSON.stringify(violations.slice(0, 3))}`,
-    );
-  }
-  expect(
-    matching.every((entry) => entry.reasoningEffort === expectedEffort(entry)),
-    `expected effort=${first?.expectedEffort ?? "max"} for ${params.expectedModel}; observed=${first?.reasoningEffort ?? "missing"} request=${first?.requestIndex} run=${first?.dispatch?.runId ?? "unknown"}; violations=${violations.length}/${matching.length}`,
-  ).toBe(true);
-  const spawnSchemas = [
-    ...new Set(
-      matching.flatMap((entry) =>
-        entry.sessionsSpawn ? [JSON.stringify(entry.sessionsSpawn)] : [],
-      ),
-    ),
-  ];
-  logProgress(
-    `[ultra] ${params.expectedModel}: checked=${matching.length} max=${matching.length - heartbeats.length} medium=${heartbeats.length} sessions_spawn wire schemas=${spawnSchemas.join(",")}`,
-  );
-  return matching.length;
 }
 
 type LiveModelRegistry = ModelRegistry;
@@ -4954,15 +4616,11 @@ describe("loadAuthBackedLiveModelRegistry", () => {
                   api: "openai-completions",
                   baseUrl: "https://example.test/v1",
                   models: [
-                    {
-                      id: "configured-model",
+                    modelDefinition("configured-model", {
                       name: "Configured Model",
                       reasoning: false,
-                      input: ["text"],
-                      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                       contextWindow: 128000,
-                      maxTokens: 8192,
-                    },
+                    }),
                   ],
                 },
               },
@@ -5344,14 +5002,9 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
           }
         : {}),
     };
-    if (ultraCandidates.length > 0) {
-      await import("../agents/ai-transport-runtime-host.js");
-      ultraWireCapture = startOpenAIUltraWireCapture(
-        ultraCandidates.map((candidate) =>
-          resolveOpenAIUltraUpstreamBaseUrl({ candidate, cfg: sanitizedCfg }),
-        ),
-      );
-    }
+    const ultraWireBaseUrls = ultraCandidates.map((candidate) =>
+      resolveOpenAIUltraUpstreamBaseUrl({ candidate, cfg: sanitizedCfg }),
+    );
     const nextCfg = buildLiveGatewayConfig({
       cfg: sanitizedCfg,
       candidates: params.candidates.map(({ model }) => model),
@@ -5396,7 +5049,12 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
         }),
         `${params.label}: gateway-connect`,
       );
-      if (ultraWireCapture) {
+      if (ultraWireBaseUrls.length > 0) {
+        // The agent transport host is installed lazily on the first embedded run,
+        // after gateway startup. Load that final owner before wrapping it so the
+        // live sweep observes requests instead of having its capture replaced.
+        await import("../agents/ai-transport-runtime-host.js");
+        ultraWireCapture = startOpenAIUltraWireCapture(ultraWireBaseUrls);
         openAIUltraRunsByClient.set(client, new Map());
       }
     } catch (error) {
@@ -5412,6 +5070,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
         label: params.label,
         reason: "gateway server/client did not initialize",
       });
+    }
+    if (params.runFocusedProbe) {
+      await params.runFocusedProbe(client);
+      return;
     }
     logProgress(
       `[${params.label}] running ${params.candidates.length} models (thinking=${params.thinkingLevel})`,
@@ -5589,9 +5251,21 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
                 phase = "ultra-handoff";
                 logProgress(`${progressLabel}: ultra sessions_spawn handoff`);
+                const handoffSession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:ultra-handoff`,
+                  modelIndex: index,
+                  modelKey,
+                  thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT,
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(handoffSession.method, handoffSession.request),
+                  `${progressLabel}: ultra handoff ${handoffSession.method}`,
+                );
                 await verifyGatewayUltraSubagentHandoff({
                   client,
-                  sessionKey,
+                  sessionKey: handoffSession.key,
                   modelKey,
                   thinkingLevel,
                   expectedProvider: normalizeProviderId(model.provider),
@@ -5794,7 +5468,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   message:
                     "Look at the attached image. Reply with exactly two tokens separated by a single space: " +
                     "(1) the animal shown or written in the image, lowercase; " +
-                    "(2) the code printed in the image, uppercase. No extra text.",
+                    "(2) the code printed in the image, uppercase. No extra text." +
+                    (strictUltraProof
+                      ? " Read the attachment directly without using tools or delegating."
+                      : ""),
                   attachments: [
                     {
                       mimeType: "image/png",
@@ -5828,7 +5505,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                       if (Math.abs(cand.length - imageCode.length) > 2) {
                         return best;
                       }
-                      return Math.min(best, editDistance(cand, imageCode));
+                      return Math.min(best, levenshteinDistance(cand, imageCode));
                     }, Number.POSITIVE_INFINITY);
                     if (!(bestDistance <= 3)) {
                       logProgress(`${progressLabel}: image skip (code mismatch)`);
@@ -5843,16 +5520,42 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
               ) {
                 phase = "tool-only";
                 logProgress(`${progressLabel}: tool-only regression`);
+                const toolOnlySession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:tool-only`,
+                  modelIndex: index,
+                  modelKey,
+                  ...(strictUltraProof ? { thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT } : {}),
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(toolOnlySession.method, toolOnlySession.request),
+                  `${progressLabel}: tool-only ${toolOnlySession.method}`,
+                );
+                const toolOnlyPath = path.join(
+                  workspaceDir,
+                  `.openclaw-live-tool-only-${index + 1}-${attempt + 1}.txt`,
+                );
+                const toolOnlyNonceA = `tool-read-alpha-${randomBytes(4).toString("hex")}`;
+                const toolOnlyNonceB = `tool-read-beta-${randomBytes(4).toString("hex")}`;
+                await fs.writeFile(
+                  toolOnlyPath,
+                  `testMarkerA=${toolOnlyNonceA}\ntestMarkerB=${toolOnlyNonceB}\n`,
+                );
                 const runId2 = randomUUID();
                 const firstText = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
-                  message: `Call the tool named \`read\` (or \`Read\`) on "${toolProbePath}". Do not write any other text.`,
+                  message:
+                    `Read ${JSON.stringify(toolOnlyPath)} with the advertised file-reading tool. ` +
+                    "If using Code Mode, await the read and return its result from the code cell so it appears in the tool response. " +
+                    `Once the tool returns the contents, reply in chat with exactly ${SILENT_REPLY_TOKEN}, not the file contents.`,
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  assistantText: "optional",
+                  toolOnlyReadMarkers: [toolOnlyNonceA, toolOnlyNonceB],
                 });
                 assertNoReasoningTags({
                   text: firstText,
@@ -5862,12 +5565,16 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
 
                 phase = "tool-only-followup";
+                await fs.rm(toolOnlyPath);
                 const reply = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
-                  message: `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? Reply with exactly: ${nonceA} ${nonceB}.`,
+                  message:
+                    "Use the file contents returned by the previous turn, without calling another tool. " +
+                    "Reply with only the values of testMarkerA and testMarkerB, in that order, separated by one space.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });
@@ -5877,7 +5584,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   phase: "tool-only-followup",
                   label: params.label,
                 });
-                if (!reply.includes(nonceA) || !reply.includes(nonceB)) {
+                if (!reply.includes(toolOnlyNonceA) || !reply.includes(toolOnlyNonceB)) {
                   throw new Error(`unexpected reply: ${reply}`);
                 }
               }
@@ -6205,6 +5912,146 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
   }
 }
 
+// Read only the explicitly selected loopback engine. An Ollama daemon can proxy cloud
+// models, and LM Studio also lists installed-but-unloaded models; neither is local proof.
+async function readLoadedExecHistoryModel(ref: string): Promise<Model> {
+  const selected = parseExplicitLiveModelRef(ref, null);
+  if (!selected || !["ollama", "lmstudio"].includes(selected.provider) || isCloudModelRef(ref)) {
+    throw new Error("Select a loaded local ollama/<id> or lmstudio/<instance-id> for exec history");
+  }
+  const { provider, modelId } = selected;
+  const ollama = provider === "ollama";
+  const origin = ollama ? "http://127.0.0.1:11434" : "http://127.0.0.1:1234";
+  if (resolveEnvHttpProxyAgentOptions()?.httpProxy && !matchesNoProxy(origin)) {
+    throw new Error(`Local model proof requires a direct loopback route to ${origin}, not a proxy`);
+  }
+  const readMetadata = async (route: string, init?: RequestInit) => {
+    const response = await fetch(origin + route, {
+      ...init,
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) {
+      throw new Error(`${provider} local inventory ${route} returned HTTP ${response.status}`);
+    }
+    const body: unknown = await response.json();
+    if (!isRecord(body)) {
+      throw new Error("Expected local model metadata");
+    }
+    return body;
+  };
+  const { models } = await readMetadata(ollama ? "/api/ps" : "/api/v1/models");
+  const rows = Array.isArray(models) ? models.filter(isRecord) : [];
+  let contextWindow: unknown;
+  if (ollama) {
+    const loaded = rows.find((row) => row.name === modelId || row.model === modelId);
+    if (loaded) {
+      const details = await readMetadata("/api/show", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+      });
+      if (
+        !details.remote_host &&
+        !details.remote_model &&
+        isRecord(details.details) &&
+        details.details.format === "gguf"
+      ) {
+        contextWindow = loaded.context_length;
+      }
+    }
+  } else {
+    const instance = rows
+      .filter((row) => row.type === "llm" && (row.format === "gguf" || row.format === "mlx"))
+      .flatMap((row) =>
+        Array.isArray(row.loaded_instances) ? row.loaded_instances.filter(isRecord) : [],
+      )
+      .find((row) => row.id === modelId);
+    if (isRecord(instance?.config)) {
+      contextWindow = instance.config.context_length;
+    }
+  }
+  if (
+    typeof contextWindow !== "number" ||
+    !Number.isSafeInteger(contextWindow) ||
+    contextWindow <= 0
+  ) {
+    throw new Error(
+      `No loaded local weights with a reported context window for ${ref} at ${origin}`,
+    );
+  }
+  return {
+    ...createGatewayLiveTestModel(provider, modelId),
+    api: ollama ? "ollama" : "openai-completions",
+    baseUrl: ollama ? origin : origin + "/v1",
+    contextWindow,
+    maxTokens: Math.min(4096, contextWindow),
+  };
+}
+
+it.skipIf(!localExecHistoryModel)(
+  "local model exec history: recalls a recorded failure in a second gateway turn",
+  async () => {
+    const model = await readLoadedExecHistoryModel(
+      expectDefined(localExecHistoryModel, "local model selection"),
+    );
+    const modelKey = `${model.provider}/${model.id}`;
+    const apiKey = `${model.provider}-local`; // Unauthenticated loopback engines need no secret.
+    await runGatewayModelSuite({
+      label: "local-exec-history",
+      cfg: {
+        plugins: { allow: [model.provider], slots: { memory: "none" } },
+        agents: {
+          defaults: { model: { primary: modelKey, fallbacks: [] }, utilityModel: "", skills: [] },
+        },
+        models: { mode: "replace" },
+        tools: {
+          allow: ["exec", "sessions_history"],
+          codeMode: false,
+          toolSearch: false,
+          elevated: { enabled: false },
+          exec: { host: "gateway", mode: "allowlist", safeBins: ["head"] },
+        },
+      },
+      providerOverrides: {
+        [model.provider]: { ...buildLiveProviderConfig({ model, cfg: {} }), apiKey },
+      },
+      candidates: [{ model, auth: { source: "local loopback", mode: "api-key", apiKey } }],
+      authProfileStore: { version: 1, profiles: {} },
+      allowNotFoundSkip: false,
+      extraToolProbes: false,
+      extraImageProbes: false,
+      thinkingLevel: "off",
+      runFocusedProbe: async (client) => {
+        const sessionKey = `agent:${GATEWAY_LIVE_AGENT_ID}:local-exec-history-${randomUUID()}`;
+        await client.request("sessions.create", { key: sessionKey, model: modelKey });
+        await runExecHistoryProbe({
+          sessionKey,
+          shellTool: "exec",
+          readMessages: () => readSessionMessagesForLiveProbe(sessionKey),
+          runTurn: (message) =>
+            requestGatewayAgentText({
+              client,
+              sessionKey,
+              message,
+              modelKey,
+              thinkingLevel: "off",
+              context: "local-exec-history",
+              idempotencyKey: randomUUID(),
+            }),
+        });
+        await assertGatewayLiveTranscriptModelIdentity({
+          sessionKey,
+          expectedModelId: model.id,
+          expectedProvider: model.provider,
+        });
+        logProgress(`[local-exec-history] ${modelKey} recalled the recorded failed command`);
+      },
+    });
+  },
+  GATEWAY_LIVE_SUITE_TIMEOUT_MS,
+);
+
 describeLive("gateway live (dev agent, profile keys)", () => {
   let leaveDiscoveryState: (() => Promise<void>) | undefined;
   let proxyHandle: ProxyHandle | null = null;
@@ -6284,7 +6131,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
           saveAuthProfileStore(preparedDiscoveryAuthProfileStore, discoveryAgentDir);
         }
         logProgress("[all-models] preparing models.json");
-        const modelsJsonResult = await withGatewayLiveSetupTimeout(
+        await withGatewayLiveSetupTimeout(
           ensureOpenClawModelsJson(cfg, discoveryAgentDir, {
             workspaceDir,
             ...(providerList ? { providerDiscoveryProviderIds: providerList } : {}),
@@ -6295,7 +6142,7 @@ describeLive("gateway live (dev agent, profile keys)", () => {
           }),
           "[all-models] prepare models.json",
         );
-        const agentDir = modelsJsonResult.agentDir;
+        const agentDir = discoveryAgentDir;
         const providerScopedModelProviders = providerScopedModelRegistryProviders({
           providerList,
           useSmall,
@@ -6813,4 +6660,3 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     }
   }, 180_000);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

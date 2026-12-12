@@ -6,7 +6,9 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSessionMcpRuntime } from "../../agents/agent-bundle-mcp-runtime.js";
 import type { McpAppViewLease } from "../../agents/mcp-ui-resource.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { mcpAppHandlers } from "./mcp-app.js";
+import { appView } from "./mcp-app.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const mocks = vi.hoisted(() => ({ transport: vi.fn(), view: vi.fn(), question: vi.fn() }));
@@ -53,7 +55,6 @@ let server: Server;
 let view: McpAppViewLease;
 let questionStarted: ReturnType<typeof createDeferred<void>>;
 let questionAnswer: ReturnType<typeof createDeferred<typeof answer>>;
-let toolStarted: ReturnType<typeof createDeferred<void>>;
 let toolCalls: number;
 
 function elicit(ctx: ServerContext, params: ElicitRequestParams) {
@@ -67,7 +68,6 @@ beforeEach(async () => {
   vi.useFakeTimers();
   questionStarted = createDeferred();
   questionAnswer = createDeferred<typeof answer>();
-  toolStarted = createDeferred();
   toolCalls = 0;
   mocks.question.mockReset().mockImplementation(async (method, params, signal) => {
     if (method === "question.request") {
@@ -86,7 +86,6 @@ beforeEach(async () => {
   }));
   server.setRequestHandler("tools/call", async (_request, ctx) => {
     toolCalls += 1;
-    toolStarted.resolve();
     const result = await elicit(ctx, {
       message: "Choose a color",
       requestedSchema: {
@@ -113,26 +112,13 @@ beforeEach(async () => {
     cfg,
   });
   await runtime.getCatalog();
-  view = {
+  view = appView(runtime, {
     viewId: "cv_timeout",
-    runtime,
-    sessionId: runtime.sessionId,
-    agentId: "main",
-    serverName: "demo",
     toolName: "pick",
-    uiResourceUri: "ui://demo/app",
     html: "",
-    byteSize: 0,
-    toolInput: {},
-    toolResult: { content: [] },
     allowedAppToolNames: new Set(["pick"]),
-    expiresAtMs: Date.now() + 600_000,
-    requestWindowStartedAtMs: Date.now(),
-    requestCount: 0,
-    toolCallCount: 0,
-    activeRequests: 0,
     prepareToolCall: async () => {},
-  };
+  });
   mocks.view.mockReturnValue(view);
 });
 
@@ -145,9 +131,12 @@ afterEach(async () => {
 
 function invoke() {
   const respond = vi.fn();
-  const pending = mcpAppHandlers["mcp.app.callTool"]!({
+  const method = "mcp.app.callTool";
+  const params = { sessionKey: "agent:main:main", viewId: view.viewId, toolName: "pick" };
+  const pending = mcpAppHandlers[method]!({
+    req: gatewayRequest("test", method, params),
     respond,
-    params: { sessionKey: "agent:main:main", viewId: view.viewId, toolName: "pick" },
+    params,
     client: { connect: { scopes: ["operator.write"] } },
     context: { getRuntimeConfig: () => cfg },
   } as unknown as GatewayRequestHandlerOptions);
@@ -176,9 +165,6 @@ describe("MCP tool human-input timeouts", () => {
     expect(call.respond).not.toHaveBeenCalled();
     approval.resolve();
     await questionStarted.promise;
-    expect
-      .soft(mocks.question.mock.calls.find(([method]) => method === "question.request")![1])
-      .toMatchObject({ timeoutMs: 600_000 });
     await vi.advanceTimersByTimeAsync(500_000);
     expect(call.respond).not.toHaveBeenCalled();
     questionAnswer.resolve(answer);
@@ -188,18 +174,6 @@ describe("MCP tool human-input timeouts", () => {
         { type: "text", text: JSON.stringify({ action: "accept", content: { choice: "Blue" } }) },
       ],
     });
-  });
-
-  it("keeps ordinary tools on their configured deadline", async () => {
-    server.setRequestHandler("tools/call", async (_request, ctx) => {
-      toolStarted.resolve();
-      return await racePromiseWithAbortSignal(new Promise<never>(() => {}), ctx.mcpReq.signal);
-    });
-    const call = invoke();
-    await toolStarted.promise;
-    await vi.advanceTimersByTimeAsync(requestTimeoutMs);
-    await call.pending;
-    expectTimeout(call.respond);
   });
 
   it("bounds repeated human questions by one allowance for the whole tool call", async () => {

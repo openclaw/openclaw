@@ -1,14 +1,45 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, Errored, Loading, onSettled, Show } from "solid-js";
+import {
+  isStaleChunkImportError,
+  retryStaleChunkReloadWhenReachable,
+} from "../../app/stale-chunk-reload.ts";
+import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
+import { registerBoardEnglish } from "../../i18n/locales/en-board.ts";
 import type { BoardWidget } from "../../lib/board/types.ts";
 import type { BoardWidgetAppViewState } from "../../lib/board/view-types.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { McpAppView } from "../mcp-app-view-lazy.ts";
+import { LazyViewError } from "../solid/lazy-view-error.tsx";
+
+registerEnglishCatalog(registerBoardDocumentEnglish);
+
+registerEnglishCatalog(registerBoardEnglish);
 
 type ReadyAppView = Extract<BoardWidgetAppViewState, { status: "ready" }>;
-type RetiringAppView = HTMLElement & {
-  teardown?: () => Promise<void>;
-  restartAfterTeardown?: () => void;
-};
+
+function McpAppLoadError(props: { error: unknown; active: boolean; reset: () => void }) {
+  let connected = true;
+  onSettled(() => () => {
+    connected = false;
+  });
+  const retry = async () => {
+    const reloading =
+      isStaleChunkImportError(props.error) &&
+      (await retryStaleChunkReloadWhenReachable({ canReload: () => connected && props.active }));
+    if (connected && props.active && !reloading) {
+      props.reset();
+    }
+  };
+  return (
+    <LazyViewError
+      error={props.error}
+      stale={isStaleChunkImportError(props.error)}
+      subtitle={t("board.widget.kindMcp")}
+      onRetry={() => void retry()}
+    />
+  );
+}
 
 export function BoardMcpAppContent(props: {
   accessNotice: SolidJSX.Element;
@@ -25,62 +56,83 @@ export function BoardMcpAppContent(props: {
   retired?: () => void;
   viewRef: (element: HTMLElementTagNameMap["mcp-app-view"] | undefined) => void;
 }) {
-  let element: RetiringAppView | undefined;
+  let element: HTMLElementTagNameMap["mcp-app-view"] | undefined;
+  let pane!: HTMLDivElement;
+  let retryButton: HTMLButtonElement | undefined;
   let generation = 0;
-  const [presented, setPresented] = createSignal<ReadyAppView | undefined>(undefined, {
+  const [presented, setPresented] = createSignal<ReadyAppView | "stale" | undefined>(undefined, {
     ownedWrite: true,
   });
+  const presentedView = () => {
+    const value = presented();
+    return value === "stale" ? undefined : value;
+  };
   createEffect(
     () => {
       const view = props.appView;
-      return view?.status === "ready" &&
+      if (
+        view?.status === "ready" &&
         view.expiresAtMs > Date.now() &&
         (!props.active || props.nearVisible)
-        ? view
-        : undefined;
+      ) {
+        return view;
+      }
+      return props.nearVisible && view?.status === "stale" ? "stale" : undefined;
     },
     (next) => {
       const current = ++generation;
-      if (next) {
+      if (next && next !== "stale") {
+        if (props.active && retryButton?.matches(":focus")) {
+          pane.focus({ preventScroll: true });
+        }
         setPresented(next);
-        element?.restartAfterTeardown?.();
+        element?.restartAfterTeardown();
         return;
       }
-      const retirement = element?.teardown?.();
+      const retirement = element?.teardown();
       if (retirement) {
         void retirement.then(() => {
           if (current === generation) {
-            setPresented(undefined);
+            setPresented(next);
             props.retired?.();
           } else {
-            element?.restartAfterTeardown?.();
+            element?.restartAfterTeardown();
           }
         });
       } else {
-        setPresented(undefined);
+        setPresented(next);
         props.retired?.();
       }
     },
   );
-  onCleanup(() => {
-    generation += 1;
-    props.viewRef(undefined);
+  onSettled(() => {
+    // Preserve preloading before the lease arrives; Errored owns a failed read when rendered.
+    void McpAppView.preload().catch(() => undefined);
+    return () => {
+      generation += 1;
+      props.viewRef(undefined);
+    };
   });
-  const Loading = () => (
+  const McpAppLoading = () => (
     <div class="board-widget__app-loading" data-test-id="board-mcp-app-loading">
       {t("board.widget.appLoading")}
     </div>
   );
   return (
-    <div class="board-widget__mcp-app">
+    <div
+      ref={(node) => {
+        pane = node;
+      }}
+      class="board-widget__mcp-app"
+      role="group"
+      aria-label={props.widget.title || props.widget.name}
+      tabindex={-1}
+    >
       {props.accessNotice}
       <Show
-        when={presented()}
+        when={presentedView()}
         fallback={
-          <Show
-            when={props.nearVisible && props.appView?.status === "stale"}
-            fallback={<Loading />}
-          >
+          <Show when={presented() === "stale"} fallback={<McpAppLoading />}>
             <div class="board-widget__stale" data-test-id="board-mcp-app-stale">
               <strong>{t("board.widget.appStaleTitle")}</strong>
               <span>{t("board.widget.appStaleDetail")}</span>
@@ -88,8 +140,15 @@ export function BoardMcpAppContent(props: {
                 <button
                   class="btn btn--small btn--primary"
                   type="button"
-                  disabled={props.loading}
-                  onClick={() => props.retry()}
+                  ref={(node) => {
+                    retryButton = node;
+                  }}
+                  aria-disabled={props.loading ? "true" : undefined}
+                  onClick={() => {
+                    if (!props.loading) {
+                      props.retry();
+                    }
+                  }}
                 >
                   {t("board.widget.retry")}
                 </button>
@@ -107,19 +166,27 @@ export function BoardMcpAppContent(props: {
         }
       >
         {(ready) => (
-          <mcp-app-view
-            ref={(node) => {
-              element = node;
-              props.viewRef(node);
-            }}
-            class="board-widget__mcp-app-view"
-            prop:sessionKey={props.sessionKey}
-            prop:viewId={ready().viewId}
-            prop:fillContainer={true}
-            prop:surface="board"
-            title={props.widget.title || props.widget.name}
-            onOpenclaw-mcp-app-view-expired={() => props.expired()}
-          />
+          <Errored
+            fallback={(error, reset) => (
+              <McpAppLoadError error={error()} active={props.active} reset={reset} />
+            )}
+          >
+            <Loading fallback={<McpAppLoading />}>
+              <McpAppView
+                ref={(node) => {
+                  element = node;
+                  props.viewRef(node);
+                }}
+                class="board-widget__mcp-app-view"
+                sessionKey={props.sessionKey}
+                viewId={ready().viewId}
+                fillContainer={true}
+                surface="board"
+                title={props.widget.title || props.widget.name}
+                onOpenclaw-mcp-app-view-expired={() => props.expired()}
+              />
+            </Loading>
+          </Errored>
         )}
       </Show>
     </div>

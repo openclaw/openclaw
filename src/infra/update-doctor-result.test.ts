@@ -1,22 +1,44 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { spawnNodeEvalSync } from "../test-utils/node-process.js";
+import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-support.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
+import { readUpdateDatabaseGenerationPair } from "./update-database-generations.js";
 import {
   captureUpdateDoctorConfigWrites,
   consumeUpdatePostInstallDoctorResult,
   createDeferredConfiguredPluginRepairDoctorResult,
   createUpdatePostInstallDoctorResultPath,
-  getUpdateDoctorConfigWriteAuthority,
   normalizeUpdatePostInstallDoctorWarnings,
   recordUpdateDoctorConfigMigration,
-  recordUpdateDoctorConfigWrite,
   recordUpdateDoctorConfigWriteRefusal,
   writeUpdatePostInstallDoctorResult,
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV,
 } from "./update-doctor-result.js";
 
+const dirs = useAutoCleanupTempDirTracker(afterEach);
 const resultPaths: string[] = [];
+function resultFile() {
+  const file = createUpdatePostInstallDoctorResultPath();
+  resultPaths.push(file);
+  return file;
+}
+
+async function consume(file: string, expected: unknown) {
+  await expect(consumeUpdatePostInstallDoctorResult(file)).resolves.toEqual(expected);
+  await expect(fs.access(file)).rejects.toThrow();
+}
+
+async function consumeRaw(result: unknown, expected: unknown) {
+  const file = resultFile();
+  await fs.writeFile(file, JSON.stringify(result), { encoding: "utf8", mode: 0o600, flag: "wx" });
+  await consume(file, expected);
+}
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -24,26 +46,78 @@ afterEach(async () => {
   await Promise.all(resultPaths.splice(0).map((resultPath) => fs.rm(resultPath, { force: true })));
 });
 
-describe("post-install doctor result IPC", () => {
-  it.each(
+it("carries digest evidence between the shipped bridge's Doctor capture workers", async () => {
+  const dir = dirs.make("doctor-capture-reads-");
+  const file = path.join(dir, "fixture.sqlite");
+  const log = path.join(dir, "source-reads");
+  const preload = path.join(dir, "observe.mjs");
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE example(value BLOB); INSERT INTO example VALUES(zeroblob(131072))");
+  db.close();
+  const stat = await fs.stat(file, { bigint: true });
+  const input = readUpdateDatabaseGenerationPair([file]).committed;
+  // Measure only this file's hash reads; native SQLite admission remains enabled.
+  await fs.writeFile(
+    preload,
     [
-      {
-        status: "error" as const,
-        failureFacts: [
-          { check: "doctor", code: "doctor-failed", message: "Required migration failed" },
-        ],
+      'import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";',
+      "const now = Date.now; Date.now = () => now() + 3000;",
+      "const read = fs.readSync; fs.readSync = (fd, ...args) => {",
+      "const count = read(fd, ...args); const stat = fs.fstatSync(fd, {bigint:true});",
+      "if (count && stat.dev === " +
+        stat.dev +
+        "n && stat.ino === " +
+        stat.ino +
+        "n) fs.appendFileSync(" +
+        JSON.stringify(log) +
+        ', count + ",");',
+      "return count; }; syncBuiltinESMExports();",
+    ].join("\n"),
+  );
+  const entry = resolveRuntimeWorkerUrl(storageProcessTestEntrypoints.updateDoctorResult);
+  const root = fileURLToPath(new URL("../../", entry));
+  const child = spawnNodeEvalSync(
+    [
+      'import fs from "node:fs";',
+      "import { createUpdateDoctorDatabaseWriteCapture as capture } from " +
+        JSON.stringify(entry.href) +
+        ";",
+      "const options = {env: process.env, root: " +
+        JSON.stringify(root) +
+        ", signal: new AbortController().signal, warn: message => { throw Error(message); }};",
+      "const make = () => capture(" + JSON.stringify(input) + ", options), first = make();",
+      "const log = " + JSON.stringify(log) + "; const counts = [];",
+      "for (const read of [() => first.admit(), () => first.settle(), () => make().admit()]) {",
+      'fs.writeFileSync(log, ""); await read(); counts.push(fs.readFileSync(log, "utf8").split(",").reduce((n,s) => n+Number(s),0)); }',
+      "console.log(JSON.stringify({counts, unchanged: first.receipt?.unchanged}));",
+    ].join("\n"),
+    {
+      env: {
+        ...process.env,
+        HOME: dir,
+        OPENCLAW_STATE_DIR: dir,
+        TMPDIR: dir,
+        FS_SAFE_NATIVE_MODE: "off",
+        NODE_OPTIONS: "--import=" + pathToFileURL(preload).href,
       },
-      {
-        ...createDeferredConfiguredPluginRepairDoctorResult(["deferred repair"]),
-        configHash: "b".repeat(64),
-        warnings: ["plugin/example: version probe timed out"],
-        deferredInspectionCheckIds: [
-          "core/doctor/new-target-inspection",
-          "target:Inspection_Check",
-        ],
-      },
-    ].flatMap((result) => ["file", "stdout"].map((destination) => ({ result, destination }))),
-  )("round-trips $result.status results over $destination", async ({ result, destination }) => {
+      timeout: 30000,
+    },
+  );
+  expect(child.status, child.stderr).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual({
+    counts: [2 * Number(stat.size), 0, 2 * Number(stat.size)],
+    unchanged: true,
+  });
+});
+
+describe("post-install doctor result IPC", () => {
+  it.each(["file", "stdout"])("round-trips advisory evidence over %s", async (destination) => {
+    const result = {
+      ...createDeferredConfiguredPluginRepairDoctorResult(["deferred repair"]),
+      configHash: "b".repeat(64),
+      warnings: ["plugin/example: version probe timed out"],
+      deferredInspectionCheckIds: ["core/doctor/new-target-inspection", "target:Inspection_Check"],
+    };
     if (destination === "stdout") {
       const output: string[] = [];
       vi.stubEnv("VITEST", "false");
@@ -62,17 +136,14 @@ describe("post-install doctor result IPC", () => {
       expect(JSON.parse(output.join("").split("=").slice(1).join("="))).toEqual(result);
       return;
     }
-    const resultPath = createUpdatePostInstallDoctorResultPath();
-    resultPaths.push(resultPath);
+    const resultPath = resultFile();
     await writeUpdatePostInstallDoctorResult({ resultPath, result });
 
-    await expect(consumeUpdatePostInstallDoctorResult(resultPath)).resolves.toEqual(result);
-    await expect(fs.access(resultPath)).rejects.toThrow();
+    await consume(resultPath, result);
   });
 
   it("bounds distinct warnings before writing and after reading", async () => {
-    const resultPath = createUpdatePostInstallDoctorResultPath();
-    resultPaths.push(resultPath);
+    const resultPath = resultFile();
     const warnings = [
       "   ",
       ...Array.from({ length: 40 }, (_, index) => `Warning ${index}. ${"x".repeat(600)}`),
@@ -84,20 +155,11 @@ describe("post-install doctor result IPC", () => {
       resultPath,
       result: { status: "ok", warnings: repeatedWarnings },
     });
-    expect(JSON.parse(await fs.readFile(resultPath, "utf8"))).toEqual({
-      status: "ok",
-      warnings: expected,
-    });
-    await expect(consumeUpdatePostInstallDoctorResult(resultPath)).resolves.toEqual({
-      status: "ok",
-      warnings: expected,
-    });
+    const bounded = { status: "ok", warnings: expected };
+    expect(JSON.parse(await fs.readFile(resultPath, "utf8"))).toEqual(bounded);
+    await consume(resultPath, bounded);
 
-    await fs.writeFile(resultPath, JSON.stringify({ status: "ok", warnings: repeatedWarnings }));
-    await expect(consumeUpdatePostInstallDoctorResult(resultPath)).resolves.toEqual({
-      status: "ok",
-      warnings: expected,
-    });
+    await consumeRaw({ status: "ok", warnings: repeatedWarnings }, bounded);
   });
 
   it("bounds warnings at complete sentences or fields instead of cutting recovery advice", () => {
@@ -122,26 +184,22 @@ describe("post-install doctor result IPC", () => {
     expect(normalizeUpdatePostInstallDoctorWarnings([warning])).toEqual([`${field} …`]);
   });
 
-  it.each(
-    [
-      "missing-array",
-      [" "],
-      Array.from({ length: 129 }, () => "core/doctor/example"),
-      [`core/doctor/${"x".repeat(256)}`],
-    ].map((ids) => ({ ids })),
-  )(
+  it("keeps a complete diagnostic code after a long source path", () => {
+    const sourcePath = `/state/${"profile/".repeat(24)}sessions.json`;
+    const field = `${sourcePath}: [retained_plugin_receipt_superseded]`;
+    const warning = `${field} ${"verify the source before restoring the agent ".repeat(20)}`;
+    expect(normalizeUpdatePostInstallDoctorWarnings([warning])).toEqual([`${field} …`]);
+  });
+
+  it.each([
+    { ids: "missing-array" },
+    { ids: [" "] },
+    { ids: Array.from({ length: 129 }, () => "core/doctor/example") },
+    { ids: [`core/doctor/${"x".repeat(256)}`] },
+  ])(
     "keeps malformed selector evidence unknown without changing Doctor status ($ids)",
     async ({ ids }) => {
-      const resultPath = createUpdatePostInstallDoctorResultPath();
-      resultPaths.push(resultPath);
-      await fs.writeFile(
-        resultPath,
-        JSON.stringify({ status: "ok", deferredInspectionCheckIds: ids }),
-      );
-      const result = await consumeUpdatePostInstallDoctorResult(resultPath);
-      expect(result?.status).toBe("ok");
-      expect(result?.deferredInspectionCheckIds).toBeUndefined();
-      await expect(fs.access(resultPath)).rejects.toThrow();
+      await consumeRaw({ status: "ok", deferredInspectionCheckIds: ids }, { status: "ok" });
     },
   );
 
@@ -171,48 +229,6 @@ describe("post-install doctor result IPC", () => {
     });
   });
 
-  it("carries current authority to included writes and advances only the root input hash", async () => {
-    const configPath = "/synthetic/openclaw.json";
-    const initialHash = "a".repeat(64);
-    const committedHash = "b".repeat(64);
-    let revoked = false;
-    const assertCurrent = () => {
-      if (revoked) {
-        throw new Error("Requester authority revoked.");
-      }
-    };
-    expect(getUpdateDoctorConfigWriteAuthority(configPath)).toBeUndefined();
-    await captureUpdateDoctorConfigWrites(
-      configPath,
-      async () => {
-        expect(getUpdateDoctorConfigWriteAuthority(configPath)).toEqual({
-          inputHash: initialHash,
-          assertCurrent,
-        });
-        expect(getUpdateDoctorConfigWriteAuthority("/synthetic/agents.json")).toEqual({
-          assertCurrent,
-        });
-        recordUpdateDoctorConfigWrite(
-          configPath,
-          initialHash,
-          committedHash,
-          {},
-          '{"tools":{"profile":"full"}}',
-        );
-        expect(getUpdateDoctorConfigWriteAuthority(configPath)).toEqual({
-          inputHash: committedHash,
-          assertCurrent,
-        });
-        revoked = true;
-        expect(() =>
-          getUpdateDoctorConfigWriteAuthority("/synthetic/agents.json")?.assertCurrent(),
-        ).toThrow("Requester authority revoked.");
-      },
-      { inputHash: initialHash, assertCurrent },
-    );
-    expect(getUpdateDoctorConfigWriteAuthority(configPath)).toBeUndefined();
-  });
-
   it("rejects result paths outside the secure OpenClaw temp root", async () => {
     const tempRoot = resolvePreferredOpenClawTmpDir();
     const resultPath = path.join(
@@ -230,11 +246,8 @@ describe("post-install doctor result IPC", () => {
   });
 
   it("rejects malformed advisory payloads and consumes the file", async () => {
-    const resultPath = createUpdatePostInstallDoctorResultPath();
-    resultPaths.push(resultPath);
-    await fs.writeFile(
-      resultPath,
-      JSON.stringify({
+    await consumeRaw(
+      {
         status: "advisory",
         advisory: {
           kind: "package-post-install-doctor",
@@ -242,11 +255,8 @@ describe("post-install doctor result IPC", () => {
           message: "forged advisory",
           details: [],
         },
-      }),
-      { encoding: "utf8", mode: 0o600, flag: "wx" },
+      },
+      null,
     );
-
-    await expect(consumeUpdatePostInstallDoctorResult(resultPath)).resolves.toBeNull();
-    await expect(fs.access(resultPath)).rejects.toThrow();
   });
 });

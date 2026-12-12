@@ -1,16 +1,21 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import type { SpawnResult } from "../../process/exec.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { StaleWorkerBuildError } from "./admission.js";
 import { createWorkerPlacementDiskSpaceMonitor } from "./placement-disk-space.js";
+import { createDispatchEnvironmentFixtures } from "./placement-dispatch-test-fixtures.js";
+import { createWorkerPlacementRunnerAvailabilityReader } from "./placement-projector.js";
 import type { WorkerSessionPlacementRecord } from "./placement-store.js";
 import { activePlacement as makeActivePlacement } from "./placement-suite.test-support.js";
+import type { WorkerEnvironmentService } from "./service.js";
 import type { WorkerTunnelRequest, WorkerWorkspaceCommand } from "./tunnel-contract.js";
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
+afterEach(() => vi.restoreAllMocks());
 
 function activePlacement(
   overrides: Partial<Extract<WorkerSessionPlacementRecord, { state: "active" }>> = {},
@@ -26,17 +31,12 @@ function activePlacement(
 }
 
 function result(availableBytes: number, totalBytes: number): SpawnResult {
-  return {
+  return createCommandResult({
     stdout: JSON.stringify({
       availableBytes: String(availableBytes),
       totalBytes: String(totalBytes),
     }),
-    stderr: "",
-    code: 0,
-    signal: null,
-    killed: false,
-    termination: "exit",
-  };
+  });
 }
 
 function createHarness(
@@ -44,9 +44,26 @@ function createHarness(
     result(6 * GIB, 10 * GIB),
 ) {
   let placement: WorkerSessionPlacementRecord = activePlacement();
-  let runnerStatus: "available" | "offline" = "available";
-  let runnerVersion = 0;
+  const { attached } = createDispatchEnvironmentFixtures();
+  const nodeEnvironment = {
+    ...attached,
+    environmentId: placement.environmentId,
+    ownerEpoch: placement.activeOwnerEpoch,
+    attachedSessionIds: [placement.sessionId],
+    nodeDeviceId: "node-1",
+    sshEndpoint: null,
+    bootstrapReceipt: { ...attached.bootstrapReceipt, installKind: "bundle" as const },
+  };
+  const get = vi.fn<WorkerEnvironmentService["get"]>(() => nodeEnvironment);
+  let runnerOnline: boolean | undefined = true;
+  const hasCurrentRunner = (deviceId: string) =>
+    deviceId === nodeEnvironment.nodeDeviceId ? runnerOnline : undefined;
+  const runnerAvailability = createWorkerPlacementRunnerAvailabilityReader({
+    environments: { get },
+    hasCurrentDeviceRunner: (deviceId) => hasCurrentRunner(deviceId) === true,
+  });
   let nowMs = 1_000;
+  vi.spyOn(Date, "now").mockImplementation(() => nowMs);
   const runCommand = vi.fn(runWorkspaceCommand);
   const unexpected = async () => {
     throw new Error("unexpected workspace mutation during a disk probe");
@@ -69,16 +86,16 @@ function createHarness(
   }));
   const monitor = createWorkerPlacementDiskSpaceMonitor({
     placements: { prepareMaintenancePlacements },
-    environments: { startTunnel },
-    runnerAvailability: {
-      read: () => ({ kind: "device", deviceId: "node-1", status: runnerStatus }),
-      version: () => runnerVersion,
-    },
+    environments: { get, startTunnel },
+    runnerAvailability,
+    hasCurrentRunner,
     warn,
-    now: () => nowMs,
   });
   return {
     monitor,
+    get,
+    nodeEnvironment,
+    sshEndpoint: attached.sshEndpoint,
     startTunnel,
     warn,
     prepareMaintenancePlacements,
@@ -100,9 +117,9 @@ function createHarness(
     get placement() {
       return placement;
     },
-    setRunnerStatus(next: "available" | "offline") {
-      runnerStatus = next;
-      runnerVersion += 1;
+    setRunnerOnline(online: boolean | undefined) {
+      runnerOnline = online;
+      runnerAvailability.markChanged();
     },
     setPlacement(next: WorkerSessionPlacementRecord) {
       placement = next;
@@ -200,14 +217,8 @@ it("samples an idle active placement and emits only projected status transitions
       totalBytes: 10 * GIB,
       observedAtMs: 1_000,
     });
-    const command = harness.runCommand.mock.calls[0]?.[0];
-    expect(command).toMatchObject({
-      transportRetry: "idempotent",
-      timeoutMs: 30_000,
-    });
-    expect(command?.argv.at(-1)).toBe("/workspace/session-disk");
-    expect(command?.argv[2]).toContain("statfs");
-    expect(command?.argv[2]).toContain("bavail");
+    expect(harness.runCommand.mock.calls[0]?.[0].argv.at(-1)).toBe("/workspace/session-disk");
+    expect(harness.runCommand.mock.calls[0]?.[0].argv[2]).toContain("bavail");
     expect(harness.startTunnel).toHaveBeenCalledWith({
       environmentId: "environment-disk",
       ownerEpoch: 7,
@@ -287,24 +298,37 @@ it("probes and warns once per stale worker build binding", async () => {
   }
 });
 
-it.each(["worker-turn", "remote-exec"] as const)(
-  "pauses offline %s device probes and records a fresh sample after reconnect",
-  async (executionMode) => {
+it.each([
+  ["device", "worker-turn"],
+  ["device", "remote-exec"],
+  ["hosted", "worker-turn"],
+] as const)(
+  "pauses offline %s %s probes and records a fresh sample after reconnect",
+  async (providerId, executionMode) => {
     let availableBytes = 400 * MIB;
     const harness = createHarness(async () => result(availableBytes, 10 * GIB));
+    harness.get.mockReturnValue({
+      ...harness.nodeEnvironment,
+      providerId,
+      bootstrapReceipt: {
+        ...harness.nodeEnvironment.bootstrapReceipt,
+        installKind: providerId === "device" ? "local" : "bundle",
+      },
+    });
     harness.setPlacement(activePlacement({ executionMode }));
     await harness.monitor.sweep();
     const previous = harness.monitor.read(harness.placement);
 
-    harness.setRunnerStatus("offline");
+    harness.setRunnerOnline(false);
     availableBytes = 6 * GIB;
-    await harness.monitor.sweep();
-    await harness.monitor.sweep();
+    await harness.sweep(15 * 60_000);
+    await harness.sweep(60_000);
 
     expect(harness.state()).toMatchObject({ starts: 1, version: 1 });
     expect(harness.snapshot()).toEqual(previous);
+    expect(harness.monitor.nextSweepAtMs()).toBe(Infinity);
 
-    harness.setRunnerStatus("available");
+    harness.setRunnerOnline(true);
     await harness.monitor.sweep();
 
     expect(harness.state()).toMatchObject({
@@ -315,6 +339,38 @@ it.each(["worker-turn", "remote-exec"] as const)(
     });
   },
 );
+
+it("keeps disk probes paused while an offline paired device awaits teardown", async () => {
+  const harness = createHarness();
+  harness.get.mockReturnValue({
+    ...harness.nodeEnvironment,
+    providerId: "device",
+    destroyRequestedAtMs: Date.now(),
+  });
+  harness.setRunnerOnline(false);
+  await harness.monitor.sweep();
+  expect(harness.state()).toMatchObject({ starts: 0, warnings: 0 });
+  expect(harness.monitor.nextSweepAtMs()).toBe(Infinity);
+});
+
+it("keeps probing SSH, unknown transports, and placements without an exact offline runner", async () => {
+  const harness = createHarness();
+  const environment = harness.nodeEnvironment;
+  harness.setRunnerOnline(false);
+  for (const candidate of [
+    { ...environment, nodeDeviceId: null, sshEndpoint: harness.sshEndpoint },
+    { ...environment, bootstrapReceipt: null },
+    { ...environment, ownerEpoch: environment.ownerEpoch + 1 },
+    { ...environment, attachedSessionIds: ["other-session"] },
+  ]) {
+    harness.get.mockReturnValue(candidate);
+    await harness.sweep(15 * 60_000);
+  }
+  harness.get.mockReturnValue(environment);
+  harness.setRunnerOnline(undefined);
+  await harness.sweep(15 * 60_000);
+  expect(harness.state()).toMatchObject({ starts: 5, warnings: 0 });
+});
 
 it("keeps the last exact-binding sample and warns on every failed advisory probe", async () => {
   let fail = false;

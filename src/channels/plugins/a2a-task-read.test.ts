@@ -1,5 +1,7 @@
+import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { revokePluginRecord } from "../../plugins/registry-lifecycle.js";
 import { createPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -28,9 +30,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function fixture() {
+function fixture(taskIdOverride?: string) {
   mockPinnedHostnameResolution();
   const sequence = ++fixtureId;
+  const taskId = taskIdOverride ?? `host-task-${sequence}`;
   const owner = createPluginRegistry({
     logger: { info() {}, warn() {}, error() {}, debug() {} },
     runtime: {} as PluginRuntime,
@@ -56,7 +59,7 @@ function fixture() {
       contextId = rpc.params.message.contextId;
     }
     const task = {
-      id: `host-task-${sequence}`,
+      id: taskId,
       contextId,
       status: { state },
       artifacts:
@@ -109,7 +112,7 @@ function fixture() {
   const readContext: ChannelMessageActionContext = {
     ...context,
     action: "read",
-    params: { to: "peer", messageId: `host-task-${sequence}` },
+    params: { to: "peer", messageId: taskId },
   };
   return {
     context,
@@ -125,6 +128,141 @@ function fixture() {
 }
 
 describe("A2A task reads through real host action admission", () => {
+  it("uses an HTTP peer and rejects task-ID reassignment before read I/O", async () => {
+    const f = fixture();
+    vi.restoreAllMocks();
+    const taskId = f.readContext.params.messageId;
+    const requests: string[] = [];
+    let contextId = "";
+    const peer = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.from(chunk));
+      }
+      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        id: string;
+        method: string;
+        params: { message?: { contextId: string } };
+      };
+      requests.push(rpc.method);
+      contextId = rpc.params.message?.contextId ?? contextId;
+      const task = {
+        id: taskId,
+        contextId,
+        status: { state: "TASK_STATE_COMPLETED" },
+        artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
+      };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: rpc.method === "SendMessage" ? { task } : task,
+        }),
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      peer.once("error", reject);
+      peer.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const address = peer.address();
+      if (!address || typeof address === "string") {
+        throw new Error("HTTP peer did not bind a TCP port");
+      }
+      const cfg = {
+        channels: {
+          a2a: {
+            enabled: true,
+            peers: {
+              peer: { token: "fixture-inbound", url: `http://127.0.0.1:${address.port}/a2a` },
+            },
+          },
+        },
+      };
+      const send = { ...f.context, cfg };
+      const read = { ...f.readContext, cfg };
+      await expect(dispatchChannelMessageAction(send)).resolves.toMatchObject({
+        details: { readAvailable: true },
+      });
+      await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
+        details: { terminal: true, text: "Synthetic HTTP answer" },
+      });
+      await expect(
+        dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
+      ).rejects.toThrow("exact agent/session");
+      expect(requests).toEqual(["SendMessage", "GetTask"]);
+      await expect(
+        dispatchChannelMessageAction({ ...send, sessionKey: "agent:main:other" }),
+      ).resolves.toMatchObject({ details: { readAvailable: false } });
+      await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
+      expect(requests).toEqual(["SendMessage", "GetTask", "SendMessage"]);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        peer.close((error) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+      });
+    }
+  });
+
+  it.each(["peer-task", "", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
+    "settles an accepted send with task ID %j when the caller closes after peer acceptance",
+    async (taskId) => {
+      const f = fixture(taskId);
+      let callerOpen = true;
+      const original = f.fetch.getMockImplementation()!;
+      f.fetch.mockImplementationOnce(async (...args) => {
+        const response = await original(...args);
+        callerOpen = false;
+        return response;
+      });
+
+      const result = await runMessageAction({
+        cfg: f.context.cfg,
+        action: "send",
+        params: { channel: "a2a", target: "peer", message: "Synthetic request" },
+        agentId: f.context.agentId ?? undefined,
+        sessionKey: f.context.sessionKey ?? undefined,
+        sessionId: f.context.sessionId ?? undefined,
+        defaultAccountId: "default",
+        gatewayOwnedDelivery: true,
+        skipQueue: true,
+        messageActionAuthorization: {
+          requesterAccountId: f.context.requesterAccountId ?? undefined,
+          toolContext: f.context.toolContext,
+        },
+        assertDirectAdapterHandoff: () => {
+          if (!callerOpen) {
+            throw new Error("synthetic caller closed");
+          }
+        },
+      });
+
+      expect(result).toMatchObject({
+        kind: "send",
+        handledBy: "plugin",
+        payload: { ok: true, taskId, readAvailable: taskId.length > 0 },
+      });
+      if (result.kind !== "send") {
+        throw new Error("expected a send result");
+      }
+      const payload = result.payload as { messageId: string; taskId: string };
+      const request = JSON.parse(requestBodyText(f.fetch.mock.calls[0]?.[1]?.body)) as {
+        params: { message: { messageId: string } };
+      };
+      expect(payload.messageId).toBe(
+        taskId === "peer-task" ? taskId : request.params.message.messageId,
+      );
+      expect(f.methods).toEqual(["SendMessage"]);
+    },
+  );
+
   it("allows the originating cross-channel session, not a guessed task ID in another session", async () => {
     const f = fixture();
     await expect(dispatchChannelMessageAction(f.context)).resolves.toMatchObject({
@@ -191,7 +329,7 @@ describe("A2A task reads through real host action admission", () => {
     await awaitGateBeforeSettlement(started.promise, read, "read settled before provider I/O");
     revokePluginRecord(f.registry, f.record);
     release.resolve(undefined);
-    await expect(read).rejects.toThrow(/authority|revoked|active/);
+    await expect(read).rejects.toThrow("Plugin a2a was reloaded during the read. Retry the action.");
   });
 
   it("keeps a timed-out read on the original task without sending another message", async () => {

@@ -7,8 +7,10 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   copyInternalToolResultState,
+  readAutomationToolCreation,
   runWithAsyncWorkResources,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   addSafeTimeoutDelayGraceMs,
   addTimerTimeoutGraceMs,
@@ -190,7 +192,14 @@ export async function handleDynamicToolCallWithTimeout(
           ? { executionStarted: observedExecutionStarted }
           : {}),
         outcome: response.success ? "success" : "failure",
-        ...(!response.success ? { failure: { error: readDynamicToolResponseText(response) } } : {}),
+        ...(!response.success
+          ? {
+              failure: {
+                error: readDynamicToolResponseText(response),
+                ...(response.unknownTool ? { unknownTool: true as const } : {}),
+              },
+            }
+          : {}),
       });
       if (terminalResolution) {
         response.terminalResolution = terminalResolution;
@@ -260,7 +269,7 @@ export async function handleDynamicToolCallWithTimeout(
     let toolCallSettled = false;
     let completedSuccessfully = false;
     let operationReleased = false;
-    let resolveAbort: ((response: CodexDynamicToolRuntimeResponse) => void) | undefined;
+    const cancellation = createDeferred<CodexDynamicToolRuntimeResponse>();
     const abortFromRun = () => {
       const message = "OpenClaw dynamic tool call aborted.";
       const terminalReason = resolveCodexToolAbortTerminalReason(params.signal);
@@ -272,7 +281,7 @@ export async function handleDynamicToolCallWithTimeout(
       }
       params.onFallbackSelected?.();
       notifyFailedToolResult(message, terminalReason);
-      resolveAbort?.(createFailedAfterPossibleDispatch(message, terminalReason));
+      cancellation.resolve(createFailedAfterPossibleDispatch(message, terminalReason));
     };
     const releaseOperation = () => {
       if (operationReleased) {
@@ -281,20 +290,18 @@ export async function handleDynamicToolCallWithTimeout(
       operationReleased = true;
       params.signal.removeEventListener("abort", abortFromRun);
       if (!controller.signal.aborted) {
-        controller.abort(new Error("OpenClaw dynamic tool call finished."));
+        const stackTraceLimit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 0;
+        const reason = new Error("OpenClaw dynamic tool call finished.");
+        Error.stackTraceLimit = stackTraceLimit;
+        controller.abort(reason);
       }
     };
     // The same signal stays live only through host-owned tracked admission work.
     // No permission is transferred: run/scope/expiry guards still revalidate it.
     onAcquired({ release: releaseOperation, releaseBeforeResultWhenIdle: true });
-    const abortPromise = new Promise<CodexDynamicToolRuntimeResponse>((resolve) => {
-      resolveAbort = resolve;
-    });
-    const timeoutPromise = new Promise<CodexDynamicToolRuntimeResponse>((resolve) => {
-      const { timeoutMs } = params;
-      if (timeoutMs === null) {
-        return;
-      }
+    const { timeoutMs } = params;
+    if (timeoutMs !== null) {
       timeout = setTimeout(() => {
         timedOut = true;
         const timeoutDetails = formatDynamicToolTimeoutDetails({ call: params.call, timeoutMs });
@@ -306,10 +313,12 @@ export async function handleDynamicToolCallWithTimeout(
           consoleMessage: timeoutDetails.consoleMessage,
         });
         notifyFailedToolResult(timeoutDetails.responseMessage, "timed_out");
-        resolve(createFailedAfterPossibleDispatch(timeoutDetails.responseMessage, "timed_out"));
+        cancellation.resolve(
+          createFailedAfterPossibleDispatch(timeoutDetails.responseMessage, "timed_out"),
+        );
       }, timeoutMs);
       timeout.unref?.();
-    });
+    }
 
     try {
       params.signal.addEventListener("abort", abortFromRun, { once: true });
@@ -323,8 +332,7 @@ export async function handleDynamicToolCallWithTimeout(
           toolCallOrdinal: params.toolCallOrdinal,
           retainExecutionSnapshot: true,
         }),
-        abortPromise,
-        timeoutPromise,
+        cancellation.promise,
       ]);
       if (!response.success && !didNotifyAgentToolResult) {
         notifyFailedToolResult(
@@ -345,7 +353,6 @@ export async function handleDynamicToolCallWithTimeout(
     } finally {
       clearTimeout(timeout);
       toolCallSettled = true;
-      resolveAbort = undefined;
       if (!completedSuccessfully || timedOut || controller.signal.aborted) {
         // Failure/cancellation does not retain an operation merely because its
         // accepted continuation has not observed the authority failure yet.
@@ -378,24 +385,28 @@ export function toCodexDynamicToolProtocolResponse(
 export function toCodexDynamicToolProgressResponse(
   response: CodexDynamicToolRuntimeResponse,
   protocolResponse: CodexDynamicToolCallResponse,
-): CodexDynamicToolCallResponse & {
-  details?: { async: true; status: "started" } | { mcpAppPreview: unknown };
-} {
+  toolName: string,
+) {
   const transcriptDetails = isJsonObject(response.transcriptDetails)
     ? response.transcriptDetails
     : undefined;
   const mcpAppPreview = isJsonObject(transcriptDetails?.mcpAppPreview)
     ? transcriptDetails.mcpAppPreview
     : undefined;
-  if (response.asyncStarted !== true && !mcpAppPreview) {
+  const automationCreation =
+    protocolResponse.success && !response.asyncStarted
+      ? readAutomationToolCreation(toolName, transcriptDetails)
+      : undefined;
+  if (response.asyncStarted !== true && !mcpAppPreview && !automationCreation) {
     return protocolResponse;
   }
   return {
     ...protocolResponse,
-    details:
-      response.asyncStarted === true
-        ? { ...(mcpAppPreview ? { mcpAppPreview } : {}), async: true, status: "started" }
-        : { mcpAppPreview },
+    details: {
+      ...(mcpAppPreview ? { mcpAppPreview } : {}),
+      ...(response.asyncStarted ? { async: true, status: "started" } : {}),
+      ...(automationCreation ? { automationCreation } : {}),
+    },
   };
 }
 
@@ -416,17 +427,15 @@ export function resolveDynamicToolCallTimeoutMs(params: {
         );
   }
   const args = isJsonObject(params.call.arguments) ? params.call.arguments : undefined;
-  if (params.call.tool === "node_exec") {
-    const executionTimeoutMs = params.toolBridge?.availableTools
-      .find((tool) => tool.name === params.call.tool)
-      ?.getExecutionTimeoutMs?.(params.call.arguments);
-    if (executionTimeoutMs !== undefined) {
-      // Foreground node execution owns its command and transport budgets.
-      return addSafeTimeoutDelayGraceMs(
-        executionTimeoutMs,
-        CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
-      );
-    }
+  const executionTimeoutMs = params.toolBridge?.availableTools
+    .find((tool) => tool.name === params.call.tool)
+    ?.getExecutionTimeoutMs?.(params.call.arguments);
+  if (executionTimeoutMs !== undefined) {
+    // The tool owns its operation budget, including any operator approval wait.
+    return addSafeTimeoutDelayGraceMs(
+      executionTimeoutMs,
+      CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+    );
   }
   if (
     params.call.tool === "openclaw" ||
@@ -449,6 +458,15 @@ export function resolveDynamicToolCallTimeoutMs(params: {
   }
   if (params.call.tool === "computer") {
     return clampDynamicToolTimeoutMs(readComputerToolTimeoutMs(params.call.arguments));
+  }
+  // The browser tool's `timeoutMs` is its own navigation or action wait, and its
+  // request adds transport slack. The watchdog must let that wait return its result.
+  const browserTimeoutMs =
+    params.call.tool === "browser" ? readPositiveFiniteTimeoutMs(args?.timeoutMs) : undefined;
+  if (browserTimeoutMs !== undefined) {
+    return clampDynamicToolTimeoutMs(
+      browserTimeoutMs + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+    );
   }
   // The message tool's `timeoutMs` is a Gateway transport budget. Its outer
   // watchdog must also cover bounded same-key reconciliation after that timer.

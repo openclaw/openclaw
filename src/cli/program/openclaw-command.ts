@@ -1,5 +1,7 @@
 // Commander subclass that preserves the exact failing command for parse-error guidance.
 import { Command, CommanderError, type ErrorOptions } from "commander";
+import { withoutFileLogging } from "../../logging/state.js";
+import { inheritOptionFromParent } from "../command-options.js";
 import { applyResolvedCommandOutputMode, isJsonOutputModeActive } from "../json-output-mode.js";
 import {
   getCommanderErrorCommandNames,
@@ -25,6 +27,14 @@ export class OpenClawCommand extends Command {
     return new OpenClawCommand(name);
   }
 
+  override action(fn: Parameters<Command["action"]>[0]): this {
+    return super.action((...args) => {
+      const run = () => fn.apply(this, args);
+      const dryRun = inheritOptionFromParent(this, "dryRun") ?? this.getOptionValue("dryRun");
+      return dryRun === true ? withoutFileLogging(run) : run();
+    });
+  }
+
   override error(message: string, errorOptions?: ErrorOptions): never {
     const restoreErrorCommand = setCommanderErrorCommand(this);
     try {
@@ -43,15 +53,11 @@ export class OpenClawCommand extends Command {
           throw error;
         }
         applyResolvedCommandOutputMode(true);
-        throw createCliParseError(
-          message,
-          {
-            argv: process.argv,
-            commandPath: getCommanderErrorCommandPath(this),
-            commandNames: getCommanderErrorCommandNames(this),
-          },
-          { humanOutputWritten: true },
-        );
+        throw createCliParseError(message, {
+          argv: process.argv,
+          commandPath: getCommanderErrorCommandPath(this),
+          commandNames: getCommanderErrorCommandNames(this),
+        });
       }
       throw error;
     } finally {

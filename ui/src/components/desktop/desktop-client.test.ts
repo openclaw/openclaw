@@ -80,6 +80,51 @@ afterEach(() => {
 });
 
 describe("DesktopClient", () => {
+  it("does not retain or receive clipboard text when the viewer is hidden", async () => {
+    const { connect, instances } = setupClient();
+    const handle = await connect();
+    const rfb = instances[0]!;
+    rfb.dispatchEvent(new Event("connect"));
+    const clipboard = () =>
+      rfb.dispatchEvent(new CustomEvent("clipboard", { detail: { text: "from guest" } }));
+    clipboard();
+    expect(handle.clipboardText).toBe("from guest");
+    handle.setPresented(false);
+    clipboard();
+    handle.setPresented(true);
+    expect(handle.clipboardText).toBeUndefined();
+  });
+
+  it("hands noVNC the remote-access loader's socket and sends only each view's bytes", async () => {
+    const root = document.documentElement;
+    root.setAttribute("data-openclaw-id-enabled", "true");
+    root.setAttribute("data-openclaw-control-ui-base-path", "");
+    const send = vi.fn();
+    const carried = Object.assign(new FakeSocket("ws://claw.example.test/desktop/observe"), {
+      send,
+    });
+    const createWebSocket = vi.fn(() => carried);
+    try {
+      const { connect, instances } = setupClient();
+      vi.stubGlobal("__openclawTransport", { createWebSocket });
+      await connect({ wsUrl: "ws://claw.example.test/desktop/observe" });
+      expect(createWebSocket).toHaveBeenCalledExactlyOnceWith(
+        "ws://claw.example.test/desktop/observe",
+      );
+      expect(instances[0]?.channel).toBe(carried);
+      const queue = new Uint8Array([9, 1, 2, 9, 9, 9, 9, 9]);
+      (instances[0]!.channel as WebSocket).send(new Uint8Array(queue.buffer, 1, 2));
+      expect(send).toHaveBeenCalledExactlyOnceWith(new Uint8Array([1, 2]));
+      expect(send.mock.calls[0]).toEqual([
+        expect.objectContaining({ byteOffset: 0, byteLength: 2 }),
+      ]);
+      expect((send.mock.calls[0] as [Uint8Array])[0].buffer.byteLength).toBe(2);
+    } finally {
+      root.removeAttribute("data-openclaw-id-enabled");
+      root.removeAttribute("data-openclaw-control-ui-base-path");
+    }
+  });
+
   it("retires noVNC callbacks after its permanent disconnect", async () => {
     const { instances, connect } = setupClient();
     const onConnect = vi.fn();
@@ -262,7 +307,7 @@ describe("DesktopClient", () => {
     });
 
     expect(sockets[0]?.url).toBe(expectedUrl);
-    expect(instances[0]?.target).toBe(target);
+    expect(target.contains(instances[0]!.target)).toBe(true);
     expect(instances[0]?.channel).toBe(sockets[0]);
   });
 
@@ -314,6 +359,14 @@ describe("DesktopClient", () => {
   ])(
     "gates Match at the authenticated controller boundary ($canResize/$viewOnly)",
     async ({ canResize, viewOnly, resizes }) => {
+      // JSDOM has no layout; this case covers the RFB resize permission boundary.
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
       const { instances, connect } = setupClient();
       const handle = await connect({
         canResize,
@@ -333,6 +386,10 @@ describe("DesktopClient", () => {
       expect([rfb.viewOnly, rfb.resizeSession]).toEqual([viewOnly, resizes]);
       handle.setSizingMode("actual");
       expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([false, false]);
+      for (const mode of ["fit-height", "fit-width"] as const) {
+        handle.setSizingMode(mode);
+        expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([true, false]);
+      }
       handle.setSizingMode("match");
       expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([true, resizes]);
       handle.setSizingMode("fit");

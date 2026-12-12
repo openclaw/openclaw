@@ -8,6 +8,12 @@ export function validReview(headSha = REVIEWED_HEAD) {
   return {
     pr: { number: REVIEWED_PR, headSha },
     recommendation: "NEEDS WORK",
+    simplification: {
+      performed: true,
+      head: headSha,
+      summary: "The synthetic candidate has no unrelated changes or redundant paths.",
+      evidence: ["Inspected the complete synthetic diff and its distinct regression boundaries."],
+    },
     findings: [] as Array<{
       id: string;
       title: string;
@@ -46,7 +52,6 @@ export function validReview(headSha = REVIEWED_HEAD) {
 export type ReviewArtifactFixtureOptions = {
   files?: string[];
   prNumber?: number;
-  markdownIdentityLine?: string;
   metaEnvPrNumber?: number;
   mode?: "pr" | "main";
   headSha?: string;
@@ -65,7 +70,7 @@ export function writeReviewArtifacts(
   writeFileSync(
     join(localDir, "review.md"),
     [
-      options.markdownIdentityLine ?? `Review artifact for PR #${prNumber} at ${headSha}`,
+      `Review artifact for PR #${prNumber} at ${headSha}`,
       "A)",
       "B)",
       "C)",

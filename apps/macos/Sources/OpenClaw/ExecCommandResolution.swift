@@ -18,6 +18,13 @@ struct ExecApprovalCwdSnapshot: Sendable, Equatable {
     let inode: UInt64
 }
 
+struct ExecApprovalExecutableSnapshot: Sendable, Equatable {
+    let rawExecutable: String
+    let path: String
+    let device: UInt64
+    let inode: UInt64
+}
+
 struct ExecCommandResolution {
     static let approvalCwdDriftDeniedMessage =
         "SYSTEM_RUN_DENIED: approval cwd changed before execution"
@@ -51,6 +58,36 @@ struct ExecCommandResolution {
 
     static func revalidateApprovalCwdSnapshot(_ snapshot: ExecApprovalCwdSnapshot) -> Bool {
         self.captureApprovalCwdSnapshot(snapshot.path) == snapshot
+    }
+
+    static func captureApprovalExecutables(_ resolutions: [ExecCommandResolution]) -> [ExecApprovalExecutableSnapshot] {
+        var executables = Set<String>()
+        return resolutions.compactMap { resolution in
+            guard executables.insert(resolution.rawExecutable).inserted else { return nil }
+            return self.approvalExecutable(resolution)
+        }
+    }
+
+    private static func approvalExecutable(_ resolution: ExecCommandResolution) -> ExecApprovalExecutableSnapshot? {
+        guard let path = resolution.resolvedRealPath,
+              FileManager.default.isExecutableFile(atPath: path),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let device = attributes[.systemNumber] as? NSNumber,
+              let inode = attributes[.systemFileNumber] as? NSNumber
+        else { return nil }
+        return ExecApprovalExecutableSnapshot(
+            rawExecutable: resolution.rawExecutable, path: path, device: device.uint64Value, inode: inode.uint64Value)
+    }
+
+    static func revalidateApprovalExecutable(
+        _ snapshot: ExecApprovalExecutableSnapshot,
+        cwd: String,
+        env: [String: String]) -> Bool
+    {
+        // Resolve the original dispatch again: an unchanged old target does not
+        // protect against a retargeted symlink or an earlier executable on PATH.
+        guard let resolution = self.resolve(command: [snapshot.rawExecutable], cwd: cwd, env: env) else { return false }
+        return self.approvalExecutable(resolution) == snapshot
     }
 
     let rawExecutable: String
@@ -192,7 +229,11 @@ struct ExecCommandResolution {
         var inSingle = false
         var inDouble = false
         var escaped = false
-        for ch in payload {
+        // sh lexes bytes and every shell metacharacter is one ASCII scalar, so
+        // walk Unicode scalars. A Character is a grapheme cluster: a quote,
+        // blank, or operator followed by a combining mark (or the LF of a
+        // CRLF) would not compare equal to its ASCII metacharacter.
+        for ch in payload.unicodeScalars {
             if escaped {
                 if ch == "\n" {
                     return false
@@ -224,7 +265,7 @@ struct ExecCommandResolution {
                 return false
             }
             if !inDouble,
-               "*?[]<>|&;\n{}()#~!".contains(ch)
+               "*?[]<>|&;\n{}()#~!".unicodeScalars.contains(ch)
             {
                 return false
             }
@@ -434,9 +475,9 @@ struct ExecCommandResolution {
             tokenStarted = false
         }
 
-        for ch in trimmed {
+        for ch in trimmed.unicodeScalars {
             if escaped {
-                current.append(ch)
+                current.unicodeScalars.append(ch)
                 tokenStarted = true
                 escaped = false
                 continue
@@ -465,7 +506,7 @@ struct ExecCommandResolution {
                 continue
             }
 
-            current.append(ch)
+            current.unicodeScalars.append(ch)
             tokenStarted = true
         }
 
@@ -474,15 +515,16 @@ struct ExecCommandResolution {
         return tokens
     }
 
-    private static func isShellWordSeparator(_ ch: Character) -> Bool {
+    private static func isShellWordSeparator(_ ch: UnicodeScalar) -> Bool {
         ch == " " || ch == "\t" || ch == "\n"
     }
 
     private static func trimmingShellWordSeparators(_ value: String) -> String {
-        guard let start = value.firstIndex(where: { !self.isShellWordSeparator($0) }),
-              let end = value.lastIndex(where: { !self.isShellWordSeparator($0) })
+        let scalars = value.unicodeScalars
+        guard let start = scalars.firstIndex(where: { !self.isShellWordSeparator($0) }),
+              let end = scalars.lastIndex(where: { !self.isShellWordSeparator($0) })
         else { return "" }
-        return String(value[start...end])
+        return String(scalars[start...end])
     }
 
     private static func splitShellCommandChain(_ command: String) -> [String]? {
@@ -494,7 +536,7 @@ struct ExecCommandResolution {
         var inSingle = false
         var inDouble = false
         var escaped = false
-        let chars = Array(trimmed)
+        let chars = Array(trimmed.unicodeScalars)
         var idx = 0
 
         func appendCurrent() -> Bool {
@@ -507,7 +549,7 @@ struct ExecCommandResolution {
 
         while idx < chars.count {
             let ch = chars[idx]
-            let next: Character? = idx + 1 < chars.count ? chars[idx + 1] : nil
+            let next: UnicodeScalar? = idx + 1 < chars.count ? chars[idx + 1] : nil
             let lookahead = self.nextShellSignificantCharacter(chars: chars, after: idx, inSingle: inSingle)
 
             if escaped {
@@ -516,7 +558,7 @@ struct ExecCommandResolution {
                     idx += 1
                     continue
                 }
-                current.append(ch)
+                current.unicodeScalars.append(ch)
                 escaped = false
                 idx += 1
                 continue
@@ -527,7 +569,7 @@ struct ExecCommandResolution {
                     idx += 2
                     continue
                 }
-                current.append(ch)
+                current.unicodeScalars.append(ch)
                 escaped = true
                 idx += 1
                 continue
@@ -535,14 +577,14 @@ struct ExecCommandResolution {
 
             if ch == "'", !inDouble {
                 inSingle.toggle()
-                current.append(ch)
+                current.unicodeScalars.append(ch)
                 idx += 1
                 continue
             }
 
             if ch == "\"", !inSingle {
                 inDouble.toggle()
-                current.append(ch)
+                current.unicodeScalars.append(ch)
                 idx += 1
                 continue
             }
@@ -554,7 +596,7 @@ struct ExecCommandResolution {
             }
 
             if !inSingle, !inDouble {
-                let prev: Character? = idx > 0 ? chars[idx - 1] : nil
+                let prev: UnicodeScalar? = idx > 0 ? chars[idx - 1] : nil
                 if let delimiterStep = chainDelimiterStep(ch: ch, prev: prev, next: next) {
                     guard appendCurrent() else { return nil }
                     idx += delimiterStep
@@ -562,7 +604,7 @@ struct ExecCommandResolution {
                 }
             }
 
-            current.append(ch)
+            current.unicodeScalars.append(ch)
             idx += 1
         }
 
@@ -574,9 +616,9 @@ struct ExecCommandResolution {
     }
 
     private static func nextShellSignificantCharacter(
-        chars: [Character],
+        chars: [UnicodeScalar],
         after idx: Int,
-        inSingle: Bool) -> Character?
+        inSingle: Bool) -> UnicodeScalar?
     {
         guard !inSingle else {
             return idx + 1 < chars.count ? chars[idx + 1] : nil
@@ -592,11 +634,11 @@ struct ExecCommandResolution {
         return nil
     }
 
-    private static func shouldFailClosedForShell(ch: Character, next: Character?, inDouble: Bool) -> Bool {
+    private static func shouldFailClosedForShell(ch: UnicodeScalar, next: UnicodeScalar?, inDouble: Bool) -> Bool {
         ch == "`" || (next == "(" && (ch == "$" || (!inDouble && (ch == "<" || ch == ">"))))
     }
 
-    private static func chainDelimiterStep(ch: Character, prev: Character?, next: Character?) -> Int? {
+    private static func chainDelimiterStep(ch: UnicodeScalar, prev: UnicodeScalar?, next: UnicodeScalar?) -> Int? {
         if ch == ";" || ch == "\n" {
             return 1
         }

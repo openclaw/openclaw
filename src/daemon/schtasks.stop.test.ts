@@ -5,6 +5,7 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { describe, expect, it, vi } from "vitest";
 import { resolveDoctorUpdateAdmission } from "../commands/doctor-maintenance-admission.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import * as gatewayStateOwner from "../infra/gateway-state-owner.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
@@ -24,7 +25,6 @@ import {
   pushSuccessfulSchtasksResponses,
   readGatewayOwnerLease,
   readWindowsProcessStartTimeSync,
-  resolveScheduledTaskOwnedGatewayPids,
   resolveTaskScriptPath,
   restartScheduledTask,
   setTaskStateProbeResult,
@@ -284,7 +284,7 @@ describe("Scheduled Task stop/restart cleanup", () => {
       "utf8",
     );
 
-    await expect(resolveScheduledTaskOwnedGatewayPids(env)).resolves.toEqual([]);
+    await expect(terminateScheduledTaskGatewayListeners(env)).resolves.toEqual([]);
 
     expect(inspectPortUsageMock).not.toHaveBeenCalled();
     expect(gatewayServiceProbeHostsMock).not.toHaveBeenCalled();
@@ -298,7 +298,6 @@ describe("Scheduled Task stop/restart cleanup", () => {
     readGatewayOwnerLease.mockReturnValue({ ...GATEWAY_OWNER, supervisor });
     mockWindowsTaskkillSuccess();
 
-    await expect(resolveScheduledTaskOwnedGatewayPids(env)).resolves.toEqual([]);
     await expect(terminateScheduledTaskGatewayListeners(env)).rejects.toThrow(
       supervisor.name ?? "external supervisor",
     );
@@ -387,7 +386,12 @@ describe("Scheduled Task stop/restart cleanup", () => {
 
       await expect(terminateScheduledTaskGatewayListeners(env)).resolves.toEqual([4242]);
 
-      expect(readWindowsProcessStartTimeSync).toHaveBeenCalledWith(4242, 5_000, env);
+      // The installed launcher declares its port, not the inspecting CLI's profile.
+      expect(readWindowsProcessStartTimeSync).toHaveBeenCalledWith(4242, 5_000, {
+        USERPROFILE: env.USERPROFILE,
+        APPDATA: env.APPDATA,
+        OPENCLAW_GATEWAY_PORT: String(GATEWAY_PORT),
+      });
 
       expectForcedTermination();
       expect(taskkillCalls().flat()).not.toContain("9999");
@@ -475,7 +479,11 @@ describe("Scheduled Task stop/restart cleanup", () => {
     expect(tasklistCallsAfterForce).toBe(76);
   });
 
-  taskTest("stops the exact installed task-supervisor before it binds", async ({ env, stdout }) => {
+  taskTest("stops the installed supervisor after startup maintenance", async ({ env, stdout }) => {
+    readGatewayOwnerLease.mockImplementationOnce(() => {
+      expectNoTermination();
+      throw new StateDatabaseOfflineMaintenanceError("fixture.sqlite", "startup maintenance");
+    });
     vi.stubEnv("BOUNDARY_PARENT_ONLY", "synthetic");
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     pushSuccessfulSchtasksResponses(3);

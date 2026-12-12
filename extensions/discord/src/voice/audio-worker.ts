@@ -4,6 +4,7 @@ import {
   serializeDiscordAudioError,
   type DiscordAudioCommand,
   type DiscordAudioEvent,
+  type DiscordAudioFrame,
   type DiscordAudioWorkerOptions,
 } from "./audio-worker-protocol.js";
 import { createDiscordOpusPlaybackStream, decodeOpusStreamChunks } from "./audio.js";
@@ -76,79 +77,67 @@ export class DiscordAudioWorker {
   }
 
   async connect(): Promise<void> {
-    // Readiness and retries share an elapsed budget; native timeout delays require whole milliseconds.
+    // Readiness has an elapsed budget; native timeout delays require whole milliseconds.
     const deadline = performance.now() + this.options.connectTimeoutMs;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (this.stopped) {
+      return;
+    }
+    const connection = this.sdk.joinVoiceChannel({
+      guildId: this.options.guildId,
+      channelId: this.options.channelId,
+      group: this.options.group,
+      selfDeaf: this.options.selfDeaf,
+      selfMute: this.options.selfMute,
+      daveEncryption: this.options.daveEncryption,
+      decryptionFailureTolerance: this.options.decryptionFailureTolerance,
+      adapterCreator: (methods) => {
+        this.adapter = methods;
+        return {
+          sendPayload: (payload) => {
+            // Acceptance queues signalling only. A definite main-gateway send
+            // failure returns through gateway-failed and destroys this attempt.
+            this.post({ type: "gateway-send", payload });
+            return true;
+          },
+          destroy: () => {},
+        };
+      },
+    });
+    this.connection = connection;
+    connection.on("error", this.onError);
+    try {
+      await this.sdk.entersState(
+        connection,
+        this.sdk.VoiceConnectionStatus.Ready,
+        AbortSignal.any([
+          this.stopAbort.signal,
+          AbortSignal.timeout(Math.max(1, Math.floor(deadline - performance.now()))),
+        ]),
+      );
       if (this.stopped) {
         return;
       }
-      const connection = this.sdk.joinVoiceChannel({
-        guildId: this.options.guildId,
-        channelId: this.options.channelId,
-        group: this.options.group,
-        selfDeaf: this.options.selfDeaf,
-        selfMute: this.options.selfMute,
-        daveEncryption: this.options.daveEncryption,
-        decryptionFailureTolerance: this.options.decryptionFailureTolerance,
-        adapterCreator: (methods) => {
-          this.adapter = methods;
-          return {
-            sendPayload: (payload) => {
-              // Acceptance queues signalling only. A definite main-gateway send
-              // failure returns through gateway-failed and destroys this attempt.
-              this.post({ type: "gateway-send", payload });
-              return true;
-            },
-            destroy: () => {},
-          };
-        },
+      connection.subscribe(this.player);
+      connection.on("stateChange", (_old, state) => {
+        this.post({ type: "connection", status: state.status });
       });
-      this.connection = connection;
-      connection.on("error", this.onError);
-      try {
-        await this.sdk.entersState(
-          connection,
-          this.sdk.VoiceConnectionStatus.Ready,
-          AbortSignal.any([
-            this.stopAbort.signal,
-            AbortSignal.timeout(Math.max(1, Math.floor(deadline - performance.now()))),
-          ]),
-        );
-        if (this.stopped) {
-          return;
-        }
-        connection.subscribe(this.player);
-        connection.on("stateChange", (_old, state) => {
-          this.post({ type: "connection", status: state.status });
-        });
-        connection.on(this.sdk.VoiceConnectionStatus.Destroyed, this.onDestroyed);
-        connection.on(this.sdk.VoiceConnectionStatus.Disconnected, this.onDisconnected);
-        connection.receiver.speaking.on("start", this.onSpeakingStart);
-        connection.receiver.speaking.on("end", this.onSpeakingEnd);
-        for (const userId of connection.receiver.speaking.users.keys()) {
-          this.post({ type: "speaking", userId, speaking: true });
-        }
-        this.post({ type: "connection", status: connection.state.status });
-        this.post({ type: "ready" });
-        return;
-      } catch (error) {
-        if (this.stopped) {
-          return;
-        }
-        if (connection.state.status !== this.sdk.VoiceConnectionStatus.Destroyed) {
-          connection.destroy();
-        }
-        if (
-          attempt === 0 &&
-          !this.stopped &&
-          performance.now() < deadline &&
-          error instanceof Error &&
-          error.message.toLowerCase().includes("operation was aborted")
-        ) {
-          continue;
-        }
-        throw error;
+      connection.on(this.sdk.VoiceConnectionStatus.Destroyed, this.onDestroyed);
+      connection.on(this.sdk.VoiceConnectionStatus.Disconnected, this.onDisconnected);
+      connection.receiver.speaking.on("start", this.onSpeakingStart);
+      connection.receiver.speaking.on("end", this.onSpeakingEnd);
+      for (const userId of connection.receiver.speaking.users.keys()) {
+        this.post({ type: "speaking", userId, speaking: true });
       }
+      this.post({ type: "connection", status: connection.state.status });
+      this.post({ type: "ready" });
+    } catch (error) {
+      if (this.stopped) {
+        return;
+      }
+      if (connection.state.status !== this.sdk.VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      }
+      throw error;
     }
   }
 
@@ -367,15 +356,9 @@ export class DiscordAudioWorker {
     if (this.stopped) {
       return;
     }
-    for (const [id, capture] of this.captures) {
-      if (capture.userId !== userId) {
-        continue;
-      }
-      if (speaking) {
-        clearTimeout(capture.timer);
-        capture.timer = undefined;
-      } else {
-        this.finalizeLater(id, capture);
+    for (const capture of this.captures.values()) {
+      if (capture.userId === userId) {
+        this.finalizeLater(capture, speaking);
       }
     }
     this.post({ type: "speaking", userId, speaking });
@@ -391,13 +374,13 @@ export class DiscordAudioWorker {
     }
   }
 
-  private finalizeLater(id: number, capture: Capture): void {
+  private finalizeLater(capture: Capture, speaking: boolean): void {
     clearTimeout(capture.timer);
-    capture.timer = setTimeout(() => {
-      if (this.captures.get(id) === capture) {
-        this.stopCapture(capture);
-      }
-    }, this.options.captureSilenceGraceMs);
+    // Preserve the SDK's silence window, including with very short configured grace.
+    capture.timer = setTimeout(
+      () => this.stopCapture(capture),
+      this.options.captureSilenceGraceMs + (speaking ? this.sdk.SpeakingMap.DELAY : 0),
+    );
   }
 
   private async capture(
@@ -415,9 +398,11 @@ export class DiscordAudioWorker {
     });
     const capture: Capture = { userId, stream, pendingPackets: 0, pendingBytes: 0, closed: false };
     this.captures.set(id, capture);
+    // Packet inactivity also closes speakers whose speaking-end event never arrives.
+    this.finalizeLater(capture, true);
     const input = new PassThrough({ objectMode: true });
     const recordingClock = new BigInt64Array(recordingEpoch);
-    const receipts = new WeakMap<Buffer, { receivedAt: number; recordingEpoch: bigint }>();
+    const receipts = new WeakMap<Buffer, Omit<DiscordAudioFrame, "pcm">>();
     let failed = false;
     let abortReported = false;
     let decodedFrames = 0;
@@ -425,6 +410,7 @@ export class DiscordAudioWorker {
       if (failed) {
         return;
       }
+      this.stopCapture(capture);
       const analysis = analyzeVoiceReceiveError(error);
       if (analysis.isAbortLike && !analysis.countsAsDecryptFailure) {
         if (!abortReported) {
@@ -461,6 +447,7 @@ export class DiscordAudioWorker {
       if (failed || capture.closed || !packet.length) {
         return;
       }
+      capture.timer?.refresh();
       if (
         capture.pendingPackets >= MAX_CAPTURE_PACKETS ||
         capture.pendingBytes + packet.length > MAX_CAPTURE_BYTES
@@ -472,8 +459,9 @@ export class DiscordAudioWorker {
       }
       capture.pendingPackets += 1;
       capture.pendingBytes += packet.length;
-      const owned = Buffer.from(packet);
+      const owned = Buffer.from(new Uint8Array(packet).buffer);
       receipts.set(owned, {
+        packet: owned,
         receivedAt: Date.now(),
         recordingEpoch: Atomics.load(recordingClock, 0),
       });
@@ -492,9 +480,6 @@ export class DiscordAudioWorker {
     stream.on("end", end);
     stream.once("close", finalized);
     stream.on("error", onError);
-    if (!connection.receiver.speaking.users.has(userId)) {
-      this.finalizeLater(id, capture);
-    }
     try {
       await decodeOpusStreamChunks(input, {
         onChunk: async (pcm, packet) => {
@@ -503,7 +488,7 @@ export class DiscordAudioWorker {
             this.post({
               type: "capture-frame",
               id,
-              frame: { pcm, packet, ...receipt },
+              frame: { pcm, ...receipt },
             });
           }
           // A socket backlog must yield to the SDK packet clock, not drain in an

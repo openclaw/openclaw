@@ -1,20 +1,45 @@
 import path from "node:path";
 import { Value } from "typebox/value";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { updateSessionGoalObjective } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore as upsertAccessorSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+let clock: ReturnType<typeof sqliteSchedulerClock>;
+beforeAll(() => {
+  clock = sqliteSchedulerClock();
+});
+const tempDirs = useSessionStoreTempDirs(
+  (cleanup) =>
+    afterAll(async () => {
+      try {
+        await cleanup();
+        const observe = observeHostDataSql();
+        try {
+          // A removed fixture must not checkpoint during the next test's SQL-idle window.
+          await clock.advanceBy(10_000);
+          expect(observe.queries).toEqual([]);
+        } finally {
+          observe.restore();
+        }
+      } finally {
+        clock.restore();
+      }
+    }),
+  "openclaw-goal-tools-",
+);
 
 async function createStoreConfig(runSessionKey = "global", entry: Partial<SessionEntry> = {}) {
-  const dir = tempDirs.make("openclaw-goal-tools-");
+  const dir = tempDirs.make();
   const template = path.join(dir, "{agentId}", "sessions.json");
   const config: OpenClawConfig = { session: { store: template } };
   const storePath = resolveSessionStorePathCore(template, {
@@ -26,6 +51,7 @@ async function createStoreConfig(runSessionKey = "global", entry: Partial<Sessio
   );
   return {
     options: { agentSessionKey: "global", runSessionKey, sessionAgentId: "research", config },
+    scope: { storePath, sessionKey: runSessionKey },
     readGoal: (agentId?: string) =>
       loadSessionEntry({
         storePath: agentId ? resolveSessionStorePathCore(template, { agentId }) : storePath,
@@ -51,27 +77,38 @@ function makeGoal(overrides: Partial<NonNullable<SessionEntry["goal"]>>) {
 }
 
 describe("goal tools", () => {
-  it("reuses the empty input schema without retaining another session's executor", () => {
-    const first = createGetGoalTool({ agentSessionKey: "agent:one:main" });
-    const next = createGetGoalTool({ agentSessionKey: "agent:two:main" });
-    expect(next.parameters).toBe(first.parameters);
-    expect(next.execute).not.toBe(first.execute);
-  });
-
   it("keeps get_goal read-only when accounting changes are projected", async () => {
     const { options, readGoal } = await createStoreConfig("global", {
       totalTokens: 125,
       totalTokensFresh: true,
-      totalTokensVersion: 1,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
       goal: makeGoal({ tokenStart: 100, tokenBudget: 20 }),
     });
-    const tool = createGetGoalTool(options);
-
-    const result = await tool.execute("call-1", {});
-
+    const result = await createGetGoalTool(options).execute("call-1", {});
     expect(result.details).toMatchObject({ goal: { status: "budget_limited" } });
     expect(readGoal()?.status).toBe("active");
   });
+
+  it.each(["blocked", "paused", "complete", "budget_limited", "usage_limited"] as const)(
+    "keeps an inactive %s goal separate from current-turn authority",
+    async (status) => {
+      const { options, readGoal } = await createStoreConfig("global", {
+        goal: makeGoal({ status, lastStatusNote: "Waiting on an earlier prerequisite" }),
+      });
+      const before = readGoal();
+      const result = await createGetGoalTool(options).execute("call-inactive-goal", {});
+
+      expect(result.details).toMatchObject({
+        goal: { status },
+        nextAction: expect.stringContaining("Goal Resume is not a prerequisite for this turn"),
+      });
+      expect(result.details).toHaveProperty(
+        "nextAction",
+        expect.stringContaining("within its actual permissions"),
+      );
+      expect(readGoal()).toEqual(before);
+    },
+  );
 
   it.each([
     { sessionKey: "global", budget: 100, otherAgent: "main" },
@@ -95,21 +132,135 @@ describe("goal tools", () => {
     },
   );
 
-  it.each(["42.9", 0])(
-    "rejects invalid token budgets before creating a goal: %s",
-    async (tokenBudget) => {
-      const { options, readGoal } = await createStoreConfig();
-      const tool = createCreateGoalTool(options);
-      await expect(
-        tool.execute("call-invalid-budget", {
-          objective: "ship global work",
-          token_budget: tokenBudget,
-        }),
-      ).rejects.toThrow("token_budget must be a positive integer");
+  it.each(["42.9", 0])("rejects invalid token budget %s", async (tokenBudget) => {
+    const { options, readGoal } = await createStoreConfig();
+    const tool = createCreateGoalTool(options);
+    await expect(
+      tool.execute("call-invalid-budget", { objective: "ship", token_budget: tokenBudget }),
+    ).rejects.toThrow("token_budget must be a positive integer");
 
-      expect(readGoal()).toBeUndefined();
+    expect(readGoal()).toBeUndefined();
+  });
+
+  it.each(["complete", "active", "paused", "blocked", "budget_limited", "usage_limited"] as const)(
+    "starts a fresh goal only when the existing %s goal is complete",
+    async (status) => {
+      const previous = makeGoal({
+        status,
+        tokensUsed: 100,
+        tokenBudget: 100,
+        continuationTurns: 4,
+        ...(status === "complete" ? { completedAt: 2 } : {}),
+      });
+      const { options, readGoal } = await createStoreConfig("global", {
+        goal: previous,
+        totalTokens: 500,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      });
+      const creation = createCreateGoalTool(options).execute("next-goal", {
+        objective: "Verify the next task",
+      });
+      if (status !== "complete") {
+        await expect(creation).rejects.toThrow("goal already exists");
+        expect(readGoal()).toEqual(previous);
+        return;
+      }
+      expect((await creation).details).toMatchObject({ status: "created" });
+      const goal = readGoal();
+      expect(goal).toMatchObject({
+        objective: "Verify the next task",
+        status: "active",
+        tokenStart: 500,
+        tokensUsed: 0,
+        continuationTurns: 0,
+      });
+      expect(goal?.id).not.toBe(previous.id);
+      expect(goal?.completedAt).toBeUndefined();
+      expect(goal?.tokenBudget).toBeUndefined();
     },
   );
+
+  it("resumes the blocked goal in place, then clears it without completing it", async () => {
+    const previous = makeGoal({
+      status: "blocked",
+      tokensUsed: 12,
+      tokenBudget: 100,
+      continuationTurns: 4,
+    });
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", { goal: previous });
+    const tool = createUpdateGoalTool(options);
+    const resume = { status: "resume", goal_id: previous.id };
+    expect(Value.Check(tool.parameters, resume)).toBe(true);
+    await tool.execute("resume", resume);
+    expect(readGoal()).toMatchObject({
+      ...previous,
+      updatedAt: expect.any(Number),
+      status: "active",
+    });
+
+    const clear = { status: "clear", goal_id: previous.id };
+    expect(Value.Check(tool.parameters, clear)).toBe(true);
+    expect((await tool.execute("clear", clear)).details).toMatchObject({ status: "cleared" });
+    expect(readGoal()).toBeUndefined();
+    await createCreateGoalTool(options).execute("replacement", { objective: "A new objective" });
+    const replacement = readGoal();
+    expect(replacement?.id).not.toBe(previous.id);
+    expect((await tool.execute("stale-clear", clear)).details).toMatchObject({ status: "error" });
+    expect(readGoal()).toEqual(replacement);
+  });
+
+  it.each(["paused", "complete", "budget_limited", "usage_limited"] as const)(
+    "resumes a %s goal with the same accounting as an operator resume",
+    async (status) => {
+      const limited = status.endsWith("_limited");
+      const previous = makeGoal({
+        status,
+        tokenStart: 100,
+        tokensUsed: limited ? 100 : 12,
+        tokenBudget: 100,
+        continuationTurns: 4,
+        ...(status === "complete" ? { completedAt: 3 } : {}),
+      });
+      const totalTokens = 100 + previous.tokensUsed;
+      const { options, readGoal } = await createStoreConfig("global", {
+        goal: previous,
+        totalTokens,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      });
+      const result = await createUpdateGoalTool(options).execute("resume", {
+        status: "resume",
+        goal_id: previous.id,
+      });
+      expect(result.details).toMatchObject({ status: "updated" });
+      expect(readGoal()).toMatchObject({
+        id: previous.id,
+        status: "active",
+        tokenStart: limited ? totalTokens : previous.tokenStart,
+        tokensUsed: limited ? 0 : previous.tokensUsed,
+        tokenBudget: previous.tokenBudget,
+        continuationTurns: previous.continuationTurns,
+      });
+      expect(readGoal()?.completedAt).toBeUndefined();
+    },
+  );
+
+  it("refuses missing and foreign goal IDs without mutating either session", async () => {
+    const own = makeGoal({ status: "blocked" });
+    const other = makeGoal({ id: "foreign-goal", status: "paused" });
+    const { options, scope, readGoal } = await createStoreConfig("agent:ops:main", { goal: own });
+    const foreign = { ...scope, sessionKey: "agent:ops:other" };
+    await upsertAccessorSessionEntry(foreign, { sessionId: "other", updatedAt: 1, goal: other });
+    const tool = createUpdateGoalTool(options);
+    for (const status of ["resume", "clear"]) {
+      await expect(tool.execute(status, { status })).rejects.toThrow("goal_id");
+      const result = await tool.execute(status, { status, goal_id: other.id });
+      expect(result.details).toMatchObject({ status: "error" });
+    }
+    expect(readGoal()).toEqual(own);
+    expect(loadSessionEntry(foreign)?.goal).toEqual(other);
+  });
 
   it("returns actionable guidance when goal is already complete", async () => {
     const { options, readGoal } = await createStoreConfig("global", {
@@ -135,8 +286,84 @@ describe("goal tools", () => {
     });
   });
 
+  it("can finish the goal in the turn that resumed it", async () => {
+    const previous = makeGoal({ status: "blocked", tokensUsed: 12, tokenBudget: 100 });
+    const { options, readGoal } = await createStoreConfig("global", {
+      startedAt: 10,
+      goal: previous,
+    });
+    const tool = createUpdateGoalTool(options);
+    const resumed = await tool.execute("resume", { status: "resume", goal_id: previous.id });
+    expect(resumed.details).toMatchObject({ status: "updated", goal: { status: "active" } });
+    expect((await tool.execute("complete", { status: "complete" })).details).toMatchObject({
+      status: "updated",
+      goal: { status: "complete", id: previous.id, tokensUsed: 12, tokenBudget: 100 },
+    });
+    expect(readGoal()?.status).toBe("complete");
+  });
+
+  it.each(["complete", "clear"] as const)(
+    "refuses %s after a newer edit to the same resumed goal",
+    async (status) => {
+      const previous = makeGoal({ status: "blocked" });
+      const { options, scope, readGoal } = await createStoreConfig("agent:ops:main", {
+        startedAt: 10,
+        goal: previous,
+      });
+      const tool = createUpdateGoalTool(options);
+      const resumed = await tool.execute("resume", { status: "resume", goal_id: previous.id });
+      expect(resumed.details).toMatchObject({ status: "updated" });
+      const edited = await updateSessionGoalObjective({
+        ...scope,
+        objective: "Review the revised item",
+        now: readGoal()!.updatedAt + 1,
+      });
+      const result = await tool.execute(status, { status, goal_id: previous.id });
+      expect(result.details).toMatchObject({
+        status: "error",
+        error: "goal changed after this turn started",
+      });
+      expect(readGoal()).toEqual(edited);
+    },
+  );
+
+  it.each([
+    { name: "edited during this turn", goal: { updatedAt: 20 }, refused: true },
+    { name: "unchanged", goal: { updatedAt: 5 }, refused: false },
+    { name: "created this turn", goal: { createdAt: 15, updatedAt: 15 }, refused: false },
+    {
+      name: "created this turn, then replaced",
+      goal: { createdAt: 15, updatedAt: 20 },
+      refused: true,
+    },
+    {
+      name: "run outside the Gateway after an ended turn",
+      goal: { updatedAt: 20 },
+      endedAt: 12,
+      refused: false,
+    },
+  ])(
+    "refuses a turn's status change only when the goal changed after it started ($name)",
+    async (row) => {
+      const { options, readGoal } = await createStoreConfig("global", {
+        startedAt: 10,
+        ...("endedAt" in row ? { endedAt: row.endedAt } : {}),
+        goal: makeGoal(row.goal),
+      });
+      const result = await createUpdateGoalTool(options).execute("call-complete", {
+        status: "complete",
+      });
+      expect(result.details).toMatchObject(
+        row.refused
+          ? { status: "error", error: "goal changed after this turn started" }
+          : { status: "updated", goal: { status: "complete" } },
+      );
+      expect(readGoal()?.status).toBe(row.refused ? "active" : "complete");
+    },
+  );
+
   it("keeps missing-session failures on the generic error path", async () => {
-    const dir = tempDirs.make("openclaw-goal-tools-missing-");
+    const dir = tempDirs.make();
     const tool = createUpdateGoalTool({
       agentSessionKey: "global",
       sessionAgentId: "research",

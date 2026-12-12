@@ -1,20 +1,20 @@
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
-import { resolveMissingRequestedScope } from "../shared/operator-scope-compat.js";
+import { resolveMissingRequestedScope, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type {
+  PairedDeviceTokenIdentity,
   RotateDeviceTokenResult,
   RevokeDeviceTokenResult,
 } from "./device-pairing-core.types.js";
 import {
   clearNodePairingGenerationState,
+  isPairedDeviceTokenIdentityCurrent,
   listApprovedPairedDeviceRoles,
   resolveApprovedDeviceScopeBaseline,
   resolveNodePairingGeneration,
 } from "./device-pairing-identity.js";
 import { requestDevicePairingMutationAdmission } from "./device-pairing-mutation.worker.js";
-import {
-  loadDevicePairingStateForMutation,
-  normalizeDevicePairingRole,
-} from "./device-pairing-state.kernel.js";
+import { normalizeDevicePairingRole } from "./device-pairing-roles.js";
+import { loadDevicePairingStateForMutation } from "./device-pairing-state.kernel.js";
 import {
   persistDevicePairingStoreState as persistState,
   updatePairedDeviceInTransaction,
@@ -61,6 +61,8 @@ export function ensureDeviceTokenInWorker(params: {
   role: string;
   scopes: string[];
   issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceAuthToken["person"];
+  approval?: DeviceAuthToken["approval"];
   nowMs: number;
 }): DeviceAuthToken | null {
   return updatePairedDeviceInTransaction<DeviceAuthToken | null>(params.deviceId, (paired) => {
@@ -79,7 +81,7 @@ export function ensureDeviceTokenInWorker(params: {
     if (
       !scopesWithinApprovedDeviceBaseline({
         role,
-        scopes: requestedScopes,
+        scopes: params.person?.deviceScopes ?? requestedScopes,
         approvedScopes,
       })
     ) {
@@ -94,6 +96,8 @@ export function ensureDeviceTokenInWorker(params: {
       role,
       scopes: requestedScopes,
       issuer: params.issuer,
+      person: params.person,
+      approval: params.approval,
       existing,
       now,
       rotatedAtMs: existing ? now : undefined,
@@ -130,13 +134,16 @@ function resolveDeviceTokenUpdateContext(params: { device: PairedDevice | null; 
 }
 
 /** Rotate a role token inside the device's approved scope baseline. */
-export function rotateDeviceTokenInWorker(params: {
-  deviceId: string;
-  role: string;
-  scopes?: string[];
-  callerScopes?: readonly string[];
-  nowMs: number;
-}): RotateDeviceTokenResult {
+export function rotateDeviceTokenInWorker(
+  params: {
+    deviceId: string;
+    role: string;
+    scopes?: string[];
+    callerScopes?: readonly string[];
+    nowMs: number;
+  },
+  onRetiredNodeToken?: (token: { deviceId: string; expectedToken: string }) => void,
+): RotateDeviceTokenResult {
   const state = loadDevicePairingStateForMutation(params.nowMs);
   const context = resolveDeviceTokenUpdateContext({
     device: state.pairedByDeviceId[params.deviceId.trim()] ?? null,
@@ -155,9 +162,11 @@ export function rotateDeviceTokenInWorker(params: {
     return { ok: false, reason: "missing-approved-scope-baseline" };
   }
   if (
+    (existing?.person &&
+      !roleScopesAllow({ role, requestedScopes, allowedScopes: existing.scopes })) ||
     !scopesWithinApprovedDeviceBaseline({
       role,
-      scopes: requestedScopes,
+      scopes: existing?.person?.deviceScopes ?? requestedScopes,
       approvedScopes,
     })
   ) {
@@ -177,6 +186,7 @@ export function rotateDeviceTokenInWorker(params: {
   const next = createDeviceAuthToken({
     role,
     scopes: requestedScopes,
+    person: existing?.person,
     existing,
     preserveExistingIssuer: true,
     now,
@@ -198,8 +208,10 @@ export function rotateDeviceTokenInWorker(params: {
     })
       ? { deviceId: device.deviceId, expectedToken: existing.token }
       : undefined;
-  // Retire the matching legacy cache with the token, even if the CLI loses its response.
-  persistState(state, undefined, "paired", { retiredNodeToken });
+  persistState(state, undefined, "paired");
+  if (retiredNodeToken) {
+    onRetiredNodeToken?.(retiredNodeToken);
+  }
   return { ok: true, entry: next };
 }
 
@@ -207,6 +219,7 @@ export function rotateDeviceTokenInWorker(params: {
 export function revokeDeviceTokenInWorker(params: {
   deviceId: string;
   role: string;
+  expectedIdentity?: PairedDeviceTokenIdentity;
   callerScopes?: readonly string[];
   nowMs: number;
 }): RevokeDeviceTokenResult {
@@ -219,6 +232,12 @@ export function revokeDeviceTokenInWorker(params: {
     return { ok: false, reason: "unknown-device-or-role" };
   }
   const { device, role, tokens, existing } = context;
+  if (
+    params.expectedIdentity &&
+    !isPairedDeviceTokenIdentityCurrent(device, role, params.expectedIdentity, existing.scopes)
+  ) {
+    return { ok: false, reason: "unknown-device-or-role" };
+  }
   const previousNodeGeneration = resolveNodePairingGeneration(device);
   const targetScopes = normalizeDeviceAuthScopes(
     Array.isArray(existing.scopes) ? existing.scopes : device.scopes,

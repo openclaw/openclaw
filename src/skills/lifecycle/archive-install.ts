@@ -5,6 +5,7 @@ import {
 } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ArchiveLogger } from "../../infra/archive.js";
+import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { pathExists } from "../../infra/fs-safe.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
@@ -13,6 +14,7 @@ import {
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
 } from "../../infra/install-package-dir.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { evaluateSkillInstallPolicy } from "../../plugins/install-security-scan.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
@@ -32,8 +34,6 @@ import type {
   SkillRootInstallFiles,
   SkillRootApplyResult,
 } from "./workspace-types.js";
-
-export type { SkillArchiveInstallFailureKind } from "./workspace-types.js";
 
 const DEFAULT_SKILL_ARCHIVE_ROOT_MARKERS = ["SKILL.md"] as const;
 const log = createSubsystemLogger("skills");
@@ -94,7 +94,10 @@ function archiveFailureKind(error: string): SkillArchiveInstallFailureKind {
 }
 
 export async function installExtractedSkillRoot(
-  params: SkillRootInstallFiles & { policy?: SkillArchiveInstallPolicy },
+  params: SkillRootInstallFiles & {
+    policy?: SkillArchiveInstallPolicy;
+    beforePersistentEffect?: () => void | Promise<void>;
+  },
 ): Promise<SkillArchiveInstallResult> {
   try {
     const changeSource = resolveCommittedSkillChangeSource(params.policy?.origin.type);
@@ -117,13 +120,21 @@ export async function installExtractedSkillRoot(
       );
     }
     const applyRoot = access?.applySkillRoot ?? applyExtractedSkillRoot;
-    const { policy: _policy, ...files } = params;
+    const { policy: _policy, beforePersistentEffect, ...files } = params;
     params.beforePersistentApply?.();
     const result = await applyRoot({
       ...files,
+      ...(beforePersistentEffect
+        ? {
+            authorizeMutation: async () => {
+              await beforePersistentEffect();
+            },
+          }
+        : {}),
       ...(captureChanges ? { changes: { source: changeSource, sourceVersion } } : {}),
       beforeInstall: async (mode) => {
         if (!params.policy) {
+          await params.beforePersistentEffect?.();
           return undefined;
         }
         const scanResult = await evaluateSkillInstallPolicy({
@@ -138,6 +149,7 @@ export async function installExtractedSkillRoot(
           skillName: params.slug,
           sourceDir: params.extractedRoot,
         });
+        await params.beforePersistentEffect?.();
         params.beforePersistentApply?.();
         return scanResult?.blocked
           ? {
@@ -224,6 +236,13 @@ export async function applyExtractedSkillRoot(
       targetDir = resolveWorkspaceSkillInstallDir(params.workspaceDir, params.slug);
     } catch (err) {
       return installFailure(formatErrorMessage(err), "invalid-request");
+    }
+    const installBase = resolvePathViaExistingAncestorSync(path.dirname(targetDir));
+    if (isPathInside(resolvePathViaExistingAncestorSync(params.extractedRoot), installBase)) {
+      return installFailure(
+        "Put the skill in its own folder and install from there.",
+        "invalid-request",
+      );
     }
     const targetExists = await pathExists(targetDir);
     if (params.deferCommit && params.expectedClawHubState && !targetExists) {

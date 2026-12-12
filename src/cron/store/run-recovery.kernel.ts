@@ -24,6 +24,7 @@ import {
   recordCronRunInDatabase,
   recordSkippedCronRequestInDatabase,
 } from "./run-history.kernel.js";
+import { resolveCompletedCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -108,13 +109,13 @@ export function recoverCronJobInDatabase(
       });
     }
   };
-  if (!job) {
+  const recoverUnmarkedReceipt = (pendingReceipt: CronRunReceipt) => {
     const task = findCronRunRecoveryInDatabase({
       database: database.db,
       storeKey,
-      jobId: receipt.jobId,
-      startedAt: receipt.startedAtMs,
-      receiptId: receipt.receiptId,
+      jobId: pendingReceipt.jobId,
+      startedAt: pendingReceipt.startedAtMs,
+      receiptId: pendingReceipt.receiptId,
     });
     if (task.finalized) {
       finishReceipt(
@@ -130,17 +131,20 @@ export function recoverCronJobInDatabase(
     const interrupted = recordInterruptedRun({
       database: database.db,
       storeKey,
-      receipt,
+      receipt: pendingReceipt,
       taskRunId: task.taskRunId,
       nowMs,
       interrupted: {
-        jobId: receipt.jobId,
-        runAtMs: receipt.startedAtMs,
-        durationMs: Math.max(0, nowMs - receipt.startedAtMs),
+        jobId: pendingReceipt.jobId,
+        runAtMs: pendingReceipt.startedAtMs,
+        durationMs: Math.max(0, nowMs - pendingReceipt.startedAtMs),
       },
     });
     finishReceipt("interrupted", nowMs, STARTUP_INTERRUPTED_ERROR);
     return { interrupted };
+  };
+  if (!job) {
+    return recoverUnmarkedReceipt(receipt);
   }
   const previousEnabled = job.enabled ?? true;
   const runningAtMs = job.state.runningAtMs;
@@ -164,8 +168,8 @@ export function recoverCronJobInDatabase(
       delete job.state.queuedAtMs;
       finishReceipt("skipped", nowMs, error);
       updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
-    } else {
-      finishReceipt("interrupted", nowMs, "cron: owner unavailable after run marker retirement");
+    } else if (receipt) {
+      return recoverUnmarkedReceipt(receipt);
     }
     return {};
   }
@@ -178,7 +182,7 @@ export function recoverCronJobInDatabase(
     receiptId: job.state.runningReceiptId ?? receipt?.receiptId,
   });
   const receiptId = job.state.runningReceiptId ?? receipt?.receiptId ?? task.receiptId;
-  // Only the matching manual receipt can borrow a separate authored occurrence.
+  // Only the matching manual receipt can borrow a separate scheduled occurrence.
   const preservedOccurrenceAtMs =
     receipt?.receiptId === pendingReceiptId &&
     receipt?.startedAtMs === runningAtMs &&
@@ -186,11 +190,23 @@ export function recoverCronJobInDatabase(
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
   const finalized = task.finalized;
+  const primaryDelivery =
+    finalized?.triggerEval?.fired !== false &&
+    finalized?.entry.deliveryStatus !== "not-requested" &&
+    receiptId
+      ? resolveCompletedCronDeliveryInDatabase(
+          database.db,
+          job,
+          { receiptId, storeKey, jobId: job.id, startedAtMs: runningAtMs },
+          finalized?.entry.delivered === true,
+        )
+      : undefined;
   const restored = finalized
     ? restoreFinalizedStartupRun({
         state,
         job,
         runningAtMs,
+        primaryDelivery,
         preservedOccurrenceAtMs,
         entry: finalized.entry,
         triggerStateRetired: receiptId
@@ -210,6 +226,7 @@ export function recoverCronJobInDatabase(
       state,
       job,
       runningAtMs,
+      primaryDelivery,
       preservedOccurrenceAtMs,
       nowMs,
       restartRetryAtMs:

@@ -1,18 +1,21 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
+import { requestDevicePairing } from "../infra/device-pairing.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { removeUserBackground, uploadUserBackground } from "../state/user-background.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { createTestGatewayHttpServer } from "./http-server.test-support.js";
 import { handleUserBackgroundHttpRequest } from "./user-background-http.js";
 
-// Configuration and image computation are fixtures; HTTP identity, scope and origin checks are real.
-vi.mock("../config/io.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/io.js")>()),
-  getRuntimeConfig: vi.fn(() => ({})),
-}));
 vi.mock("../state/user-background-image.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-background-image.js")>()),
   normalizeUserBackgroundImage: vi.fn(async () => ({
@@ -23,6 +26,7 @@ vi.mock("../state/user-background-image.js", async (importOriginal) => ({
 }));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
+  clearRuntimeConfigSnapshot();
   closeOpenClawStateDatabaseForTest();
   vi.unstubAllEnvs();
 });
@@ -50,97 +54,112 @@ function headers(
   };
 }
 
-describe("private background byte route with real HTTP authentication", () => {
-  it("authorizes ordinary profile readers, denies foreign/admin access, and supports configured remote UI origins", async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("background-http-"));
-    vi.mocked(getRuntimeConfig).mockReturnValue({
-      gateway: {
-        auth,
-        trustedProxies: ["127.0.0.1"],
-        controlUi: { allowedOrigins: ["https://control.example.test"] },
+async function personalBrowserHeaders(user: string, profileId: string, scope: string) {
+  const deviceId = `browser-${profileId}`;
+  const scopes = [scope];
+  const { request } = await requestDevicePairing({
+    deviceId,
+    publicKey: deviceId,
+    role: "operator",
+    scopes,
+    clientId: "openclaw-control-ui",
+    clientMode: "webchat",
+  });
+  await approveDevicePairing(request.requestId, { callerScopes: ["operator.admin"] });
+  const grant = await ensureDeviceToken({
+    deviceId,
+    role: "operator",
+    scopes,
+    person: {
+      profileId,
+      deviceScopes: scopes,
+      authPolicy: captureGatewayAuthPolicy(getRuntimeConfig(), {
+        role: "operator",
+        authMethod: "trusted-proxy",
+        verifiedIdentity: user,
+      }),
+    },
+  });
+  if (!grant?.person) {
+    throw new Error("The test browser needs a personal read grant");
+  }
+  return { ...headers(user, scope), authorization: `Bearer ${deviceAuthTokenForWire(grant)}` };
+}
+
+it("authorizes ordinary profile readers, denies foreign/admin access, and supports configured remote UI origins", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("background-http-"));
+  setRuntimeConfigSnapshot({
+    gateway: {
+      auth,
+      trustedProxies: ["127.0.0.1"],
+      controlUi: { allowedOrigins: ["https://control.example.test"] },
+    },
+  });
+  const first = ensureProfileForEmail("one@example.test").id;
+  const second = ensureProfileForEmail("two@example.test").id;
+  const ownBrowser = await personalBrowserHeaders("one@example.test", first, "operator.read");
+  const foreignAdmin = await personalBrowserHeaders("two@example.test", second, "operator.admin");
+  const uploaded = await uploadUserBackground(first, {
+    expectedAssetId: null,
+    expectedPreference: null,
+    imageBase64: "fixture",
+  });
+  if (uploaded.status !== "ok" || !uploaded.asset) {
+    throw new Error("Missing fixture");
+  }
+  const path = "/control/__openclaw__/users/background/" + uploaded.asset.assetId;
+  const expected = {
+    expectedAssetId: uploaded.asset.assetId,
+    expectedPreference: uploaded.preference,
+  };
+  const server = createTestGatewayHttpServer((req, res) =>
+    handleUserBackgroundHttpRequest(req, res, new URL(req.url!, "http://localhost").pathname, {
+      auth,
+      basePath: "/control",
+      trustedProxies: ["127.0.0.1"],
+    }),
+  );
+  const url = `http://127.0.0.1:${await server.listen()}${path}`;
+  const expectStatus = async (status: number, init?: RequestInit, suffix = "") => {
+    expect((await fetch(url + suffix, init)).status).toBe(status);
+  };
+  try {
+    const result = await fetch(url, { headers: ownBrowser });
+    expect(result.status).toBe(200);
+    expect(Object.fromEntries(result.headers)).toMatchObject({
+      "content-type": "image/jpeg",
+      "cache-control": "private, no-store",
+      "access-control-allow-origin": "https://control.example.test",
+      "access-control-allow-credentials": "true",
+    });
+    expect(new Uint8Array(await result.arrayBuffer())).toEqual(
+      new Uint8Array([255, 216, 255, 217]),
+    );
+    const head = await fetch(url, { method: "HEAD", headers: ownBrowser });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+    const preflight = await fetch(url, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://control.example.test",
+        "Access-Control-Request-Headers": "authorization",
       },
     });
-    const first = ensureProfileForEmail("one@example.test").id;
-    ensureProfileForEmail("two@example.test");
-    const uploaded = await uploadUserBackground(first, {
-      expectedAssetId: null,
-      expectedPreference: null,
-      imageBase64: "fixture",
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-headers")).toBe(
+      "Authorization, X-OpenClaw-Gateway-Authorization",
+    );
+    await expectStatus(404, { headers: foreignAdmin });
+    await expectStatus(403, { headers: headers() });
+    await expectStatus(403, { headers: headers("one@example.test", "") });
+    await expectStatus(401, {
+      headers: headers("one@example.test", "operator.read", "https://untrusted.example.test"),
     });
-    if (uploaded.status !== "ok" || !uploaded.asset) {
-      throw new Error("Missing fixture");
-    }
-    const path = "/control/__openclaw__/users/background/" + uploaded.asset.assetId;
-    const expected = {
-      expectedAssetId: uploaded.asset.assetId,
-      expectedPreference: uploaded.preference,
-    };
-    const server = createServer((req, res) => {
-      void handleUserBackgroundHttpRequest(
-        req,
-        res,
-        new URL(req.url!, "http://localhost").pathname,
-        { auth, basePath: "/control", trustedProxies: ["127.0.0.1"] },
-      )
-        .then((handled) => {
-          if (!handled) {
-            res.writeHead(404);
-            res.end();
-          }
-        })
-        .catch(() => {
-          res.writeHead(500);
-          res.end();
-        });
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port + path;
-    try {
-      const result = await fetch(url, { headers: headers() });
-      expect(result.status).toBe(200);
-      expect(result.headers.get("content-type")).toBe("image/jpeg");
-      expect(result.headers.get("cache-control")).toBe("private, no-store");
-      expect(result.headers.get("access-control-allow-origin")).toBe(
-        "https://control.example.test",
-      );
-      expect(result.headers.get("access-control-allow-credentials")).toBe("true");
-      expect(new Uint8Array(await result.arrayBuffer())).toEqual(
-        new Uint8Array([255, 216, 255, 217]),
-      );
-      const head = await fetch(url, { method: "HEAD", headers: headers() });
-      expect(head.status).toBe(200);
-      expect(await head.text()).toBe("");
-      const preflight = await fetch(url, {
-        method: "OPTIONS",
-        headers: {
-          Origin: "https://control.example.test",
-          "Access-Control-Request-Headers": "authorization",
-        },
-      });
-      expect(preflight.status).toBe(204);
-      expect(preflight.headers.get("access-control-allow-headers")).toBe("Authorization");
-      expect(
-        (await fetch(url, { headers: headers("two@example.test", "operator.admin") })).status,
-      ).toBe(404);
-      expect((await fetch(url, { headers: headers("one@example.test", "") })).status).toBe(403);
-      expect(
-        (
-          await fetch(url, {
-            headers: headers("one@example.test", "operator.read", "https://untrusted.example.test"),
-          })
-        ).status,
-      ).toBe(401);
-      expect((await fetch(url)).status).toBe(401);
-      expect((await fetch(url + "?token=not-authority")).status).toBe(401);
-      await removeUserBackground(first, expected);
-      expect((await fetch(url, { headers: headers() })).status).toBe(404);
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
-  });
+    await expectStatus(401);
+    await expectStatus(401, undefined, "?token=not-authority");
+    await removeUserBackground(first, expected);
+    await expectStatus(404, { headers: ownBrowser });
+  } finally {
+    await server.close();
+  }
 });

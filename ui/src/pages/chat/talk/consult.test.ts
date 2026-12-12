@@ -2,14 +2,10 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { consultRunResult } from "./consult.test-support.ts";
 import { steerRealtimeTalkActiveConsult, submitRealtimeTalkConsult } from "./shared.ts";
 
-const consultRun = {
-  runId: "run-1",
-  idempotencyKey: "run-1",
-  agentId: "main",
-  agentSessionKey: "agent:main:main",
-};
+const consultRun = consultRunResult();
 
 function createChatEvents() {
   let listener: ((event: { event: string; payload?: unknown }) => void) | undefined;
@@ -20,9 +16,6 @@ function createChatEvents() {
         listener = undefined;
       };
     }),
-    emit(payload: unknown) {
-      listener?.({ event: "chat", payload });
-    },
     reply(text: string) {
       this.final({ role: "assistant", provider: "openclaw", model: "delivery-mirror", text });
     },
@@ -62,13 +55,12 @@ function consultFixture(
   return {
     request,
     submit,
-    start: (options: Partial<Pick<ConsultParams, "args" | "emitTalkEvent">> = {}) =>
+    start: () =>
       submitRealtimeTalkConsult({
         ctx: consultContext({ request, addEventListener: events.addEventListener }),
         callId: "call-1",
         args: { question: "Check status" },
         submit,
-        ...options,
       }),
   };
 }
@@ -207,6 +199,77 @@ describe("RealtimeTalkSession consult handoff", () => {
     },
   );
 
+  it("reports the accepted consult run so the chat can adopt it, even when the ack arrives after detach", async () => {
+    const pendingAcknowledgement = createDeferred<ReturnType<typeof consultRunResult>>();
+    const request = vi.fn(async (method: string) => {
+      if (method === "talk.client.toolCall") {
+        return await pendingAcknowledgement.promise;
+      }
+      throw new Error(`unexpected request: ${method}`);
+    });
+    const onConsultRun = vi.fn();
+    const detachController = new AbortController();
+    const consult = submitRealtimeTalkConsult({
+      ctx: consultContext(
+        { request },
+        { sessionKey: "agent:main:main", callbacks: { onConsultRun } },
+      ),
+      callId: "call-1",
+      args: { question: "Keep working" },
+      submit: vi.fn(),
+      detachSignal: detachController.signal,
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(onConsultRun).not.toHaveBeenCalled();
+
+    detachController.abort();
+    pendingAcknowledgement.resolve(consultRun);
+    await consult;
+
+    expect(onConsultRun).toHaveBeenCalledExactlyOnceWith({
+      runId: "run-1",
+      sessionKey: "agent:main:main",
+    });
+  });
+
+  it("detaches a direct consult on transport teardown without calling chat.abort even on late ack", async () => {
+    const pendingAcknowledgement = createDeferred<{
+      runId: string;
+      agentId: string;
+      agentSessionKey: string;
+    }>();
+    const request = vi.fn(async (method: string) => {
+      if (method === "talk.client.toolCall") {
+        return await pendingAcknowledgement.promise;
+      }
+      throw new Error(`unexpected request: ${method}`);
+    });
+    const submit = vi.fn();
+    const onStatus = vi.fn();
+    const detachController = new AbortController();
+
+    const consult = submitRealtimeTalkConsult({
+      ctx: consultContext({ request }, { sessionKey: "main", callbacks: { onStatus } }),
+      callId: "call-1",
+      args: { question: "Keep working" },
+      submit,
+      detachSignal: detachController.signal,
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+
+    detachController.abort();
+    pendingAcknowledgement.resolve({
+      runId: "run-1",
+      agentId: "voice",
+      agentSessionKey: "agent:voice:home",
+    });
+    await consult;
+
+    expect(request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
+    expect(submit).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalledWith("listening");
+  });
+
   it.each([
     {
       when: "pending",
@@ -320,50 +383,17 @@ describe("RealtimeTalkSession consult handoff", () => {
     expect(submit).toHaveBeenCalledWith("call-1", { error: expected });
   });
 
-  it("emits Talk progress from chat tool events while waiting for the consult result", async () => {
-    const { start } = consultFixture((events) => {
-      setImmediate(() => {
-        events.emit({
-          runId: "run-1",
-          stream: "tool",
-          data: { phase: "start", name: "read", toolCallId: "tool-1" },
-        });
-        events.final({ text: "Done." });
-      });
-    });
-    const emitTalkEvent = vi.fn();
-
-    await start({ args: { question: "Check files" }, emitTalkEvent });
-
-    expect(emitTalkEvent).toHaveBeenCalledWith({
-      type: "tool.progress",
-      callId: "tool-1",
-      payload: { runId: "run-1", name: "read", phase: "start" },
-    });
-  });
-
   it("routes active consult steering through Gateway control endpoints", async () => {
     const { request, ctx } = steeringFixture(false);
-
-    const emitTalkEvent = vi.fn();
 
     await steerRealtimeTalkActiveConsult({
       ctx,
       text: "use the safer path",
-      emitTalkEvent,
     });
 
     expect(request).toHaveBeenCalledWith("talk.client.steer", {
       sessionKey: "agent:main:main",
       text: "use the safer path",
-    });
-    expect(emitTalkEvent).toHaveBeenCalledWith({
-      type: "tool.progress",
-      payload: {
-        name: "openclaw_agent_control",
-        result: expect.objectContaining({ mode: "steer" }),
-      },
-      final: false,
     });
   });
 
@@ -389,7 +419,6 @@ describe("RealtimeTalkSession consult handoff", () => {
       } as never,
       text: "cancel that",
       speakControlResult,
-      suppressSpeechForModes: ["cancel"],
     });
 
     expect(request).toHaveBeenCalledWith("talk.client.steer", {

@@ -8,17 +8,25 @@ import type {
   ChannelsPairingCodeApproveResult,
 } from "../../packages/gateway-protocol/src/schema/channel-pairing.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { getTerminalTableWidth, renderTable } from "../../packages/terminal-core/src/table.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import {
+  getTerminalTableWidth,
+  renderTerminalSafeTable,
+} from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { normalizeChannelId } from "../channels/plugins/index.js";
 import { listPairingChannels, notifyPairingApproved } from "../channels/plugins/pairing.js";
+import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { bootstrapCommandOwnerFromPairing } from "../pairing/command-owner.js";
 import { resolvePairingIdLabel } from "../pairing/pairing-labels.js";
 import { approveChannelPairingCode, listChannelPairingRequests } from "../pairing/pairing-store.js";
 import type { PairingChannel } from "../pairing/pairing-store.types.js";
 import { defaultRuntime } from "../runtime.js";
+import { resolveCommandConfigWithSecrets } from "./command-config-resolution.js";
 import { formatCliCommand } from "./command-format.js";
+import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 
@@ -26,7 +34,7 @@ import { runWithLocalStateOwner } from "./local-state-owner.js";
 function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel {
   const value = normalizeLowercaseStringOrEmpty(normalizeStringifiedOptionalString(raw) ?? "");
   if (!value) {
-    throw new Error(
+    throwExpectedCliError(
       `Missing channel. Use ${formatCliCommand("openclaw pairing list --channel <channel>")}.`,
     );
   }
@@ -34,7 +42,7 @@ function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel 
   const normalized = normalizeChannelId(value);
   if (normalized) {
     if (!channels.includes(normalized)) {
-      throw new Error(
+      throwExpectedCliError(
         `Channel "${normalized}" does not support pairing. Supported pairing channels: ${channels.join(", ") || "none"}.`,
       );
     }
@@ -45,7 +53,7 @@ function parseChannel(raw: unknown, channels: PairingChannel[]): PairingChannel 
   if (/^[a-z][a-z0-9_-]{0,63}$/.test(value)) {
     return value as PairingChannel;
   }
-  throw new Error(
+  return throwExpectedCliError(
     `Invalid channel "${value}". Use lowercase letters, numbers, "_" or "-", for example "telegram".`,
   );
 }
@@ -55,7 +63,7 @@ function resolveAccountId(raw: unknown): string | undefined {
   // Omission intentionally leaves pairing unscoped; an explicit blank must not
   // silently remove the account restriction.
   if (raw !== undefined && !accountId) {
-    throw new Error("--account must not be blank");
+    throwExpectedCliError("--account must not be blank");
   }
   return accountId;
 }
@@ -81,18 +89,18 @@ export function registerPairingCli(program: Command) {
       if (!channelRaw) {
         if (channels.length === 0) {
           // `pairing` is chat DM only; TUI/device approvals live under `openclaw devices`.
-          throw new Error(
+          throwExpectedCliError(
             `No chat DM pairing channels are configured. To approve a TUI or device request, ` +
               `use ${formatCliCommand("openclaw devices approve")} instead.`,
           );
         }
-        throw new Error(`Channel required (expected one of: ${channelHint}).`);
+        throwExpectedCliError(`Channel required (expected one of: ${channelHint}).`);
       }
       const channel = parseChannel(channelRaw, channels);
       if (opts.channel && channelArg) {
         const positionalChannel = parseChannel(channelArg, channels);
         if (channel !== positionalChannel) {
-          throw new Error(
+          throwExpectedCliError(
             `Conflicting pairing channels: "${channel}" and "${positionalChannel}". ` +
               `Pass the channel either positionally or with --channel.`,
           );
@@ -112,7 +120,7 @@ export function registerPairingCli(program: Command) {
         return;
       }
       if (requests.length === 0) {
-        defaultRuntime.log(theme.muted(`No pending ${channel} pairing requests.`));
+        defaultRuntime.log(theme.muted(terminalText`No pending ${channel} pairing requests.`));
         return;
       }
       const idLabel = resolvePairingIdLabel(channel);
@@ -121,11 +129,11 @@ export function registerPairingCli(program: Command) {
         `${theme.heading("Pairing requests")} ${theme.muted(`(${requests.length})`)}`,
       );
       defaultRuntime.log(
-        renderTable({
+        renderTerminalSafeTable({
           width: tableWidth,
           columns: [
             { key: "Code", header: "Code", minWidth: 10 },
-            { key: "ID", header: idLabel, minWidth: 12, flex: true },
+            { key: "ID", header: terminalText`${idLabel}`, minWidth: 12, flex: true },
             { key: "Meta", header: "Meta", minWidth: 8, flex: true },
             { key: "Requested", header: "Requested", minWidth: 12 },
           ],
@@ -147,18 +155,19 @@ export function registerPairingCli(program: Command) {
     .argument("<codeOrChannel>", "Pairing code (or channel when using 2 args)")
     .argument("[code]", "Pairing code (when channel is passed as the 1st arg)")
     .option("--notify", "Notify the requester on the same channel", false)
+    .option("--owner", "Also set the first command owner if none is configured", false)
     .action(async (codeOrChannel, code, opts) => {
       const defaultChannel = channels.length === 1 ? channels[0] : "";
       const usingPositionalChannel = !opts.channel && code != null;
       const channelRaw = opts.channel || (usingPositionalChannel ? codeOrChannel : defaultChannel);
       const resolvedCode = usingPositionalChannel ? code : codeOrChannel;
       if (!channelRaw || !resolvedCode) {
-        throw new Error(
+        throwExpectedCliError(
           `Usage: ${formatCliCommand("openclaw pairing approve <channel> <code>")} (or: ${formatCliCommand("openclaw pairing approve --channel <channel> <code>")})`,
         );
       }
       if (opts.channel && code != null) {
-        throw new Error(
+        throwExpectedCliError(
           `Too many arguments. Use: ${formatCliCommand("openclaw pairing approve --channel <channel> <code>")}`,
         );
       }
@@ -175,21 +184,32 @@ export function registerPairingCli(program: Command) {
           await approveChannelPairingCode({ ...params, env, assertCurrent }),
       });
       if (!approved) {
-        throw new Error(
+        throwExpectedCliError(
           `No pending pairing request found for code "${String(resolvedCode)}". Run ${formatCliCommand(`openclaw pairing list --channel ${channel}`)} to list pending requests.`,
         );
       }
 
       defaultRuntime.log(
-        `${theme.success("Approved")} ${theme.muted(channel)} sender ${theme.command(approved.entry.meta?.senderId ?? approved.id)}.`,
+        `${theme.success("Approved")} ${theme.muted(terminalText`${channel}`)} sender ${theme.command(terminalText`${approved.entry.meta?.senderId ?? approved.id}`)}.`,
       );
-      const ownerBootstrap = await bootstrapCommandOwnerFromPairing({
-        channel,
-        id: approved.id,
-      });
-      if (ownerBootstrap.status === "configured" && ownerBootstrap.ownerEntry) {
+      if (opts.owner) {
+        const ownerBootstrap = await bootstrapCommandOwnerFromPairing({
+          channel,
+          accountId: approved.entry.meta?.accountId ?? accountId,
+          id: approved.id,
+        });
+        if (ownerBootstrap.status === "configured") {
+          defaultRuntime.log(
+            `${theme.success("Command owner configured")} ${theme.command(terminalText`${ownerBootstrap.ownerEntry}`)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          );
+        } else if (ownerBootstrap.status === "already-configured") {
+          defaultRuntime.log(
+            terminalText`No command owner added because one is already configured. ${ownerBootstrap.hint}`,
+          );
+        }
+      } else if (!hasConfiguredCommandOwners(await captureRuntimeConfigAsyncReader()())) {
         defaultRuntime.log(
-          `${theme.success("Command owner configured")} ${theme.command(ownerBootstrap.ownerEntry)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          "Sender is not a command owner. Use --owner when approving to also set the first command owner.",
         );
       }
 
@@ -199,15 +219,30 @@ export function registerPairingCli(program: Command) {
       const approvedAccountId =
         accountId || normalizeStringifiedOptionalString(approved.entry?.meta?.accountId);
       try {
+        // The notice is sent from this process, so resolve the channel's SecretRefs (a store-held
+        // bot token) first, as `openclaw message send` does.
+        const config = await captureRuntimeConfigAsyncReader()();
+        const secretTargets = getScopedChannelsCommandSecretTargets({
+          config,
+          channel,
+          accountId: approvedAccountId,
+        });
+        const { effectiveConfig } = await resolveCommandConfigWithSecrets({
+          config,
+          commandName: "pairing approve",
+          targetIds: secretTargets.targetIds,
+          ...(secretTargets.allowedPaths ? { allowedPaths: secretTargets.allowedPaths } : {}),
+          runtime: defaultRuntime,
+        });
         await notifyPairingApproved({
           channelId: channel,
           id: approved.id,
-          cfg: await captureRuntimeConfigAsyncReader()(),
+          cfg: effectiveConfig,
           ...(approvedAccountId ? { accountId: approvedAccountId } : {}),
           ...(approved.entry.meta ? { meta: approved.entry.meta } : {}),
         });
       } catch (err) {
-        defaultRuntime.log(theme.warn(`Failed to notify requester: ${String(err)}`));
+        defaultRuntime.log(theme.warn(terminalText`Failed to notify requester: ${String(err)}`));
       }
     });
 }

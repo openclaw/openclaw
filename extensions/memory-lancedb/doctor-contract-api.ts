@@ -9,6 +9,7 @@ import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doc
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
+import { acquireMemoryTableUsage, resolveLocalTablePath } from "./lancedb-custody.js";
 import {
   hasAgentScopeColumn,
   memoryAgentPredicate,
@@ -146,10 +147,16 @@ async function openMemoryTable(params: {
   env: NodeJS.ProcessEnv;
   pluginRoot: string;
   stateDir: string;
+  /**
+   * Migrations hold a usage lease. Detection takes none so it never writes into the
+   * user's table directory; `ltm optimize` prunes no versions, so its files survive.
+   */
+  custody?: true;
 }): Promise<{
   connection: LanceDbConnection | null;
   table: LanceDbTable | null;
   dbPath: string;
+  usage?: Awaited<ReturnType<typeof acquireMemoryTableUsage>>;
 }> {
   const dbPath = resolveConfiguredDbPath(
     params.config,
@@ -157,19 +164,23 @@ async function openMemoryTable(params: {
     params.pluginRoot,
     params.stateDir,
   );
-  if (!dbPath.includes("://") && !fs.existsSync(dbPath)) {
+  const localPath = resolveLocalTablePath(dbPath);
+  if (localPath !== null && !fs.existsSync(localPath)) {
     return { connection: null, table: null, dbPath };
   }
-  const lancedb = await import("@lancedb/lancedb");
-  const storageOptions = resolveStorageOptions(params.config, params.env);
-  const connection = await lancedb.connect(dbPath, storageOptions ? { storageOptions } : {});
+  const usage = params.custody ? await acquireMemoryTableUsage(dbPath) : null;
+  let connection: LanceDbConnection | null = null;
   try {
+    const lancedb = await import("@lancedb/lancedb");
+    const storageOptions = resolveStorageOptions(params.config, params.env);
+    connection = await lancedb.connect(dbPath, storageOptions ? { storageOptions } : {});
     const table = (await connection.tableNames()).includes(MEMORY_TABLE_NAME)
       ? await connection.openTable(MEMORY_TABLE_NAME)
       : null;
-    return { connection, table, dbPath };
+    return { connection, table, dbPath, usage };
   } catch (error) {
-    connection.close();
+    connection?.close();
+    await usage?.release();
     throw error;
   }
 }
@@ -186,6 +197,7 @@ async function withMemoryTable<T>(
   } finally {
     opened.table?.close();
     opened.connection?.close();
+    await opened.usage?.release();
   }
 }
 
@@ -211,7 +223,7 @@ export function createMemoryLanceDbStateMigrations(
         });
       },
       async migrateLegacyState(params: StateMigrationParams) {
-        return await withMemoryTable({ ...params, pluginRoot }, async (opened) => {
+        return await withMemoryTable({ ...params, pluginRoot, custody: true }, async (opened) => {
           if (!opened.table || hasAgentScopeColumn(await opened.table.schema())) {
             return { changes: [], warnings: [] };
           }
@@ -261,7 +273,7 @@ export function createMemoryLanceDbStateMigrations(
         });
       },
       async migrateLegacyState(params: StateMigrationParams) {
-        return await withMemoryTable({ ...params, pluginRoot }, async (opened) => {
+        return await withMemoryTable({ ...params, pluginRoot, custody: true }, async (opened) => {
           if (!opened.table) {
             return { changes: [], warnings: [] };
           }

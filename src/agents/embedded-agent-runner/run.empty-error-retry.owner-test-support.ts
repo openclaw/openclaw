@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
+import { createUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
@@ -14,14 +15,7 @@ function makeAssistant(overrides: Partial<AssistantMessage> = {}): AssistantMess
     provider: "openai",
     model: "gpt-5.6-luna",
     content: [],
-    usage: {
-      input: 100,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 100,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    usage: createUsageFixture(100, 0, 100),
     stopReason: "error",
     timestamp: 1,
     ...overrides,
@@ -93,17 +87,25 @@ function makeInput(
 }
 
 describe("silent assistant-error retry owner", () => {
+  it.each([undefined, "reasoning_disabled"])(
+    "only stops suppressed-reasoning retries for a configuration error (%s)",
+    async (errorCode) => {
+      const assistant = makeAssistant({
+        errorCode,
+        errorMessage: errorCode ? "Set reasoning: true for this model." : "Unknown failure",
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      });
+      expect(await handleEmbeddedAssistantFailure(makeInput({ assistant }))).toMatchObject({
+        action: errorCode ? "proceed" : "retry",
+        emptyErrorRetries: errorCode ? 0 : 1,
+      });
+    },
+  );
+
   it("retries reasoning-only errors without treating hidden output as a reply", async () => {
     const assistant = makeAssistant({
       content: [{ type: "thinking", thinking: "internal" }],
-      usage: {
-        input: 100,
-        output: 20,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 120,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
+      usage: createUsageFixture(100, 20, 120),
     });
 
     expect(await handleEmbeddedAssistantFailure(makeInput({ assistant }))).toMatchObject({

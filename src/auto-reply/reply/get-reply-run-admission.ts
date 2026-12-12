@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAutoFallbackPrimaryProbeSelection } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { hasResolvedThinkingCatalogEntry } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
@@ -12,10 +13,15 @@ import {
 } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  isMissingCronPinnedProfile,
+  resolveCronLegacyPinnedProfileId,
+} from "../../cron/inference-binding.js";
+import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { notifyGatewayWorkMetricsChanged } from "../../infra/gateway-work-metrics-events.js";
-import { diagnosticLogger as diag } from "../../logging/diagnostic-runtime.js";
+import { logWarn } from "../../logger.js";
 import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -51,10 +57,7 @@ import {
   loadSessionUpdatesRuntime,
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
-import {
-  REPLY_RUN_STILL_SHUTTING_DOWN_TEXT,
-  waitForPreparedReplyQueue,
-} from "./get-reply-run-queue.js";
+import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { hasPendingFollowupQueueWork } from "./queue/state.js";
@@ -101,7 +104,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionStore,
   } = params;
   const assertPreparationActive = composeSessionSourceAssertion(
-    [opts?.operatorAuthority?.assertCurrent, opts?.internalEventExecution?.assertCurrent],
+    [opts?.internalEventExecution?.assertCurrent, opts?.scheduledAutomation?.assertCurrent],
     (assertSourceCurrent) => {
       opts?.abortSignal?.throwIfAborted();
       opts?.replyOperation?.abortSignal.throwIfAborted();
@@ -136,34 +139,27 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       : resolveQueueSettings({
           cfg,
           channel: sessionCtx.Provider,
+          chatType: sessionCtx.ChatType,
           sessionEntry,
           inlineMode: effectiveQueueMode,
           inlineOptions: perMessageQueueOptions,
         }));
   const activeRunQueueMode = effectiveResetTriggered ? "interrupt" : resolvedQueue.mode;
   const prioritySource =
-    activeRunQueueMode === "interrupt" && !context.isHeartbeat && !isRoomEvent
-      ? sourceInput
-      : undefined;
+    activeRunQueueMode === "interrupt" && !isRoomEvent ? sourceInput : undefined;
   // Priority precedes runtime loading and every abort/settlement await. It is
   // the same source captured at ingress, never a second interrupt-only input.
   if (sourceInput) {
     updateSessionControllerSourcePolicy(sourceInput, {
       ...resolvedQueue,
-      mode: context.isHeartbeat || isRoomEvent ? "followup" : activeRunQueueMode,
+      mode: isRoomEvent ? "followup" : activeRunQueueMode,
     });
   }
   // Keep the physical owner through preparation; IDs can overlap across stores.
   const capturedOwner = resolveControllerOwner();
   const capturedInterruptOperation = capturedOwner?.active;
-  const capturedNativeAttachment = capturedOwner?.attachment;
-  const capturedNativeAttempt =
-    capturedNativeAttachment && "handle" in capturedNativeAttachment
-      ? capturedNativeAttachment
-      : undefined;
   const activeRunInterruptTarget =
     activeRunQueueMode === "interrupt" &&
-    !context.isHeartbeat &&
     !isRoomEvent &&
     capturedInterruptOperation &&
     capturedInterruptOperation !== opts?.replyOperation
@@ -202,12 +198,28 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
   }
   const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
-  const threadHistoryBody = normalizeOptionalString(ctx.ThreadHistoryBody);
+  const reusedThreadHistory = ctx.ThreadHistoryBodyForReusedSession;
+  const useTranscriptFilteredHistory =
+    !isNewSession &&
+    reusedThreadHistory !== undefined &&
+    reusedThreadHistory.sessionKey === sessionKey;
+  const threadHistoryBody = normalizeOptionalString(
+    useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
+  );
   const threadContextNote = threadHistoryBody
     ? `[Thread history - for context]\n${threadHistoryBody}`
-    : !isNewSession && threadStarterBody
+    : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
       ? `[Thread starter - for context]\n${threadStarterBody}`
       : undefined;
+  // A yielded tool's result continues the session's own work, so it drains passive notices
+  // like an ordinary turn. Other producer-owned turns (automations, hooks, explicit wakes)
+  // consume only their captured occurrence and leave unrelated notices queued.
+  const producerOwnedSelection =
+    opts?.internalEventExecution !== undefined &&
+    !(
+      ctx.InputProvenance?.kind === "internal_system" &&
+      ctx.InputProvenance.sourceTool === "tool_handoff"
+    );
   const drainedSystemEventBlocks: string[] = [];
   const drainSystemEventBlocks = async () => {
     if (useFastReplyRuntime) {
@@ -215,9 +227,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
     const eventContext = getReplySystemEventContext(opts);
     const routeSystemEventSessionKey = normalizeOptionalString(eventContext?.sessionKey);
-    const systemEventSessionKeys = context.isHeartbeat
-      ? [routeSystemEventSessionKey ?? sessionKey]
-      : routeSystemEventSessionKey && routeSystemEventSessionKey !== sessionKey
+    const systemEventSessionKeys =
+      routeSystemEventSessionKey && routeSystemEventSessionKey !== sessionKey
         ? [routeSystemEventSessionKey, sessionKey]
         : [sessionKey];
     for (const systemEventSessionKey of systemEventSessionKeys) {
@@ -232,13 +243,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         sessionKey: systemEventSessionKey,
         isMainSession: isCurrentSession && isMainSession,
         isNewSession: isCurrentSession && isNewSession,
-        // Producer-owned turns consume only their captured occurrence selection.
-        events:
-          context.isHeartbeat || opts?.internalEventExecution
-            ? (eventContext?.events ?? [])
-            : undefined,
-        deferredEventIds: context.isHeartbeat ? eventContext?.deferredEventIds : undefined,
-        onEventsAdmitted: context.isHeartbeat ? eventContext?.onEventsAdmitted : undefined,
+        // Ordinary drains still skip turn-owned and delivery-held entries.
+        events: producerOwnedSelection ? (eventContext?.events ?? []) : eventContext?.events,
       });
       if (eventsBlock) {
         drainedSystemEventBlocks.push(eventsBlock);
@@ -289,14 +295,26 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionEntryHandle?.replaceCurrent(sessionEntry);
   }
   const skillsSnapshot = skillResult.skillsSnapshot;
-  let promptBodies = await rebuildPromptBodies();
+  let preparedModelProfile = params.preparedModelProfile;
+  const initialThinkingCatalog =
+    params.preparedThinkingCatalog ?? modelState.allowedModelCatalog ?? [];
+  let thinkingCatalog = initialThinkingCatalog.length > 0 ? initialThinkingCatalog : undefined;
   if (!resolvedThinkLevel) {
-    resolvedThinkLevel = await traceRunPhase("reply.resolve_default_thinking", () =>
-      modelState.resolveDefaultThinkingLevel({ provider, model, agentRuntime: thinkingRuntime }),
-    );
+    const selection = { provider, model, agentRuntime: thinkingRuntime };
+    const profile = preparedModelProfile;
+    if (profile) {
+      const preparedDefault = await traceRunPhase("reply.resolve_default_thinking", () =>
+        modelState.resolvePreparedThinkingDefault(selection, profile),
+      );
+      resolvedThinkLevel = preparedDefault.level;
+      preparedModelProfile = preparedDefault.preparedModelProfile;
+      thinkingCatalog = preparedDefault.preparedThinkingCatalog ?? thinkingCatalog;
+    } else {
+      resolvedThinkLevel = await traceRunPhase("reply.resolve_default_thinking", () =>
+        modelState.resolveDefaultThinkingLevel(selection),
+      );
+    }
   }
-  const allowedThinkingCatalog = modelState.allowedModelCatalog ?? [];
-  let thinkingCatalog = allowedThinkingCatalog.length > 0 ? allowedThinkingCatalog : undefined;
   const resolveCurrentThinkingSelection = () =>
     resolveThinkingSelectionForModel({
       provider,
@@ -324,11 +342,17 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const explicitThink =
       (directives.hasThinkDirective && directives.thinkLevel !== undefined) ||
       explicitThinkingLevelOverride !== undefined;
-    if (explicitThink) {
-      return finishReplyPreparation(typing, () => ({
-        text: `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,
-      }));
+    if (explicitThink && !opts?.normalizeThinkingLevelOverride) {
+      const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`;
+      // Session events settle before a model run starts here. Give their owner the
+      // same actionable reason the interactive caller receives.
+      opts?.internalEventExecution?.onFailed?.(text);
+      return finishReplyPreparation(typing, () => ({ text }));
     }
+  }
+
+  if (opts?.normalizeThinkingLevelOverride && explicitThinkingLevelOverride !== undefined) {
+    resolvedThinkLevel = thinkingSelection.level;
   }
 
   const providedReplyOperation = opts?.replyOperation;
@@ -384,71 +408,21 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
           preparedSessionState.sessionFile,
         )
       : undefined;
-  const rawActiveSessionIdForInterrupt =
-    capturedNativeAttempt?.operation.sessionId ?? resolveSessionlessNativeAttachment()?.sessionId;
-  const shouldPreemptHeartbeat =
-    !isRoomEvent && !context.isHeartbeat && rawActiveSessionIdForInterrupt !== undefined;
-  assertPreparationActive();
-  const heartbeatPreemption =
-    sourceInput || sessionKey
-      ? await (async () => {
-          if (
-            !shouldPreemptHeartbeat ||
-            !capturedNativeAttempt?.handle.preemptByVisibleTurn ||
-            resolveControllerOwner()?.attachment !== capturedNativeAttachment ||
-            capturedOwner?.active !== capturedNativeAttempt.operation
-          ) {
-            return "not-heartbeat";
-          }
-          assertPreparationActive();
-          try {
-            if (!capturedNativeAttempt.handle.preemptByVisibleTurn()) {
-              return "not-heartbeat";
-            }
-          } catch (error) {
-            if (sourceInput) {
-              throw error;
-            }
-            diag.warn(
-              `heartbeat preemption failed: sessionId=${capturedNativeAttempt.operation.sessionId} err=${String(error)}`,
-            );
-          } finally {
-            if (!sourceInput) {
-              notifyGatewayWorkMetricsChanged();
-            }
-          }
-          const [nativeSettled, ownerSettled] = await Promise.all([
-            waitForCapturedSessionNativeAttemptEnd(
-              capturedNativeAttempt.sessionId,
-              REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
-              capturedNativeAttempt,
-            ),
-            waitForReplyOperationOwnerSettlement(
-              capturedNativeAttempt.operation,
-              REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
-            ),
-          ]);
-          return nativeSettled && ownerSettled ? "drained" : "timed-out";
-        })()
-      : shouldPreemptHeartbeat && embeddedAgentRuntime
-        ? await embeddedAgentRuntime.preemptAndDrainEmbeddedHeartbeatRun(
-            rawActiveSessionIdForInterrupt,
-            REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
-          )
-        : "not-heartbeat";
-  if (heartbeatPreemption === "timed-out") {
-    if (prioritySource) {
-      retireSessionControllerInput(prioritySource);
-    }
-    typing.cleanup();
-    return {
-      kind: "reply",
-      reply: { text: REPLY_RUN_STILL_SHUTTING_DOWN_TEXT },
-    } as const;
-  }
-  const visibleTurnPreemptsHeartbeat = heartbeatPreemption === "drained";
   const resolveRuntimeAuthProfile = async () => {
-    if (useFastReplyRuntime && !params.configuredProfileId && !modelState.operatorModelOverride) {
+    const job = opts?.scheduledAutomation?.job;
+    const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
+    const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
+    // The job's own pin (`model@profile`, or an older explicit selection) outranks a configured
+    // default account, as in an isolated run.
+    const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
+    const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
+    const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
+    if (
+      useFastReplyRuntime &&
+      !configuredProfileId &&
+      !modelState.operatorModelOverride &&
+      !opts?.scheduledAutomation
+    ) {
       return {
         authProfileId: preparedSessionState.sessionEntry?.authProfileOverride,
         authProfileIdSource: resolveCollapsedSessionAuthPinSource(
@@ -458,7 +432,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
     const shouldUseEphemeralSession =
       params.autoFallbackPrimaryProbe !== undefined ||
-      params.configuredProfileId !== undefined ||
+      configuredProfileId !== undefined ||
+      opts?.scheduledAutomation !== undefined ||
       modelState.operatorModelOverride === true;
     const authSessionKey = shouldUseEphemeralSession ? (sessionKey ?? sessionIdFinal) : sessionKey;
     const authSessionEntry = preparedSessionState.sessionEntry
@@ -474,26 +449,47 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     if (authSessionStore && authSessionEntry && authSessionKey !== undefined) {
       authSessionStore[authSessionKey] = authSessionEntry;
     }
-    const selection = await resolveSessionAuthSelection({
-      cfg,
-      provider,
-      modelId: model,
-      agentId,
-      configuredProfileId: params.configuredProfileId,
-      agentDir,
-      reader:
-        providedReplyOperation?.key === authSessionKey
-          ? getReplyOperationSessionReader(providedReplyOperation)
-          : undefined,
-      sessionEntry: authSessionEntry,
-      sessionStore: authSessionStore,
-      sessionKey: authSessionKey,
-      storePath: shouldUseEphemeralSession ? undefined : storePath,
-      isNewSession,
-      assertCommitAllowed: assertPreparationActive,
-      // Only an authenticated Gateway profile establishes a person-linked pin;
-      // channel senders read as observations and resolve to undefined here.
-      requesterProfileId: readSessionInputProfileId(ctx),
+    const selectAuth = (selectedProfileId: string | undefined) =>
+      resolveSessionAuthSelection({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        configuredProfileId: selectedProfileId,
+        agentDir,
+        reader:
+          providedReplyOperation?.key === authSessionKey
+            ? getReplyOperationSessionReader(providedReplyOperation)
+            : undefined,
+        sessionEntry: authSessionEntry,
+        sessionStore: authSessionStore,
+        sessionKey: authSessionKey,
+        storePath: shouldUseEphemeralSession ? undefined : storePath,
+        isNewSession,
+        assertCommitAllowed: assertPreparationActive,
+        // Only an authenticated Gateway profile establishes a person-linked pin;
+        // channel senders read as observations and resolve to undefined here.
+        requesterProfileId: readSessionInputProfileId(ctx),
+        ...transferredCronAuthContext(
+          job,
+          opts?.operatorAuthority,
+          preparedSessionState.sessionEntry,
+          authSessionKey,
+          selectedProfileId,
+        ),
+      });
+    // A missing `model@profile` profile refuses once. A missing profile that an older release
+    // recorded is dropped for this run, which then selects its account like a chat turn.
+    const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
+      if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+        logWarn(
+          `[cron:${job?.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+        );
+        return selectAuth(params.configuredProfileId);
+      }
+      throw isMissingCronPinnedProfile(error, jobPin)
+        ? refuseMissingCronPinnedAccount(error)
+        : error;
     });
     return {
       authProfileId: selection?.profileId,
@@ -553,13 +549,10 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const shouldSteer =
     !isRoomEvent &&
     activeRunAcceptsCurrentThread &&
-    !context.isHeartbeat &&
     !effectiveResetTriggered &&
-    !visibleTurnPreemptsHeartbeat &&
     resolvedQueue.mode === "steer";
   const shouldFollowup =
     !effectiveResetTriggered &&
-    !visibleTurnPreemptsHeartbeat &&
     ((isRoomEvent && isActive) ||
       resolvedQueue.mode === "steer" ||
       resolvedQueue.mode === "followup" ||
@@ -568,7 +561,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     hasQueuedFollowups,
     interrupt: activeRunQueueMode === "interrupt" && !isRoomEvent,
     isActive,
-    isHeartbeat: context.isHeartbeat,
     shouldFollowup,
     resetTriggered: effectiveResetTriggered,
   });
@@ -628,7 +620,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         preparedSessionState = resolvePreparedSessionState();
         // The interrupted run may have changed goal or suggestion state while admission waited.
         refreshInboundContextAfterAdmissionWait();
-        promptBodies = await rebuildPromptBodies();
       },
       resolveBusyState: resolveQueueBusyState,
     });
@@ -640,16 +631,15 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       return { kind: "reply", reply: queueReply } as const;
     }
   }
-  if (activeRunQueueAction !== "drop") {
-    await traceRunPhase("reply.drain_system_events", () => drainSystemEventBlocks());
-    promptBodies = await rebuildPromptBodies();
-  }
+  await traceRunPhase("reply.drain_system_events", () => drainSystemEventBlocks());
+  const promptBodies = await rebuildPromptBodies();
 
   return {
     kind: "ready",
     context,
     resolvedThinkLevel,
     thinkLevelOverride,
+    preparedModelProfile,
     thinkingCatalog,
     skillsSnapshot,
     promptBodies,

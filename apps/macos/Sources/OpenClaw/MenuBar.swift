@@ -101,7 +101,6 @@ struct OpenClawApp: App {
                 Button("New Gateway Window…") {
                     AppNavigationActions.newGatewayWindow()
                 }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
 
                 if !self.state.nativeExperienceEnabled {
                     Button("New Thread") {
@@ -130,7 +129,11 @@ struct OpenClawApp: App {
                 Button(String(localized: "Reload")) {
                     DashboardManager.shared.reloadDashboard()
                 }
-                .keyboardShortcut("r", modifiers: .command)
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+
+                Button("Systems") {
+                    AppNavigationActions.openSelectedWebRoute(DashboardRouteMap.systemsPagePath)
+                }
 
                 Divider()
 
@@ -182,8 +185,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openSettings: { AppNavigationActions.openSettings() })
     private var terminationCleanupTask: Task<Void, Never>?
     private var terminationDeadlineTask: Task<Void, Never>?
+    private var credentialStartupTask: Task<Void, Never>?
+    private var credentialsReady = false
+    private var pendingOpenURLs: [URL] = []
+    private var pendingDashboardOpen = false
     private var terminationCleanupFinished = false
     private var profileInstanceLock: AppInstanceLock?
+    private let credentialLogger = Logger(subsystem: "ai.openclaw", category: "credentials")
     private static func cleanUpProcesses() async {
         let execHostCleanup = ExecApprovalsPromptServer.shared.stop()
         let macControlCleanup = MacControlServer.shared.stop()
@@ -200,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = await (tunnelCleanup, gatewayCleanup, profileCleanup)
         await execHostCleanup?.value
         await macControlCleanup?.value
+        DeviceCredentialAccess.close()
     }
 
     var openDashboardAction: @MainActor () -> Void = { AppNavigationActions.openDashboard() }
@@ -256,25 +265,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func processExitCode(for ownership: AppInstanceLockAcquisition) -> Int32? {
-        if case .busy = ownership { return 0 }
+        if case .busy = ownership {
+            return 0
+        }
         return nil
     }
 
     func applicationWillFinishLaunching(_: Notification) {
-        // URL/reopen callbacks can create the dashboard before didFinishLaunching.
+        // Configure presentation before URL/reopen callbacks arrive; defer their
+        // credential consumers until startup admission completes.
         DashboardManager.shared.configure(updater: self.updaterController)
     }
 
     func applicationDockMenu(_: NSApplication) -> NSMenu? {
-        self.dockMenu.menu(
+        guard self.credentialsReady else { return nil }
+        return self.dockMenu.menu(
             entries: DashboardManager.shared.gatewayEntries,
             selectedTarget: AppNavigationActions.selectedGatewayTarget)
     }
 
     func application(_: NSApplication, open urls: [URL]) {
         guard !AppLaunchRuntimePlan.current.isElevationHost else { return }
+        guard self.terminationCleanupTask == nil else { return }
+        guard self.credentialsReady else {
+            self.pendingOpenURLs.append(contentsOf: urls)
+            return
+        }
+        self.handleOpenURLs(urls)
+    }
+
+    private func handleOpenURLs(_ urls: [URL]) {
         Task { @MainActor in
             for url in urls {
+                guard self.credentialsReady else { return }
                 await DeepLinkHandler.shared.handle(url: url)
             }
         }
@@ -283,6 +306,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
         // Reopening is explicit user intent even after a background-only launch.
         guard !AppLaunchRuntimePlan.current.isElevationHost else { return false }
+        guard self.terminationCleanupTask == nil else { return false }
+        guard self.credentialsReady else {
+            self.pendingDashboardOpen = true
+            return false
+        }
         self.openDashboardAction()
         return false
     }
@@ -301,20 +329,129 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
         let launchPlan = AppLaunchRuntimePlan.current
+        let startUpdater: Bool
         if !AppProfile.current.isActive, !launchPlan.isElevationHost {
             switch ApplicationRelocator.handleLaunch() {
             case .terminating:
                 return
-            case let .continueLaunch(startUpdater):
-                if startUpdater, launchPlan.allowsUpdater {
+            case let .continueLaunch(shouldStartUpdater):
+                startUpdater = shouldStartUpdater && launchPlan.allowsUpdater
+            }
+        } else {
+            startUpdater = false
+        }
+        TerminationSignalWatcher.shared.start()
+        self.credentialStartupTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.credentialStartupTask = nil }
+            var installedService: GatewayLaunchAgentManager.InstalledServiceCLI?
+            do {
+                let root = DeviceIdentityStore.stateDirectoryURL
+                let executionRoot = OpenClawPaths.stateDirURL
+                if BundledRuntime.isBundledApp {
+                    let prepare = {
+                        try await ClientCredentialStartup.prepare(
+                            root: executionRoot,
+                            configURL: OpenClawPaths.configURL)
+                    }
+                    installedService = GatewayLaunchAgentManager.installedServiceCLI()
+                    if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
+                        self.credentialLogger
+                            .info("Moving the previous build's Gateway to this build before credential preparation")
+                        try await replacement.run()
+                    }
+                    try await prepare()
+                }
+                try Task.checkCancellation()
+                // Independent native identities retain their native import owner.
+                // The shared execution root is prepared by its matching CLI first.
+                try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: executionRoot)
+                guard await MacControlServer.shared.startAndWait() else {
+                    throw GatewayHostingError(message: "The local credential control server could not start.")
+                }
+                try Task.checkCancellation()
+                if startUpdater {
                     if OpenClawConfigFile.gatewayUpdateChannel() == nil {
                         self.updaterController.startAfterResolvingGatewayUpdateChannel()
                     } else {
                         self.updaterController.start()
                     }
                 }
+                self.finishLaunchingWithCredentials(launchPlan: launchPlan)
+                self.credentialsReady = true
+                if self.pendingDashboardOpen {
+                    self.pendingDashboardOpen = false
+                    self.openDashboardAction()
+                }
+                let pendingURLs = self.pendingOpenURLs
+                self.pendingOpenURLs.removeAll()
+                self.handleOpenURLs(pendingURLs)
+            } catch {
+                self.pendingOpenURLs.removeAll()
+                self.pendingDashboardOpen = false
+                DeviceCredentialAccess.close()
+                guard !Task.isCancelled else { return }
+                self.credentialLogger
+                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
+                self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
+    }
+
+    static func credentialStartupAlert(
+        for error: Error,
+        installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
+    {
+        if let update = error as? StaleGatewayServiceReplacement.Failure {
+            return (String(localized: "OpenClaw could not update its Gateway"), update.message)
+        }
+        if let mismatch = error as? NewerStateSchemaError {
+            return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
+        }
+        if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
+           !installedService.usesAppManagedCLI
+        {
+            return (
+                String(localized: "The macOS app and Gateway are on different versions"),
+                String(localized: "Run openclaw update."))
+        }
+        return (
+            String(localized: "OpenClaw client credentials need recovery"),
+            "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
+                "If you restored a backup, restore its matching client credentials too.")
+    }
+
+    private func showCredentialStartupFailure(
+        _ error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?)
+    {
+        let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
+        if AppLaunchRuntimePlan.current.allowsActivation {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = title
+            alert.informativeText = message
+            if error is NewerStateSchemaError,
+               let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            {
+                // This path cannot depend on Sparkle or Gateway credentials having started.
+                alert.addButton(withTitle: "Open Downloads")
+                alert.addButton(withTitle: "Quit")
+                AppActivation.shared.presentAlert(alert) { response in
+                    if response == .alertFirstButtonReturn {
+                        AppActivation.shared.open(releases)
+                    }
+                }
+            } else {
+                AppActivation.shared.presentAlert(alert)
+            }
+        } else {
+            fputs("\(title). \(message)\n", stderr)
+        }
+        Self.requestTermination()
+    }
+
+    private func finishLaunchingWithCredentials(launchPlan: AppLaunchRuntimePlan) {
         // Remote startup can spawn an SSH child. Admit tunnel work only after the
         // singleton check so a short-lived handoff process cannot orphan that child.
         GatewayEndpointStore.admitPrimaryAppLaunch()
@@ -327,7 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if launchPlan.allowsInteractiveServices {
             BundledRuntime.refreshOwnedMacCLILink(
                 allowsPersistentIntegration: ApplicationRelocator.currentBundleAllowsPersistentIntegration())
-            let controller = StatusMenuController(state: state, updater: self.updaterController)
+            let controller = StatusMenuController(state: state, updater: updaterController)
             controller.start()
             self.statusMenuController = controller
         }
@@ -357,7 +494,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 CLIInstallPrompter.shared.checkAndPromptIfNeeded()
             }
         }
-        TerminationSignalWatcher.shared.start()
         MacNodeModeCoordinator.shared.start()
         if launchPlan.allowsInteractiveServices {
             GatewayBrowserSignInCoordinator.shared.start()
@@ -366,7 +502,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NodePairingApprovalPrompter.shared.start()
             DevicePairingApprovalPrompter.shared.start()
             ExecApprovalsPromptServer.shared.start()
-            MacControlServer.shared.start()
             ExecApprovalsGatewayPrompter.shared.start()
             CookieSyncManager.shared.start(state: state)
             VoiceWakeGlobalSettingsSync.shared.start()
@@ -434,17 +569,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard self.terminationCleanupTask == nil else {
             return .terminateLater
         }
+        self.credentialsReady = false
+        self.pendingOpenURLs.removeAll()
+        self.pendingDashboardOpen = false
         // AppKit will not tear down onboarding while its sheet remains attached.
         // Retire it before terminateLater starts the asynchronous cleanup loop.
         OnboardingController.shared.close()
         let cleanupDeadline = AppTerminationTiming.cleanupDeadlineSeconds(
             hasAppHostedGateway: GatewayProcessManager.shared.hasAppHostedGateway,
             operationTimeout: GatewayProcessManager.shared.gatewayOperationShutdownTimeout)
+        let credentialStartup = self.credentialStartupTask
+        credentialStartup?.cancel()
         self.terminationCleanupTask = Task { @MainActor [weak self] in
+            // Settle the migration child before releasing credentials; a late
+            // startup completion must not reacquire custody during shutdown.
+            await credentialStartup?.value
             async let hostedGatewayCleanup: Void = GatewayProcessManager.shared.shutdownAppHostedGateway()
+            async let composerDraftSave: Void = WebChatManager.shared.persistComposerDrafts()
+            async let quickChatDraftSave: Void = QuickChatController.shared.model.persistDrafts()
             async let processCleanupResult: Void = Self.cleanUpProcesses()
             async let bridgeCleanupResult: Void = PeekabooBridgeHostCoordinator.shared.shutdown()
-            _ = await (hostedGatewayCleanup, processCleanupResult, bridgeCleanupResult)
+            _ = await (
+                hostedGatewayCleanup,
+                processCleanupResult,
+                bridgeCleanupResult,
+                composerDraftSave,
+                quickChatDraftSave)
             self?.finishTerminationCleanup(for: sender)
         }
         self.terminationDeadlineTask = Task { @MainActor [weak self] in
@@ -468,19 +618,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func scheduleFirstRunOnboardingIfNeeded() async {
-        if await OnboardingController.shared.startFirstRunIfFresh() { return }
-        let connectionMode = AppStateStore.shared.connectionMode
-        let onboardingSeen = AppStateStore.shared.onboardingSeen
-        if connectionMode != .unconfigured, onboardingSeen {
-            OnboardingController.markComplete()
-            return
-        }
-        let seenVersion = AppDefaults.standard.integer(forKey: onboardingVersionKey)
-        let shouldShow = seenVersion < currentOnboardingVersion || !AppStateStore.shared.onboardingSeen
-        guard shouldShow else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            guard !AppStateStore.shared.onboardingSeen else { return }
-            OnboardingController.shared.show()
-        }
+        OnboardingFirstRun.presentIfNeeded(
+            connectionMode: AppStateStore.shared.connectionMode,
+            onboardingSeen: AppStateStore.shared.onboardingSeen,
+            onboardingVersion: AppDefaults.standard.integer(forKey: onboardingVersionKey),
+            joinedClaw: MacOpenClawIDJoinCompletion.primaryIsJoinedClaw(
+                mode: AppStateStore.shared.connectionMode,
+                remoteUrl: AppStateStore.shared.remoteUrl),
+            removedClaw: MacOpenClawIDFeature.isEnabled && MacOpenClawIDDeviceStore.shared.lastRemoval() != nil,
+            markComplete: { OnboardingController.markComplete() },
+            show: {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    guard !AppStateStore.shared.onboardingSeen else { return }
+                    OnboardingController.shared.show()
+                }
+            },
+            openDashboard: { AppNavigationActions.openDashboard() },
+            showRemoval: { DashboardManager.shared.showFailure(OpenClawIDNodeTransportError.removed) })
     }
 }

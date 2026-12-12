@@ -27,6 +27,8 @@ RUN_RELEASE_SOAK="false"
 INPUTS_JSON=""
 REPO_DIR="."
 MAX_CANDIDATES=12
+PREVIEW=false
+GH_BIN="${OPENCLAW_GH_BIN:-gh}"
 GITHUB_OUTPUT_FILE="${GITHUB_OUTPUT:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFLIGHT="${SCRIPT_DIR}/../release-preflight.mjs"
@@ -36,25 +38,26 @@ VALIDATOR="${OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR:-${REPO_ROOT}/scripts/release
 usage() {
   cat >&2 <<'EOF'
 Usage: find-reusable-release-validation.sh --target-sha <sha> --workflow-sha <sha> \
-  --workflow-ref <main|release-ci/sha12-timestamp> \
+  --workflow-ref <release-ci/sha12-timestamp> \
   [--trusted-workflow-ref <main|release-publish/sha12-run>] \
   [--trusted-workflow-full-ref <refs/heads/main|refs/tags/release-publish/sha12-run>] \
   [--trusted-workflow-sha <sha>] \
   [--verifier-source-sha <sha>] \
-  [--qualification-admission-json <json> --qualification-inputs-json <json>] \
+  --qualification-admission-json <json> --qualification-inputs-json <json> \
   --release-profile <beta|stable|full> --inputs-json <json> \
   [--run-release-soak <true|false>] [--repo <owner/repo>] [--repo-dir <path>] \
-  [--workflow <file>] [--max-candidates <n>] [--github-output <file>]
+  [--workflow <file>] [--max-candidates <n>] [--github-output <file>] [--preview]
 
 Scans recent successful Full Release Validation runs for an exact-target
 validation manifest whose recorded lane-selection inputs match --inputs-json
 and whose normalized strict-v4 phased evidence is accepted by the current trusted-main
 verifier identified by --verifier-source-sha (defaults to --workflow-sha).
-Candidate-owned qualification requires independently admitted exact C/Q/P and inputs.
-The historical producer workflow SHA
+Candidate qualification requires independently admitted exact C/Q/P and inputs.
+The admitted producer workflow SHA
 remains independent. A descendant target may reuse product validation only
 when GitHub proves the entire delta is the selected release changelog. Writes reuse=true plus
-evidence_* outputs when found; reuse=false otherwise.
+evidence_* outputs when found; reuse=false otherwise. Preview authenticates prior
+evidence but cannot authenticate a new admission; it prints a forecast only.
 EOF
 }
 
@@ -124,6 +127,10 @@ while [[ $# -gt 0 ]]; do
       MAX_CANDIDATES="${2:-}"
       shift 2
       ;;
+    --preview)
+      PREVIEW=true
+      shift
+      ;;
     --github-output)
       GITHUB_OUTPUT_FILE="${2:-}"
       shift 2
@@ -140,6 +147,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+gh_api() {
+  "$GH_BIN" api "$@" --header "Cache-Control: max-age=0"
+}
+
 write_output() {
   local key="$1"
   local value="$2"
@@ -151,6 +162,10 @@ write_output() {
 }
 
 no_reuse() {
+  if [[ "$PREVIEW" == true ]]; then
+    printf "Evidence reuse preview: start fresh — %s\n" "$1"
+    exit 0
+  fi
   echo "[evidence-reuse] no reuse: $1" >&2
   write_output reuse false
   write_output reuse_reason "$1"
@@ -177,29 +192,26 @@ if [[ "$TRUSTED_WORKFLOW_SHA" != "$VERIFIER_SOURCE_SHA" ]]; then
   no_reuse "trusted workflow SHA does not match verifier source SHA"
 fi
 qualification_args=()
-candidate_owned=false
-if [[ -n "$QUALIFICATION_ADMISSION_JSON" || -n "$QUALIFICATION_INPUTS_JSON" ]]; then
-  if [[ "$TARGET_SHA" != "$VERIFIER_WORKFLOW_SHA" ]] ||
-    ! jq -e 'type == "object"' <<< "$QUALIFICATION_ADMISSION_JSON" >/dev/null 2>&1 ||
-    ! jq -e 'type == "object"' <<< "$QUALIFICATION_INPUTS_JSON" >/dev/null 2>&1; then
-    no_reuse "candidate qualification reuse requires exact C=Q and complete admission inputs"
+if [[ "$PREVIEW" == true ]]; then
+  if [[ -n "$GITHUB_OUTPUT_FILE" ]]; then
+    echo "Evidence reuse preview cannot write workflow outputs" >&2
+    exit 2
   fi
+elif ! jq -e 'type == "object"' <<< "$QUALIFICATION_ADMISSION_JSON" >/dev/null 2>&1 ||
+  ! jq -e 'type == "object"' <<< "$QUALIFICATION_INPUTS_JSON" >/dev/null 2>&1; then
+  no_reuse "qualification reuse requires authenticated candidate admission and inputs"
+else
   qualification_args=(--qualification-reuse-json "$(jq -nc \
     --arg candidateSha "$TARGET_SHA" --arg qualificationSha "$VERIFIER_WORKFLOW_SHA" \
     --arg workflowRef "$WORKFLOW_REF" \
     --argjson descriptor "$QUALIFICATION_ADMISSION_JSON" \
     --argjson inputs "$QUALIFICATION_INPUTS_JSON" \
     '{candidateSha: $candidateSha, qualificationSha: $qualificationSha, workflowRef: $workflowRef, descriptor: $descriptor, inputs: $inputs}')")
-  candidate_owned=true
-elif [[ "$VERIFIER_SOURCE_SHA" != "$VERIFIER_WORKFLOW_SHA" ]]; then
-  no_reuse "separate qualification and verifier SHAs require authenticated candidate admission"
 fi
-if [[ "$WORKFLOW_REF" != "main" ]]; then
-  expected_release_ref="release-ci/${VERIFIER_WORKFLOW_SHA:0:12}-"
-  if [[ ! "$WORKFLOW_REF" =~ ^release-ci/[0-9a-f]{12}-[1-9][0-9]*$ ]] ||
-    [[ "$WORKFLOW_REF" != "$expected_release_ref"* ]]; then
-    no_reuse "workflow ref is not a canonical SHA-pinned release ref"
-  fi
+expected_release_ref="release-ci/${VERIFIER_WORKFLOW_SHA:0:12}-"
+if [[ ! "$WORKFLOW_REF" =~ ^release-ci/[0-9a-f]{12}-[1-9][0-9]*$ ]] ||
+  [[ "$WORKFLOW_REF" != "$expected_release_ref"* ]]; then
+  no_reuse "workflow ref is not a canonical SHA-pinned release ref"
 fi
 if [[ -z "$REPO" ]]; then
   echo "Expected --repo <owner/repo> or GH_REPO." >&2
@@ -219,14 +231,13 @@ if ! expected_inputs="$(jq -Sc 'if type == "object" then . else error("expected 
   exit 2
 fi
 
-trusted_workflow_route=""
 if [[ "$TRUSTED_WORKFLOW_REF" == "main" ]]; then
   if [[ "$TRUSTED_WORKFLOW_FULL_REF" != "refs/heads/main" ]]; then
     no_reuse "trusted main workflow full ref is invalid"
   fi
   workflow_lineage=""
   if ! workflow_lineage="$(
-    gh api "repos/${REPO}/compare/${TRUSTED_WORKFLOW_SHA}...main"
+    gh_api "repos/${REPO}/compare/${TRUSTED_WORKFLOW_SHA}...main"
   )"; then
     no_reuse "could not verify workflow SHA against trusted main"
   fi
@@ -237,13 +248,12 @@ if [[ "$TRUSTED_WORKFLOW_REF" == "main" ]]; then
     ' <<< "$workflow_lineage" >/dev/null; then
     no_reuse "workflow SHA is not on trusted main lineage"
   fi
-  trusted_workflow_route="main"
 elif [[ "$TRUSTED_WORKFLOW_REF" =~ ^release-publish/([0-9a-f]{12})-[1-9][0-9]*$ ]] &&
   [[ "$TRUSTED_WORKFLOW_FULL_REF" == "refs/tags/${TRUSTED_WORKFLOW_REF}" ]] &&
   [[ "$TRUSTED_WORKFLOW_REF" == "release-publish/${TRUSTED_WORKFLOW_SHA:0:12}-"* ]]; then
   trusted_tag_json=""
   if ! trusted_tag_json="$(
-    gh api "repos/${REPO}/git/ref/tags/${TRUSTED_WORKFLOW_REF}"
+    gh_api "repos/${REPO}/git/ref/tags/${TRUSTED_WORKFLOW_REF}"
   )"; then
     no_reuse "could not verify protected trusted workflow tag"
   fi
@@ -254,7 +264,6 @@ elif [[ "$TRUSTED_WORKFLOW_REF" =~ ^release-publish/([0-9a-f]{12})-[1-9][0-9]*$ 
     ' <<< "$trusted_tag_json" >/dev/null; then
     no_reuse "protected trusted workflow tag moved or is not lightweight"
   fi
-  trusted_workflow_route="protected-tag"
 else
   no_reuse "trusted workflow identity is not main or an exact protected tag"
 fi
@@ -267,7 +276,7 @@ fi
 
 runs_json=""
 if ! runs_json="$(
-  gh api -X GET "repos/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs" \
+  gh_api -X GET "repos/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs" \
     -F status=success -F event=workflow_dispatch -F per_page="$MAX_CANDIDATES" \
     --jq '[.workflow_runs[] | {id}]'
 )"; then
@@ -326,15 +335,12 @@ for ((index = 0; index < run_count; index += 1)); do
     --arg run_id "$run_id" \
     --arg trusted_workflow_full_ref "$TRUSTED_WORKFLOW_FULL_REF" \
     --arg trusted_workflow_ref "$TRUSTED_WORKFLOW_REF" \
-    --arg trusted_workflow_route "$trusted_workflow_route" \
-    --arg verifier_sha "$VERIFIER_SOURCE_SHA" \
-    --arg qualification_sha "$VERIFIER_WORKFLOW_SHA" \
-    --argjson candidate_owned "$candidate_owned" '
+    --arg verifier_sha "$VERIFIER_SOURCE_SHA" '
       . as $record
       | .schema == "openclaw.release-validation-evidence/v4"
       and .valid == true
       and .repository == $repo
-      and .producerOnTrustedMainLineage == ($trusted_workflow_route == "main" and ($candidate_owned | not))
+      and .producerOnTrustedMainLineage == false
       and .trustedWorkflowRef == $trusted_workflow_ref
       and .trustedWorkflowFullRef == $trusted_workflow_full_ref
       and .directRoot == true
@@ -343,7 +349,6 @@ for ((index = 0; index < run_count; index += 1)); do
       and .controls.performanceReportPublication == "artifact-only"
       and .conclusions.current == "success"
       and .conclusions.root == "success"
-      and .conclusions.allRequiredSucceeded == true
       and (.current == .root)
       and (.root.runId | tostring) == $run_id
       and (.root.workflowSha | type == "string" and test("^[0-9a-f]{40}$"))
@@ -351,7 +356,7 @@ for ((index = 0; index < run_count; index += 1)); do
       and (.root.artifact.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))
       and all($record.current, $record.root;
         . as $parent
-        | .producerOnTrustedMainLineage == ($trusted_workflow_route == "main" and ($candidate_owned | not))
+        | .producerOnTrustedMainLineage == false
         and .workflowRefType == "branch"
         and .workflowPath == ".github/workflows/full-release-validation.yml"
         and .workflowFullRef == ("refs/heads/" + .workflowRef)
@@ -361,56 +366,18 @@ for ((index = 0; index < run_count; index += 1)); do
           .workflowRunPath == ".github/workflows/full-release-validation.yml"
           or .workflowRunPath == .workflowQualifiedPath
         )
-        and if $candidate_owned then
-          .manifestVersion == 4
-          and .workflowRefProof == "candidate-owned-admission-v1"
-          and .targetSha == $qualification_sha
-          and .workflowSha == $qualification_sha
-          and (.workflowRef | test("^release-ci/[0-9a-f]{12}-[1-9][0-9]*$"))
-          and (.workflowRef | startswith("release-ci/\($parent.workflowSha[0:12])-"))
-        elif $trusted_workflow_route == "main" then
-          (
-            (
-              .workflowRef == "main"
-              and .manifestVersion == 4
-              and .workflowRefProof == "manifest-v3-branch"
-            )
-            or (
-              .manifestVersion == 4
-              and .workflowRefProof == "manifest-v3-sha-pinned-main-ancestry"
-              and (.workflowRef | test("^release-ci/[0-9a-f]{12}-[1-9][0-9]*$"))
-              and (.workflowRef | startswith("release-ci/\($parent.workflowSha[0:12])-"))
-            )
-          )
-        else
-          .manifestVersion == 4
-          and (
-            .workflowRefProof == "manifest-v3-protected-tag-exact-sha"
-            or .workflowRefProof == "manifest-v3-protected-tag-tooling-lineage"
-          )
-          and (.workflowRef | test("^release-ci/[0-9a-f]{12}-[1-9][0-9]*$"))
-          and (.workflowRef | startswith("release-ci/\($parent.workflowSha[0:12])-"))
-        end
+        and .manifestVersion == 4
+        and .workflowRefProof == "candidate-owned-admission-v1"
+        and .targetSha == $record.qualificationAdmission.request.candidateSha
+        and .workflowSha == $record.qualificationAdmission.request.qualificationSha
+        and (.workflowRef | test("^release-ci/[0-9a-f]{12}-[1-9][0-9]*$"))
+        and (.workflowRef | startswith("release-ci/\($parent.workflowSha[0:12])-"))
       )
       and (.verifier.schemaVersion == 3)
       and (.verifier.sourceSha == $verifier_sha)
+      and .qualification.kind == "direct"
       and ([.children[].role] | sort) ==
-        (if $candidate_owned then
-          [.qualificationAdmission.coverage.children[].key] | sort
-        elif .validationInputs.coveragePolicy == "npm-beta-v1" then
-          ["normalCi", "pluginPrereleaseCandidate", "pluginPrereleaseIndependent", "releaseChecksCandidate", "releaseChecksIndependent"]
-        elif (
-          .rerunGroup == "all"
-          and ((.validationInputs.telegramWaiver // "") == "")
-          and (
-            ((.validationInputs.npmTelegramPackageSpec // "") | length) > 0
-            or ((.validationInputs.releasePackageSpec // "") | length) > 0
-          )
-        ) then
-          ["normalCi", "npmTelegram", "pluginPrereleaseCandidate", "pluginPrereleaseIndependent", "productPerformance", "releaseChecksCandidate", "releaseChecksIndependent"]
-        else
-          ["normalCi", "pluginPrereleaseCandidate", "pluginPrereleaseIndependent", "productPerformance", "releaseChecksCandidate", "releaseChecksIndependent"]
-        end)
+        ([.qualificationAdmission.coverage.children[].key] | sort)
       and ([.children[].runId] | length == (unique | length))
       and ([.children[]
         | select(.role == "productPerformance")
@@ -418,7 +385,6 @@ for ((index = 0; index < run_count; index += 1)); do
           (if .validationInputs.coveragePolicy == "npm-beta-v1" then [] else ["artifact-only"] end))
       and all(.children[];
         .status == "completed"
-        and .policyPassed == true
         and .workflowSha == $record.root.workflowSha
         and (.sourceParentRunId | tostring) == $run_id
       )
@@ -436,7 +402,7 @@ for ((index = 0; index < run_count; index += 1)); do
   # prior run proved; only exact-match manifests are reusable. Manifests
   # written before validationInputs existed never match.
   manifest_inputs="$(jq -Sc '.validationInputs // empty' <<< "$validation_record")"
-  if [[ -z "$manifest_inputs" || "$manifest_inputs" != "$expected_inputs" ]]; then
+  if [[ -z "$manifest_inputs" || ( "$manifest_inputs" != "$expected_inputs" && "$(jq -r '.reuseSelection.policy' <<< "$validation_record")" != stable-qualified-beta-final-v1 ) ]]; then
     echo "[evidence-reuse] run ${run_id}: validation inputs differ from the current request; skipping" >&2
     continue
   fi
@@ -447,34 +413,50 @@ for ((index = 0; index < run_count; index += 1)); do
   fi
 
   prior_sha="$(jq -r '.root.targetSha' <<< "$validation_record")"
-  evidence_policy="exact-target-full-validation-v1"
-  changed_paths="[]"
-  if [[ "$prior_sha" != "$TARGET_SHA" ]]; then
-    compare_json=""
-    if ! compare_json="$(
-      gh api "repos/${REPO}/compare/${prior_sha}...${TARGET_SHA}"
-    )"; then
-      echo "[evidence-reuse] run ${run_id}: could not compare ${prior_sha}...${TARGET_SHA}; skipping" >&2
+  # The strict verifier owns comparison and source-blob reads. Consume only its
+  # bounded, destination-bound selection, never a full comparison in the environment.
+  if ! delta_json="$(jq -ce --arg target "$TARGET_SHA" '
+    .reuseSelection | select(.targetSha == $target and (.policy | type == "string")
+      and (.changedPaths | type == "array"))' <<< "$validation_record")"; then
+    if jq -e 'has("reuseSelection")' <<< "$validation_record" >/dev/null; then
+      echo "[evidence-reuse] run ${run_id}: verifier returned an invalid reuse selection; skipping" >&2
       continue
     fi
-    selected_version="$(jq -r '.manifest.candidateBinding.package.version // .validationInputs.targetVersion // ""' <<< "$validation_record")"
-    if ! delta_json="$(RELEASE_COMPARISON_JSON="$compare_json" RELEASE_BASE_SHA="$prior_sha" \
-      RELEASE_SELECTED_VERSION="$selected_version" node --input-type=module - "$REPO_ROOT/scripts/full-release-validation-policy.mjs" <<'NODE'
+    # Retained admissions may pin an older P independently of this Q wrapper.
+    # Preserve their exact/changelog reuse contract, not the new promotion policy.
+    if [[ "$prior_sha" == "$TARGET_SHA" ]]; then
+      delta_json='{"policy":"exact-target-full-validation-v1","changedPaths":[]}'
+    else
+      selected_version="$(jq -r '.manifest.candidateBinding.package.version // .validationInputs.targetVersion // ""' <<< "$validation_record")"
+      if ! delta_json="$(gh_api "repos/${REPO}/compare/${prior_sha}...${TARGET_SHA}" \
+        --jq '{status, merge_base_commit: {sha: .merge_base_commit.sha}, files: [.files[] | {filename, status, previous_filename}]}' | \
+        RELEASE_BASE_SHA="$prior_sha" RELEASE_SELECTED_VERSION="$selected_version" \
+        node --input-type=module -e '
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-const { classifyReleaseChangelogEvidenceComparison } = await import(pathToFileURL(process.argv[2]));
-const result = classifyReleaseChangelogEvidenceComparison(JSON.parse(process.env.RELEASE_COMPARISON_JSON), {
+const { classifyReleaseEvidenceComparison } = await import(pathToFileURL(process.argv[1]));
+process.stdout.write(JSON.stringify(classifyReleaseEvidenceComparison(JSON.parse(readFileSync(0, "utf8")), {
   baseSha: process.env.RELEASE_BASE_SHA, version: process.env.RELEASE_SELECTED_VERSION,
-});
-process.stdout.write(JSON.stringify(result));
-NODE
-    )"; then
-      echo "[evidence-reuse] run ${run_id}: target ${TARGET_SHA} is not a CHANGELOG.md-only descendant of ${prior_sha}; skipping" >&2
+})));
+' "$REPO_ROOT/scripts/full-release-validation-policy.mjs")"; then
+        echo "[evidence-reuse] run ${run_id}: legacy verifier target is not a changelog-only descendant; skipping" >&2
+        continue
+      fi
+    fi
+  fi
+  evidence_policy="$(jq -r '.policy' <<< "$delta_json")"
+  changed_paths="$(jq -c '.changedPaths' <<< "$delta_json")"
+
+  if [[ "$PREVIEW" == true ]]; then
+    if ! jq -e --arg q "$VERIFIER_WORKFLOW_SHA" --arg c "$TARGET_SHA" '
+      .root.workflowSha == $q or ($q == $c and .root.workflowSha == .root.targetSha)
+    ' <<< "$validation_record" >/dev/null; then
+      echo "[evidence-reuse] run ${run_id}: prior qualification tooling differs from the current request; skipping" >&2
       continue
     fi
-    evidence_policy="$(jq -r '.policy' <<< "$delta_json")"
-    changed_paths="$(jq -c '.changedPaths' <<< "$delta_json")"
+    printf "Evidence reuse preview: reuse run %s (%s), pending authenticated admission\n" "$run_id" "$evidence_policy"
+    exit 0
   fi
-
   run_url="$(jq -r '.root.url' <<< "$validation_record")"
   echo "[evidence-reuse] reusing ${evidence_policy} run ${run_id} (${run_url}) for ${TARGET_SHA}" >&2
   write_output reuse true

@@ -3,9 +3,11 @@ import type {
   SessionCatalogHost,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import type { SessionCatalogListProviderParams } from "../../plugins/session-catalog.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../../process/gateway-work-admission.js";
 import { captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
+import { retainGatewayDeviceRevocation } from "../device-revocation.js";
 import type { SessionCatalogInstances } from "./session-catalog-entry-snapshot.js";
 
 export const SESSION_CATALOG_LIST_LIFETIME_MS = 60_000;
@@ -21,7 +23,7 @@ type CatalogSubscriber = {
   current?: {
     publish: CatalogListProgressSubscriber;
     isCurrent: () => boolean;
-    prepare?: () => Promise<void> | undefined;
+    prepare?: (catalog: SessionCatalog) => Promise<void> | undefined;
     signal?: AbortSignal;
     trackWork: ReturnType<typeof captureAsyncWorkTracker>;
   };
@@ -33,28 +35,33 @@ type CatalogSubscriber = {
 // Native work still owns its admitted resources after delivery expires.
 class CatalogListWork {
   private pending = 0;
-  private listing = true;
+  private nativePending = 0;
   private releaseRoot: (() => void) | undefined;
+  private releaseCaller: (() => void) | undefined;
 
-  begin(retainRoot = false): void {
-    this.pending++;
-    if (retainRoot) {
+  begin(kind: "provider" | "completion" | "delivery" = "delivery"): void {
+    if (kind === "provider") {
+      this.releaseCaller ??= retainGatewayDeviceRevocation(
+        getPluginRuntimeGatewayRequestScope()?.hasCurrentClientAuthority,
+      );
       this.releaseRoot ??= retainGatewayRootWorkAdmissionContinuation() ?? undefined;
+    }
+    this.pending++;
+    if (kind !== "delivery") {
+      this.nativePending++;
     }
   }
 
-  end(): void {
+  end(kind: "provider" | "completion" | "delivery" = "delivery"): void {
     this.pending--;
-    this.finish();
-  }
-
-  finishListing(): void {
-    this.listing = false;
-    this.finish();
-  }
-
-  private finish(): void {
-    if (!this.listing && this.pending === 0) {
+    if (kind !== "delivery") {
+      this.nativePending--;
+    }
+    if (this.nativePending === 0) {
+      this.releaseCaller?.();
+      this.releaseCaller = undefined;
+    }
+    if (this.pending === 0) {
       this.releaseRoot?.();
       this.releaseRoot = undefined;
     }
@@ -70,7 +77,7 @@ function trackCatalogCompletion(
   signal: AbortSignal,
   settled: () => void,
 ): void {
-  work.begin();
+  work.begin("completion");
   let delivery: { signal: AbortSignal; settled: () => void } | undefined = { signal, settled };
   const close = () => {
     const current = delivery;
@@ -84,7 +91,7 @@ function trackCatalogCompletion(
     close();
   }
   const finish = () => {
-    work.end();
+    work.end("completion");
     close();
   };
   void trackWork(() => completion.then(finish, finish));
@@ -116,7 +123,6 @@ function createProviderCallbacks(
 /** The aggregate response can finish before the native host publications it owns. */
 export class SessionCatalogListLifetime {
   private readonly controller = new AbortController();
-  private readonly catalogIds: ReadonlySet<string>;
   private readonly subscribers = new Map<string, CatalogSubscriber>();
   private readonly publishers = new Set<() => void>();
   private removeAbortListener: (() => void) | undefined;
@@ -126,8 +132,7 @@ export class SessionCatalogListLifetime {
   private readonly deadline: ReturnType<typeof setTimeout>;
   private readonly sourceSignal: AbortSignal;
 
-  constructor(signals: readonly AbortSignal[], catalogIds: readonly string[]) {
-    this.catalogIds = new Set(catalogIds);
+  constructor(signals: readonly AbortSignal[]) {
     // This bounds delivery captures, not custody of native work that ignores abort.
     this.deadline = setTimeout(
       () => this.retire(new Error("Session catalog list expired")),
@@ -161,7 +166,7 @@ export class SessionCatalogListLifetime {
     publish: CatalogListProgressSubscriber,
     isCurrent: () => boolean,
     signal?: AbortSignal,
-    prepare?: () => Promise<void> | undefined,
+    prepare?: (catalog: SessionCatalog) => Promise<void> | undefined,
   ): void {
     this.subscribers.get(key)?.remove();
     if (!this.active() || signal?.aborted || !isCurrent()) {
@@ -184,7 +189,7 @@ export class SessionCatalogListLifetime {
   }
 
   publish(catalog: SessionCatalog, instances: SessionCatalogInstances): void {
-    if (!this.active() || !this.catalogIds.has(catalog.id)) {
+    if (!this.active()) {
       return;
     }
     for (const subscriber of this.subscribers.values()) {
@@ -215,7 +220,12 @@ export class SessionCatalogListLifetime {
       if (!current) {
         return;
       }
-      const preparation = current.prepare?.();
+      const next = subscriber.queued.entries().next().value;
+      if (!next) {
+        return;
+      }
+      const [key, publication] = next;
+      const preparation = current.prepare?.(publication.catalog);
       if (preparation) {
         subscriber.preparing = true;
         this.pending++;
@@ -223,21 +233,9 @@ export class SessionCatalogListLifetime {
         void current.trackWork(() => this.deliverPreparedSubscriber(subscriber, preparation));
         return;
       }
-      const publication = this.takeQueuedPublication(subscriber);
-      if (!publication) {
-        return;
-      }
+      subscriber.queued.delete(key);
       current.publish(publication.catalog, publication.instances);
     }
-  }
-
-  private takeQueuedPublication(subscriber: CatalogSubscriber): CatalogPublication | undefined {
-    const next = subscriber.queued.entries().next().value;
-    if (next) {
-      subscriber.queued.delete(next[0]);
-      return next[1];
-    }
-    return undefined;
   }
 
   private async deliverPreparedSubscriber(
@@ -246,21 +244,16 @@ export class SessionCatalogListLifetime {
   ): Promise<void> {
     try {
       await preparation;
-      while (this.currentSubscriber(subscriber)) {
-        const publication = this.takeQueuedPublication(subscriber);
-        if (!publication) {
-          return;
-        }
-        subscriber.current?.publish(publication.catalog, publication.instances);
-      }
+      subscriber.preparing = false;
+      this.deliverSubscriber(subscriber);
     } catch {
+      subscriber.queued.clear();
+      subscriber.preparing = false;
       // Retirement intentionally ends delivery; an active subscriber needs a visible failure.
       if (this.currentSubscriber(subscriber)) {
         catalogLog.warn("Session catalog progress update failed; refresh the catalog to retry.");
       }
     } finally {
-      subscriber.queued.clear();
-      subscriber.preparing = false;
       this.pending--;
       this.work.end();
       this.finish();
@@ -282,9 +275,9 @@ export class SessionCatalogListLifetime {
       callbacks.releasePublisher();
       this.publishers.delete(releasePublisher);
     };
+    this.work.begin("provider");
     this.publishers.add(releasePublisher);
     this.pending += 1;
-    this.work.begin(true);
     const settle = () => {
       pending -= 1;
       this.pending -= 1;
@@ -318,7 +311,7 @@ export class SessionCatalogListLifetime {
       listing = false;
       callbacks.closeRegistration();
       this.pending -= 1;
-      this.work.end();
+      this.work.end("provider");
       if (pending === 0) {
         releasePublisher();
       }
@@ -332,7 +325,6 @@ export class SessionCatalogListLifetime {
     // source signal directly so response cleanup does not cancel their work.
     this.removeAbortListener?.();
     this.removeAbortListener = undefined;
-    this.work.finishListing();
     this.releaseUnusedPublishers();
     this.finish();
   }

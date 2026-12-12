@@ -1,6 +1,14 @@
 import { Buffer } from "node:buffer";
 import { convertToLlm } from "openclaw/plugin-sdk/agent-core";
-import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  isTranscriptOnlyOpenClawAssistantMessage,
+  type AgentMessage,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  hasPersistedMedia,
+  MEDIA_ONLY_USER_TEXT,
+} from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
 import { CodexHistoryRejection } from "./history-rejection.js";
@@ -28,6 +36,10 @@ function requireCallId(value: unknown): string {
     throw new CodexHistoryRejection("invalid_content");
   }
   return callId;
+}
+
+function responsesCallId(callId: string): string {
+  return callId.length <= 64 ? callId : `call_${sha256Hex(callId).slice(0, 59)}`;
 }
 
 function requireToolName(value: unknown): string {
@@ -85,9 +97,12 @@ class HistoryProjection {
   private projectUserMessage(message: Extract<AgentMessage, { role: "user" }>): void {
     const upstreamUserText = readUpstreamUserText(message);
     if (typeof message.content === "string") {
+      // A caption-less media turn gets the marker the model boundary gives it in ordinary context.
       const text = upstreamUserText
         ? this.requireBoundedText(upstreamUserText, MAX_PROJECTION_BYTES)
-        : this.requireBoundedText(message.content);
+        : !message.content.trim() && hasPersistedMedia(message)
+          ? MEDIA_ONLY_USER_TEXT
+          : this.requireBoundedText(message.content);
       this.appendItem({
         type: "message",
         role: "user",
@@ -165,7 +180,7 @@ class HistoryProjection {
         this.recordCall(id, name);
         this.appendItem({
           type: "function_call",
-          call_id: id,
+          call_id: responsesCallId(id),
           name,
           arguments: args,
         });
@@ -241,10 +256,14 @@ class HistoryProjection {
         : MAX_TEXT_BYTES,
     );
     this.recordResult(id, name);
-    this.appendItem({ type: "function_call_output", call_id: id, output });
+    this.appendItem({ type: "function_call_output", call_id: responsesCallId(id), output });
   }
 
   append(message: AgentMessage): void {
+    // Verify every raw row first; transcript bookkeeping never becomes model history.
+    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+      return;
+    }
     if (message.role === "user") {
       this.projectUserMessage(message);
     } else if (message.role === "assistant") {
@@ -409,7 +428,16 @@ export class SettledTurnPriorContext {
   }
 
   prependTo(current: JsonValue[]): JsonValue[] {
-    this.finishGroup();
+    if (this.active.pending.size) {
+      // The verified current turn is a safe boundary; earlier user steering was not.
+      // An unfinished exchange leaves no contiguous, complete prior suffix to replay.
+      this.groups = [];
+      this.count = 0;
+      this.bytes = 0;
+      this.omitted = true;
+    } else {
+      this.finishGroup();
+    }
     const includeNotice = this.trim(
       current.length,
       current.reduce<number>((bytes, item) => bytes + responseItemBytes(item), 0),

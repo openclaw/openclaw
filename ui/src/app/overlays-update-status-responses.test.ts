@@ -22,6 +22,28 @@ afterEach(async () => {
 });
 
 describe("application update status response ownership", () => {
+  it("admits one manual checkout refresh until it settles", async () => {
+    const discovery = pendingReply({});
+    const read = vi.fn((checkout: boolean) => (checkout ? discovery.promise : {}));
+    const { overlays } = gatewayTest(updateStatusRequest(read));
+    await flushMicrotasks();
+    read.mockClear();
+
+    const first = overlays.refreshUpdateStatus();
+    const duplicate = overlays.refreshUpdateStatus();
+    expect(read.mock.calls).toEqual([[true], [false]]);
+    expect(duplicate).toBe(first);
+    expect(overlays.snapshot.updateStatusRefreshing).toBe(true);
+
+    discovery.resolve({});
+    await expect(first).resolves.toBe(true);
+    await expect(duplicate).resolves.toBe(true);
+    expect(read.mock.calls).toEqual([[true], [false], [false]]);
+    expect(overlays.snapshot.updateStatusRefreshing).toBe(false);
+    await expect(overlays.refreshUpdateStatus()).resolves.toBe(true);
+    expect(read.mock.calls.filter(([checkout]) => checkout)).toHaveLength(2);
+  });
+
   it("keeps newer status when an older response is still formatting its failure", async () => {
     const formatting = pendingReply<updateHelpers.UpdateFailureTriage | null>(null);
     const formattingStarted = pendingReply<void>(undefined);
@@ -125,10 +147,8 @@ describe("application update status response ownership", () => {
 
   it("settles a manual refresh when its administrator grant is renewed", async () => {
     const discovery = pendingReply({});
-    const { harness, overlays } = automaticTest((method, params) =>
-      method === "update.status" && (params as { refreshCheckout?: boolean }).refreshCheckout
-        ? discovery.promise
-        : Promise.resolve({}),
+    const { harness, overlays } = automaticTest(
+      updateStatusRequest((checkout) => (checkout ? discovery.promise : {})),
     );
     await flushMicrotasks();
     const refresh = overlays.refreshUpdateStatus();
@@ -138,6 +158,37 @@ describe("application update status response ownership", () => {
     await expect(refresh).resolves.toBe(false);
     expect(overlays.snapshot.updateStatusRefreshing).toBe(false);
     expect(overlays.snapshot.updateSchedule).toEqual(AUTO_UPDATE_SCHEDULE);
+  });
+
+  it("releases a status check started by an earlier Gateway reconnect subscriber", async () => {
+    const discovery = pendingReply({});
+    let status: updateHelpers.UpdateRestartStatusResponse = {};
+    const { harness, overlays } = gatewayTest(
+      updateStatusRequest((checkout) => (checkout ? discovery.promise : status)),
+    );
+    await flushMicrotasks();
+    harness.update({ phase: "reconnecting" });
+    // Settings observes runtimeConfig's synchronous publication before the
+    // overlay receives the same connected snapshot.
+    harness.replaceSnapshotWithoutPublishing({ phase: "connected", hello: updateHello() });
+    const refresh = overlays.refreshUpdateStatus();
+    expect(overlays.snapshot.updateStatusRefreshing).toBe(true);
+    status = {
+      lastRun: updateRunFixture({
+        status: "succeeded",
+        phase: "finished",
+        finishedAtMs: 6_000,
+      }),
+      updateAvailable: null,
+    };
+    harness.update({});
+    discovery.resolve(status);
+    await expect(refresh).resolves.toBe(false);
+    await flushMicrotasks();
+    expect(overlays.snapshot.updateRun?.status).toBe("succeeded");
+    expect(overlays.snapshot.updateStatusRefreshing).toBe(false);
+    expect(overlays.snapshot.updateRunning).toBe(false);
+    expect(overlays.snapshot.updateReconciliationPending).toBe(false);
   });
 
   it("keeps progress polling while checkout discovery exceeds the progress deadline", async () => {

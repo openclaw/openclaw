@@ -1,11 +1,13 @@
 /**
  * Ordered credential resolution for one provider request.
  */
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { ProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
 import {
   buildProviderMissingAuthMessageWithPlugin,
@@ -27,24 +29,26 @@ import {
   resolveApiKeyForProfile,
   resolveAuthProfileOrder,
 } from "./auth-profiles.js";
-import { assertAuthProfileMigrationReady } from "./auth-profiles/legacy-source-diagnostic.js";
 import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.js";
+import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
+import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
+import { assertProviderAuthReady } from "./model-auth-provider-admission.js";
 import * as authConfig from "./model-auth-provider-config.js";
 import { resolveModelProviderAuthConfig } from "./model-auth-provider-route.js";
+import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime-config.js";
 import {
-  assertRuntimeProviderSecretOwnerAvailable,
-  resolveManagedSecretRefRuntimeProviderAuth,
-} from "./model-auth-runtime-config.js";
-import {
+  OAUTH_ACCESS_HASH,
+  assertProviderAuthSupportsHttp,
   ProviderAuthError,
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
 } from "./model-auth-runtime-shared.js";
 import { prepareSyntheticLocalProviderAuth } from "./model-auth-runtime.js";
+import { resolveProviderDisplayName } from "./provider-display-name.js";
 
 export type ProviderCredentialPrecedence = "profile-first" | "env-first";
 
@@ -86,16 +90,12 @@ function shouldDeferSyntheticProfileAuth(params: {
 
 /** @deprecated Use resolveScopedAuthProfileStoreAsync to read through the auth owner worker. */
 export function resolveScopedAuthProfileStore(params: {
-  agentDir?: string;
   cfg?: OpenClawConfig;
   provider: string;
-  profileId?: string;
-  preferredProfile?: string;
 }): AuthProfileStore {
-  return ensureAuthProfileStore(params.agentDir, {
+  return ensureAuthProfileStore(undefined, {
     migrationProvider: params.provider,
     config: params.cfg,
-    profileId: params.profileId,
     externalCli: externalCliDiscoveryForProviderAuth(params),
   });
 }
@@ -115,19 +115,6 @@ export async function resolveScopedAuthProfileStoreAsync(params: {
   });
 }
 
-function assertProviderAuthReady(params: {
-  provider: string;
-  cfg?: OpenClawConfig;
-  agentDir?: string;
-}): void {
-  // Pending credential files own their providers' auth routes until Doctor commits
-  // and archives them; do not fall through to env/config credentials.
-  assertAuthProfileMigrationReady(params.agentDir, undefined, params.provider, params.cfg);
-  // A failed explicit ref owns the provider. Stop before profile/env discovery so requests cannot
-  // silently switch credentials while this configured owner is cold.
-  assertRuntimeProviderSecretOwnerAvailable({ cfg: params.cfg, provider: params.provider });
-}
-
 /** Resolves a stored provider-entry binding without general credential discovery. */
 export async function resolveProviderEntryApiKeyAuth(params: {
   provider: string;
@@ -142,7 +129,7 @@ export async function resolveProviderEntryApiKeyAuth(params: {
 }): Promise<ResolvedProviderAuth | undefined> {
   params.signal?.throwIfAborted();
   const { provider, cfg } = params;
-  assertProviderAuthReady(params);
+  await assertProviderAuthReady(params);
   const reference = authConfig.resolveProviderEntryApiKeyProfileReference(params);
   if (!("profileId" in reference)) {
     return undefined;
@@ -208,6 +195,11 @@ export async function resolveApiKeyForProviderCore(input: {
    *  silently replaced by another profile or env/config credentials. */
   lockedProfile?: boolean;
   forceRefresh?: boolean;
+  /** Gates a new native refresh claim, not independently owned settlement. */
+  assertRefreshAdmission?: () => void;
+  validateOAuthCredential?: Parameters<
+    typeof resolveApiKeyForProfile
+  >[0]["validateOAuthCredential"];
   credentialPrecedence?: ProviderCredentialPrecedence;
   /** Skip implicit profile discovery for a prepared env/config fallback attempt. */
   allowAuthProfileFallback?: boolean;
@@ -220,6 +212,51 @@ export async function resolveApiKeyForProviderCore(input: {
   /** Keep SecretRef-backed model credentials opaque until a sentinel-aware transport boundary. */
   secretSentinels?: boolean;
 }): Promise<ResolvedProviderAuth> {
+  const resolved = await resolveApiKeyForProviderCoreInner(input);
+  recordObservedProviderAuthResolution({
+    provider: input.provider,
+    source: resolved.source,
+    profileId: resolved.profileId,
+  });
+  return resolved;
+}
+
+async function resolveApiKeyForProviderCoreInner(input: {
+  provider: string;
+  cfg?: OpenClawConfig;
+  profileId?: string;
+  preferredProfile?: string;
+  store?: AuthProfileStore;
+  agentDir?: string;
+  workspaceDir?: string;
+  /** Cancels this credential lookup, not an independently owned OAuth refresh. */
+  signal?: AbortSignal;
+  /** When true, treat profileId as a user-locked selection that must not be
+   *  silently replaced by another profile or env/config credentials. */
+  lockedProfile?: boolean;
+  forceRefresh?: boolean;
+  /** Gates a new native refresh claim, not independently owned settlement. */
+  assertRefreshAdmission?: () => void;
+  validateOAuthCredential?: Parameters<
+    typeof resolveApiKeyForProfile
+  >[0]["validateOAuthCredential"];
+  credentialPrecedence?: ProviderCredentialPrecedence;
+  /** Skip implicit profile discovery for a prepared env/config fallback attempt. */
+  allowAuthProfileFallback?: boolean;
+  /** Skip plugin setup fallback when the prepared route already excludes it. */
+  skipSetupProviderFallback?: boolean;
+  modelId?: string;
+  modelApi?: string;
+  modelBaseUrl?: string;
+  capability?: string;
+  /** Keep SecretRef-backed model credentials opaque until a sentinel-aware transport boundary. */
+  secretSentinels?: boolean;
+}): Promise<ResolvedProviderAuth> {
+  if (resolveMergedModelProviderConfig(input.cfg, input.provider)?.auth === "native-command") {
+    throw new Error(
+      "Native command auth requires the Codex runtime; host credentials cannot be used.",
+    );
+  }
   input.signal?.throwIfAborted();
   const ownership = {
     provider: input.provider,
@@ -233,6 +270,7 @@ export async function resolveApiKeyForProviderCore(input: {
       preferredProfile: input.preferredProfile,
     });
     input.signal?.throwIfAborted();
+    assertProviderAuthSupportsHttp(auth, input.provider);
     assertAuthModeAllowedForModel({
       provider: input.provider,
       modelApi: input.modelApi,
@@ -256,7 +294,6 @@ export async function resolveApiKeyForProviderCore(input: {
     workspaceDir: input.workspaceDir,
     modelBaseUrl: input.modelBaseUrl,
   });
-  const changedAuthProvider = modelAuthConfig !== input.cfg;
   const params = { ...input, cfg: modelAuthConfig };
   const { provider, cfg, profileId, preferredProfile } = params;
   const noAuth = resolveExplicitProviderNoAuth({
@@ -279,7 +316,7 @@ export async function resolveApiKeyForProviderCore(input: {
       resolveProviderDeprecatedAuthProfileIds({ provider, config: cfg }),
     ));
   const agentDir = params.agentDir?.trim() || (cfg ? resolveDefaultAgentDir(cfg) : undefined);
-  assertProviderAuthReady({ cfg, provider, agentDir });
+  await assertProviderAuthReady({ cfg, provider, agentDir });
   let scopedStore: AuthProfileStore | undefined = params.store;
   const getScopedStore = async (requestedProfileId?: string) =>
     (scopedStore ??= await resolveScopedAuthProfileStoreAsync({
@@ -296,7 +333,7 @@ export async function resolveApiKeyForProviderCore(input: {
     store: AuthProfileStore,
   ) => {
     const mode = resolved.profileType ?? credential?.type;
-    return authConfig.projectResolvedProfileAuth({
+    const auth = authConfig.projectResolvedProfileAuth({
       apiKey: resolved.apiKey,
       enabled: params.secretSentinels,
       profileId: resolvedProfileId,
@@ -304,7 +341,12 @@ export async function resolveApiKeyForProviderCore(input: {
       store,
       mode: mode ? authConfig.profileTypeToAuthMode(mode) : "api-key",
       authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
+      accountId: credential?.type === "oauth" ? credential.accountId : undefined,
     });
+    if (resolved.credential?.type === "oauth" && resolved.credential.access) {
+      auth[OAUTH_ACCESS_HASH] = sha256Hex(resolved.credential.access);
+    }
+    return auth;
   };
 
   if (profileId) {
@@ -322,6 +364,24 @@ export async function resolveApiKeyForProviderCore(input: {
       deprecatedProfileIds: getDeprecatedProfileIds(),
     });
     const configuredCredential = store.profiles[profileId];
+    const assertCompatibleProfile = (credentialProvider: string, selectedProfileId = profileId) => {
+      if (
+        !isStoredCredentialCompatibleWithAuthProvider({
+          cfg,
+          provider,
+          credential: { provider: credentialProvider },
+        })
+      ) {
+        throw new Error(
+          `Auth profile "${selectedProfileId}" is not compatible with the resolved model endpoint for "${provider}". Select a compatible provider profile.`,
+        );
+      }
+    };
+    // Pins cannot cross credential realms even when the endpoint did not change.
+    // Reject stored mismatches before SecretRef materialization or OAuth refresh.
+    if (configuredCredential) {
+      assertCompatibleProfile(configuredCredential.provider);
+    }
     const configuredProfileType = configuredCredential?.type;
     if (configuredProfileType) {
       assertAuthModeAllowedForModel({
@@ -340,6 +400,8 @@ export async function resolveApiKeyForProviderCore(input: {
       signal: params.signal,
       forceRefresh: params.forceRefresh,
       allowProfileFallback: !params.lockedProfile,
+      validateOAuthCredential: params.validateOAuthCredential,
+      assertRefreshAdmission: params.assertRefreshAdmission,
     });
     params.signal?.throwIfAborted();
     if (!resolved) {
@@ -350,14 +412,9 @@ export async function resolveApiKeyForProviderCore(input: {
       throw new Error("Locked auth profile resolution returned a different profile.");
     }
     const credential = resolved.credential ?? store.profiles[resolvedProfileId];
-    if (
-      changedAuthProvider &&
-      (!credential || !isStoredCredentialCompatibleWithAuthProvider({ cfg, provider, credential }))
-    ) {
-      throw new Error(
-        `Auth profile "${resolvedProfileId}" is not compatible with the resolved model endpoint for "${provider}".`,
-      );
-    }
+    // Personal stores need not appear in the shared snapshot; the resolver owns
+    // the returned credential's provider identity, including refreshed profiles.
+    assertCompatibleProfile(resolved.provider, resolvedProfileId);
     const result = projectProfileAuth(resolved, resolvedProfileId, credential, store);
     assertAuthModeAllowedForModel({
       ...modelPolicy,
@@ -439,8 +496,7 @@ export async function resolveApiKeyForProviderCore(input: {
       authConfig.assertInlineProviderApiKeyUsable({ store, provider });
     }
   };
-  // An incompatible env credential restarts profile-first selection; absence continues in place.
-  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null | "incompatible"> => {
+  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null> => {
     const resolved = authConfig.resolveConfigAwareEnvApiKey(
       cfg,
       provider,
@@ -459,7 +515,7 @@ export async function resolveApiKeyForProviderCore(input: {
       await assertInlineSourceUsable(resolved.source);
     }
     if (!modeAllowed(mode)) {
-      return "incompatible";
+      return null;
     }
     return {
       apiKey: authConfig.sentinelizeConfigSecretRefEnvApiKey({
@@ -475,9 +531,6 @@ export async function resolveApiKeyForProviderCore(input: {
   };
   if (params.credentialPrecedence === "env-first") {
     const auth = await resolveEnvAuth();
-    if (auth === "incompatible") {
-      return resolveApiKeyForProviderCore({ ...params, credentialPrecedence: "profile-first" });
-    }
     if (auth) {
       return auth;
     }
@@ -618,7 +671,7 @@ export async function resolveApiKeyForProviderCore(input: {
   }
 
   const envAuth = await resolveEnvAuth();
-  if (envAuth && envAuth !== "incompatible") {
+  if (envAuth) {
     return envAuth;
   }
 
@@ -655,6 +708,7 @@ export async function resolveApiKeyForProviderCore(input: {
   });
   params.signal?.throwIfAborted();
   if (syntheticLocalAuth) {
+    assertProviderAuthSupportsHttp(syntheticLocalAuth, provider);
     return syntheticLocalAuth;
   }
 
@@ -683,6 +737,23 @@ export async function resolveApiKeyForProviderCore(input: {
         providerGuidance: true,
       });
     }
+  }
+
+  // A sign-in whose refresh failed is kept as a failed refresh fence. It needs a new sign-in,
+  // not an API key, even when the run planned no profile fallback after skipping it.
+  const endedProfileId = listProfilesForProvider(store, provider).find((candidate) => {
+    const credential = store.profiles[candidate];
+    return credential?.type === "oauth" && isFailedOAuthRefreshFence(credential);
+  });
+  if (endedProfileId) {
+    // Each surface renders the typed failure: chat offers `/login` and Sign in, the CLI its command.
+    const failure = new ProviderAuthFailure("refresh_rejected");
+    throw new ProviderAuthError(
+      "missing-provider-auth",
+      provider,
+      `The ${resolveProviderDisplayName(provider, { config: cfg })} sign-in ${JSON.stringify(endedProfileId)} has ended or was rejected.`,
+      { providerGuidance: true, cause: failure },
+    );
   }
 
   const authStorePath = await resolveAuthStorePathForDisplayAsync(agentDir);

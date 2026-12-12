@@ -1,13 +1,26 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   installSessionPlacementAdmissionProvider,
   withRequiredSessionPlacement,
 } from "../../agents/session-placement-admission.js";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import {
+  getFollowupForCohort,
+  promoteFollowupYield,
+  SessionFollowupCompletion,
+} from "../../agents/subagents/completion/session-followup-completion.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import {
+  getCurrentSessionControllerOwner,
+  withSessionControllerOwner,
+} from "../../sessions/session-controller.context.js";
 import {
   createReplyOperation,
   markReplyOperationExecutionStarted,
@@ -17,26 +30,38 @@ import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
+import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { createFollowupRunner } from "./followup-runner.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
+import type { QueuedFollowupReplyBatch } from "./queue/types.js";
+import type {
+  AdmittedFollowupTurn,
+  PreparedReplyAgentTurn,
+  PrepareReplyAgentTurnParams,
+} from "./reply-turn-admission.types.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createTypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
-  admit: vi.fn(),
+  admit:
+    vi.fn<
+      (params: PrepareReplyAgentTurnParams<undefined>) => Promise<PreparedReplyAgentTurn<undefined>>
+    >(),
   execute: vi.fn(),
   config: vi.fn(async (config: unknown) => config),
 }));
 vi.mock("./reply-agent-turn-preparation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-agent-turn-preparation.js")>()),
-  prepareReplyAgentTurn: (...args: unknown[]) => state.admit(...args),
+  prepareReplyAgentTurn: state.admit,
 }));
 vi.mock("./followup-turn-execution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./followup-turn-execution.js")>()),
-  executeFollowupTurn: (...args: unknown[]) => state.execute(...args),
+  executeFollowupTurn: state.execute,
 }));
 vi.mock("./agent-runner-result-accounting.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-runner-result-accounting.js")>()),
@@ -49,11 +74,195 @@ vi.mock("./followup-delivery.js", async (importOriginal) => ({
 }));
 vi.mock("./agent-runner-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-runner-utils.js")>()),
-  resolveQueuedReplyExecutionConfig: (config: unknown) => state.config(config),
-  resolveQueuedReplyRuntimeConfig: (config: unknown) => config,
+  resolveQueuedReplyExecutionConfig: state.config,
 }));
 installQueueRuntimeErrorSilencer();
 afterEach(() => vi.clearAllMocks());
+
+function admitted(queued: FollowupRun, operation: ReplyOperation, runId: string) {
+  const turn: AdmittedFollowupTurn = {
+    runId,
+    queued,
+    operation,
+    config: queued.run.config,
+    session: { kind: "detached", current: () => undefined, publish() {} },
+    sendPolicy: "allow",
+    preflightCompactionApplied: false,
+  };
+  return { kind: "admitted" as const, configured: undefined, turn };
+}
+
+const sourceCases = [
+  "admitted denial",
+  "later denial",
+  "late reset",
+  "room event",
+  "service stop",
+] as const;
+
+it.each(sourceCases)("settles collected source replies across yield (%s)", async (mode) => {
+  const key = `agent:main:collector-${mode.replaceAll(" ", "-")}`;
+  const root = "requester";
+  const child = createSubagentRunRecord({
+    runId: "child",
+    requesterSessionKey: key,
+    requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+  });
+  const older = vi.fn<(batch: QueuedFollowupReplyBatch) => void>();
+  const pending = createDeferred();
+  const primary = Object.assign(vi.fn<(batch: QueuedFollowupReplyBatch) => void>(), {
+    ownsCompletion: () => true,
+    onYielded: vi.fn((_runId: string) => {
+      if (mode === "later denial") {
+        throw new Error("optional observer failed");
+      }
+      return pending.promise;
+    }),
+  });
+  const service = new AbortController();
+  const stateDir = await createOpenClawTestState({ scenario: "minimal", applyEnv: true });
+  const storePath = stateDir.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+  const chat = chatRef({ agentId: "main", storePath, sessionKey: key });
+  const entry = { sessionId: "original", lifecycleRevision: "initial", updatedAt: 1 };
+  replaceSessionEntrySync(chat, entry);
+  const recipients = mode === "room event" ? [primary] : [older, primary];
+  const sources = recipients.map((deliver) =>
+    createQueueTestRun(
+      {
+        prompt: "queued source",
+        originatingChannel: "a2a",
+        currentInboundEventKind: mode === "room event" ? "room_event" : undefined,
+        turnAdoptionLifecycle: {
+          admission: "cancel-only",
+          abortSignal: service.signal,
+          onAdopted: () => {},
+        },
+        queuedFollowupReplyDisposition: { kind: "deliver", deliver },
+      },
+      {
+        agentId: "main",
+        sessionKey: key,
+        sessionId: entry.sessionId,
+        sourceReplyDeliveryMode: "message_tool_only",
+      },
+    ),
+  );
+  onTestFinished(async () => {
+    pending.resolve();
+    getFollowupForCohort([child])?.close();
+    clearFollowupQueue(key, "reset");
+    await stateDir.cleanup();
+  });
+  state.admit.mockImplementationOnce(async ({ queued }) => {
+    const operation = createReplyOperation({
+      sessionId: entry.sessionId,
+      sessionKey: key,
+      resetTriggered: false,
+      mailboxClaim: queued.controllerClaim ?? queued.controllerInput!.claim,
+    });
+    await admitFollowupRunLifecycle(queued);
+    const disposition = queued.queuedFollowupReplyDisposition;
+    if (disposition?.kind === "deliver") {
+      disposition.sendPolicy = mode === "admitted denial" ? "deny" : "allow";
+    }
+    return admitted(queued, operation, root);
+  });
+  state.execute.mockImplementationOnce(async ({ turn }: { turn: AdmittedFollowupTurn }) => {
+    markReplyOperationExecutionStarted(turn.operation);
+    const source = prepareSourceReplyContinuation({ followupRun: turn.queued }, root)!;
+    const execution: AgentTurnExecutionResult = {
+      runId: root,
+      outcome: {
+        kind: "settled",
+        status: "ok",
+        result: { payloads: [], meta: { durationMs: 0, yielded: true } },
+        resolved: { provider: "openai", model: "test" },
+        fallback: { exhausted: false, attempts: [] },
+        autoCompactionCount: 0,
+      },
+    };
+    try {
+      promoteFollowupYield({ requesterTurnRunId: root, entries: [child], rearmGeneration: 1 });
+      await source.settle(execution);
+    } finally {
+      source.close();
+    }
+    return {
+      execution,
+      progress: { drain: async () => {} },
+      pendingToolTasks: new Set(),
+      sessionCtx: {},
+    };
+  });
+  for (const source of sources) {
+    enqueueFollowupRun(key, source, { mode: "collect", debounceMs: 0 }, "none", undefined, false);
+  }
+  scheduleFollowupDrain(key, createFollowupRunner({ typingMode: "never", defaultModel: "test" }));
+  const completion = () => getFollowupForCohort([child])!;
+  await Promise.all(sources.map((source) => source.controllerInput!.settlement.promise));
+  const owner = completion();
+  if (mode === "service stop") {
+    service.abort();
+    await vi.waitFor(() => expect(owner.signal.aborted).toBe(true));
+    expect(primary).not.toHaveBeenCalled();
+    return;
+  }
+  if (mode === "later denial") {
+    replaceSessionEntrySync(chat, { ...entry, sendPolicy: "deny" });
+  }
+  const adopt = async (childRun: typeof child, id: string) => {
+    const next = owner.successor([childRun], id, () => {});
+    await owner.prepareSuccessor(next);
+    owner.adopt(next);
+    owner.markAccepted(next.runId);
+    return next;
+  };
+  let successor = await adopt(child, "successor");
+  if (mode === "later denial") {
+    const nextChild = createSubagentRunRecord({
+      runId: "second-child",
+      requesterSessionKey: key,
+      requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 2 },
+    });
+    promoteFollowupYield({
+      requesterTurnRunId: successor.runId,
+      entries: [nextChild],
+      rearmGeneration: 2,
+    });
+    await owner.settle(successor.runId, { status: "ok", yielded: true });
+    owner.finishExecution(successor.runId);
+    successor = await adopt(nextChild, "final-successor");
+    expect(primary.onYielded).toHaveBeenCalledExactlyOnceWith(root);
+  }
+  const notice = markReplyPayloadForSourceSuppressionDelivery({ text: "Host notice" });
+  SessionFollowupCompletion.recordPreparedReply(successor.runId, key, () => ({
+    chat,
+    sessionId: entry.sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
+    payloads: [{ text: "ordinary text" }, notice],
+  }));
+  await owner.settle(successor.runId, { status: "ok" });
+  owner.finishExecution(successor.runId);
+  if (mode === "late reset") {
+    replaceSessionEntrySync(chat, { ...entry, lifecycleRevision: "reset" });
+  }
+  const expectedCompletion =
+    mode === "late reset" ? { kind: "failed", error: expect.any(String) } : { kind: "completed" };
+  await vi.waitFor(() =>
+    expect(primary).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        runId: successor.runId,
+        completion: expectedCompletion,
+        payloads: mode === "later denial" ? [notice] : [],
+      }),
+    ),
+  );
+  if (mode !== "room event") {
+    expect(older).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ completion: expectedCompletion, payloads: [] }),
+    );
+  }
+});
 
 it("acquires fresh required placement for a queued successor after its predecessor releases", async () => {
   const queued = createQueueTestRun({ prompt: "queued required-placement successor" });
@@ -92,7 +301,6 @@ it("acquires fresh required placement for a queued successor after its predecess
     executeLocalTurn: async (_claim, run) => await run(),
     executeTurn: async (_claim, _turn, run) => await run(),
   });
-  const typing = createTypingController({});
   state.admit.mockImplementation(async () => {
     successor = createReplyOperation({
       ...identity,
@@ -100,20 +308,13 @@ it("acquires fresh required placement for a queued successor after its predecess
       mailboxClaim: queued.controllerInput!.claim!,
     });
     await admitFollowupRunLifecycle(queued);
-    return {
-      kind: "admitted",
-      turn: {
-        runId: "required-placement-successor",
-        queued,
-        operation: successor,
-        config: queued.run.config,
-        session: { kind: "detached", current: () => undefined, publish() {} },
-        sendPolicy: "allow",
-        preflightCompactionApplied: false,
-      },
-    };
+    return admitted(queued, successor, "required-placement-successor");
   });
   state.execute.mockImplementation(async () => {
+    expect(getCurrentSessionControllerOwner()).toBe(successor);
+    await withSessionTurn(identity, async (borrowed) => {
+      expect(borrowed).toBe(successor);
+    });
     markReplyOperationExecutionStarted(successor!);
     try {
       await withRequiredSessionPlacement(identity, options, async () => {
@@ -141,18 +342,17 @@ it("acquires fresh required placement for a queued successor after its predecess
   });
   try {
     setRuntimeConfigSnapshot(queued.run.config);
-    await withRequiredSessionPlacement(identity, options, async () => {
-      enqueueFollowupRun(identity.sessionKey, queued, { mode: "followup", debounceMs: 0 });
-      scheduleFollowupDrain(
-        identity.sessionKey,
-        createFollowupRunner({ typing, typingMode: "never", defaultModel: "gpt-test" }),
-      );
-      // Settlement wakes the successor from the predecessor's retained async context.
-      retirement = (async () => {
-        await releasePredecessor.promise;
-        predecessor.complete();
-      })();
-    });
+    await withSessionControllerOwner(predecessor, () =>
+      withRequiredSessionPlacement(identity, options, async () => {
+        enqueueFollowupRun(identity.sessionKey, queued, { mode: "followup", debounceMs: 0 });
+        scheduleFollowupDrain(
+          identity.sessionKey,
+          createFollowupRunner({ typingMode: "never", defaultModel: "gpt-test" }),
+        );
+        // Settlement wakes the successor from the predecessor's retained async context.
+        retirement = releasePredecessor.promise.then(() => predecessor.complete());
+      }),
+    );
     expect(events).toEqual(["admit:1", "release:1"]);
     releasePredecessor.resolve();
     await retirement;
@@ -171,11 +371,10 @@ it("acquires fresh required placement for a queued successor after its predecess
     await retirement;
     predecessor.complete();
     successor?.complete();
-    clearFollowupQueue(identity.sessionKey);
+    clearFollowupQueue(identity.sessionKey, "reset");
     await queued.controllerInput?.settlement.promise;
     uninstall();
     clearRuntimeConfigSnapshot();
-    typing.cleanup();
   }
 });
 
@@ -197,66 +396,41 @@ it.each([
   let effects = 0;
   const executedPrompts: string[] = [];
   const failure = new Error("closed preparation or committed effect failure");
-  const typing = createTypingController({});
-  const defaults: FollowupRunnerParams = {
-    typing,
-    typingMode: "never",
-    defaultModel: "gpt-test",
-  };
   for (const prompt of phase === "adopted preparation" ? ["first", "second"] : ["first"]) {
     const source = createQueueTestRun({ prompt });
     source.run.sessionKey = key;
     source.turnAdoptionLifecycle = { onAdopted: vi.fn(), onSettled: vi.fn() };
-    if (phase === "adopted preparation" && prompt === "first") {
-      source.abortSignal = olderCancel.signal;
-    } else if (phase === "adopted preparation") {
-      source.abortSignal = new AbortController().signal;
+    if (phase === "adopted preparation") {
+      source.abortSignal = prompt === "first" ? olderCancel.signal : new AbortController().signal;
     }
     sources.push(source);
     enqueueFollowupRun(key, source, { mode: "collect", debounceMs: 0 }, "none", undefined, false);
   }
-  state.admit.mockImplementation(
-    async ({
-      queued,
-    }: {
-      queued: FollowupRun;
-    }): Promise<{ kind: "admitted"; turn: AdmittedFollowupTurn }> => {
-      const claim = queued.controllerClaim ?? queued.controllerInput!.claim!;
-      attempts.push(queued.controllerInput!.instance);
-      const operation = createReplyOperation({
-        sessionKey: key,
-        sessionId: queued.run.sessionId,
-        resetTriggered: false,
-        mailboxClaim: claim,
-      });
-      operations.push(operation);
-      if (phase !== "preparation" || attempts.length > 1) {
-        await admitFollowupRunLifecycle(queued);
+  state.admit.mockImplementation(async ({ queued }) => {
+    const claim = queued.controllerClaim ?? queued.controllerInput!.claim!;
+    attempts.push(queued.controllerInput!.instance);
+    const operation = createReplyOperation({
+      sessionKey: key,
+      sessionId: queued.run.sessionId,
+      resetTriggered: false,
+      mailboxClaim: claim,
+    });
+    operations.push(operation);
+    if (phase !== "preparation" || attempts.length > 1) {
+      await admitFollowupRunLifecycle(queued);
+    }
+    if (!failedExecution && attempts.length === 1) {
+      if (phase === "adopted preparation") {
+        olderCancel.abort();
+        adoptedCancellation.push(queued.abortSignal?.aborted);
       }
-      if (!failedExecution && attempts.length === 1) {
-        if (phase === "adopted preparation") {
-          olderCancel.abort();
-          adoptedCancellation.push(queued.abortSignal?.aborted);
-        }
-        const releaseExecution = operation.retainExecution();
-        void raw.promise.then(releaseExecution);
-        operation.complete();
-        throw failure;
-      }
-      return {
-        kind: "admitted",
-        turn: {
-          runId: "retry-proof",
-          queued,
-          operation,
-          config: queued.run.config,
-          session: { kind: "detached", current: () => undefined, publish() {} },
-          sendPolicy: "allow",
-          preflightCompactionApplied: false,
-        },
-      };
-    },
-  );
+      const releaseExecution = operation.retainExecution();
+      void raw.promise.then(releaseExecution);
+      operation.complete();
+      throw failure;
+    }
+    return admitted(queued, operation, "retry-proof");
+  });
   state.execute.mockImplementation(async ({ turn }: { turn: AdmittedFollowupTurn }) => {
     if (phase !== "indeterminate execution") {
       markReplyOperationExecutionStarted(turn.operation);
@@ -275,7 +449,7 @@ it.each([
       progress: { drain: async () => {} },
     };
   });
-  const runner = createFollowupRunner(defaults);
+  const runner = createFollowupRunner({ typingMode: "never", defaultModel: "gpt-test" });
   try {
     scheduleFollowupDrain(key, async (queued) => {
       try {
@@ -291,8 +465,7 @@ it.each([
       settled = true;
     });
     await Promise.resolve();
-    expect(claim.released).toBe(false);
-    expect(settled).toBe(false);
+    expect({ released: claim.released, settled }).toEqual({ released: false, settled: false });
     expect(attempts).toHaveLength(1);
     raw.resolve();
     await Promise.all(sources.map((source) => source.controllerInput!.settlement.promise));
@@ -314,9 +487,55 @@ it.each([
     for (const operation of operations) {
       operation.complete();
     }
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     await Promise.allSettled(sources.map((source) => source.controllerInput!.settlement.promise));
-    typing.cleanup();
+  }
+});
+
+it("stops admission typing through the real reply-operation clear registry", async () => {
+  const queued = createQueueTestRun({ prompt: "queued typing cleared while held" });
+  queued.run.sessionKey = "agent:main:real-clear-registry";
+  const operation = createReplyOperation({
+    sessionKey: queued.run.sessionKey,
+    sessionId: queued.run.sessionId,
+    resetTriggered: false,
+  });
+  const events: string[] = [];
+  const admissionStarted = createDeferred();
+  const finishAdmission = createDeferred();
+  const turn = admitted(queued, operation, "real-clear-registry").turn;
+  state.admit.mockImplementationOnce(async ({ signalRunStart }) => {
+    await signalRunStart?.(turn);
+    admissionStarted.resolve();
+    await finishAdmission.promise;
+    return { kind: "skipped", reason: "lifecycle-invalidated" };
+  });
+
+  const releaseRunner = operation.retainExecution();
+  operation.registerTerminalProducerFence(async () => true);
+  const running = createFollowupRunner({
+    typingMode: "instant",
+    defaultModel: "gpt-test",
+    opts: {
+      onReplyStart: () => {
+        events.push("tick");
+      },
+      onTypingCleanup: () => {
+        events.push("stopped");
+      },
+    },
+  })(queued);
+  try {
+    await Promise.race([admissionStarted.promise, running]);
+    expect(events).toEqual(["tick"]);
+
+    expect(await operation.retireAdmissionAfterFencing()).toBe(true);
+    expect(events).toEqual(["tick", "stopped"]);
+  } finally {
+    finishAdmission.resolve();
+    await running;
+    releaseRunner();
+    operation.complete();
   }
 });
 

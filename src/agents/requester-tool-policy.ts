@@ -16,6 +16,7 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "./agent-tools.policy.js";
+import { readPersonalCronGrant } from "./cron-creator-authority-context.js";
 import {
   resolveDelegatedExecutionToolPolicy,
   type DelegatedToolPolicy,
@@ -36,7 +37,12 @@ import {
   type PreparedSessionCapabilityEntry,
   type SessionCapabilityStore,
 } from "./subagents/spawn/subagent-capabilities.js";
-import { toolPolicyRestrictsTools } from "./tool-policy.js";
+import {
+  attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
+  readToolAllowlistIntersection,
+  toolPolicyRestrictsTools,
+} from "./tool-policy.js";
 
 export const MAX_DELEGATION_LINEAGE_DEPTH = 32;
 
@@ -50,11 +56,12 @@ type RequesterToolPolicyResolution = {
   senderPolicy?: SandboxToolPolicy;
   subagentPolicy?: SandboxToolPolicy;
   inheritedToolPolicy?: SandboxToolPolicy;
+  /** The requester's own ceiling, excluding a completion's replayed authority. */
+  sessionInheritedToolPolicy?: SandboxToolPolicy;
   /** Full ancestor ceiling retained by descendants and completion, even when execution differs. */
   inheritedToolPolicyForSpawn?: SandboxToolPolicy;
   delegatedToolPolicy?: DelegatedToolPolicy;
   inheritedToolPolicySource?: "sender";
-  subagentStore?: SessionCapabilityStore;
 };
 
 type SenderPolicyMode = "always" | "when-sender-id" | "never";
@@ -80,6 +87,7 @@ export function isInternalOwnerRequester(params: {
 }
 
 type RequesterToolPolicyParams = {
+  runId?: string;
   requesterOrigin?: RequesterOrigin;
   conversationId?: string | null;
   chatType?: string;
@@ -91,7 +99,6 @@ type RequesterToolPolicyParams = {
   preparedSessionCapabilityStore?: SessionCapabilityStore;
   spawnedBy?: string | null;
   messageProvider?: string | null;
-  groupId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -123,12 +130,34 @@ function policyFromEnvelope(
   const deny = completion
     ? (envelope.delegatedToolPolicy?.requesterDeny ?? envelope.inheritedToolDeny)
     : envelope.inheritedToolDeny;
-  return envelope.inheritedToolAllow.length > 0 || deny.length > 0
+  const requesterAllow = completion ? envelope.delegatedToolPolicy?.requesterAllow : undefined;
+  const allow =
+    requesterAllow !== undefined
+      ? attachToolExecutionAllowlist([...requesterAllow])
+      : envelope.inheritedToolAllow;
+  const restrictAllow = requesterAllow !== undefined || allow.length > 0;
+  return restrictAllow || deny.length > 0
     ? {
-        ...(envelope.inheritedToolAllow.length > 0 ? { allow: envelope.inheritedToolAllow } : {}),
+        ...(restrictAllow ? { allow } : {}),
         ...(deny.length > 0 ? { deny } : {}),
       }
     : undefined;
+}
+
+function capCompletionAllowlist(
+  policy: SandboxToolPolicy | undefined,
+  workerAllow?: string[],
+): SandboxToolPolicy | undefined {
+  if (!workerAllow) {
+    return policy;
+  }
+  if (!policy?.allow) {
+    return { ...policy, allow: workerAllow };
+  }
+  const limits = [policy.allow, workerAllow].flatMap(
+    (allow) => readToolAllowlistIntersection(allow) ?? [allow],
+  );
+  return { ...policy, allow: attachToolAllowlistIntersection(limits.flat(), limits) };
 }
 
 function resolveDelegatedPolicy(
@@ -140,6 +169,7 @@ function resolveDelegatedPolicy(
       delegated: true;
       source: Exclude<RequesterToolPolicySource, "current-request">;
       policy?: SandboxToolPolicy;
+      sessionPolicy?: SandboxToolPolicy;
       policyForSpawn?: SandboxToolPolicy;
       delegatedToolPolicy?: DelegatedToolPolicy;
       inheritedToolPolicySource?: "sender";
@@ -184,6 +214,10 @@ function resolveDelegatedPolicy(
         const envelope = resolvePersistedSubagentToolPolicyEnvelope(currentSessionKey, {
           cfg: config,
           store: completionStore,
+          directCompletion:
+            depth === 0 && !settleBatch && params.trustedInternalHandoff?.oneShotSourceRevision
+              ? params.trustedInternalHandoff
+              : undefined,
         });
         if (!envelope) {
           return undefined;
@@ -209,6 +243,7 @@ function resolveDelegatedPolicy(
           entry.inheritedToolDeny.toSorted(),
           entry.inheritedToolPolicySource,
           entry.delegatedToolPolicy?.requesterDeny.toSorted(),
+          entry.delegatedToolPolicy?.requesterAllow?.toSorted(),
         ]);
       if (
         !envelope ||
@@ -225,21 +260,29 @@ function resolveDelegatedPolicy(
       ? resolveDelegatedExecutionToolPolicy({ config, ...targetEnvelope })
       : undefined;
     const completionPolicy = policyFromEnvelope(envelope, true);
+    const ordinary = policyFromEnvelope(targetEnvelope);
+    const extended = targetEnvelope?.delegatedToolPolicy?.allow !== undefined;
     const targetFloor = targetEnvelope?.delegatedToolPolicy
-      ? (targetExecutionPolicy ?? policyFromEnvelope(targetEnvelope))
+      ? (targetExecutionPolicy ?? ordinary)
       : undefined;
     const completionDeny = [...(completionPolicy?.deny ?? []), ...(targetFloor?.deny ?? [])];
+    const effective = capCompletionAllowlist(
+      completionPolicy,
+      extended ? targetFloor?.allow : undefined,
+    );
     return envelope
       ? {
           delegated: true,
           source: "completion-handoff",
-          policy: completionDeny.length
-            ? { ...completionPolicy, deny: completionDeny }
-            : completionPolicy,
+          sessionPolicy: targetExecutionPolicy ?? ordinary,
+          policy: completionDeny.length ? { ...effective, deny: completionDeny } : effective,
           ...(targetEnvelope?.delegatedToolPolicy
             ? {
                 policyForSpawn: {
-                  ...completionPolicy,
+                  ...capCompletionAllowlist(
+                    completionPolicy,
+                    extended ? ordinary?.allow : undefined,
+                  ),
                   deny: [...(completionPolicy?.deny ?? []), ...targetEnvelope.inheritedToolDeny],
                 },
                 delegatedToolPolicy: targetExecutionPolicy
@@ -310,7 +353,7 @@ export function resolveRequesterConversationToolPolicy(
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
-          groupId: requester.groupId,
+          groupId: params.requesterOrigin?.groupId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
           accountId: requester.accountId,
@@ -361,6 +404,7 @@ export function resolveRequesterToolPolicies(
     })
       ? resolveSubagentToolPolicyForSession(params.config, subagentSessionKey, {
           store: subagentStore,
+          personalAutomations: Boolean(readPersonalCronGrant(params.runId)),
         })
       : undefined;
   // Preserved origin supplies requester facts for a new admission without
@@ -399,35 +443,40 @@ export function resolveRequesterToolPolicies(
       senderPolicy,
       subagentPolicy,
       inheritedToolPolicy: delegatedPolicy.policy,
+      sessionInheritedToolPolicy:
+        delegatedPolicy.source === "completion-handoff"
+          ? delegatedPolicy.sessionPolicy
+          : delegatedPolicy.policy,
       inheritedToolPolicyForSpawn: delegatedPolicy.policyForSpawn ?? delegatedPolicy.policy,
       delegatedToolPolicy: delegatedPolicy.delegatedToolPolicy,
       inheritedToolPolicySource:
         toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
           ? "sender"
           : delegatedPolicy.inheritedToolPolicySource,
-      subagentStore,
     };
   }
   const inheritedEnvelope = resolvePersistedSubagentToolPolicyEnvelope(subagentSessionKey, {
     cfg: params.config,
     store: subagentStore,
   });
+  const inheritedToolPolicy = resolveInheritedToolPolicyForSession(
+    params.config,
+    subagentSessionKey,
+    { store: subagentStore },
+  );
   return {
     delegated: false,
     requesterPolicySource: "current-request",
     groupPolicy,
     senderPolicy,
     inheritedToolPolicySource:
-      inheritedEnvelope?.inheritedToolPolicySource === "sender" ||
-      toolPolicyRestrictsTools(groupPolicy) ||
-      toolPolicyRestrictsTools(senderPolicy)
+      inheritedEnvelope?.inheritedToolPolicySource ??
+      (toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
         ? "sender"
-        : undefined,
+        : undefined),
 
     subagentPolicy,
-    inheritedToolPolicy: resolveInheritedToolPolicyForSession(params.config, subagentSessionKey, {
-      store: subagentStore,
-    }),
-    subagentStore,
+    inheritedToolPolicy,
+    sessionInheritedToolPolicy: inheritedToolPolicy,
   };
 }

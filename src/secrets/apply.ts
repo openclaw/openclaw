@@ -8,10 +8,12 @@ import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { resolveSharedAuthStorePath } from "../agents/auth-profiles/path-resolve.js";
 import {
   coercePersistedAuthProfileStore,
-  loadPersistedAuthProfileStore,
-  loadPersistedSharedAuthProfileStore,
+  mergePersistedAuthProfileState,
 } from "../agents/auth-profiles/persisted.js";
-import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
+import {
+  readPersistedAuthProfileRows,
+  resolveAuthProfileDatabasePath,
+} from "../agents/auth-profiles/sqlite.js";
 import { saveAuthProfileStoreIfPersistenceSnapshotMatches } from "../agents/auth-profiles/store-runtime.js";
 import {
   captureAuthProfileStorePersistenceSnapshot,
@@ -19,8 +21,22 @@ import {
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
-import { coerceSecretRef, type SecretProviderConfig } from "../config/types.secrets.js";
-import { normalizePluginConfigId } from "../plugins/plugin-config-trust.js";
+import {
+  collectEnvSecretRefIds,
+  copyConfigResolutionFactsThroughRewrite,
+} from "../config/resolution-facts.js";
+import {
+  coerceSecretRef,
+  resolveSecretInputRef,
+  type SecretProviderConfig,
+} from "../config/types.secrets.js";
+import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
+import {
+  findPluginConfigEntry,
+  hasPluginConfigId,
+  normalizePluginConfigId,
+} from "../plugins/plugin-config-trust.js";
 import { resolveUserPath } from "../utils.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
@@ -34,6 +50,7 @@ import {
   resolveValidatedPlanTarget,
 } from "./plan.js";
 import { listKnownSecretEnvVarNames } from "./provider-env-vars.js";
+import { resolveSecretProviderIntegrationConfig } from "./provider-integrations.js";
 import { resolveSecretRefValue } from "./resolve.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 import { assertExpectedResolvedSecretValue } from "./secret-value.js";
@@ -46,16 +63,12 @@ type FileSnapshot = {
   mode: number;
 };
 
-type AuthStoreSnapshot = {
-  target: AuthProfileStoreTarget;
+type AuthStoreSnapshot = Pick<ProjectedAuthStore, "target" | "store"> & {
   persistence: ReturnType<typeof captureAuthProfileStorePersistenceSnapshot>;
   owned?: ReturnType<typeof captureAuthProfileStorePersistenceSnapshot>;
 };
 
-type ProjectedAuthStore = {
-  target: AuthProfileStoreTarget;
-  store: Record<string, unknown>;
-};
+type ProjectedAuthStore = ReturnType<typeof loadProjectedAuthStore>;
 
 type ResolvedPlanTargetEntry = {
   target: SecretsPlanTarget;
@@ -86,23 +99,6 @@ function planContainsExecReferences(plan: SecretsApplyPlan): boolean {
     return true;
   }
   return Object.values(plan.providerUpserts ?? {}).some((provider) => provider.source === "exec");
-}
-
-function hasPluginPolicyId(list: unknown, pluginId: string): boolean {
-  return Array.isArray(list) && list.some((entry) => normalizePluginConfigId(entry) === pluginId);
-}
-
-function findPluginEntry(entries: unknown, pluginId: string): Record<string, unknown> | undefined {
-  if (!isRecord(entries)) {
-    return undefined;
-  }
-  for (const [key, value] of Object.entries(entries)) {
-    if (normalizePluginConfigId(key) !== pluginId) {
-      continue;
-    }
-    return isRecord(value) ? value : {};
-  }
-  return undefined;
 }
 
 function resolveTarget(
@@ -180,12 +176,12 @@ function applyProviderPlanMutations(params: {
         `Cannot apply plugin-managed SecretRef provider "${pluginId}" because plugins.enabled is false. Enable plugins before applying this plan.`,
       );
     }
-    if (hasPluginPolicyId(params.config.plugins.deny, pluginId)) {
+    if (hasPluginConfigId(params.config.plugins.deny, pluginId)) {
       throw new Error(
         `Cannot apply plugin-managed SecretRef provider "${pluginId}" because plugins.deny includes "${pluginId}". Remove the deny rule before applying this plan.`,
       );
     }
-    const previousEntry = findPluginEntry(params.config.plugins.entries, pluginId);
+    const previousEntry = findPluginConfigEntry(params.config.plugins.entries, pluginId);
     if (previousEntry?.enabled === false) {
       throw new Error(
         `Cannot apply plugin-managed SecretRef provider "${pluginId}" because plugins.entries.${pluginId}.enabled is false. Enable the plugin explicitly before applying this plan.`,
@@ -194,7 +190,7 @@ function applyProviderPlanMutations(params: {
     if (
       Array.isArray(params.config.plugins.allow) &&
       params.config.plugins.allow.length > 0 &&
-      !hasPluginPolicyId(params.config.plugins.allow, pluginId)
+      !hasPluginConfigId(params.config.plugins.allow, pluginId)
     ) {
       throw new Error(
         `Cannot apply plugin-managed SecretRef provider "${pluginId}" because plugins.allow does not include "${pluginId}". Add the plugin to plugins.allow before applying this plan.`,
@@ -258,73 +254,8 @@ async function projectPlanState(params: {
     changedFiles.add(configPath);
   }
 
-  const targetMutations = applyConfigTargetMutations({
-    planTargets: params.plan.targets,
-    nextConfig,
-    stateDir,
-    env: params.env,
-    changedFiles,
-  });
-  if (targetMutations.configChanged) {
-    changedFiles.add(configPath);
-  }
-
-  scrubAuthStoresForProviderTargets({
-    nextConfig,
-    stateDir,
-    env: params.env,
-    providerTargets: targetMutations.providerTargets,
-    scrubbedValues: targetMutations.scrubbedValues,
-    authStores: targetMutations.authStores,
-    changedFiles,
-    warnings,
-    enabled: options.scrubAuthProfilesForProviderTargets,
-  });
-
-  const envRawByPath = scrubEnvFiles({
-    configPath,
-    stateDir,
-    scrubbedValues: targetMutations.scrubbedValues,
-    changedFiles,
-    enabled: options.scrubEnv,
-  });
-  const checkFullRuntime = params.write ? changedFiles.size > 0 : params.allowExecInDryRun;
-
-  const validation = await validateProjectedSecretsState({
-    env: params.env,
-    nextConfig,
-    resolvedTargets: targetMutations.resolvedTargets,
-    authStores: targetMutations.authStores,
-    write: params.write,
-    allowExecInDryRun: params.allowExecInDryRun,
-    checkFullRuntime,
-  });
-
-  return {
-    nextConfig,
-    authStoreEnv,
-    configSnapshot: snapshot,
-    configPath,
-    configWriteOptions: writeOptions,
-    authStores: targetMutations.authStores,
-    envRawByPath,
-    changedFiles,
-    warnings,
-    refsChecked: validation.refsChecked,
-    skippedExecRefs: validation.skippedExecRefs,
-    resolvabilityComplete: validation.resolvabilityComplete,
-  };
-}
-
-function applyConfigTargetMutations(params: {
-  planTargets: SecretsPlanTarget[];
-  nextConfig: OpenClawConfig;
-  stateDir: string;
-  env: NodeJS.ProcessEnv;
-  changedFiles: Set<string>;
-}) {
   const authStores = new Map<string, ProjectedAuthStore>();
-  const resolvedTargets = params.planTargets.map((target) => ({
+  const resolvedTargets = params.plan.targets.map((target) => ({
     target,
     resolved: resolveTarget(target),
   }));
@@ -336,20 +267,20 @@ function applyConfigTargetMutations(params: {
     if (resolved.entry.configFile === "auth-profile-store") {
       const { path, store } = resolveAuthStoreForTarget({
         target,
-        nextConfig: params.nextConfig,
-        stateDir: params.stateDir,
+        nextConfig,
+        stateDir,
         env: params.env,
         authStores,
       });
       const containerChanged = ensureAuthProfileContainer({ target, resolved, store });
       const refChanged = applySecretRefTargetMutation(store, target, resolved, scrubbedValues);
       if (containerChanged || refChanged) {
-        params.changedFiles.add(path);
+        changedFiles.add(path);
       }
       continue;
     }
 
-    if (applySecretRefTargetMutation(params.nextConfig, target, resolved, scrubbedValues)) {
+    if (applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues)) {
       configChanged = true;
     }
     if (
@@ -361,82 +292,221 @@ function applyConfigTargetMutations(params: {
     }
   }
 
+  if (configChanged) {
+    changedFiles.add(configPath);
+  }
+
+  if (options.scrubAuthProfilesForProviderTargets && providerTargets.size > 0) {
+    for (const target of listAuthProfileStoreTargets(nextConfig, stateDir, params.env)) {
+      const authStorePath = target.path;
+      const existing = authStores.get(authStorePath);
+      if (!existing && !fs.existsSync(authStorePath)) {
+        continue;
+      }
+      const projected = existing ?? loadProjectedAuthStore(target);
+      let mutated = false;
+      for (const profile of iterateAuthProfileCredentials(projected.store.profiles)) {
+        const provider = normalizeProviderId(profile.provider);
+        if (!providerTargets.has(provider)) {
+          continue;
+        }
+        if (profile.kind === "api_key" || profile.kind === "token") {
+          // Provider migration does not select a replacement for every agent/account.
+          if (coerceSecretRef(profile.refValue, nextConfig.secrets?.defaults) === null) {
+            if (isNonEmptyString(profile.value)) {
+              warnings.push(
+                `Auth profile "${profile.profileId}" for provider "${provider}" in ${authStorePath} retains its plaintext credential because it has no valid ${profile.refField}. Add an explicit auth-profile target to migrate this account.`,
+              );
+            }
+            continue;
+          }
+          if (isNonEmptyString(profile.value)) {
+            scrubbedValues.add(profile.value.trim());
+          }
+          if (profile.valueField in profile.profile) {
+            delete profile.profile[profile.valueField];
+            mutated = true;
+          }
+          continue;
+        }
+        if (profile.kind === "oauth" && (profile.hasAccess || profile.hasRefresh)) {
+          warnings.push(
+            `Provider "${provider}" has OAuth credentials in ${authStorePath}; those still take precedence and are out of scope for static SecretRef migration.`,
+          );
+        }
+      }
+      if (mutated) {
+        authStores.set(authStorePath, { ...projected, target });
+        changedFiles.add(authStorePath);
+      }
+    }
+  }
+
+  const envRawByPath = new Map<string, string>();
+  if (options.scrubEnv && scrubbedValues.size > 0) {
+    copyConfigResolutionFactsThroughRewrite(snapshot.config, nextConfig);
+    const retainedEnvKeys = collectEnvSecretRefIds(nextConfig);
+    const effectiveAuthStoreTargets = [
+      ...listAuthProfileStoreTargets(nextConfig, stateDir, params.env).filter(
+        (target) => !authStores.has(target.path),
+      ),
+      ...Array.from(authStores.values(), ({ target }) => target),
+    ];
+    for (const target of effectiveAuthStoreTargets) {
+      const projected = authStores.get(target.path);
+      if (!projected && !fs.existsSync(target.path)) {
+        continue;
+      }
+      const { store } = projected ?? loadProjectedAuthStore(target);
+      for (const profile of iterateAuthProfileCredentials(store.profiles)) {
+        if (profile.kind === "oauth") {
+          continue;
+        }
+        const { ref } = resolveSecretInputRef({
+          value: profile.value,
+          refValue: profile.refValue,
+          defaults: nextConfig.secrets?.defaults,
+        });
+        if (ref?.source === "env") {
+          retainedEnvKeys.add(ref.id);
+        }
+      }
+    }
+    let manifestRegistry: ReturnType<typeof loadPluginManifestRegistryCore> | undefined;
+    for (const [providerAlias, provider] of Object.entries(nextConfig.secrets?.providers ?? {})) {
+      if (provider.source !== "exec") {
+        continue;
+      }
+      const resolved =
+        "pluginIntegration" in provider
+          ? resolveSecretProviderIntegrationConfig({
+              manifestRegistry: (manifestRegistry ??= loadPluginManifestRegistryCore({
+                config: nextConfig,
+                env: params.env,
+              })),
+              providerAlias,
+              providerConfig: provider,
+              config: nextConfig,
+              env: params.env,
+            })
+          : { ok: true as const, providerConfig: provider };
+      if (resolved.ok) {
+        for (const key of resolved.providerConfig.passEnv ?? []) {
+          retainedEnvKeys.add(key);
+        }
+      }
+    }
+    const knownSecretEnvVars = new Set(listKnownSecretEnvVarNames());
+    for (const key of retainedEnvKeys) {
+      knownSecretEnvVars.delete(key);
+    }
+    for (const envPath of listSecretsDotEnvPaths({ configPath, stateDir })) {
+      if (!fs.existsSync(envPath)) {
+        continue;
+      }
+      const bytes = fs.readFileSync(envPath);
+      const current = bytes.toString("utf8");
+      const scrubbed = scrubEnvRaw(current, scrubbedValues, knownSecretEnvVars);
+      if (scrubbed !== current) {
+        // No-op inspections may tolerate legacy bytes; rewrites must not replace them.
+        decodeUtf8Input(bytes, `File ${envPath}`);
+        envRawByPath.set(envPath, scrubbed);
+        changedFiles.add(envPath);
+      }
+    }
+  }
+  const checkFullRuntime = params.write ? changedFiles.size > 0 : params.allowExecInDryRun;
+  const { env, write, allowExecInDryRun } = params;
+  const cache = {};
+  let refsChecked = 0;
+  let skippedExecRefs = 0;
+  for (const { target, resolved: resolvedTarget } of resolvedTargets) {
+    if (!write && target.ref.source === "exec" && !allowExecInDryRun) {
+      skippedExecRefs += 1;
+      const staticError = getSkippedExecRefStaticError({
+        ref: target.ref,
+        config: nextConfig,
+      });
+      if (staticError) {
+        throw new Error(staticError);
+      }
+      continue;
+    }
+    const resolved = await resolveSecretRefValue(target.ref, {
+      config: nextConfig,
+      env,
+      cache,
+    });
+    refsChecked += 1;
+    assertExpectedResolvedSecretValue({
+      value: resolved,
+      expected: resolvedTarget.entry.expectedResolvedValue,
+      errorMessage:
+        resolvedTarget.entry.expectedResolvedValue === "string"
+          ? `Ref ${target.ref.source}:${target.ref.provider}:${target.ref.id} is not a non-empty string.`
+          : `Ref ${target.ref.source}:${target.ref.provider}:${target.ref.id} is not string/object.`,
+    });
+  }
+
+  const authStoreLookup = new Map<string, Record<string, unknown>>();
+  for (const [authStorePath, { store }] of authStores) {
+    authStoreLookup.set(resolveUserPath(authStorePath, env), store);
+  }
+  if (checkFullRuntime) {
+    await prepareSecretsRuntimeSnapshot({
+      config: nextConfig,
+      env,
+      // Dry-run preflight only needs auth-store materialization when this plan
+      // actually touches auth-profile state. Write mode keeps the stricter
+      // whole-runtime check.
+      includeAuthStoreRefs: write || authStores.size > 0,
+      loadAuthStore: (agentDir?: string) => {
+        const storePath = resolveUserPath(
+          agentDir ? resolveAuthProfileDatabasePath(agentDir) : resolveSharedAuthStorePath(env),
+          env,
+        );
+        const override = authStoreLookup.get(storePath);
+        if (override) {
+          return (
+            coercePersistedAuthProfileStore(override) ?? {
+              version: AUTH_STORE_VERSION,
+              profiles: {},
+            }
+          );
+        }
+        return loadAuthProfileStoreForSecretsRuntime(agentDir);
+      },
+    });
+  }
   return {
-    resolvedTargets,
-    scrubbedValues,
-    providerTargets,
-    configChanged,
+    nextConfig,
+    authStoreEnv,
+    configSnapshot: snapshot,
+    configPath,
+    configWriteOptions: writeOptions,
     authStores,
+    envRawByPath,
+    changedFiles,
+    warnings,
+    refsChecked,
+    skippedExecRefs,
+    // Dry-run without exec consent intentionally skips full runtime preflight.
+    resolvabilityComplete: write || allowExecInDryRun || skippedExecRefs === 0,
   };
 }
 
-function scrubAuthStoresForProviderTargets(params: {
-  nextConfig: OpenClawConfig;
-  stateDir: string;
-  env: NodeJS.ProcessEnv;
-  providerTargets: Set<string>;
-  scrubbedValues: Set<string>;
-  authStores: Map<string, ProjectedAuthStore>;
-  changedFiles: Set<string>;
-  warnings: string[];
-  enabled: boolean;
-}): void {
-  if (!params.enabled || params.providerTargets.size === 0) {
-    return;
-  }
-
-  for (const target of listAuthProfileStoreTargets(
-    params.nextConfig,
-    params.stateDir,
-    params.env,
-  )) {
-    const authStorePath = target.path;
-    const existing = params.authStores.get(authStorePath)?.store;
-    if (!existing && !fs.existsSync(authStorePath)) {
-      continue;
-    }
-    const parsed =
-      existing ??
-      (target.kind === "shared"
-        ? loadPersistedSharedAuthProfileStore(target.env)
-        : loadPersistedAuthProfileStore(target.agentDir));
-    if (!parsed || !isRecord(parsed.profiles)) {
-      continue;
-    }
-    let mutated = false;
-    for (const profile of iterateAuthProfileCredentials(parsed.profiles)) {
-      const provider = normalizeProviderId(profile.provider);
-      if (!params.providerTargets.has(provider)) {
-        continue;
-      }
-      if (profile.kind === "api_key" || profile.kind === "token") {
-        if (isNonEmptyString(profile.value)) {
-          params.scrubbedValues.add(profile.value.trim());
-        }
-        if (profile.valueField in profile.profile) {
-          delete profile.profile[profile.valueField];
-          mutated = true;
-        }
-        if (
-          profile.refField in profile.profile &&
-          coerceSecretRef(profile.refValue, params.nextConfig.secrets?.defaults) === null
-        ) {
-          delete profile.profile[profile.refField];
-          mutated = true;
-        }
-        continue;
-      }
-      if (profile.kind === "oauth" && (profile.hasAccess || profile.hasRefresh)) {
-        params.warnings.push(
-          `Provider "${provider}" has OAuth credentials in ${authStorePath}; those still take precedence and are out of scope for static SecretRef migration.`,
-        );
-      }
-    }
-    if (mutated) {
-      params.authStores.set(authStorePath, { store: parsed, target });
-      params.changedFiles.add(authStorePath);
-    }
-  }
+function loadProjectedAuthStore(target: AuthProfileStoreTarget) {
+  const rows =
+    target.kind === "shared"
+      ? readPersistedAuthProfileRows(undefined, target.env)
+      : readPersistedAuthProfileRows(target.agentDir);
+  const credentialsRaw = rows.store.status === "readable" ? rows.store.raw : null;
+  const stateRaw = rows.state.status === "readable" ? rows.state.raw : null;
+  const store = mergePersistedAuthProfileState(credentialsRaw, () => stateRaw) ?? {
+    version: AUTH_STORE_VERSION,
+    profiles: {},
+  };
+  return { target, credentialsRaw, stateRaw, store };
 }
 
 function resolveAuthStoreForTarget(params: {
@@ -462,16 +532,9 @@ function resolveAuthStoreForTarget(params: {
     path: resolveAuthProfileDatabasePath(agentDir),
   };
   const authStorePath = authStoreTarget.path;
-  const existing = params.authStores.get(authStorePath)?.store;
-  const loaded = existing ?? loadPersistedAuthProfileStore(authStoreTarget.agentDir);
-  const next: Record<string, unknown> = isRecord(loaded) ? loaded : {};
-  const profiles = isRecord(next.profiles) ? next.profiles : {};
-  if (typeof next.version !== "number" || !Number.isFinite(next.version)) {
-    next.version = AUTH_STORE_VERSION;
-  }
-  const store = { ...next, profiles };
-  params.authStores.set(authStorePath, { store, target: authStoreTarget });
-  return { path: authStorePath, store };
+  const projected = params.authStores.get(authStorePath) ?? loadProjectedAuthStore(authStoreTarget);
+  params.authStores.set(authStorePath, projected);
+  return { path: authStorePath, store: projected.store };
 }
 
 function ensureAuthProfileContainer(params: {
@@ -547,115 +610,6 @@ function applySecretRefTargetMutation(
   return setPathCreateStrict(root, resolved.pathTokens, target.ref);
 }
 
-function scrubEnvFiles(params: {
-  configPath: string;
-  stateDir: string;
-  scrubbedValues: Set<string>;
-  changedFiles: Set<string>;
-  enabled: boolean;
-}): Map<string, string> {
-  const envRawByPath = new Map<string, string>();
-  if (!params.enabled || params.scrubbedValues.size === 0) {
-    return envRawByPath;
-  }
-  const knownSecretEnvVars = new Set(listKnownSecretEnvVarNames());
-  for (const envPath of listSecretsDotEnvPaths({
-    configPath: params.configPath,
-    stateDir: params.stateDir,
-  })) {
-    if (!fs.existsSync(envPath)) {
-      continue;
-    }
-    const current = fs.readFileSync(envPath, "utf8");
-    const scrubbed = scrubEnvRaw(current, params.scrubbedValues, knownSecretEnvVars);
-    if (scrubbed !== current) {
-      envRawByPath.set(envPath, scrubbed);
-      params.changedFiles.add(envPath);
-    }
-  }
-  return envRawByPath;
-}
-
-async function validateProjectedSecretsState(params: {
-  env: NodeJS.ProcessEnv;
-  nextConfig: OpenClawConfig;
-  resolvedTargets: ResolvedPlanTargetEntry[];
-  authStores: Map<string, ProjectedAuthStore>;
-  write: boolean;
-  allowExecInDryRun: boolean;
-  checkFullRuntime: boolean;
-}): Promise<{ refsChecked: number; skippedExecRefs: number; resolvabilityComplete: boolean }> {
-  const cache = {};
-  let refsChecked = 0;
-  let skippedExecRefs = 0;
-  for (const { target, resolved: resolvedTarget } of params.resolvedTargets) {
-    if (!params.write && target.ref.source === "exec" && !params.allowExecInDryRun) {
-      skippedExecRefs += 1;
-      const staticError = getSkippedExecRefStaticError({
-        ref: target.ref,
-        config: params.nextConfig,
-      });
-      if (staticError) {
-        throw new Error(staticError);
-      }
-      continue;
-    }
-    const resolved = await resolveSecretRefValue(target.ref, {
-      config: params.nextConfig,
-      env: params.env,
-      cache,
-    });
-    refsChecked += 1;
-    assertExpectedResolvedSecretValue({
-      value: resolved,
-      expected: resolvedTarget.entry.expectedResolvedValue,
-      errorMessage:
-        resolvedTarget.entry.expectedResolvedValue === "string"
-          ? `Ref ${target.ref.source}:${target.ref.provider}:${target.ref.id} is not a non-empty string.`
-          : `Ref ${target.ref.source}:${target.ref.provider}:${target.ref.id} is not string/object.`,
-    });
-  }
-
-  const authStoreLookup = new Map<string, Record<string, unknown>>();
-  for (const [authStorePath, { store }] of params.authStores) {
-    authStoreLookup.set(resolveUserPath(authStorePath, params.env), store);
-  }
-  if (params.checkFullRuntime) {
-    await prepareSecretsRuntimeSnapshot({
-      config: params.nextConfig,
-      env: params.env,
-      // Dry-run preflight only needs auth-store materialization when this plan
-      // actually touches auth-profile state. Write mode keeps the stricter
-      // whole-runtime check.
-      includeAuthStoreRefs: params.write || params.authStores.size > 0,
-      loadAuthStore: (agentDir?: string) => {
-        const storePath = resolveUserPath(
-          agentDir
-            ? resolveAuthProfileDatabasePath(agentDir)
-            : resolveSharedAuthStorePath(params.env),
-          params.env,
-        );
-        const override = authStoreLookup.get(storePath);
-        if (override) {
-          return (
-            coercePersistedAuthProfileStore(override) ?? {
-              version: AUTH_STORE_VERSION,
-              profiles: {},
-            }
-          );
-        }
-        return loadAuthProfileStoreForSecretsRuntime(agentDir);
-      },
-    });
-  }
-  return {
-    refsChecked,
-    skippedExecRefs,
-    // Dry-run without exec consent intentionally skips full runtime preflight.
-    resolvabilityComplete: params.write || params.allowExecInDryRun || skippedExecRefs === 0,
-  };
-}
-
 function captureFileSnapshot(pathname: string): FileSnapshot {
   if (!fs.existsSync(pathname)) {
     return { existed: false, content: "", mode: 0o600 };
@@ -663,7 +617,7 @@ function captureFileSnapshot(pathname: string): FileSnapshot {
   const stat = fs.statSync(pathname);
   return {
     existed: true,
-    content: fs.readFileSync(pathname, "utf8"),
+    content: decodeUtf8Input(fs.readFileSync(pathname), `File ${pathname}`),
     mode: stat.mode & 0o777,
   };
 }
@@ -722,7 +676,7 @@ export async function runSecretsApply(params: {
 
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
-  const authStoreSnapshots = new Map<string, AuthStoreSnapshot>();
+  const authStoreSnapshots: AuthStoreSnapshot[] = [];
   const capture = (pathname: string) => {
     if (!snapshots.has(pathname)) {
       snapshots.set(pathname, captureFileSnapshot(pathname));
@@ -732,14 +686,20 @@ export async function runSecretsApply(params: {
   for (const pathname of projected.envRawByPath.keys()) {
     capture(pathname);
   }
-  for (const [pathname, { target }] of projected.authStores) {
-    authStoreSnapshots.set(pathname, {
-      target,
-      persistence: captureAuthProfileStorePersistenceSnapshot(
-        target.kind === "agent" ? target.agentDir : undefined,
-        { env: target.kind === "shared" ? target.env : projected.authStoreEnv },
-      ),
-    });
+  for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
+    const persistence = captureAuthProfileStorePersistenceSnapshot(
+      target.kind === "agent" ? target.agentDir : undefined,
+      { env: target.kind === "shared" ? target.env : projected.authStoreEnv },
+    );
+    if (
+      !isDeepStrictEqual(credentialsRaw, persistence.credentialsRaw) ||
+      !isDeepStrictEqual(stateRaw, persistence.stateRaw)
+    ) {
+      throw new Error(
+        "Saved account data changed while OpenClaw checked the plan. Run the same command again.",
+      );
+    }
+    authStoreSnapshots.push({ target, store, persistence });
   }
 
   try {
@@ -753,13 +713,10 @@ export async function runSecretsApply(params: {
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
-    for (const [pathname, { store: value, target }] of projected.authStores) {
-      const store = coercePersistedAuthProfileStore(value);
+    for (const snapshot of authStoreSnapshots) {
+      const { target } = snapshot;
+      const store = coercePersistedAuthProfileStore(snapshot.store);
       if (store) {
-        const snapshot = authStoreSnapshots.get(pathname);
-        if (!snapshot) {
-          throw new Error(`missing captured auth profile store for ${pathname}`);
-        }
         const committed = saveAuthProfileStoreIfPersistenceSnapshotMatches({
           store,
           snapshot: snapshot.persistence,
@@ -770,7 +727,7 @@ export async function runSecretsApply(params: {
         // ownership first so a publication failure can still roll them back.
         snapshot.owned = committed.owned;
         if (!committed.publishRuntimeSnapshots()) {
-          throw new Error(`auth profile runtime publication failed for ${pathname}`);
+          throw new Error(`auth profile runtime publication failed for ${target.path}`);
         }
       }
     }
@@ -784,7 +741,7 @@ export async function runSecretsApply(params: {
         // Best effort only; preserve original error.
       }
     }
-    for (const snapshot of authStoreSnapshots.values()) {
+    for (const snapshot of authStoreSnapshots) {
       if (!snapshot.owned) {
         continue;
       }
@@ -819,4 +776,3 @@ export const testing = {
     return projected.nextConfig;
   },
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

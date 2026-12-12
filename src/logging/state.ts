@@ -1,7 +1,17 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { AsyncContext } from "../shared/async-context.js";
 
 const LOGGING_STATE_KEY = Symbol.for("openclaw.loggingState");
 export const APPLIED_LOGGING_CONFIG_UNOWNED = "unowned" as const;
+const fileLoggingSuppressed = new AsyncContext<true>(Symbol.for("openclaw.fileLoggingSuppressed"));
+
+export function withoutFileLogging<T>(operation: () => T): T {
+  return fileLoggingSuppressed.run(true, operation);
+}
+
+export function isFileLoggingSuppressed(): boolean {
+  return fileLoggingSuppressed.getStore() === true;
+}
 
 function createUnownedAppliedLoggingConfig():
   | OpenClawConfig["logging"]
@@ -39,7 +49,9 @@ const globalStore = globalThis as Record<PropertyKey, unknown>;
 // state object so overrides and caches remain coherent across those copies.
 export const loggingState =
   (globalStore[LOGGING_STATE_KEY] as LoggingState | undefined) ?? createLoggingState();
-if (!Object.hasOwn(loggingState, "appliedConfig")) {
-  loggingState.appliedConfig = APPLIED_LOGGING_CONFIG_UNOWNED;
-}
 globalStore[LOGGING_STATE_KEY] = loggingState;
+
+// RPC workers and JSON commands reserve stdout for results, even before console capture starts.
+export function routeLogsToStderr(): void {
+  loggingState.forceConsoleToStderr = true;
+}

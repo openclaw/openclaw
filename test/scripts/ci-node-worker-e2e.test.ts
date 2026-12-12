@@ -30,26 +30,54 @@ it("selects node-worker process proofs for their owners without static test impo
     "src/worker/worker-process.ts",
     "src/gateway/node-registry.ts",
     "src/cli/node-cli/register.ts",
+    "src/agents/openclaw-plugin-tools.ts",
   ];
-  for (const file of [...owners, ...expectedFiles, "docs/ci.md"]) {
+  const helper = "src/gateway/worker-environments/worker-turn-launcher.test-support.ts";
+  const nestedHelper = "src/node-host/test-support/worker-fixture.ts";
+  const consumer = "src/infra/node-worker-fixture.test.ts";
+  for (const file of [...owners, ...expectedFiles, helper, nestedHelper, consumer, "docs/ci.md"]) {
     mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-    writeFileSync(path.join(cwd, file), "export {};\n");
+    writeFileSync(
+      path.join(cwd, file),
+      file === consumer
+        ? 'import "../gateway/worker-environments/worker-turn-launcher.test-support.js";\n'
+        : "export {};\n",
+    );
   }
-  for (const owner of owners) {
-    const options = {
-      cwd,
-      selectionMode: "aggressive" as const,
-      includePrExemptRuntimeTests: false,
-      includeReleaseOnlyRuntimeTests: false,
-    };
-    const targets = resolveChangedNodeTestTargets([owner], options);
-    const rows = createChangedNodeTestShards([owner], { ...options, selectedTestTargets: targets });
-    expect(rows, owner).not.toBeNull();
+  const options = {
+    cwd,
+    selectionMode: "aggressive" as const,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyRuntimeTests: false,
+  };
+  for (const changedPaths of [
+    ...owners.map((owner) => [owner]),
+    [owners[0]!, helper],
+    ["src/node-host/removed-worker.ts", nestedHelper],
+  ]) {
+    const targets = resolveChangedNodeTestTargets(changedPaths, options);
+    const rows = createChangedNodeTestShards(changedPaths, {
+      ...options,
+      selectedTestTargets: targets,
+    });
+    expect(rows, changedPaths.join(", ")).not.toBeNull();
     expect(
       selectedFiles(rows)
         .filter((file) => file.startsWith(runtimeRoot))
         .toSorted(),
     ).toEqual(expectedFiles);
+  }
+  for (const changedPaths of [[helper], [nestedHelper], [helper, nestedHelper], [consumer]]) {
+    const rows = createChangedNodeTestShards(changedPaths, options);
+    expect(rows, changedPaths.join(", ")).not.toBeNull();
+    const files = selectedFiles(rows);
+    expect(
+      files.filter((file) => file.startsWith(runtimeRoot)),
+      changedPaths.join(", "),
+    ).toEqual([]);
+    if (changedPaths.includes(helper) || changedPaths.includes(consumer)) {
+      expect(files).toContain(consumer);
+    }
   }
   expect(
     resolveChangedNodeTestTargets(["docs/ci.md"], { cwd, selectionMode: "aggressive" }),

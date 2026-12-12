@@ -1,9 +1,26 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { OpenClawChannelBridge } from "./channel-bridge.js";
-import { createChannelMcpRuntime } from "./channel-server-runtime.js";
+import { serveOpenClawChannelMcp } from "./channel-server.js";
 import type { SessionMessagePayload } from "./channel-shared.js";
+
+const transportState = vi.hoisted((): { next?: InMemoryTransport } => ({}));
+// mock-isolation: Channel fixtures read empty config without starting a config owner.
+vi.mock("../config/config.js", () => ({
+  captureRuntimeConfigAsyncReader: () => async () => ({}),
+}));
+
+vi.mock("@modelcontextprotocol/server/stdio", () => ({
+  StdioServerTransport: vi.fn(function () {
+    if (!transportState.next) {
+      throw new Error("MCP test transport was not prepared");
+    }
+    return transportState.next;
+  }),
+}));
 
 const route = { channel: "telegram", to: "-100123", accountId: "acct-1" };
 const inlineImage = {
@@ -60,23 +77,32 @@ function notifications<T>(client: Client, method: string, params: z.ZodType<T>) 
 }
 
 async function connectMcpWithoutGateway(claudeChannelMode: "on" | "off" = "off") {
-  const serverHarness = await createChannelMcpRuntime({
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  transportState.next = serverTransport;
+  const started = createDeferredCore<OpenClawChannelBridge>();
+  const startSpy = vi
+    .spyOn(OpenClawChannelBridge.prototype, "start")
+    .mockImplementation(async function (this: OpenClawChannelBridge) {
+      started.resolve(this);
+    });
+  const serving = serveOpenClawChannelMcp({
     claudeChannelMode,
-    config: {},
     verbose: false,
   });
+  void serving.catch(started.reject);
+  const bridge = await started.promise;
+  startSpy.mockRestore();
   const client = new Client({ name: "mcp-test-client", version: "1.0.0" });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await serverHarness.server.connect(serverTransport);
   await client.connect(clientTransport);
   const mcp = {
     client,
-    bridge: serverHarness.bridge,
-    receive: receiveMessage.bind(null, serverHarness.bridge),
+    bridge,
+    receive: receiveMessage.bind(null, bridge),
     call: call.bind(null, client),
     close: async () => {
       await client.close();
-      await serverHarness.close();
+      await serverTransport.close();
+      await serving;
     },
   };
   resources.push(mcp);
@@ -307,6 +333,86 @@ describe("openclaw channel mcp server", () => {
       expect(gatewayRequest.mock.calls).toEqual(expectedCalls);
     },
   );
+
+  test.each([
+    {
+      kind: "exec",
+      reason: "APPROVAL_NOT_FOUND",
+      message: "unknown or expired approval id",
+      remediation: "Re-request the action; pending approvals are cleared after expiry or restart.",
+    },
+    {
+      kind: "plugin",
+      reason: "APPROVAL_ALREADY_RESOLVED",
+      message: "approval already resolved",
+      remediation: undefined,
+    },
+  ] as const)(
+    "preserves safe $reason recovery for text and structured clients",
+    async ({ kind, reason, message, remediation }) => {
+      const mcp = await connectMcpWithoutGateway();
+      const secret = "synthetic-mcp-secret-123456789012345";
+      const gatewayRequest = vi.fn();
+      attachReadyGateway(mcp.bridge, gatewayRequest);
+      const respond = (text: string, recovery?: string) => {
+        gatewayRequest.mockRejectedValueOnce(
+          new GatewayClientRequestError({
+            code: "INVALID_REQUEST",
+            message: text,
+            details: { reason, remediation: recovery, privateDetail: secret },
+          }),
+        );
+        return mcp.call("permissions_respond", { kind, id: "not-actionable", decision: "deny" });
+      };
+      expect(await respond(message, remediation)).toEqual({
+        isError: true,
+        content: [{ type: "text", text: [message, remediation].filter(Boolean).join("\n\n") }],
+        structuredContent: {
+          error: {
+            code: "INVALID_REQUEST",
+            reason,
+            message,
+            ...(remediation ? { remediation } : {}),
+          },
+        },
+      });
+      expect(gatewayRequest).toHaveBeenCalledExactlyOnceWith(`${kind}.approval.resolve`, {
+        id: "not-actionable",
+        decision: "deny",
+      });
+      const redacted = await respond(
+        `${message}; api_key=${secret}`,
+        `Re-request the action; api_key=${secret}`,
+      );
+      expect(redacted.isError).toBe(true);
+      const serialized = JSON.stringify(redacted);
+      expect(serialized).toContain(message);
+      expect(serialized).toContain("Re-request the action");
+      expect(serialized).not.toContain(secret);
+    },
+  );
+
+  test("leaves unrelated approval refusals on the existing MCP error path", async () => {
+    const mcp = await connectMcpWithoutGateway();
+    attachReadyGateway(
+      mcp.bridge,
+      vi.fn().mockRejectedValue(
+        new GatewayClientRequestError({
+          code: "FORBIDDEN",
+          message: "missing scope: operator.approvals",
+          details: { reason: "APPROVAL_NOT_FOUND", remediation: "must not be projected" },
+        }),
+      ),
+    );
+    const response = await mcp.call("permissions_respond", {
+      kind: "exec",
+      id: "not-actionable",
+      decision: "allow-once",
+    });
+    expect(response.isError).toBe(true);
+    expect(response.content).toEqual([{ type: "text", text: "missing scope: operator.approvals" }]);
+    expect(response.structuredContent).toBeUndefined();
+  });
 
   test("rejects oversized limits and timeouts at the MCP input boundary", async () => {
     const mcp = await connectMcpWithoutGateway();

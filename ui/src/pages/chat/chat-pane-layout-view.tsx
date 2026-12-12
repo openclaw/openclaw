@@ -1,42 +1,32 @@
-import type { JSX as SolidJSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { Dynamic, type JSX as SolidJSX } from "@solidjs/web";
+import { createSignal, lazy, Show } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { SessionBackgroundView } from "../../components/session-background-view.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
 import type { PresentationValue } from "../../lib/presentation.ts";
-import { t } from "../../lib/reactive/i18n.ts";
-import { PaneDetails, PaneSubagentStop, type PaneDetailsProps } from "./chat-pane-header-view.tsx";
+import type { ChatBoardResetConfirmationProps } from "./chat-board-reset-confirmation.tsx";
+import "./chat-pane-header-presence.css";
 import { usePanePresentation } from "./chat-pane-presentation.ts";
-import { SidebarRegionView, type SidebarRegionViewProps } from "./chat-pane-sidebar-view.tsx";
-import { ChatBoardResetConfirmation } from "./chat-pane-surfaces.tsx";
+import { SidebarRegionView } from "./chat-pane-sidebar-view.tsx";
+import type { SubagentReaderHeader } from "./chat-subagent-reader-header.tsx";
 import { renderChatTopbarNotices } from "./chat-view-notices.tsx";
 import { ChatView, type ChatProps } from "./chat-view.tsx";
-import { ChatImageLightbox } from "./components/chat-image-lightbox-view.tsx";
-import { PaneHeaderView, type ChatPaneHeaderPresentation } from "./components/chat-pane-header.tsx";
+import type { ComposerQuestions } from "./components/chat-composer-questions.ts";
+import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
+import { PaneHeaderView } from "./components/chat-pane-header.tsx";
+import type { ChatPaneHeaderPresentation } from "./components/chat-pane-header.types.ts";
+import type { SidebarRegionViewProps } from "./components/chat-sidebar-region-types.ts";
+// Keep these styles in cascade order without making the child reader eager.
+import "../../styles/session-panel-rail.css";
+import "./components/chat-subagents-working.css";
+import "./components/chat-subagents-panel-desktop.css";
+import "./components/chat-subagents-mobile.css";
+import { isSidebarSlotVisible } from "./sidebar-layout.ts";
 
-function PaneSubagentHeader(props: {
-  title: string;
-  onBack: () => void;
-  stop: Parameters<typeof PaneSubagentStop>[0] | undefined;
-  details: PaneDetailsProps | undefined;
-}) {
-  return (
-    <header class="chat-subagent-detail__header">
-      <button class="chat-subagent-detail__back" type="button" onClick={() => props.onBack()}>
-        <Icon name="arrowLeft" />
-        {t("chat.subagentsPanel.back")}
-      </button>
-      <div class="chat-subagent-detail__heading">
-        <strong class="chat-subagent-detail__title">{props.title}</strong>
-        <Show when={props.stop}>{(stop) => <PaneSubagentStop {...stop()} />}</Show>
-        <Show when={props.details !== undefined}>
-          <PaneDetails {...props.details!} />
-        </Show>
-      </div>
-    </header>
-  );
-}
+const ChatBoardResetConfirmation = lazy(() => import("./chat-board-reset-confirmation.tsx"), {
+  export: "ChatBoardResetConfirmation",
+});
 
 function PaneHeaderContent(props: {
   header: ChatPaneHeaderPresentation;
@@ -63,19 +53,31 @@ function PaneHeaderContent(props: {
 export type PaneLayoutData = {
   region: SidebarRegionViewProps;
   header: Parameters<typeof PaneHeaderContent>[0] | null;
-  subagentHeader: Parameters<typeof PaneSubagentHeader>[0] | null;
+  subagentHeader:
+    | ({ component: typeof SubagentReaderHeader } & Parameters<typeof SubagentReaderHeader>[0])
+    | null;
   primary: { chat: ChatProps; application: ApplicationContext };
   background: Parameters<typeof SessionBackgroundView>[0];
   overlays: {
     presentation: PresentationValue;
     image: ImageLightboxItem | null;
     onCloseImage: () => void;
-    reset: Parameters<typeof ChatBoardResetConfirmation>[0] | null;
+    reset: ChatBoardResetConfirmationProps | null;
   };
 };
 
-function PaneContent(props: { data: PaneLayoutData }) {
+function PaneContent(props: {
+  data: PaneLayoutData;
+  sessionChat?: ChatProps;
+  questions: ComposerQuestions;
+}) {
   const presented = usePanePresentation(() => props.data.overlays.presentation);
+  // A restored tool-only layout needs no conversation root until first revealed.
+  // Once mounted, keep its composer and transcript DOM through later panel changes.
+  const [conversationMounted] = createSignal(
+    (previous = false) =>
+      previous || (presented() && isSidebarSlotVisible(props.data.region.layout, "conversation")),
+  );
   const header = (
     <Show
       when={props.data.subagentHeader}
@@ -83,15 +85,26 @@ function PaneContent(props: { data: PaneLayoutData }) {
         <Show when={props.data.header}>{(value) => <PaneHeaderContent {...value()} />}</Show>
       }
     >
-      {(value) => <PaneSubagentHeader {...value()} />}
+      {(value) => <Dynamic {...value()} />}
     </Show>
   );
   const primary = (
-    <div class="chat-pane-primary-column">
-      <ChatView props={props.data.primary.chat} application={props.data.primary.application} />
-    </div>
+    <Show when={conversationMounted()}>
+      <div class="chat-pane-primary-column">
+        <ChatView
+          props={props.data.primary.chat}
+          sessionChat={props.sessionChat}
+          application={props.data.primary.application}
+          questions={props.questions}
+        />
+      </div>
+    </Show>
   );
-  const background = <SessionBackgroundView {...props.data.background} />;
+  const background = (
+    <Show when={conversationMounted()}>
+      <SessionBackgroundView {...props.data.background} />
+    </Show>
+  );
   return (
     <>
       <SidebarRegionView
@@ -101,28 +114,49 @@ function PaneContent(props: { data: PaneLayoutData }) {
         background={background}
       />
       <Show when={presented()}>
-        <ChatImageLightbox
+        <ImageLightboxItemView
           item={props.data.overlays.image}
           onClose={() => props.data.overlays.onCloseImage()}
         />
         <Show when={props.data.overlays.reset}>
-          {(reset) => <ChatBoardResetConfirmation {...reset()} />}
+          {(reset) => (
+            <ChatLazyBoundary onClose={() => reset().onResolve(false)}>
+              <ChatBoardResetConfirmation {...reset()} />
+            </ChatLazyBoundary>
+          )}
         </Show>
       </Show>
     </>
   );
 }
 
-export function PaneLayout(props: { layout: PaneLayoutData | null }): SolidJSX.Element {
+export function PaneLayout(props: {
+  layout: PaneLayoutData | null;
+  sessionChat?: ChatProps;
+  questions: ComposerQuestions;
+}): SolidJSX.Element {
   return (
     <Show
       when={props.layout}
       fallback={<main class="app-shell app-shell--booting" aria-busy="true" />}
     >
       {(layout) => (
-        <Show when={layout().subagentHeader} fallback={<PaneContent data={layout()} />}>
+        <Show
+          when={layout().subagentHeader}
+          fallback={
+            <PaneContent
+              data={layout()}
+              sessionChat={props.sessionChat}
+              questions={props.questions}
+            />
+          }
+        >
           <section class="chat-subagent-detail">
-            <PaneContent data={layout()} />
+            <PaneContent
+              data={layout()}
+              sessionChat={props.sessionChat}
+              questions={props.questions}
+            />
           </section>
         </Show>
       )}

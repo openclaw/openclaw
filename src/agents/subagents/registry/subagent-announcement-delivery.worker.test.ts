@@ -2,52 +2,57 @@
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
-import {
-  emptySqliteCounts,
-  observeParentSqlite,
-} from "../../../../test/helpers/sqlite-parent-observer.js";
-import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { assert, beforeEach, expect, it, vi } from "vitest";
+import { appendTranscriptMessage } from "../../../config/sessions/session-accessor.js";
 import { createDeferredCore as createDeferred } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { setTestEnvValue, withEnvAsync } from "../../../test-utils/env.js";
+import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
+import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import {
   announcementFixture,
   completeRegistered,
   currentRun,
+  holdAnnouncementCommand,
   installEndedHook,
   registerSuccessor,
   storedAnnouncement,
+  updateRun,
   withUnreadableReceipt,
 } from "./subagent-announcement.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import * as registryReads from "./subagent-registry-read-cache.js";
-import * as registryRead from "./subagent-registry-read.js";
+import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import * as registryState from "./subagent-registry-state.js";
-import { prepareSubagentSessionCleanupRevocation, resumeSubagentRun } from "./subagent-registry.js";
+import {
+  adoptPausedSubagentRunForFollowUp,
+  prepareSubagentSessionCleanupRevocation,
+  replaceSubagentRunAfterSteerCore,
+  resumeSubagentRun,
+} from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
 vi.mock("./subagent-registry-read-cache.js", { spy: true });
-vi.mock("./subagent-registry-read.js", { spy: true });
 vi.mock("../../../plugins/hook-runner-global.js", { spy: true });
 type AgentTurnService = ReturnType<
   (typeof import("../../../gateway/agent-turn/agent-turn-service.js"))["createAgentTurnService"]
 >;
 const turns = vi.hoisted(() => ({
   start: vi.fn<AgentTurnService["startTurn"]>(),
-  wait: vi.fn<AgentTurnService["waitForTurn"]>(),
 }));
+// mock-isolation: Settle the requester locally while exercising the real registry worker.
 vi.mock("../../../gateway/agent-turn/agent-turn-service.js", () => ({
-  createAgentTurnService: () => ({ startTurn: turns.start, waitForTurn: turns.wait }),
+  createAgentTurnService: () => ({ startTurn: turns.start }),
 }));
 
 const fixture = useSubagentControlFixture();
@@ -56,9 +61,6 @@ const nativeAnnounce = await vi.importActual<typeof import("../announce/subagent
 );
 const nativeReads = await vi.importActual<typeof registryReads>(
   "./subagent-registry-read-cache.js",
-);
-const nativeRegistryRead = await vi.importActual<typeof registryRead>(
-  "./subagent-registry-read.js",
 );
 const nativeWake = await vi.importActual<
   typeof import("../announce/subagent-announce.requester-settle-wake.js")
@@ -77,7 +79,6 @@ beforeEach(() => {
     assertAdmissionCurrent?.();
     acceptTurn(io, "synthetic-requester-turn");
   });
-  turns.wait.mockReset();
 });
 
 const registerCompletion = announcementFixture(fixture, true);
@@ -150,7 +151,6 @@ it.each(["announce receipt delete", "announce receipt keep"] as const)(
       const outcome = await announceDone.promise;
       expect(outcome).toBe("delivered");
       await fixture.settle();
-      expect(fixture.wake).toHaveBeenCalledOnce();
       expect(deleted).toBe(deleting);
       if (deleting) {
         expect(deleteDispatchedAt).toBeTypeOf("number");
@@ -161,7 +161,6 @@ it.each(["announce receipt delete", "announce receipt keep"] as const)(
         execution: { status: "terminal", outcome: { status: "ok" } },
         delivery: { status: "delivered", deliveredAt: expect.any(Number) },
       });
-      expect(fixture.announce).toHaveBeenCalledOnce();
       expect(turns.start).toHaveBeenCalledOnce();
       expect(publicationAdmission.length).toBeGreaterThan(0);
       expect(publicationAdmission.every(Boolean), JSON.stringify(publicationAdmission)).toBe(true);
@@ -171,13 +170,18 @@ it.each(["announce receipt delete", "announce receipt keep"] as const)(
   },
 );
 
-it("defers registered parent delivery until its descendant settles without host descendant reads", async () => {
+it("delivers the original worker result after its session is reused while a sibling is pending", async () => {
   await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
     const parent = await registerCompletion("ordinary-deferred-parent");
     const child = await registerCompletion("ordinary-deferred-child", {
       requesterSessionKey: parent.childSessionKey,
       expectsCompletionMessage: false,
     });
+    const sibling = await registerCompletion("unfinished-sibling", {
+      requesterSessionKey: parent.childSessionKey,
+      expectsCompletionMessage: false,
+    });
+    const marker = "Original worker result";
     const originalParent = currentRun(parent.runId)!;
     const continuationRunId = "deferred-parent-continuation";
     turns.start.mockImplementation(async ({ io, assertAdmissionCurrent, preflight }) => {
@@ -189,47 +193,13 @@ it("defers registered parent delivery until its descendant settles without host 
           : "deferred-parent-outward-delivery",
       );
     });
-    const reads: { phase: "announce" | "cleanup"; counts: ReturnType<typeof emptySqliteCounts> }[] =
-      [];
-    let phase: "announce" | "cleanup" = "cleanup";
     fixture.wake.mockResolvedValue(false);
-    fixture.announce.mockImplementation(async (params) => {
-      phase = "announce";
-      try {
-        return await nativeAnnounce.runSubagentAnnounceFlow(params);
-      } finally {
-        phase = "cleanup";
-      }
-    });
-    function observeRead<T>(read: () => T): T {
-      const selectedPhase = phase;
-      // Only the actual descendant read is measured here; transport and fixture
-      // writes remain outside this window. Preserve sync/async return semantics for RED.
-      const sql = observeParentSqlite();
-      const record = () => {
-        reads.push({ phase: selectedPhase, counts: { ...sql.counts } });
-        sql.restore();
-      };
-      try {
-        const result = read();
-        if (result instanceof Promise) {
-          void result.then(record, record);
-        } else {
-          record();
-        }
-        return result;
-      } catch (error) {
-        record();
-        throw error;
-      }
-    }
-    const count = vi
-      .spyOn(registryRead, "countPendingDescendantRuns")
-      .mockImplementation((...args) =>
-        observeRead(() => nativeRegistryRead.countPendingDescendantRuns(...args)),
-      );
+    fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
     try {
       registryState.clearSubagentRunsReadCacheForTest();
+      await updateRun(child.runId, (entry) => {
+        markSubagentRunPausedAfterYield({ entry });
+      });
       completeRegistered(parent);
       await fixture.settle();
       const deferred = storedAnnouncement(parent.runId);
@@ -241,17 +211,30 @@ it("defers registered parent delivery until its descendant settles without host 
       expect(deferred?.cleanupCompletedAt).toBeUndefined();
       expect(turns.start).not.toHaveBeenCalled();
       expect(fixture.wake).not.toHaveBeenCalled();
-      expect(reads.map((read) => read.phase)).toEqual(
-        expect.arrayContaining(["announce", "cleanup"]),
+      const resumed = { ...child, runId: "resumed-worker" };
+      expect(await adoptPausedSubagentRunForFollowUp({ ...resumed, task: "finish" })).toBe(true);
+      completeRegistered(resumed, marker);
+      await fixture.settle();
+      expect(
+        await replaceSubagentRunAfterSteerCore({
+          previousRunId: resumed.runId,
+          nextRunId: "independent",
+          preserveCompletedRun: true,
+          sessionEntry: currentRun(resumed.runId)!.childSessionIdentity,
+        }),
+      ).toBe(true);
+      completeRegistered(
+        { runId: "independent", childSessionKey: child.childSessionKey },
+        "Unrelated answer",
       );
-
-      for (const read of reads) {
-        expect(read.counts, read.phase).toEqual(emptySqliteCounts());
-      }
-
-      completeRegistered(child);
+      await fixture.settle();
+      completeRegistered(sibling);
       await fixture.settle();
       expect(turns.start).toHaveBeenCalledOnce();
+      expect(turns.start.mock.calls[0]?.[0].preflight.request.message).toContain(marker);
+      expect(turns.start.mock.calls[0]?.[0].preflight.request.message).not.toContain(
+        "Unrelated answer",
+      );
       expect(turns.start.mock.calls[0]?.[0].preflight.request.sessionKey).toBe(
         parent.childSessionKey,
       );
@@ -267,39 +250,199 @@ it("defers registered parent delivery until its descendant settles without host 
       expect(afterWake.get(continuationRunId)!.generation).toBeGreaterThan(
         originalParent.generation!,
       );
-      completeRegistered({ runId: continuationRunId, childSessionKey: parent.childSessionKey });
+      completeRegistered(
+        { runId: continuationRunId, childSessionKey: parent.childSessionKey },
+        marker,
+      );
       await fixture.settle();
       expect(
         turns.start.mock.calls.map(([request]) => request.preflight.request.sessionKey),
       ).toEqual([parent.childSessionKey, "agent:main:main"]);
+      expect(turns.start.mock.calls[1]?.[0].preflight.request.internalEvents).toContainEqual(
+        expect.objectContaining({
+          childSessionKey: parent.childSessionKey,
+          result: expect.stringContaining(marker),
+        }),
+      );
       expect(storedAnnouncement(continuationRunId)).toMatchObject({
         cleanupCompletedAt: expect.any(Number),
         delivery: { status: "delivered", deliveredAt: expect.any(Number) },
       });
-      expect(storedAnnouncement(child.runId)?.cleanupCompletedAt).toBeTypeOf("number");
+      expect(storedAnnouncement(resumed.runId)?.cleanupCompletedAt).toBeTypeOf("number");
     } finally {
-      count.mockRestore();
       await fixture.settle();
     }
   });
 });
 
+it.each([
+  { privateParent: false, privateLeaf: false, resumed: true },
+  { privateParent: false, privateLeaf: true, resumed: false },
+  { privateParent: true, privateLeaf: false, resumed: false },
+  { privateParent: true, privateLeaf: true, resumed: false },
+  { privateParent: true, privateLeaf: false, resumed: true },
+])(
+  "delivers one reviewed conclusion (private parent: $privateParent, private leaf: $privateLeaf, resumed: $resumed)",
+  async ({ privateParent, privateLeaf, resumed }) => {
+    await withEnvAsync({ OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" }, async () => {
+      const parent = await registerCompletion("reviewer");
+      if (privateParent) {
+        await updateRun(parent.runId, (row) => {
+          row.completionTarget = "parent";
+          row.completionRequesterSessionId = "synthetic-requester-session";
+          row.completionRequesterLifecycleRevision = "original-requester";
+        });
+      }
+      const child = await registerCompletion("reviewed-child", {
+        requesterSessionKey: parent.childSessionKey,
+      });
+      if (privateLeaf) {
+        await updateRun(child.runId, (row) => {
+          row.completionTarget = "parent";
+          row.completionRequesterSessionId = `${parent.runId}-session`;
+          row.completionRequesterLifecycleRevision = "original-child";
+        });
+      }
+      const instance = createOperationalRunInstanceRef(parent.runId);
+      mergeAcceptedSessionSpawnsForRun(instance, [{ ...child, expectsCompletionMessage: true }]);
+      const run = <T>(work: () => T) => work();
+      subagentRuns.bindCompletionAuthority(
+        currentRun(child.runId)!,
+        {
+          operatorAuthority: undefined,
+          scopes: [],
+          requesterOrigin: undefined,
+          signal: new AbortController().signal,
+          assertCurrent() {},
+          release() {},
+          run,
+          runWithRequester: run,
+        },
+        instance,
+      );
+      const conclusion = "The middle reviewed the result and recommends shipping.";
+      const privateReview = privateLeaf && !privateParent;
+      let reviewAnswer = conclusion;
+      let finishingChild = child;
+      let reviewRunId: string | undefined;
+      turns.start.mockImplementation(async ({ preflight, controllerInput, io }) => {
+        const runId = preflight.request.idempotencyKey;
+        await controllerInput?.onTranscriptCommitted?.(runId);
+        if (preflight.request.sessionKey === parent.childSessionKey) {
+          reviewRunId = runId;
+          if (!privateParent && resumed && !currentRun("independent")) {
+            expect(
+              await replaceSubagentRunAfterSteerCore({
+                previousRunId: finishingChild.runId,
+                nextRunId: "independent",
+                preserveCompletedRun: true,
+                sessionEntry: currentRun(finishingChild.runId)!.childSessionIdentity,
+              }),
+            ).toBe(true);
+          }
+          reviewAnswer =
+            privateReview && !runId.endsWith(":wake") ? "Private review notes." : conclusion;
+          await appendTranscriptMessage(
+            {
+              agentId: "main",
+              storePath: path.join(fixture.stateDir, "agents", "main", "sessions", "sessions.json"),
+              sessionKey: parent.childSessionKey,
+              sessionId: `${parent.runId}-session`,
+            },
+            {
+              message: {
+                role: "assistant",
+                content: reviewAnswer,
+                stopReason: "stop",
+                __openclaw: { runId },
+              },
+            },
+          );
+        }
+        io.emitAcceptance([
+          true,
+          {
+            runId,
+            status: "ok",
+            inputProcessingCompleted: true,
+            result: { payloads: [{ text: reviewAnswer }] },
+          },
+          undefined,
+        ]);
+      });
+      const otherGatewayRequest = fixture.gateway.getMockImplementation()!;
+      fixture.gateway.mockImplementation(async (request) => {
+        if (
+          request.method === "agent.wait" &&
+          reviewRunId &&
+          asOptionalRecord(request.params)?.runId === reviewRunId
+        ) {
+          return {
+            status: "ok",
+            endedAt: Date.now(),
+            terminalReply: { disposition: "visible", text: reviewAnswer },
+          };
+        }
+        return otherGatewayRequest(request);
+      });
+      fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
+      completeRegistered(parent, "Waiting for my child.");
+      await fixture.settle();
+      expect(storedAnnouncement(parent.runId)?.wakeOnDescendantSettle).toBe(true);
+      if (resumed) {
+        await updateRun(child.runId, (entry) => {
+          markSubagentRunPausedAfterYield({ entry });
+        });
+        const runId = `${child.runId}-resumed`;
+        expect(
+          await adoptPausedSubagentRunForFollowUp({
+            childSessionKey: child.childSessionKey,
+            runId,
+            task: "Continue the grandchild.",
+          }),
+        ).toBe(true);
+        finishingChild = currentRun(runId)!;
+      }
+      completeRegistered(finishingChild, "Leaf data only.");
+      await fixture.settle();
+      const requests = turns.start.mock.calls.map(([turn]) => turn.preflight.request);
+      if (privateReview) {
+        expect(
+          requests
+            .filter((request) => request.sessionKey === "agent:main:main")
+            .flatMap((request) => request.internalEvents ?? []),
+        ).not.toContainEqual(expect.objectContaining({ result: "Private review notes." }));
+      } else {
+        expect(requests.map((request) => request.sessionKey)).toEqual([
+          parent.childSessionKey,
+          "agent:main:main",
+        ]);
+        expect(requests.at(-1)?.internalEvents).toContainEqual(
+          expect.objectContaining({ childSessionKey: parent.childSessionKey, result: conclusion }),
+        );
+      }
+      if (!privateParent && resumed) {
+        completeRegistered({ ...child, runId: "independent" }, "Unrelated answer");
+        await fixture.settle();
+      }
+    });
+  },
+);
+
 it("keeps a delivered announcement fenced when its committed native receipt is unreadable", async () => {
   const run = await registerCompletion("uncertain-announcement-receipt", {
     cleanup: "delete",
   });
-  const completed = createDeferred<
-    { kind: "failed"; error: unknown } | { kind: "returned"; value: string }
-  >();
+  const completed = createDeferred<unknown>();
   let deliveryAllowed: (() => boolean) | undefined;
   fixture.announce.mockImplementation(async (params) => {
     deliveryAllowed = params.isCompletionDeliveryAllowed;
     try {
       const value = await nativeAnnounce.runSubagentAnnounceFlow(params);
-      completed.resolve({ kind: "returned", value });
+      completed.resolve(value);
       return value;
     } catch (error) {
-      completed.resolve({ kind: "failed", error });
+      completed.resolve(error);
       throw error;
     }
   });
@@ -327,26 +470,20 @@ it("keeps a delivered announcement fenced when its committed native receipt is u
     );
   try {
     completeRegistered(run);
-    const result = await completed.promise;
-    expect(result.kind).toBe("failed");
-    if (result.kind !== "failed") {
-      throw new Error(`Expected uncertain persistence, received ${result.value}`);
-    }
-    expect(result.error).toMatchObject({ outcome: "committed" });
-    if (!(result.error instanceof Error)) {
-      throw new Error("Expected the retained registry write failure");
-    }
+    const error = await completed.promise;
+    assert(error instanceof Error, "Expected the retained registry write failure");
+    expect(error).toMatchObject({ outcome: "committed" });
     await expect(fixture.settle()).rejects.toMatchObject({
       name: "AggregateError",
       message: "Failed to settle subagent cleanup roots",
-      errors: [result.error],
+      errors: [error],
     });
     expect(lost).toBe(true);
     expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("delivered");
     expect(currentRun(run.runId)?.delivery?.status).toBe("pending");
     expect(currentRun(run.runId)?.cleanupHandled).toBe(true);
     expect(deliveryAllowed).toBeTypeOf("function");
-    expect(() => deliveryAllowed?.()).toThrow(result.error);
+    expect(() => deliveryAllowed?.()).toThrow(error);
     resumeSubagentRun(run.runId);
     await fixture.settle();
     expect(turns.start).toHaveBeenCalledOnce();
@@ -371,13 +508,13 @@ it("refuses an old registered wake after its descendant read outlives a successo
     const original = currentRun(run.runId)!;
     const ready = createDeferred();
     const release = createDeferred();
-    const mutations: { entry: SubagentRunRecord; kind: "transition" | "complete" }[] = [];
+    const completedRuns: SubagentRunRecord[] = [];
     fixture.wake.mockImplementation(async (params) => {
       registryState.clearSubagentRunsReadCacheForTest();
       return nativeWake.maybeWakeRequesterAfterAllChildrenSettled({
         ...params,
         completeBatch: async (...args) => {
-          mutations.push({ entry: params.settledEntry, kind: "complete" });
+          completedRuns.push(params.settledEntry);
           return params.completeBatch(...args);
         },
       });
@@ -406,19 +543,15 @@ it("refuses an old registered wake after its descendant read outlives a successo
       expect(durableSuccessor?.execution.status).toBe("running");
       release.resolve();
       await fixture.settle();
-      expect(mutations).toEqual([]);
+      expect(completedRuns).toEqual([]);
       expect(currentRun(run.runId)).toBe(successor);
       expect(storedAnnouncement(run.runId)).toEqual(durableSuccessor);
 
       completeRegistered(run);
       await fixture.settle();
-      expect(
-        mutations.map(({ entry, kind }) => ({
-          runId: entry.runId,
-          generation: entry.generation,
-          kind,
-        })),
-      ).toEqual([{ runId: successor.runId, generation: successor.generation, kind: "complete" }]);
+      expect(completedRuns.map(({ runId, generation }) => ({ runId, generation }))).toEqual([
+        { runId: successor.runId, generation: successor.generation },
+      ]);
       const completed = storedAnnouncement(run.runId);
       expect(completed).toMatchObject({
         task: "legitimate successor after the held wake",
@@ -451,9 +584,7 @@ it.for(["current", "successor", "revoked", "source switched"] as const)(
     }
     fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
     const pluginEntered = createDeferred();
-    const mutationReady = createDeferred();
     const releaseHook = createDeferred();
-    const release = createDeferred();
     fixture.wake.mockImplementation(async (params) => {
       await pluginEntered.promise;
       return nativeWake.maybeWakeRequesterAfterAllChildrenSettled(params);
@@ -462,6 +593,16 @@ it.for(["current", "successor", "revoked", "source switched"] as const)(
       pluginEntered.resolve();
       await releaseHook.promise;
     });
+    const {
+      ready: mutationReady,
+      release,
+      worker,
+    } = holdAnnouncementCommand(
+      (command) =>
+        command.type === "sessionDelivery.mutateSubagentCompletion" &&
+        currentRun(run.runId)?.cleanupCompletedAt !== undefined,
+      true,
+    );
     const releaseCancelledTest = () => {
       pluginEntered.resolve();
       mutationReady.resolve();
@@ -470,25 +611,6 @@ it.for(["current", "successor", "revoked", "source switched"] as const)(
     };
     signal.addEventListener("abort", releaseCancelledTest, { once: true });
     installEndedHook(ended);
-    let held = false;
-    const worker = probe.command(
-      stateWorker,
-      async (command, executeOptions, scope) => {
-        const result = await scope.execute(command, executeOptions);
-        if (
-          !held &&
-          command.type === "sessionDelivery.mutateSubagentCompletion" &&
-          currentRun(run.runId)?.cleanupCompletedAt !== undefined
-        ) {
-          held = true;
-          // The actual wake has committed; row admission retains its ACK until publication.
-          mutationReady.resolve();
-          await release.promise;
-        }
-        return result;
-      },
-      { original: runWorker },
-    );
     try {
       completeRegistered(run);
       await mutationReady.promise;
@@ -520,7 +642,6 @@ it.for(["current", "successor", "revoked", "source switched"] as const)(
       await fixture.settle();
       const stored = storedAnnouncement(run.runId, originalDatabase);
       expect(ended).toHaveBeenCalledOnce();
-      expect(fixture.announce).toHaveBeenCalledOnce();
       expect(turns.start).toHaveBeenCalledOnce();
       if (change === "current") {
         expect(stored?.endedHookEmittedAt).toBeTypeOf("number");

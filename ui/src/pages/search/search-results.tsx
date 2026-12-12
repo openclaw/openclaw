@@ -1,69 +1,53 @@
-import { For } from "solid-js";
 import type { WebSearchTestResult } from "../../../../packages/gateway-protocol/src/schema/web-search.ts";
-import {
-  SettingsEmpty,
-  SettingsRow,
-  SettingsSection,
-} from "../../components/solid/settings-ui.tsx";
-import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
+import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 
-export function renderSearchTestResult(result: WebSearchTestResult | null, error: string) {
-  if (error || result?.status === "error") {
-    return (
-      <div role="alert" class="callout danger">
-        {error || result?.error || t("searchPage.failure")}
-      </div>
-    );
-  }
-  if (!result) {
-    return undefined;
-  }
-  const sources: Array<{ url: string; title?: string; snippet?: string }> = [
-    ...(result.results ?? []),
-    ...(result.citations ?? []),
-  ];
-  const uniqueSources = sources.filter(
-    (source, index) => sources.findIndex((item) => item.url === source.url) === index,
-  );
+export type SearchTestOutcome = WebSearchTestResult | { status: "no-result" };
+
+const statusLabel = {
+  pending: "searchPage.testing",
+  ok: "searchPage.success",
+  error: "searchPage.testFailed",
+  "no-result": "searchPage.testNoResult",
+  untested: "searchPage.untested",
+} as const;
+
+export type SearchTestOutcomeProps = {
+  pending?: boolean;
+  result?: SearchTestOutcome | null;
+  /** What this route tests, shown until a result names the provider that answered. */
+  route: string;
+  providerLabel: (id: string) => string;
+};
+
+/** The test's state, in the place a row title takes. */
+export function SearchTestStatus(props: SearchTestOutcomeProps) {
+  const status = () => (props.pending ? "pending" : (props.result?.status ?? "untested"));
   return (
-    <>
-      {result.content ? (
-        <SettingsSection title={t("searchPage.result")}>
-          <SettingsRow title={result.content} />
-        </SettingsSection>
-      ) : undefined}
-      {uniqueSources.length ? (
-        <SettingsSection title={t("searchPage.sources")} count={uniqueSources.length}>
-          <For each={uniqueSources} keyed={(source) => source.url}>
-            {(source) => {
-              const url = () => {
-                const safe = resolveSafeExternalUrl(source().url, window.location.href);
-                return safe && /^https?:/u.test(safe) ? safe : undefined;
-              };
-              return (
-                <SettingsRow
-                  title={
-                    url() ? (
-                      <a href={url()} target="_blank" rel="noopener noreferrer">
-                        {source().title || source().url}
-                      </a>
-                    ) : (
-                      source().title || source().url
-                    )
-                  }
-                  description={(() => {
-                    const entry = source();
-                    return "snippet" in entry ? entry.snippet : entry.url;
-                  })()}
-                />
-              );
-            }}
-          </For>
-        </SettingsSection>
-      ) : !result.content ? (
-        <SettingsEmpty message={t("searchPage.noResults")} />
-      ) : undefined}
-    </>
+    <span role="status" class="search-test-status">
+      <SettingsStatus
+        kind={status() === "ok" ? "ok" : status() === "error" ? "danger" : "muted"}
+        label={t(statusLabel[status()])}
+      />
+    </span>
   );
+}
+
+/** Settings shows the test receipt, not the result pages or the transient error explanation. */
+export function SearchTestDetail(props: SearchTestOutcomeProps) {
+  const text = () => {
+    const last = props.pending ? null : props.result;
+    if (!last || last.status === "no-result") {
+      return props.route;
+    }
+    if (last.status === "ok" && !last.content && !last.results?.length && !last.citations?.length) {
+      return t("searchPage.noResults");
+    }
+    return [
+      props.providerLabel(last.provider),
+      t("searchPage.duration", { ms: String(last.latencyMs) }),
+      ...(last.cached ? [t("searchPage.cached")] : []),
+    ].join(" · ");
+  };
+  return <>{text()}</>;
 }

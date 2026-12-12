@@ -15,6 +15,7 @@ import {
   finiteSecondsToTimerSafeMilliseconds,
 } from "openclaw/plugin-sdk/number-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { PluginHookToolContext } from "openclaw/plugin-sdk/types";
 import type { CodexAppServerClient } from "./client.js";
 import { fingerprintCodexPolicy } from "./config-policy-json.js";
@@ -22,9 +23,18 @@ import type { CodexAppServerRuntimeOptions } from "./config.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
 import { createCodexNativeHookRemoteCredential } from "./native-hook-relay-remote.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
-import type { CodexNativeModelInputTools } from "./native-model-input-tools.js";
+import type {
+  CodexNativeModelInputTools,
+  CodexNativeToolNames,
+} from "./native-model-input-tools.js";
 import type { CodexNativeProcessAuthority } from "./native-process-authority.js";
+import { NativeModelInputReceiverLineageError } from "./native-subagent-model-input.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
+import {
+  CODEX_NATIVE_SUBAGENT_SUBMISSION_HOOK_TOOL,
+  readCodexNativeSubagentSubmissionAcknowledgement,
+  type CodexNativeSubagentSubmissionAcknowledgement,
+} from "./native-subagent-submission.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 
@@ -46,21 +56,6 @@ const CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC = 10;
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_GRACE_MS = 10_000;
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_EXTRA_GRACE_MS = 5_000;
 const MAX_PENDING_DIRECT_CHILD_ADMISSIONS = 32;
-const CODEX_NATIVE_SPAWN_HOOK_NAMES: readonly string[] = ["spawn_agent", "Agent"];
-
-const CODEX_HOOK_MATCHER_NAMES_BY_TOOL_ID: Readonly<Record<string, readonly string[]>> = {
-  exec: ["Bash", "exec", "exec_command"],
-  process: ["process", "write_stdin"],
-  read: ["read", "Read", "read_file"],
-  write: ["write", "Write"],
-  edit: ["edit", "Edit"],
-  ls: ["ls", "list_dir"],
-  grep: ["grep", "Grep", "grep_files"],
-  find: ["find", "Glob"],
-  view_image: ["view_image"],
-  apply_patch: ["apply_patch", "Write", "Edit"],
-  spawn_agent: CODEX_NATIVE_SPAWN_HOOK_NAMES,
-};
 
 type CodexHookEventName = "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop";
 
@@ -188,7 +183,6 @@ export function createCodexNativeHookRelay(params: {
   attemptTimeoutMs: number;
   startupTimeoutMs: number;
   turnStartTimeoutMs: number;
-  loopDetectionPreToolUseRelay: boolean;
   signal: AbortSignal;
   hostCapabilities: EmbeddedRunAttemptParams["hostCapabilities"];
   nativeProcessAuthority?: {
@@ -201,6 +195,7 @@ export function createCodexNativeHookRelay(params: {
     tools?: CodexNativeModelInputTools;
     readQualification: (threadId: string) => CodexInferenceThreadQualification | undefined;
   };
+  nativeToolNames: CodexNativeToolNames;
   remoteCallback?: {
     config: NonNullable<CodexAppServerRuntimeOptions["nativeHookRelay"]>;
     client: CodexAppServerClient;
@@ -211,10 +206,15 @@ export function createCodexNativeHookRelay(params: {
   assertCurrentAsync?: () => Promise<void>;
   retainExecutionPolicy?: () => () => void;
   onPreToolUseFailure: (failure: CodexNativePreToolUseFailure) => void | Promise<void>;
+  onNativeSubagentSubmission?: (
+    receipt: CodexNativeSubagentSubmissionAcknowledgement,
+    assertCurrent: () => void,
+  ) => Promise<void>;
 }): CodexNativeHookRelay | undefined {
   if (params.options?.enabled === false) {
     return undefined;
   }
+  const onNativeSubagentSubmission = params.onNativeSubagentSubmission;
   const modelInputTools: CodexNativeModelInputTools = params.nativeModelAdmission?.tools ?? [
     "multi_agent_v1send_input",
   ];
@@ -240,6 +240,7 @@ export function createCodexNativeHookRelay(params: {
   let remoteCleanup: Promise<void> | undefined;
   const relay = registerNativeHookRelayForBundledRuntime({
     provider: "codex",
+    requireForegroundTurn: true,
     relayId: buildCodexNativeHookRelayId({
       agentId: params.agentId,
       sessionId: params.sessionId,
@@ -253,6 +254,7 @@ export function createCodexNativeHookRelay(params: {
     sessionId: params.sessionId,
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
     ...(params.config ? { config: params.config } : {}),
+    nativeToolNames: params.nativeToolNames,
     autoApproveMcpTools: params.autoApproveMcpTools,
     projectedMcpServers: params.projectedMcpServers,
     runId: params.runId,
@@ -260,7 +262,6 @@ export function createCodexNativeHookRelay(params: {
     ...(params.requester ? { requester: params.requester } : {}),
     ...(params.approvalContext ? { approvalContext: params.approvalContext } : {}),
     allowedEvents: params.events,
-    preToolUseLoopDetection: params.loopDetectionPreToolUseRelay,
     ttlMs: resolveCodexNativeHookRelayTtlMs({
       explicitTtlMs: params.options?.ttlMs,
       attemptTimeoutMs: params.attemptTimeoutMs,
@@ -269,6 +270,16 @@ export function createCodexNativeHookRelay(params: {
     }),
     signal: params.signal,
     runBeforeToolCall: params.hostCapabilities.runBeforeToolCall,
+    postToolUse: onNativeSubagentSubmission
+      ? {
+          toolNames: [CODEX_NATIVE_SUBAGENT_SUBMISSION_HOOK_TOOL],
+          observe: (invocation, assertCurrent) =>
+            onNativeSubagentSubmission(
+              readCodexNativeSubagentSubmissionAcknowledgement(invocation.rawPayload),
+              assertCurrent,
+            ),
+        }
+      : undefined,
     executionAdmission:
       params.nativeProcessAuthority ||
       params.nativeModelAdmission ||
@@ -281,9 +292,7 @@ export function createCodexNativeHookRelay(params: {
             ],
             admit: async (invocation, assertAdmissionCurrent, preparation) => {
               const payload = invocation.rawPayload;
-              const toolName = CODEX_NATIVE_SPAWN_HOOK_NAMES.includes(invocation.toolName ?? "")
-                ? "spawn_agent"
-                : invocation.toolName;
+              const toolName = invocation.toolName;
               if (params.nativeModelAdmission && toolName && modelInputTools.includes(toolName)) {
                 const admission = params.nativeModelAdmission;
                 if (toolName.endsWith("spawn_agent")) {
@@ -296,7 +305,7 @@ export function createCodexNativeHookRelay(params: {
                       } catch (error) {
                         return toErrorObject(
                           error,
-                          "Native spawn execution authority is no longer current",
+                          "Native subagent spawn was denied. Start a new turn to retry.",
                         ).message;
                       }
                     }
@@ -315,25 +324,32 @@ export function createCodexNativeHookRelay(params: {
                   );
                 }
                 assertAdmissionCurrent();
-                const request = {
-                  client: admission.client(),
-                  threadId,
-                  turnId: invocation.turnId,
-                  itemId: invocation.toolUseId,
-                };
-                await codexNativeSubagentMonitorRuntime.prepareModelInput({
-                  ...request,
-                  target: targetThreadId,
-                  readQualification: admission.readQualification,
-                  signal: preparation.signal,
-                  assertCurrent: preparation.assertCurrent,
-                });
+                const denyInput = await codexNativeSubagentMonitorRuntime
+                  .prepareModelInput({
+                    client: admission.client(),
+                    threadId,
+                    turnId: invocation.turnId,
+                    itemId: invocation.toolUseId,
+                    target: targetThreadId,
+                    readQualification: admission.readQualification,
+                    signal: preparation.signal,
+                    assertCurrent: preparation.assertCurrent,
+                  })
+                  .catch((error: unknown) => {
+                    if (!(error instanceof NativeModelInputReceiverLineageError)) {
+                      throw error;
+                    }
+                    return () => {
+                      assertAdmissionCurrent();
+                      return "Cannot verify this worker belongs to the current parent. Check the original task before assigning new work.";
+                    };
+                  });
                 assertAdmissionCurrent();
-                return undefined;
+                return denyInput;
               }
               if (
                 !params.nativeProcessAuthority ||
-                !["Bash", "exec", "exec_command"].includes(invocation.toolName ?? "")
+                !["Bash", "exec"].includes(invocation.toolName ?? "")
               ) {
                 return undefined;
               }
@@ -391,22 +407,11 @@ export function createCodexNativeHookRelay(params: {
         }
         const admission = pending;
         admission.waiters++;
-        let onAbort: (() => void) | undefined;
-        const wait = new Promise<symbol>((resolve, reject) => {
-          void admission.promise.then(resolve, reject);
-          onAbort = () =>
-            reject(toErrorObject(signal?.reason, "native hook relay admission aborted"));
-          signal?.addEventListener("abort", onAbort, { once: true });
-          if (signal?.aborted) {
-            onAbort();
-          }
-        });
-        return wait
+        return racePromiseWithAbortSignal(admission.promise, signal, (aborted) =>
+          toErrorObject(aborted.reason, "native hook relay admission aborted"),
+        )
           .then((claim) => assertClaim(childThreadId, claim))
           .finally(() => {
-            if (onAbort) {
-              signal?.removeEventListener("abort", onAbort);
-            }
             // Duplicate callbacks share admission, but each owns its wait. A
             // disconnected last waiter releases capacity without revoking a child.
             admission.waiters--;
@@ -596,6 +601,7 @@ const CODEX_SESSION_FLAGS_HOOK_SOURCE_PATHS = [
 
 export function buildCodexNativeHookRelayConfig(params: {
   relay: NativeHookRelayCommandPlan;
+  nativeToolNames: CodexNativeToolNames;
   events?: readonly NativeHookRelayEvent[];
   hookTimeoutSec?: number;
   clearOmittedEvents?: boolean;
@@ -629,7 +635,10 @@ export function buildCodexNativeHookRelayConfig(params: {
       timeoutMs: resolveCodexNativeHookRelayCommandTimeoutMs(timeout),
       ...(params.remoteCredentialPath ? { remoteCredentialPath: params.remoteCredentialPath } : {}),
     });
-    const matcher = buildCodexNativeToolMatcher(params.relay.toolMatcherForEvent(event));
+    const matcher = buildCodexNativeToolMatcher(
+      params.relay.toolMatcherForEvent(event),
+      params.nativeToolNames,
+    );
     // Codex hashes the installed matcher group; retain the omitted match-all
     // matcher because null becomes an empty TOML string before native hashing.
     const group = {
@@ -686,31 +695,26 @@ function resolveCodexNativeHookRelayCommandTimeoutMs(hookTimeoutSec: number | un
   return Math.max(1, parentTimeoutMs - parentMarginMs);
 }
 
-function buildCodexNativeToolMatcher(toolNames: readonly string[] | undefined): string | undefined {
+function buildCodexNativeToolMatcher(
+  toolNames: readonly string[] | undefined,
+  nativeToolNames: CodexNativeToolNames,
+): string | undefined {
   if (toolNames === undefined) {
     return undefined;
   }
   if (toolNames.length === 0) {
     throw new TypeError("Codex native hook matcher requires at least one tool name");
   }
-  const nativeNames = new Set<string>();
-  let hasCustomToolName = false;
-  for (const toolName of toolNames) {
-    const canonicalToolName = toolName.trim();
-    if (!canonicalToolName || canonicalToolName === "*") {
-      throw new TypeError("Codex native hook matcher requires canonical OpenClaw tool ids");
-    }
-    const nativeAliases = CODEX_HOOK_MATCHER_NAMES_BY_TOOL_ID[canonicalToolName];
-    if (!nativeAliases) {
-      hasCustomToolName = true;
-    }
-    for (const nativeName of nativeAliases ?? [canonicalToolName]) {
-      nativeNames.add(nativeName);
+  const toolIds = new Set(toolNames.map((toolName) => toolName.trim()));
+  if (toolIds.has("") || toolIds.has("*")) {
+    throw new TypeError("Codex native hook matcher requires canonical OpenClaw tool ids");
+  }
+  // Inverts the relay's resolution table; unmapped tool ids match their own native name,
+  // case-insensitively because the relay lowercases unmapped names.
+  for (const [nativeName, toolId] of nativeToolNames) {
+    if (toolIds.has(toolId)) {
+      toolIds.add(nativeName);
     }
   }
-  const sortedNames = Array.from(nativeNames).toSorted();
-  if (!hasCustomToolName && sortedNames.every((toolName) => /^[A-Za-z0-9_]+$/.test(toolName))) {
-    return sortedNames.join("|");
-  }
-  return `(?i)^(?:${sortedNames.map(escapeRegExp).join("|")})$`;
+  return `(?i)^(?:${Array.from(toolIds).toSorted().map(escapeRegExp).join("|")})$`;
 }

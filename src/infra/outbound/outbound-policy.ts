@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -137,10 +138,7 @@ export function enforceCrossContextPolicy(params: {
     return;
   }
 
-  const messageConfig = resolveEffectiveMessageToolsConfig({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  });
+  const messageConfig = resolveEffectiveMessageToolsConfig(params);
   // Doctor moves the shipped allowCrossContextSend flag into this canonical policy.
   // Runtime must not keep a second legacy interpretation path here.
   const currentProvider = params.toolContext?.currentChannelProvider;
@@ -176,10 +174,23 @@ export function enforceCrossContextPolicy(params: {
       : ["to", "channelId"];
   let target: string | undefined;
   for (const key of targetKeys) {
-    if (typeof params.args[key] === "string") {
-      target = params.args[key];
+    target = normalizeOptionalString(params.args[key]);
+    if (target) {
       break;
     }
+  }
+  const threadId = normalizeOptionalString(params.args.threadId);
+  if (
+    threadId &&
+    (params.action === "send" || params.action === "poll" || params.action === "thread-reply")
+  ) {
+    // Some transports address a thread as a separate conversation. Use the
+    // same channel-owned identity that source-reply routing uses for delivery.
+    target =
+      getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
+        to: target ?? currentTarget,
+        threadId,
+      }) ?? target;
   }
   if (
     !target ||
@@ -214,10 +225,7 @@ export async function buildCrossContextDecoration(params: {
     return null;
   }
 
-  const markerConfig = resolveEffectiveMessageToolsConfig({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  })?.crossContext?.marker;
+  const markerConfig = resolveEffectiveMessageToolsConfig(params)?.crossContext?.marker;
   if (markerConfig?.enabled === false) {
     return null;
   }
