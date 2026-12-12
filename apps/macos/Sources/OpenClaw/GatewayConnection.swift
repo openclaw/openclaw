@@ -433,6 +433,9 @@ actor GatewayConnection: Observable {
         } catch {
             try Task.checkCancellation()
             if GatewayCompatibilityIssue(error: error) != nil { throw error }
+            // Rejected credentials are not a transport failure: retries and local recovery would
+            // resend them into the gateway's auth rate limit.
+            if await client.rejectedCredentialsAreFinal { throw error }
             if let tlsError = error as? GatewayTLSValidationError,
                let replacement = try await self.renewLearnedPin(
                    after: tlsError.failure, route: route, shutdownGeneration: shutdownGeneration)
@@ -588,10 +591,18 @@ actor GatewayConnection: Observable {
                 // Preserve the authoritative rejection before a later retry can
                 // replace update guidance with an unrelated transport failure.
                 if GatewayCompatibilityIssue(error: error) != nil { throw error }
+                if await self.configuredClientRejectedCredentials() { throw error }
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    /// True while the configured channel holds a final token or password rejection. It clears
+    /// when new credentials replace the channel or an explicit connect succeeds.
+    func configuredClientRejectedCredentials() async -> Bool {
+        guard let client = self.configuredConnection?.client else { return false }
+        return await client.rejectedCredentialsAreFinal
     }
 
     /// Route-bound requests never reconfigure or retry on another endpoint.

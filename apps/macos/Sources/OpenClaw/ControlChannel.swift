@@ -597,6 +597,13 @@ final class ControlChannel {
             // Explicit disconnect and route replacement retire recovery before it can manage a process or tunnel.
             guard !Task.isCancelled, generation == self.synchronizeRouteGeneration(),
                   AppStateStore.shared.connectionMode == mode, self.state != .connected else { return }
+            // Starting a gateway or tunnel cannot fix a rejected token or password; new credentials
+            // replace the channel and refresh the endpoint themselves.
+            guard await !self.gateway.configuredClientRejectedCredentials() else {
+                self.logger.info("control channel recovery skipped: gateway rejected the credentials")
+                return
+            }
+            guard !Task.isCancelled, generation == self.synchronizeRouteGeneration() else { return }
 
             let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
             let reasonText = trimmedReason.isEmpty ? "unknown" : trimmedReason
