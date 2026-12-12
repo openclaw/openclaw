@@ -113,7 +113,7 @@ function storedCredential(overrides: Partial<OAuthCredential> = {}): OAuthCreden
 
 function reloadCredential(credential: unknown) {
   const normalized = normalizeRawCredentialEntry(
-    JSON.parse(JSON.stringify(credential)) as Record<string, unknown>,
+    structuredClone(credential) as Record<string, unknown>,
   );
   return inlineAuthProfileCredentialSchema.parse(normalized);
 }
