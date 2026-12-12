@@ -136,6 +136,7 @@ export async function relayCodexCatalogRequest(
   policy: Parameters<typeof fetchWithSsrFGuard>[0]["policy"],
   requestSignal: AbortSignal,
   assertCurrent: () => void,
+  onResponse: () => void,
 ): Promise<void> {
   const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
   const guarded = await fetchWithSsrFGuard({
@@ -152,6 +153,7 @@ export async function relayCodexCatalogRequest(
   });
   try {
     assertCurrent();
+    onResponse();
     await relayHttpResponse(guarded.response, response, signal);
   } finally {
     await guarded.release().catch(() => undefined);

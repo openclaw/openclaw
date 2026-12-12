@@ -253,7 +253,17 @@ export async function createCodexInferenceProxy(
         }
         if (catalog) {
           stage = "upstream";
-          await relayCodexCatalogRequest(req, res, target, upstreamPolicy, signal, assertCurrent);
+          await relayCodexCatalogRequest(
+            req,
+            res,
+            target,
+            upstreamPolicy,
+            signal,
+            assertCurrent,
+            () => {
+              stage = "response";
+            },
+          );
           return;
         }
         releasePermit = await acquireUpload(signal, deadlineAtMs);
