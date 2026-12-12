@@ -408,6 +408,31 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `discarding a chat cancels its older page request`() async throws {
+        let started = OlderHistoryGate()
+        let finish = OlderHistoryGate()
+        let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, cursor in
+            guard cursor != nil else {
+                return historyPage([historyRow("two", id: "m2", seq: 2)], olderCursor: "page-1")
+            }
+            await started.open()
+            await finish.wait()
+            #expect(Task.isCancelled)
+            return historyPage([historyRow("one", id: "m1", seq: 1)])
+        })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        try #require(await model.refreshHistoryAfterRun().applied)
+        let read = Task { await model.loadOlderHistory() }
+        await started.wait()
+
+        model.detachTransport()
+        await finish.open()
+
+        #expect(await !(read.value))
+        #expect(Self.texts(model) == ["two"])
+    }
+
+    @Test @MainActor
     func `session switch drops an in-flight older page and clears the boundary`() async {
         let gate = OlderHistoryGate()
         let (log, model) = self.fixture(
