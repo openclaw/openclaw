@@ -133,6 +133,24 @@ it.each([
   },
 );
 
+it("keeps last-used thinking when only another provider lists the default model ID", async () => {
+  const { context, control, changed } = setup([
+    testModel("two", "fast-model", { reasoning: false }),
+  ]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  const defaults = context.sessions.state.result!.defaults!;
+  defaults.modelProvider = "one";
+  defaults.model = "fast-model";
+
+  control.load(context, "main", true, {
+    agent: { id: "main" },
+    preference: { thinkingLevel: "high" },
+  });
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.thinkingLevel).toBe("high");
+  expect(changed).not.toHaveBeenCalled();
+});
+
 it("reuses runtime resolution until model inputs change, including mutable defaults", async () => {
   const local = { id: "local", source: "model" as const };
   const hosted = { id: "hosted", source: "model" as const };
