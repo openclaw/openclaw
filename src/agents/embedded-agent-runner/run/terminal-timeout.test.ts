@@ -170,7 +170,7 @@ it("keeps a completed answer from masking a final tool-execution timeout", async
   const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
   const { result } = await resolveTerminal({
     terminal: { ...timeoutTerminal, source: "run_budget" },
-    promptTimeoutOutcome: { timeoutPhase: "tool_execution", replayInvalid: true },
+    promptTimeoutOutcome: { replayInvalid: true },
     assistantTexts: [text],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,

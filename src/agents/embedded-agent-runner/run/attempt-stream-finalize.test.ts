@@ -353,7 +353,6 @@ describe("runEmbeddedAttemptSettledPhase stream finalization", () => {
         beforeAgentFinalizeRevisionReason: "revision changed",
         yieldAborted: true,
       }),
-      undefined,
     );
   });
 

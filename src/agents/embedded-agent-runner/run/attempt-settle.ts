@@ -17,16 +17,13 @@ import {
   setAgentRunAttemptTerminalFailure,
   type AgentRunAttemptFailureSource,
 } from "../../agent-run-terminal-outcome.js";
-import {
-  listInFlightExec,
-  runWithInFlightExecWork,
-  waitForInFlightExec,
-} from "../../bash-process-control.js";
+import { listInFlightExec, waitForInFlightExec } from "../../bash-process-control.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { SessionTranscriptMessageCommittedError } from "../../sessions/session-manager-message-error.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
+import { runWithInFlightExecWork } from "../../tool-search-scheduling.js";
 import { log } from "../logger.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { joinWithRunLivenessDeadline, RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
@@ -78,7 +75,7 @@ export async function runEmbeddedAttemptSettledPhase(
         phase: "tool_execution",
         source: "observation",
       });
-      execution.timeoutOutcome = { timeoutPhase: "tool_execution", replayInvalid: true };
+      execution.timeoutOutcome = { replayInvalid: true };
     }
   };
   signal.addEventListener("abort", recordExecTimeout, { once: true });
@@ -308,17 +305,13 @@ async function runSettledPhase(
       ),
     });
     markReplyRunStep(attempt.replyOperation, "after-turn");
-    await completeEmbeddedAttemptAfterTurn(
-      input,
-      settledStream,
-      {
-        yieldAborted: promptState.yieldAborted,
-        transcriptLeafId,
-        promptStartedAt,
-        ...(deferCompletionHooksForSupersededRuntime ? { deferCompletionHooks: true } : {}),
-        ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
-      },
-      execution
+    await completeEmbeddedAttemptAfterTurn(input, settledStream, {
+      yieldAborted: promptState.yieldAborted,
+      transcriptLeafId,
+      promptStartedAt,
+      ...(deferCompletionHooksForSupersededRuntime ? { deferCompletionHooks: true } : {}),
+      ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
+      settleExecution: execution
         ? async () => {
             const assistant =
               settledStream.currentAttemptCompletedAssistant ??
@@ -342,7 +335,7 @@ async function runSettledPhase(
             clearAttemptTimeoutTimers();
           }
         : undefined,
-    );
+    });
 
     // Keep dedupe stable without exposing the run ID when note metadata is redacted.
     const imageFailureNoteKey =

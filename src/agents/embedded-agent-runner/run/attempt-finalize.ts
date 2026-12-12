@@ -188,8 +188,8 @@ export async function completeEmbeddedAttemptAfterTurn(
     promptStartedAt: number;
     deferCompletionHooks?: boolean;
     beforeAgentFinalizeRevisionReason?: string;
+    settleExecution?: () => Promise<void>;
   },
-  settleExecution?: () => Promise<void>,
 ): Promise<void> {
   const {
     attempt,
@@ -203,7 +203,7 @@ export async function completeEmbeddedAttemptAfterTurn(
   const { sessionRuntime, bootstrap, toolBase, promptToolPolicy } = input.prepared;
   const { sessionManager, cacheTrace, anthropicPayloadLogger } = sessionRuntime;
   if (attempt.inputAlreadyDelivered) {
-    await settleExecution?.();
+    await prompt.settleExecution?.();
     return;
   }
   const { diagnosticTrace } = input.diagnostics;
@@ -296,7 +296,7 @@ export async function completeEmbeddedAttemptAfterTurn(
     });
   }
 
-  await settleExecution?.();
+  await prompt.settleExecution?.();
 
   const shouldPersistBootstrapCompletion = () => {
     const lifecycleState = projectAgentRunAttemptTerminal(executionState.terminal);

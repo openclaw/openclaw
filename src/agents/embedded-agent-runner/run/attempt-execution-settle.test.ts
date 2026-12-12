@@ -31,7 +31,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
-import { trackInFlightExecWork } from "../../bash-process-control.js";
+import {
+  buildAgentRunTerminalOutcomeFromAttempt,
+  mergeAgentRunAttemptTerminal,
+} from "../../agent-run-terminal-outcome.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
@@ -40,6 +43,7 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
+import { trackInFlightExecWork } from "../../tool-search-scheduling.js";
 
 const mocks = vi.hoisted(() => ({
   clearActiveEmbeddedRun: vi.fn(),
@@ -216,23 +220,23 @@ describe("runEmbeddedAttemptSettledPhase", () => {
   it.each([
     "deadline",
     "deadline before join",
+    "compaction deadline",
     "collector deadline",
     "exec exit",
     "provider error",
   ] as const)("settles late-started one-shot exec work on %s", async (ending) => {
-    const fixture = createFixture(mocks);
+    const { input, state } = createFixture(mocks);
     await useActualResult();
     const { completeEmbeddedAttemptAfterTurn, createEmbeddedAttemptRunAbort } =
       await vi.importActual<typeof import("./attempt-finalize.js")>("./attempt-finalize.js");
     mocks.completeAfterTurn.mockImplementationOnce(completeEmbeddedAttemptAfterTurn);
-    fixture.input.prepared.sessionRuntime.sessionManager = SessionManager.inMemory();
-    fixture.input.prepared.sessionRuntime.anthropicPayloadLogger!.recordUsage = vi.fn();
-    fixture.input.prepared.promptToolPolicy.current.uncompactedEffectiveTools = [];
-    fixture.input.preparedStreamRuntime.stream.getBeforeAgentFinalizeRevisionReason = () =>
-      undefined;
-    fixture.input.getRepairedRejectedProviderReplay = () => false;
+    input.prepared.sessionRuntime.sessionManager = SessionManager.inMemory();
+    input.prepared.sessionRuntime.anthropicPayloadLogger!.recordUsage = vi.fn();
+    input.prepared.promptToolPolicy.current.uncompactedEffectiveTools = [];
+    input.preparedStreamRuntime.stream.getBeforeAgentFinalizeRevisionReason = () => undefined;
+    input.getRepairedRejectedProviderReplay = () => false;
     vi.useFakeTimers();
-    const { attempt } = fixture.input;
+    const { attempt } = input;
     attempt.oneShotCliRun = true;
     attempt.timeoutMs = 10_000;
     const process = createProcessSessionFixture({ id: "settlement-exec", backgrounded: true });
@@ -241,7 +245,8 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     const transcriptWrite = createDeferredCore();
     const streamSettlement = createDeferredCore();
     const delayedSettlement = ending === "deadline before join" || ending === "collector deadline";
-    const execTimeout = ending === "deadline" || ending === "deadline before join";
+    const compacting = ending === "compaction deadline";
+    const execTimeout = ending === "deadline" || ending === "deadline before join" || compacting;
     let executionSignal: AbortSignal | undefined;
     const runPrompt = mocks.runPrompt.getMockImplementation()!;
     mocks.runPrompt.mockImplementationOnce(async (...args) => {
@@ -255,7 +260,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         });
       }
       if (ending === "deadline before join") {
-        fixture.input.runAbortController.signal.addEventListener(
+        input.runAbortController.signal.addEventListener(
           "abort",
           () => markExited(process, null, "SIGTERM", "killed"),
           { once: true },
@@ -286,9 +291,9 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     const timeout = prepareEmbeddedAttemptTimeout({
       attempt,
       activeSession: { isCompacting: false, isStreaming: false },
-      compactionState: { isCompacting: () => false },
+      compactionState: { isCompacting: () => compacting },
       compactionTimeoutMs: 1_000,
-      runAbortSignal: fixture.input.runAbortController.signal,
+      runAbortSignal: input.runAbortController.signal,
       isProbeSession: true,
       abortRun: createEmbeddedAttemptRunAbort({
         abortActiveSession: async () => {},
@@ -297,23 +302,25 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         getQueueHandle: () => undefined,
         isProbeSession: true,
         log: { warn: mocks.logWarn },
-        runAbortController: fixture.input.runAbortController,
-        state: fixture.state,
+        runAbortController: input.runAbortController,
+        state,
       }),
-      markTimedOutDuringCompaction: () => {},
+      markTimedOutDuringCompaction: () => {
+        state.terminal = { kind: "timeout", phase: "compaction", source: "observation" };
+      },
       markTimedOutByRunBudget: () => {
-        fixture.state.terminal = {
+        state.terminal = mergeAgentRunAttemptTerminal(state.terminal, {
           kind: "timeout",
           phase: ending === "collector deadline" ? "tool_execution" : "prompt",
           source: "run_budget",
-        };
+        });
       },
     });
-    fixture.input.preparedStreamRuntime.timeout = timeout;
-    let completed = false;
+    input.preparedStreamRuntime.timeout = timeout;
     const parentWork = new AsyncWorkScope();
+    let completed = false;
     const outcome = parentWork
-      .run(() => settle(fixture.input))
+      .run(() => settle(input))
       .then((result) => {
         completed = true;
         return result;
@@ -333,7 +340,6 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       preparation.resolve();
       await vi.advanceTimersByTimeAsync(9_998);
       if (ending === "provider error") {
-        expect(completed).toBe(true);
         expect((await outcome).settledTurnFinalizationContext).toMatchObject({
           source: "openclaw-transcript",
         });
@@ -346,6 +352,10 @@ describe("runEmbeddedAttemptSettledPhase", () => {
       }
 
       await vi.advanceTimersByTimeAsync(1);
+      if (compacting) {
+        expect(completed).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
       if (delayedSettlement) {
         expect(completed).toBe(false);
         expect(mocks.agentEnd).not.toHaveBeenCalled();
@@ -353,20 +363,24 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         await vi.advanceTimersByTimeAsync(0);
       }
       expect(completed).toBe(true);
-      expect((await outcome).terminal).toMatchObject(
+      const settled = await outcome;
+      expect(settled.terminal).toMatchObject(
         execTimeout || ending === "collector deadline"
           ? { kind: "timeout", source: "run_budget" }
           : { kind: "ok" },
       );
       if (execTimeout) {
-        expect((await outcome).promptTimeoutOutcome).toEqual({
-          timeoutPhase: "tool_execution",
-          replayInvalid: true,
+        expect(settled.terminal).toMatchObject({
+          phase: compacting ? "compaction" : "tool_execution",
         });
-        expect(fixture.input.runAbortController.signal.aborted).toBe(true);
+        expect(settled.promptTimeoutOutcome?.replayInvalid).toBe(true);
+        expect(buildAgentRunTerminalOutcomeFromAttempt(settled).timeoutPhase).toBe(
+          compacting ? undefined : "tool_execution",
+        );
+        expect(input.runAbortController.signal.aborted).toBe(true);
         expect(executionSignal).toBe(parentWork.signal);
       } else {
-        expect((await outcome).promptTimeoutOutcome).toBeUndefined();
+        expect(settled.promptTimeoutOutcome).toBeUndefined();
       }
       if (ending !== "provider error") {
         expect(mocks.agentEnd).toHaveBeenCalledExactlyOnceWith(

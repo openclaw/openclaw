@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import {
   activeExecRequestOwners,
   cancelExecRequestOwners,
@@ -13,8 +12,6 @@ import {
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { forgetReleasedProcesses } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
-import { AsyncContext } from "../shared/async-context.js";
-import type { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   removeNotifyOnExit,
   getSession,
@@ -76,21 +73,6 @@ export function registerOneShotExecScopeCleanup(
       throw failed.reason;
     }
   });
-}
-
-const inFlightExecWork = new AsyncContext<AsyncWorkScope>(Symbol.for("openclaw.inFlightExecWork"));
-
-export function runWithInFlightExecWork<T>(work: AsyncWorkScope, run: () => T): T {
-  return inFlightExecWork.run(work, run);
-}
-
-export async function trackInFlightExecWork<T>(run: () => T | Promise<T>): Promise<T> {
-  const work = inFlightExecWork.getStore();
-  if (!work) {
-    return await run();
-  }
-  const runInContext = AsyncLocalStorage.snapshot();
-  return await work.track(() => runInContext(run));
 }
 
 export function listInFlightExec(scopeKey: string): ProcessSession[] {
