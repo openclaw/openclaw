@@ -661,6 +661,44 @@ it("allows a participant's tool for the session from their next message", async 
         grants: [],
       });
       await expect(fs.access(file("pending-reset.txt"))).rejects.toThrow();
+
+      await grantWrite("grant-before-role", "before-role.txt");
+      let releaseCovered: ((response: ServerResponse) => void) | undefined;
+      const coveredPause = new Promise<ServerResponse>((resolve) => {
+        releaseCovered = resolve;
+      });
+      script = [(response) => releaseCovered?.(response)];
+      await send("grant-covered-running");
+      const coveredResponse = await coveredPause;
+      const before = await sender.request<{ hash: string }>("config.get", {}, { signal });
+      await sender.request(
+        "config.patch",
+        {
+          baseHash: before.hash,
+          raw: JSON.stringify({
+            gateway: {
+              roles: {
+                definitions: { invited: { sessions: { invitedTools: ["read", "write"] } } },
+              },
+            },
+          }),
+        },
+        { signal },
+      );
+      const covered = await sender.request(
+        "session.members.revokeToolGrant",
+        { ...target, identityId: carol.id, tool: "write" },
+        { signal },
+      );
+      expect(covered).toMatchObject({
+        ok: true,
+        revoked: true,
+        tool: "write",
+        workStop: "stopped",
+      });
+      await expect(wait("grant-covered-running")).resolves.not.toMatchObject({ status: "ok" });
+      coveredResponse.destroy();
+      expect(await listGrants()).toEqual([]);
     },
     {
       maxInvitedAccess: "send",
