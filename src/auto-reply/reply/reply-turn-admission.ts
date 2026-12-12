@@ -152,7 +152,9 @@ export async function admitReplyTurn(
       if (isReplyRunSuccessorAdmissionBlocked(controllerKey)) {
         const successorAdmission = await waits.barrier({
           phase: "successor-barrier",
-          timeoutMs: params.kind === "visible" ? null : waitTimeoutMs,
+          // A failed or hung owner handoff keeps this fence closed. Bound visible waits
+          // like active-run waits, so the sender gets a notice instead of a silent queue.
+          timeoutMs: params.kind === "visible" ? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS : waitTimeoutMs,
           sessionId,
         });
         if (!successorAdmission.settled) {
