@@ -30,6 +30,7 @@ export type DelegatedToolPolicyContext = {
 
 export type DelegatedToolDenyFloor = null | {
   policyAgentId: string;
+  fallbackDeny?: string[];
   requesterAllow?: string[];
   allow?: string[][];
   deny: string[];
@@ -41,18 +42,14 @@ function hasCurrentDelegationGrant(
   config: OpenClawConfig,
   requesterSessionKey: string,
   targetAgentId: string,
-  includeWildcard = true,
 ): boolean {
   const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
   if (!requesterAgentId || requesterAgentId === targetAgentId) {
     return false;
   }
   const requester = resolveAgentConfig(config, requesterAgentId)?.subagents;
-  if (
-    !requester?.delegateToolsTo?.some(
-      (id) => id === targetAgentId || (includeWildcard && id === "*"),
-    )
-  ) {
+  // This exact per-agent grant has no wildcard or global-default fallback.
+  if (!requester?.delegateToolsTo?.includes(targetAgentId)) {
     return false;
   }
   return resolveSubagentTargetPolicy({
@@ -100,12 +97,7 @@ export function selectDelegatedToolPolicy(params: {
     (continuation &&
       (params.requesterAgentId !== continuation.targetAgentId ||
         params.targetAgentId !== continuation.targetAgentId)) ||
-    !hasCurrentDelegationGrant(
-      params.config,
-      requesterSessionKey,
-      params.targetAgentId,
-      params.floor !== null,
-    )
+    !hasCurrentDelegationGrant(params.config, requesterSessionKey, params.targetAgentId)
   ) {
     return undefined;
   }
@@ -168,8 +160,16 @@ export function prepareNativeDelegatedToolPolicy(params: {
     inheritedToolAllowlist: context?.inheritedToolAllowlist,
     inheritedToolPolicySource: context?.inheritedToolPolicySource,
   });
+  const floor = context?.delegatedToolDenyFloor;
+  const inheritedToolDenylist = context?.inheritedToolDenylist ?? [];
+  const fallbackDeny = floor?.fallbackDeny;
   return {
     policy,
+    inheritedToolDenylist:
+      fallbackDeny?.length &&
+      (policy || (floor?.continuation && !context?.inheritedToolAllowlist?.length))
+        ? inheritedToolDenylist.concat(fallbackDeny)
+        : inheritedToolDenylist,
     assertCurrent: captureDelegatedToolPolicyAssertion(
       params.config,
       policy,

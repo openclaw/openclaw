@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { preserveSessionInheritedToolPolicy } from "../config/sessions/session-entry-lineage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createOpenClawCodingToolsInternal } from "./agent-tools.js";
+import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import {
   prepareDelegatedToolDenyFloor as prepareFloor,
   resolveConversationCapabilityProfile as resolveProfile,
@@ -16,12 +18,14 @@ import {
 } from "./conversation-tool-policy-pipeline.js";
 import {
   captureDelegatedToolPolicyAssertion,
+  prepareNativeDelegatedToolPolicy,
   readDelegatedToolPolicy,
   selectDelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { delegatedWorker } from "./test-helpers/delegated-worker.js";
+import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "./tool-policy.js";
 
@@ -308,14 +312,48 @@ describe("native tool delegation", () => {
     });
   });
 
-  it("preserves named admission with no local limits and ignores an unnecessary wildcard", () => {
+  it("refuses a named handoff when there is no local tool list to delegate", () => {
+    const cfg = config();
+    cfg.agents!.entries!.front!.tools = {};
+    expect(() => select({ config: cfg, floor: prepareFloor(profile(cfg)) })).toThrow(
+      "no local tool list to delegate",
+    );
+  });
+
+  it("keeps an ordinary sibling independent of the named worker's fallback", async () => {
+    using spawn = vi.spyOn(
+      await import("./tools/sessions-spawn-tool.js"),
+      "createSessionsSpawnTool",
+    );
     const cfg = config();
     const front = cfg.agents!.entries!.front!;
-    front.tools = {};
-    const handoff = () => select({ config: cfg, floor: prepareFloor(profile(cfg)) });
-    expect(handoff).toThrow("no local tool list to delegate");
-    front.subagents!.delegateToolsTo = ["*"];
-    expect(handoff()).toBeUndefined();
+    front.tools = { allow: ["sessions_spawn", "write"] };
+    front.subagents!.allowAgents = ["worker", "other"];
+    cfg.agents!.entries!.other = {};
+    const allow = ["stale-tool"];
+    const capture: NonNullable<InternalCodingToolsOptions["childToolPolicyCapture"]> = {};
+    createOpenClawCodingToolsInternal({
+      config: cfg,
+      sessionKey: requester,
+      conversationCapabilityProfile: profile(cfg),
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+      inheritedToolAllowlistRef: allow,
+      childToolPolicyCapture: capture,
+    });
+    expect(allow).toEqual(["sessions_spawn"]);
+    const context = spawn.mock.calls.find(([opts]) => opts?.agentSessionKey === requester)?.[0];
+    capture.refresh!([{ name: "sessions_spawn" }, { name: "write" }]);
+    const start = (targetAgentId: string) =>
+      prepareNativeDelegatedToolPolicy({
+        config: cfg,
+        requesterAgentId: "front",
+        requesterSessionKey: requester,
+        targetAgentId,
+        context,
+      });
+    expect(context?.inheritedToolDenylist).not.toContain("apply_patch");
+    expect(start("worker").inheritedToolDenylist).toContain("apply_patch");
+    expect(start("other").inheritedToolDenylist).not.toContain("apply_patch");
   });
 
   it("cannot waive a borrowed agent policy using the execution agent grant", () => {
@@ -383,13 +421,12 @@ describe("native tool delegation", () => {
         cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
       }
       if (kind === "missing allowAgents") {
-        cfg.agents!.entries!.front!.subagents!.delegateToolsTo = ["*"];
         cfg.agents!.entries!.front!.subagents!.allowAgents = [];
       }
       if (kind === "missing target") {
         cfg.agents!.entries!.front!.subagents = {
           allowAgents: ["*"],
-          delegateToolsTo: ["*"],
+          delegateToolsTo: ["worker"],
         };
         delete cfg.agents!.entries!.worker;
       }

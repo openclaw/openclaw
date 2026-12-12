@@ -54,20 +54,6 @@ function inheritedEntry(allow: string[], deny?: string[], parent = parentKey) {
 describe("publication policy inherited by a managed child", () => {
   afterEach(() => clearRuntimeConfigSnapshot());
 
-  it("refreshes the caller’s ordinary tool list when another worker has a grant", () => {
-    const inheritedToolAllowlistRef = ["stale-tool"];
-    const main = {
-      tools: { allow: ["sessions_spawn"] },
-      subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] },
-    };
-    buildTools({
-      config: { agents: { entries: { main, worker: {} } } },
-      sessionKey: parentKey,
-      inheritedToolAllowlistRef,
-    });
-    expect(inheritedToolAllowlistRef).toEqual(["sessions_spawn"]);
-  });
-
   it("keeps inherited publication separate from the parent's permitted PR actions", async () => {
     const config: OpenClawConfig = {
       agents: { entries: { main: {} } },

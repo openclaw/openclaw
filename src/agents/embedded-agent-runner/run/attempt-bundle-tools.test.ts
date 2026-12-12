@@ -17,6 +17,7 @@ import {
   prepareDelegatedToolDenyFloor,
   resolveConversationCapabilityProfile,
 } from "../../conversation-capability-profile.js";
+import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -551,7 +552,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       const ordinary = ["sessions_spawn", "write"];
       const active = workerAllow ?? [...ordinary, "read"];
       const names = [...active, "apply_patch"];
-      const { input } = delegatedWorkerInput(workerAllow, names.map(createStubTool));
+      const { config, input } = delegatedWorkerInput(workerAllow, names.map(createStubTool));
       const profile = input.preparedToolBase.runtimeCapabilityProfile;
       const floor = prepareDelegatedToolDenyFloor(profile);
       const allow: string[] = [];
@@ -572,7 +573,20 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       }));
       await prepare(input);
       expect(floor?.requesterAllow).toEqual(active);
-      expect(names.filter(createToolPolicyMatcher({ allow, deny }))).toEqual(expectedFallback);
+      const handoff = prepareNativeDelegatedToolPolicy({
+        config,
+        requesterAgentId: "worker",
+        targetAgentId: "worker",
+        requesterSessionKey: input.attempt.sessionKey!,
+        context: {
+          inheritedToolAllowlist: allow,
+          inheritedToolDenylist: deny,
+          delegatedToolDenyFloor: floor,
+        },
+      });
+      expect(
+        names.filter(createToolPolicyMatcher({ allow, deny: handoff.inheritedToolDenylist })),
+      ).toEqual(expectedFallback);
     },
   );
 });

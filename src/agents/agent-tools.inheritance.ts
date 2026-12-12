@@ -25,7 +25,7 @@ export function captureChildToolAllowlist(params: {
   tools: AnyAgentTool[];
   inheritedToolAllowlist: string[];
   delegatedToolDenyFloor?: DelegatedToolDenyFloor;
-  inheritedToolDenylist: string[];
+  inheritedToolDenylist: readonly string[];
   includeOpenClawTools: boolean;
   isMemoryFlushRun: boolean;
 }) {
@@ -59,8 +59,6 @@ export function captureChildToolAllowlist(params: {
     replaceWithEffectiveToolAllowlist(ordinary, initial);
     return undefined;
   }
-  const deny = params.inheritedToolDenylist;
-  const baseDenyCount = deny.length;
   const refresh = (tools: Array<{ name: string }>) => {
     if (grant.requesterAllow) {
       replaceWithEffectiveToolAllowlist(grant.requesterAllow, tools);
@@ -68,7 +66,7 @@ export function captureChildToolAllowlist(params: {
     if (!captureAllowlist) {
       return;
     }
-    deny.length = baseDenyCount;
+    grant.fallbackDeny = [];
     const groups = buildPluginToolGroups({ tools, toolMeta: getPluginToolMeta });
     const fallback = grant.continuation
       ? capabilityProfile.policy.inheritedToolPolicyForSpawn
@@ -78,16 +76,19 @@ export function captureChildToolAllowlist(params: {
       filterToolsByPolicy(tools, expandPolicyWithPluginGroups(fallback, groups)),
     );
     if (!ordinary.length) {
-      deny.push("*");
+      grant.fallbackDeny.push("*");
       return;
     }
     const configured = createToolPolicyMatcher(
-      expandPolicyWithPluginGroups({ allow: ordinary, deny }, groups),
+      expandPolicyWithPluginGroups(
+        { allow: ordinary, deny: [...params.inheritedToolDenylist] },
+        groups,
+      ),
     );
     const exact = createToolExecutionMatcher(ordinary);
     for (const { id } of CORE_TOOL_DEFINITIONS) {
       if (configured(id) && !exact(id)) {
-        deny.push(id);
+        grant.fallbackDeny.push(id);
       }
     }
   };

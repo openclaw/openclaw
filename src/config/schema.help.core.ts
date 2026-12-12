@@ -399,7 +399,7 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "agents.defaults.subagents.delegationMode":
     'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" strongly instructs the agent to delegate non-trivial work via sessions_spawn.',
   "agents.entries.*.subagents.delegateToolsTo":
-    'Add a worker to let it use its own tools, even ones this agent can’t use. Enter "*" for every other worker this agent can start. If a profile or another rule limits which tools this agent can use, the worker can’t start this way. Each worker’s own limits still apply.',
+    "Add a worker by name to let it use its own tools, even ones this agent can’t use. Each worker needs its own entry and keeps its own limits. If a profile or another rule limits which tools this agent can use, the worker can’t start this way.",
   "agents.entries.*.subagents.delegationMode":
     'Per-agent override for sub-agent delegation strength. Omit to use "prefer" in this agent\'s main session and "suggest" elsewhere; explicit "prefer" or "suggest" always wins.',
   "agents.entries.*.contextInjection":

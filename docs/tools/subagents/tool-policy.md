@@ -96,9 +96,9 @@ target on the requesting agent:
 and `tools.deny`. This applies to native `sessions_create` and `sessions_spawn`.
 The requester keeps its own limits. With no grant, workers inherit those limits.
 
-Use `delegateToolsTo: ["*"]` for every other configured worker the requester can
-start. With wildcards in both lists, this includes future workers. A wildcard
-leaves ordinary inheritance in place when there are no local restrictions to waive.
+List each worker by its exact agent ID. Adding an agent to `allowAgents` alone
+lets the requester start it with ordinary inherited limits. A named handoff
+requires a local allowlist or deny list to delegate.
 
 A restrictive profile or an independent allowlist prevents a granted handoff
 for either kind of local list. Global, provider, sender, conversation, sandbox,
@@ -106,8 +106,7 @@ runtime, inherited, and worker restrictions still apply. ACP keeps its own rules
 
 **Check named grants when upgrading.** A requester with a local allowlist can
 start a listed worker that the same configuration previously refused. Remove
-the grant to keep ordinary inheritance. Replace wildcards with names before
-returning to a version that only accepts named targets.
+the grant to keep ordinary inheritance.
 
 The initial handoff requires a Gateway-side native tool surface and local
 placement. Cloud-worker and CLI-mediated spawn surfaces cannot originate or
