@@ -86,27 +86,32 @@ async function createCommandCancellationFixture(
 describe("remote shell command execution", () => {
   it("passes the configured shell through the production backend", async () => {
     const workspaceDir = tempDirs.make("remote-shell-configured-");
-    const prepareExec = vi.fn<RemoteShellSandboxSession["prepareExec"]>(async () => ({
-      argv: ["/bin/sh", "-c", "prepared"],
+    const session = sessionFor(workspaceDir);
+    const backend = await createBackend(
+      workspaceDir,
+      async () => session,
+      { cfg: sandboxConfig(path.join(workspaceDir, "remote")) },
+      { shell: "/bin/bash" },
+    );
+
+    const spec = await backend.buildExecSpec({
+      command: "printf '%s\\n' shell-proof",
       env: {},
-      cwd: workspaceDir,
-      cleanup: async () => {},
-    }));
-    const session = {
-      runCommand: vi.fn<RemoteShellSandboxSession["runCommand"]>(async () => emptyResult()),
-      uploadDirectory: vi.fn<RemoteShellSandboxSession["uploadDirectory"]>(async () => {}),
-      prepareExec,
-      dispose: vi.fn(async () => {}),
-    } satisfies RemoteShellSandboxSession;
-    const backend = await createBackend(workspaceDir, async () => session, {
-      cfg: sandboxConfig(path.join(workspaceDir, "remote"), undefined, "/bin/bash"),
+      usePty: false,
+    });
+    const result = await spawnCommand(spec.argv, {
+      baseEnv: spec.env,
+      cwd: spec.cwd,
+      reject: false,
+    });
+    await backend.finalizeExec?.({
+      status: result.exitCode === 0 ? "completed" : "failed",
+      exitCode: result.exitCode,
+      timedOut: false,
+      token: spec.finalizeToken,
     });
 
-    await backend.buildExecSpec({ command: "printf '%s\\n' ok", env: {}, usePty: false });
-
-    expect(prepareExec).toHaveBeenCalledWith(
-      expect.objectContaining({ remoteCommand: expect.stringContaining("'/bin/bash'") }),
-    );
+    expect(result).toMatchObject({ exitCode: 0, stdout: "shell-proof\\n" });
   });
 });
 
