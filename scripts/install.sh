@@ -4060,18 +4060,17 @@ prepare_stopped_git_gateway() {
         local receipt
         mktempfile receipt
         if ! "$node" "$owner/dist/entry.js" update --sha "$revision" --no-restart --yes --json >"$receipt" ||
-            ! bounded_probe_output "installed openclaw update status" "$node" "$owner/dist/entry.js" update status --json | "$node" -e '
+            ! "$node" -e '
                 const fs = require("node:fs");
-                const [revision, owner, receipt] = process.argv.slice(1);
-                const run = JSON.parse(fs.readFileSync(receipt, "utf8"));
-                const {releaseStatus} = JSON.parse(fs.readFileSync(0, "utf8"));
-                const trial = releaseStatus?.trial;
+                const [revision, file] = process.argv.slice(1);
+                const run = JSON.parse(fs.readFileSync(0, "utf8"));
+                const trial = fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
                 const pending = trial?.phase === "pending" && run.runId && trial.runId === run.runId &&
                     run.status === "running" && run.phase === "activating" && trial.buildId && trial.buildId === run.after?.buildId;
                 const current = (!trial || trial.phase === "committed" || trial.phase === "rolled-back") &&
                     run.reason === "already-current" && run.before?.sha === revision;
-                if (releaseStatus?.selectedRelease?.path !== owner || run.target?.sha !== revision || !(pending || current)) process.exit(1);
-            ' "$revision" "$owner" "$receipt"; then
+                if (run.target?.sha !== revision || !(pending || current)) process.exit(1);
+            ' "$revision" "${owner%/releases/*}/releases/.trial" < "$receipt"; then
             ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
             return 1
         fi
