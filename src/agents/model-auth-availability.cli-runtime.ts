@@ -86,9 +86,16 @@ export function createCliRuntimeModelAuthEvaluator(
           configuredRuntimePolicy,
         ) ?? normalizedProvider);
     const normalizedRuntimeProvider = normalizeProviderId(runtimeProvider);
-    const binding = resolveCliRuntimeModelBackendBinding({ provider, runtime: runtimeProvider });
     const runtimeOwners =
       params.metadataSnapshot?.owners?.cliBackends.get(normalizedRuntimeProvider);
+    const binding = resolveCliRuntimeModelBackendBinding({
+      provider,
+      runtime: runtimeProvider,
+      config:
+        runtimeOwners?.length && normalizedRuntimeProvider !== normalizedProvider
+          ? params.cfg
+          : undefined,
+    });
     // Agent harnesses can use provider auth without registering a CLI backend.
     if (
       !binding &&
