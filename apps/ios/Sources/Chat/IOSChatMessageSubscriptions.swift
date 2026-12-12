@@ -8,42 +8,78 @@ actor IOSChatMessageSubscriptions {
     private var owners: [UUID: OpenClawChatSessionTarget] = [:]
     private var route: GatewayNodeSessionRoute?
     private var subscribed: Set<OpenClawChatSessionTarget> = []
-    private var tail: Task<Void, Error>?
+    private var tail: Task<Void, Never>?
+    private var rejectsOpeningPage = false
 
-    func update(owner: UUID, target: OpenClawChatSessionTarget?, gateway: GatewayNodeSession) async throws {
+    @discardableResult
+    func update(
+        owner: UUID,
+        target: OpenClawChatSessionTarget?,
+        gateway: GatewayNodeSession,
+        requestingOpeningPage: Bool = false) async throws -> OpenClawChatOpeningPage?
+    {
         let previous = self.tail
-        let task = Task {
-            _ = await previous?.result
+        let task = Task<OpenClawChatOpeningPage?, Error> {
+            await previous?.value
             self.owners[owner] = target
             guard let route = await gateway.currentRoute() else {
                 self.route = nil
                 self.subscribed.removeAll()
                 if target != nil { throw URLError(.notConnectedToInternet) }
-                return
+                return nil
             }
             if self.route != route {
                 self.route = route
+                self.rejectsOpeningPage = false
                 self.subscribed.removeAll()
             }
+            var page: OpenClawChatOpeningPage?
             let desired = Set(self.owners.values)
             // Attach before retiring: the visible chat must receive its events even if release fails.
             for scope in desired.subtracting(self.subscribed) {
                 let request = OpenClawChatGatewayRequests.subscribeSessionMessages(
                     sessionKey: scope.sessionKey, agentID: scope.agentID)
-                if await Self.mayReceiveApprovals(gateway: gateway, route: route) {
-                    let withApprovals = OpenClawChatGatewayRequest(
-                        method: request.method,
-                        params: request.params.merging(["includeApprovals": AnyCodable(true)]) { _, new in new },
-                        timeoutMs: request.timeoutMs)
-                    // An older Gateway refuses the option for people who don't review; subscribe without it.
-                    if let data = try? await gateway.request(withApprovals, ifCurrentRoute: route) {
-                        self.subscribed.insert(scope)
-                        await Self.replayOwnTurnApprovals(data, gateway: gateway, route: route)
-                        continue
+                let approvals = await Self.mayReceiveApprovals(gateway: gateway, route: route)
+                var params = request.params
+                if approvals { params["includeApprovals"] = AnyCodable(true) }
+                var bundled = requestingOpeningPage && scope == target && !self.rejectsOpeningPage
+                if bundled {
+                    let initialHistory: [String: AnyCodable] = [:]
+                    params["initialHistory"] = AnyCodable(initialHistory)
+                }
+                let data: Data
+                while true {
+                    do {
+                        data = try await gateway.request(
+                            method: request.method, params: params, timeoutMs: request.timeoutMs, ifCurrentRoute: route)
+                        break
+                    } catch {
+                        if bundled, let refusal = error as? GatewayResponseError, refusal.code == "INVALID_REQUEST",
+                           refusal.message == "invalid sessions.messages.subscribe params: " +
+                           "at root: unexpected property 'initialHistory'"
+                        {
+                            self.rejectsOpeningPage = true
+                            params.removeValue(forKey: "initialHistory")
+                            bundled = false
+                        } else if params.removeValue(forKey: "includeApprovals") != nil {
+                            params.removeValue(forKey: "initialHistory")
+                            bundled = false
+                        } else {
+                            throw error
+                        }
                     }
                 }
-                _ = try await gateway.request(request, ifCurrentRoute: route)
                 self.subscribed.insert(scope)
+                if params["includeApprovals"] != nil {
+                    await Self.replayOwnTurnApprovals(data, gateway: gateway, route: route)
+                }
+                if bundled {
+                    page = {
+                        guard let snapshot = Self.decodeOpeningPage(data), await gateway.currentRoute() == route
+                        else { return nil }
+                        return snapshot
+                    }
+                }
             }
             for scope in self.subscribed.subtracting(desired) {
                 let subscription = OpenClawChatGatewayRequests.subscribeSessionMessages(
@@ -55,9 +91,28 @@ actor IOSChatMessageSubscriptions {
                     ifCurrentRoute: route)
                 self.subscribed.remove(scope)
             }
+            return page
         }
-        self.tail = task
-        try await task.value
+        self.tail = Task { _ = await task.result }
+        return try await task.value
+    }
+
+    private static func decodeOpeningPage(_ data: Data) -> OpenClawChatHistoryPayload? {
+        struct Response: Decodable {
+            struct History: Decodable {
+                let ok: Bool
+                let payload: OpenClawChatHistoryPayload?
+            }
+
+            let subscribed: Bool
+            let key: String
+            let initialHistory: History?
+        }
+        guard let response = try? JSONDecoder().decode(Response.self, from: data), response.subscribed,
+              let history = response.initialHistory, history.ok, let page = history.payload,
+              page.sessionKey == response.key, page.kind != "reset", page.kind != "delta",
+              page.messages != nil else { return nil }
+        return page
     }
 
     /// Reviewers, and signed-in people whose own turn may wait for the creator

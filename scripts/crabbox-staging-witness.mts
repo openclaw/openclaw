@@ -22,9 +22,6 @@ const sourceModes = new Set(["100644", "100755", "120000"]);
 const maxEntries = 100_000;
 const maxMetadataBytes = 64 * 1024 * 1024;
 const maxSourceBytes = 8 * 1024 * 1024 * 1024;
-// fsck --connectivity-only enumerates every stored object and walks the ref's full history,
-// so cost follows object-store size (~126 s for a 19 GiB, 1,679-pack store on current hardware).
-// 30 s per GiB leaves ~5x headroom for slower hosts.
 const baseBudgetMs = 120_000;
 const budgetPerGiBMs = 30_000;
 const maxBudgetMs = 30 * 60_000;
@@ -363,11 +360,6 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       if (!stat) {
         throw new Error("source witness object storage changed during inspection");
       }
-      if (name.endsWith(".promisor")) {
-        throw new Error(
-          "source witness has promised objects; choose an independent complete store",
-        );
-      }
       if ((name === "alternates" || name === "http-alternates") && stat.size > 0n) {
         throw new Error("source witness borrows objects; choose an independent complete store");
       }
@@ -522,7 +514,7 @@ export async function verifySourceWitness(params: {
         "config",
         "--no-includes",
         "--get-regexp",
-        "^(include\\.|includeif\\.|extensions\\.(partialclone|refstorage)|remote\\..*\\.promisor$|fsck\\.)",
+        "^(include\\.|includeif\\.|extensions\\.refstorage|fsck\\.)",
       ],
       deadline,
       { absent: true },
@@ -540,7 +532,6 @@ export async function verifySourceWitness(params: {
     // Git 2.50 added fsck ref-database checks that judge unrelated refs (e.g. Finder .DS_Store
     // under refs/); older Git never checks refs for explicit objects, so omitting the flag keeps the same proof.
     const noReferences = supportsNoReferences(location, deadline);
-    // No history object-ID list is buffered. Promisor/alternate routing was rejected above.
     gitRead(
       location,
       [

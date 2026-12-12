@@ -505,6 +505,10 @@ const REPLY_COMPACTION_PROOF = "src/auto-reply/reply/agent-runner-compaction-fal
 // in even when a proof is normally PR-exempt.
 const BEHAVIOR_DEPENDENCIES = [
   {
+    owners: [/^src\/cron\/store\/scheduler-actor\.worker\.ts$/u],
+    tests: ["src/cron/service/ops.test.ts", "src/cron/service.one-shot-schedule-ownership.test.ts"],
+  },
+  {
     // The embedded proof observes the rendered Anthropic and Completions requests.
     owners: [
       /^src\/agents\/embedded-agent-runner\/(?:run\/(?:attempt-prompt-(?:phase|preflight|submit)|request-boundary-compaction)|prompt-cache[^/.]*|session-prompt-state)\.ts$/u,

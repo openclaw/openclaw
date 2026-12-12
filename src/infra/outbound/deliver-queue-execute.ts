@@ -30,6 +30,7 @@ import {
 } from "./deliver-queue-state.js";
 import {
   areOutboundPayloadsIntentionallySuppressed,
+  hasMissingDeliveryIdentity,
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   isOutboundDeliveryAdmissionClosedError,
@@ -369,10 +370,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       queueOwner &&
       reusableProducerClaimId &&
       results.length > 0 &&
-      payloadOutcomes.some(
-        (outcome) =>
-          outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity",
-      )
+      payloadOutcomes.some(hasMissingDeliveryIdentity)
     ) {
       const error = "platform send returned no delivery identity for part of the delivery batch";
       await failAfterPlatformSend(queueOwner, error);

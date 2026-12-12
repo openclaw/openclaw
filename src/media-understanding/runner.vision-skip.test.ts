@@ -430,7 +430,11 @@ it("does not pass the image server's authorization to a different model endpoint
   const describeImage = describeSentinel();
   const result = await runImage({
     cfg: imageConfig([{ provider: "ollama", model: "vision", capabilities: ["image"], baseUrl }]),
-    config: { baseUrl: "https://vision.example", headers: { Authorization: "Bearer vision-only" } },
+    config: {
+      baseUrl: "https://vision.example",
+      headers: { Authorization: "Bearer vision-only" },
+      request: { auth: { mode: "authorization-bearer", token: "vision-only" } },
+    },
     providerRegistry: imageRegistry(imageProvider("ollama", describeImage)),
   });
   expectImageOutput(result, "ollama", "vision");

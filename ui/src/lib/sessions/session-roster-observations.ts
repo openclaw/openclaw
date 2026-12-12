@@ -386,6 +386,12 @@ export function createSessionRosterObservations(
       };
       registeredRows.add(entry);
       return {
+        seed: (row: GatewaySessionRow) =>
+          stageManagedResults(
+            entry.scope,
+            () => undefined,
+            (candidate) => ({ row: candidate.target === entry.target ? row : candidate.row }),
+          ).notify(),
         current: () => (isCurrent(entry) ? entry.snapshot.row : null),
         sessionId: () => entry.snapshot.sessionId,
         hasObserved: () => entry.snapshot.hasObserved,

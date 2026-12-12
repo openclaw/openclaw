@@ -238,6 +238,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
     !params.requester &&
     (await adoptPausedSubagentRunForFollowUp({
       childSessionKey,
+      startedByPluginId: params.pluginId,
       sessionEntry,
       childAgentId: params.childAgentId,
       runId: params.runId,
@@ -274,6 +275,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
           workspaceDir: sessionEntry?.spawnedWorkspaceDir,
           cwd: sessionEntry?.spawnedCwd,
         }) ?? params.workspaceDir,
+      startedByPluginId: params.pluginId,
       ...(params.pluginId ? { label: `plugin:${params.pluginId}` } : {}),
       expectsCompletionMessage: params.requester !== undefined,
       spawnMode: "run",

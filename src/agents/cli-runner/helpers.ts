@@ -193,14 +193,13 @@ export async function buildCliAgentSystemPrompt(params: {
   });
 }
 
+export function findCliModelAlias(modelId: string, backend: CliBackendConfig): string | undefined {
+  return backend.modelAliases?.[modelId] || backend.modelAliases?.[modelId.toLowerCase()];
+}
+
 export function normalizeCliModel(modelId: string, backend: CliBackendConfig): string {
   const trimmed = modelId.trim();
-  if (!trimmed) {
-    return trimmed;
-  }
-  return (
-    backend.modelAliases?.[trimmed] || backend.modelAliases?.[trimmed.toLowerCase()] || trimmed
-  );
+  return (trimmed && findCliModelAlias(trimmed, backend)) || trimmed;
 }
 
 export function resolveSystemPromptUsage(params: {
@@ -402,10 +401,12 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     /** Run-owned snapshot already inspected by the input gate; never reload its source paths. */
     preparedImages?: ImageContent[];
+    structuredImages?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
+  images?: ImageContent[];
 }> {
   let prompt = params.prompt;
   const resolvedImages = params.preparedImages ?? (await loadCliPromptImages(params));
@@ -421,6 +422,9 @@ export async function prepareCliPromptImagePayload(
   }
   if (resolvedImages.length === 0) {
     return { prompt };
+  }
+  if (params.structuredImages) {
+    return { prompt, images: resolvedImages };
   }
   const imagePaths = await writeCliImages({
     backend: params.backend,

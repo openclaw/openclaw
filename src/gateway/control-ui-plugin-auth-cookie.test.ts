@@ -19,6 +19,7 @@ import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import {
   resolveControlUiPluginAuthCookieGrants,
   setControlUiPluginAuthCookie,
@@ -99,6 +100,7 @@ function issueCookie(
 function authorizeCookie(cookie: string, authGeneration = "generation") {
   return authorizeControlUiPluginCookieRequest(cookieRequest(cookie), {
     requestPath,
+    auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
     authGeneration,
   });
 }
@@ -112,7 +114,11 @@ it("does not let a signed plugin cookie replace tunnel membership authentication
       clientIp: "fd69:726f:6800::1",
     });
     expect(
-      authorizeControlUiPluginCookieRequest(req, { requestPath, authGeneration: "generation" }),
+      authorizeControlUiPluginCookieRequest(req, {
+        requestPath,
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
+        authGeneration: "generation",
+      }),
     ).toBeNull();
     // A tunnel request is never issued a cookie it could replay on ordinary ingress.
     const tunnelReq = cookieRequest("");

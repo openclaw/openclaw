@@ -183,11 +183,12 @@ it("reads a namespaced tab reference from the generic URL", () => {
   expect(pluginTabKey({ pluginId: "other", id: "logbook" })).not.toBe(pluginTabKey(ref));
 });
 
-it("gives Automations, Customize and Activity a sidebar section of their own", () => {
+it("gives Automations, Portals, Customize and Activity a sidebar section of their own", () => {
   expect(
     (
       [
         "cron",
+        "portals",
         "plugins",
         "skills",
         "skill-workshop",
@@ -199,6 +200,7 @@ it("gives Automations, Customize and Activity a sidebar section of their own", (
     ).map(sidebarSectionForRoute),
   ).toEqual([
     "automations",
+    "portals",
     "customize",
     "customize",
     "customize",
