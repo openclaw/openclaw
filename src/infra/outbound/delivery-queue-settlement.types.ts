@@ -1,5 +1,5 @@
 export type AckDeliveryOptions = {
-  confirmedDelivery?: true | { canonicalTo?: string; directDelivery?: true };
+  confirmedDelivery?: { canonicalTo?: string; directDelivery?: true };
   /** Caller holds a GC-visible recovery lease until its active adapter settles. */
   retainSpoolArtifacts?: boolean;
   /** An intentionally suppressed pre-send batch must not become a success receipt. */

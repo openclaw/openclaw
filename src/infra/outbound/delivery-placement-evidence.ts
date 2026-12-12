@@ -15,6 +15,7 @@ export function isConcreteDeliveryMessageId(value: unknown): value is string {
 
 type TransportContext = Readonly<Record<string, string | number | undefined>>;
 type RecordedPlacement = DeliveryPlacementEvidence & {
+  readonly invalidIdentity?: true;
   readonly transportContexts?: readonly TransportContext[];
   readonly preparedThreadId?: string | number | null;
 };
@@ -41,27 +42,21 @@ function placementApi(channel: string): PlacementApi | undefined {
 export function resolveDeliveryPlacementEvidence(
   placement: DeliveryPlacementEvidence | undefined,
   context: PlacementContext,
-  options?: { allowConversationRoute: true },
 ): PlacementProof | undefined {
   if (!placement) {
     return {};
   }
-  if (placement.invalid || placement.channels.some((channel) => channel !== context.channel)) {
+  const recorded: RecordedPlacement = placement;
+  if (
+    placement.invalid ||
+    recorded.invalidIdentity ||
+    placement.channels.some((channel) => channel !== context.channel)
+  ) {
     return undefined;
   }
   if (placement.targets.length === 0 && placement.threads.length === 0) {
     return {};
   }
-  if (!options?.allowConversationRoute) {
-    return placement.targets.every(
-      (target) =>
-        normalizeTargetForProvider(context.channel, target) ===
-        normalizeTargetForProvider(context.channel, context.to),
-    ) && placement.threads.every((thread) => thread === String(context.threadId ?? "").trim())
-      ? {}
-      : undefined;
-  }
-  const recorded: RecordedPlacement = placement;
   const preparedThreadId = recorded.preparedThreadId;
   const intended =
     context.threadId == null && preparedThreadId != null
@@ -85,7 +80,6 @@ export function resolveDeliveryPlacementEvidence(
           channel: context.channel,
           left: { to: intended.to, threadId: intended.threadId, transport: true },
           right: { to, threadId, transport: true },
-          allowMissingRightThread: placement.threads.length === 0,
         }) ??
         (normalizeTargetForProvider(context.channel, to) === expectedTarget &&
           String(threadId ?? "").trim() === String(intended.threadId ?? "").trim()),
@@ -97,10 +91,18 @@ export function resolveDeliveryPlacementEvidence(
 
 export function deliveryPlacementMatchesContext(
   placement: DeliveryPlacementEvidence | undefined,
-  context: PlacementContext,
-  options?: { allowConversationRoute: true },
+  context: { channel: string; to: string; threadId?: string | number | null },
 ): boolean {
-  return resolveDeliveryPlacementEvidence(placement, context, options) !== undefined;
+  const expectedTarget = normalizeTargetForProvider(context.channel, context.to);
+  return (
+    !placement ||
+    (!placement.invalid &&
+      placement.channels.every((channel) => channel === context.channel) &&
+      placement.targets.every(
+        (target) => normalizeTargetForProvider(context.channel, target) === expectedTarget,
+      ) &&
+      placement.threads.every((thread) => thread === String(context.threadId ?? "").trim()))
+  );
 }
 
 /** One logical payload retains every observation before adapter/user callbacks can mutate it. */
@@ -109,6 +111,7 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
   const targets = new Set<string>();
   const threads = new Set<string>();
   let invalid = false;
+  let invalidIdentity = false;
   const transportContexts: TransportContext[] = [];
   return {
     observe(result: OutboundDeliveryResult) {
@@ -143,7 +146,7 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
         }
         invalid ||= record.outcome === "not_sent";
         if (typeof record.messageId === "string" && record.messageId.trim()) {
-          invalid ||= !isConcreteDeliveryMessageId(record.messageId);
+          invalidIdentity ||= !isConcreteDeliveryMessageId(record.messageId);
         }
         if (record.channel !== undefined) {
           if (typeof record.channel === "string") {
@@ -159,7 +162,8 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
             invalid ||=
               !source ||
               source.outcome === "not_sent" ||
-              !isConcreteDeliveryMessageId(source.messageId);
+              typeof source.messageId !== "string" ||
+              !source.messageId.trim();
           }
           pending.push(...record.sourceResults);
         }
@@ -174,12 +178,16 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
           Array.isArray(record.platformMessageIds) &&
           (!Array.isArray(record.parts) || record.parts.length === 0)
         ) {
-          invalid ||= record.platformMessageIds.some((id) => !isConcreteDeliveryMessageId(id));
+          invalidIdentity ||= record.platformMessageIds.some(
+            (id) => !isConcreteDeliveryMessageId(id),
+          );
         }
         if (Array.isArray(record.parts)) {
-          invalid ||= record.parts.some(
-            (part) => !part || !isConcreteDeliveryMessageId(part.platformMessageId),
-          );
+          for (const part of record.parts) {
+            invalid ||=
+              !part || typeof part.platformMessageId !== "string" || !part.platformMessageId.trim();
+            invalidIdentity ||= !part || !isConcreteDeliveryMessageId(part.platformMessageId);
+          }
         }
         pending.push(record.receipt, record.raw, record.parts);
       }
@@ -191,6 +199,9 @@ export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
         threads: Object.freeze([...threads]),
         invalid,
       };
+      if (invalidIdentity) {
+        Object.defineProperty(snapshot, "invalidIdentity", { value: true, enumerable: false });
+      }
       if (transportContexts.length) {
         Object.defineProperty(snapshot, "transportContexts", {
           value: Object.freeze([...transportContexts]),

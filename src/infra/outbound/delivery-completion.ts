@@ -314,9 +314,7 @@ export function resolveConfirmedDeliveryEvidence(
           captureDeliveryPlacementEvidence(result, destination.channel),
         );
     for (const placement of placements) {
-      const proof = resolveDeliveryPlacementEvidence(placement, destination, {
-        allowConversationRoute: true,
-      });
+      const proof = resolveDeliveryPlacementEvidence(placement, destination);
       if (
         !proof ||
         (canonicalTo !== undefined &&

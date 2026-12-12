@@ -206,17 +206,15 @@ describe("automation results after an ambiguous transport failure", () => {
     "startup-before-ack",
     "ack-before-startup",
     "legacy",
-    "pruned",
     "newer-pruned",
     "removed",
-    "lost-ack-reply",
-    "physical-custody",
     "inline-recovery",
   ] as const)("settles only its own live run without replay: %s", async (ordering) => {
     const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
     const otherStore = path.join(fixtures.tmpDir(), "other-cron", "jobs.json");
     const startedAt = Date.now();
     const startup = ordering.includes("startup") || ordering === "legacy";
+    const combined = ordering === "startup-before-ack";
     const legacy = ordering === "legacy";
     const ackFirst = ordering === "ack-before-startup" || legacy;
     job.agentId = "main";
@@ -235,11 +233,10 @@ describe("automation results after an ambiguous transport failure", () => {
           lastDeliveryError: "Destination unavailable",
         };
     await saveCronStore(storePath, { version: 1, jobs: [job] });
-    if (ordering === "physical-custody") {
+    if (combined) {
       await saveCronStore(otherStore, { version: 1, jobs: [structuredClone(job)] });
     }
-    const otherBefore =
-      ordering === "physical-custody" ? await loadCronStore(otherStore) : undefined;
+    const otherBefore = combined ? await loadCronStore(otherStore) : undefined;
     const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
     if (startup) {
       job.state.runningReceiptId = handle.receiptId;
@@ -247,9 +244,11 @@ describe("automation results after an ambiguous transport failure", () => {
     }
     const fence = receiptFence(handle);
     const foreignStateDir = path.join(fixtures.tmpDir(), "foreign-state");
-    if (ordering === "physical-custody") {
+    let foreignBefore: Awaited<ReturnType<typeof loadCronStore>> | undefined;
+    if (combined) {
       vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
       await saveCronStore(storePath, { version: 1, jobs: [job] });
+      foreignBefore = await loadCronStore(storePath);
       vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
       fence.beforeAttempt = async () => {
         vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
@@ -269,13 +268,14 @@ describe("automation results after an ambiguous transport failure", () => {
     if (!startup) {
       await finishCronRunReceiptAsync({ handle, status: "error", finishedAtMs: startedAt + 1 });
     }
-    if (ordering.endsWith("pruned")) {
+    const pruneReceipt = async () => {
+      const newerStartedAt = Date.now();
       for (let offset = 1; offset <= 65; offset++) {
-        const newer = claimCronRunReceiptForTest(storePath, job, startedAt + offset);
+        const newer = claimCronRunReceiptForTest(storePath, job, newerStartedAt + offset);
         await finishCronRunReceiptAsync({
           handle: newer,
           status: "ok",
-          finishedAtMs: startedAt + offset + 1,
+          finishedAtMs: newerStartedAt + offset + 1,
         });
       }
       expect(
@@ -287,11 +287,12 @@ describe("automation results after an ambiguous transport failure", () => {
             .where("receipt_id", "=", handle.receiptId),
         ).rows,
       ).toEqual([]);
-      if (ordering === "newer-pruned") {
-        job.state.lastRunAtMs = startedAt + 1000;
-        job.state.lastDeliveryError = "Newer run failed";
-        await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
-      }
+    };
+    if (ordering === "newer-pruned") {
+      await pruneReceipt();
+      job.state.lastRunAtMs = startedAt + 1000;
+      job.state.lastDeliveryError = "Newer run failed";
+      await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
     } else if (ordering === "removed") {
       await saveCronStore(storePath, { version: 1, jobs: [] });
     }
@@ -302,8 +303,13 @@ describe("automation results after an ambiguous transport failure", () => {
     try {
       const before = ackFirst ? undefined : await cron.readJob(job.id);
       const historyBefore = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
-      if (ordering === "startup-before-ack") {
+      if (combined) {
         expect(historyBefore).toMatchObject([{ status: "failed" }]);
+        await pruneReceipt();
+        expect((await cron.readJob(job.id))?.state.lastDeliveryStatus).toBe("unknown");
+      }
+      if (ordering === "inline-recovery") {
+        expect(before?.state.lastDeliveryStatus).toBe("unknown");
       }
       vi.setSystemTime(Date.now() + 600_001);
       const recover = () =>
@@ -313,7 +319,7 @@ describe("automation results after an ambiguous transport failure", () => {
           deliver: deliverOutboundPayloadsInternal,
           log: { info() {}, warn() {}, error() {} },
         });
-      if (ordering === "lost-ack-reply") {
+      if (combined) {
         const [pending] = await loadPendingDeliveries(fixtures.tmpDir());
         if (!pending) {
           throw new Error("Expected the native pending delivery");
@@ -365,10 +371,10 @@ describe("automation results after an ambiguous transport failure", () => {
           startup ? "cron: job interrupted by gateway restart" : "Execution interrupted",
         );
       }
-      if (ordering === "physical-custody") {
+      if (combined) {
         expect(await loadCronStore(otherStore)).toEqual(otherBefore);
         vi.stubEnv("OPENCLAW_STATE_DIR", foreignStateDir);
-        expect((await loadCronStore(storePath)).jobs[0]?.state).toEqual(job.state);
+        expect(await loadCronStore(storePath)).toEqual(foreignBefore);
         vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
       }
       expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);

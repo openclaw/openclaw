@@ -168,17 +168,17 @@ describe("delivery result reconciliation", () => {
 });
 
 it.each([
-  ["parts", "", false],
-  ["parts", "second", false],
-  ["parts", "unknown", false],
-  ["id-list", "suppressed", true],
-  ["primary", "unknown", true],
-  ["id-list", " ", true],
-  ["id-list", "second", false],
-  ["primary", "second", "clear"],
+  ["parts", "", false, false],
+  ["parts", "second", false, true],
+  ["parts", "unknown", false, true],
+  ["id-list", "suppressed", true, true],
+  ["primary", "unknown", true, true],
+  ["id-list", " ", true, true],
+  ["id-list", "second", false, true],
+  ["primary", "second", "clear", true],
 ] as const)(
   "confirms every aggregate physical ID (%s, %s, observer mutation=%s)",
-  async (representation, messageId, mutate) => {
+  async (representation, messageId, mutate, defaultPlacementValid) => {
     let confirmed: boolean | undefined;
     const aggregate = {
       channel: "line",
@@ -194,6 +194,7 @@ it.each([
             }),
     };
     let invalid: boolean | undefined;
+    let defaultMatches: boolean | undefined;
     await deliver(() => ({ sendText: async () => aggregate }), {
       onDeliveryResult: mutate
         ? () => {
@@ -211,6 +212,10 @@ it.each([
           return;
         }
         invalid = outcome.reportedPlacement?.invalid;
+        defaultMatches = deliveryPlacementMatchesContext(outcome.reportedPlacement, {
+          channel: "line",
+          to: "recipient",
+        });
         confirmed = Boolean(
           resolveConfirmedDeliveryEvidence(
             { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] },
@@ -221,7 +226,8 @@ it.each([
     });
     const hasIdentity = Boolean(messageId.trim() && !["unknown", "suppressed"].includes(messageId));
     expect(confirmed).toBe(hasIdentity);
-    expect(invalid).toBe(!hasIdentity);
+    expect(invalid).toBe(!defaultPlacementValid);
+    expect(defaultMatches).toBe(defaultPlacementValid);
   },
 );
 

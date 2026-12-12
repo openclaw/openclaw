@@ -128,7 +128,7 @@ export function ackDeliveryInDatabase(
         hasExpectedClaim && options?.suppressCompletionReceipt !== true
           ? options?.confirmedDelivery
           : undefined;
-      const canonicalTo = typeof positive === "object" ? positive.canonicalTo : undefined;
+      const canonicalTo = positive?.canonicalTo;
       const custody = current.cronRunReceipt;
       const cronRunReceipt =
         positive && custody
@@ -143,9 +143,7 @@ export function ackDeliveryInDatabase(
               ...(custody.scheduleActivatedAtMs !== undefined
                 ? { scheduleActivatedAtMs: custody.scheduleActivatedAtMs }
                 : {}),
-              ...(typeof positive === "object" && positive.directDelivery
-                ? { directDelivery: true as const }
-                : {}),
+              ...(positive.directDelivery ? { directDelivery: true as const } : {}),
               ...(typeof canonicalTo === "string" && canonicalTo !== current.to
                 ? { resolvedTarget: { requestedTo: current.to, canonicalTo } }
                 : {}),

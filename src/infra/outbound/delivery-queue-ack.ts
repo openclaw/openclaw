@@ -54,13 +54,12 @@ export async function ackDelivery(
   const capturedOptions: AckDeliveryOptions | undefined = options
     ? {
         retainSpoolArtifacts: options.retainSpoolArtifacts,
-        confirmedDelivery:
-          typeof options.confirmedDelivery === "object"
-            ? {
-                canonicalTo: options.confirmedDelivery.canonicalTo,
-                directDelivery: options.confirmedDelivery.directDelivery,
-              }
-            : options.confirmedDelivery,
+        confirmedDelivery: options.confirmedDelivery
+          ? {
+              canonicalTo: options.confirmedDelivery.canonicalTo,
+              directDelivery: options.confirmedDelivery.directDelivery,
+            }
+          : undefined,
         suppressCompletionReceipt: options.suppressCompletionReceipt,
         ...("expectedPlatformSendAttemptId" in options
           ? { expectedPlatformSendAttemptId: options.expectedPlatformSendAttemptId }
