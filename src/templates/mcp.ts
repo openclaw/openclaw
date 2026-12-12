@@ -1,5 +1,4 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { setConfiguredMcpServer, unsetConfiguredMcpServer } from "../agents/mcp-config-mutation.js";
 import { withMcpLifecycleLease } from "../agents/mcp-lifecycle-lease.js";
 import { migrateLegacyConfiguredMcpServer } from "../config/mcp-config-normalize.js";
@@ -25,23 +24,6 @@ function mcpServerFromActionDetails(
 // config retired for `requestTimeoutMs` and `connectionTimeoutMs`.
 export function digestTemplateMcpServer(server: Record<string, unknown>): string {
   return digestTemplateValue(migrateLegacyConfiguredMcpServer(server));
-}
-
-export function templateMcpServerConfig(
-  server: TemplateMcpServer,
-  existing?: Record<string, unknown>,
-) {
-  if (!("headerInputs" in server) || !server.headerInputs) {
-    return migrateLegacyConfiguredMcpServer(server);
-  }
-  const { headerInputs, ...declaration } = server;
-  const local = isRecord(existing?.headers) ? existing.headers : {};
-  return migrateLegacyConfiguredMcpServer({
-    ...declaration,
-    headers: Object.fromEntries(
-      headerInputs.map((name) => [name, Object.hasOwn(local, name) ? local[name] : ""]),
-    ),
-  });
 }
 
 export function templateMcpServerCollisionMessage(name: string): string {
@@ -81,8 +63,7 @@ export async function installTemplateMcpServersStateless(
       }
       // `listed.mcpServers` has `${VAR}` references substituted; a manifest keeps them.
       const configured = listed.authoredConfig?.mcp?.servers?.[action.id];
-      const targetConfig = templateMcpServerConfig(server, configured);
-      const configDigest = digestTemplateValue(targetConfig);
+      const configDigest = digestTemplateMcpServer(server);
       if (configured && digestTemplateMcpServer(configured) !== configDigest) {
         throw new Error(
           `MCP server ${JSON.stringify(action.id)} already exists with different configuration.`,
@@ -105,7 +86,7 @@ export async function installTemplateMcpServersStateless(
       if (!configured) {
         const result = await setConfiguredMcpServer({
           name: action.id,
-          server: targetConfig,
+          server: migrateLegacyConfiguredMcpServer(server),
           createOnly: true,
           skipLifecycleLease: true,
           assertCurrent,

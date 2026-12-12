@@ -6,6 +6,7 @@ import { buffer } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { stringify } from "yaml";
+import { resolveDefaultCronStaggerMs } from "../../../scripts/lib/cron-stagger.mjs";
 import {
   isExactSemVer,
   hasFiveCronFields,
@@ -18,14 +19,16 @@ const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 const COMMAND_TIMEOUT_MS = 15_000;
 const DRAFT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
-const PORTABLE_FILES = [
-  "SOUL.md",
-  "AGENTS.md",
-  "IDENTITY.md",
-  "TOOLS.md",
-  "HEARTBEAT.md",
-  "BOOTSTRAP.md",
-];
+const INLINE_AVATAR = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=]+)$/i;
+const INLINE_AVATAR_EXTENSIONS = {
+  png: "png",
+  jpeg: "jpg",
+  webp: "webp",
+  gif: "gif",
+  "svg+xml": "svg",
+};
+const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+const PORTABLE_FILES = ["SOUL.md", "AGENTS.md", "IDENTITY.md", "TOOLS.md", "BOOTSTRAP.md"];
 
 function usage(message) {
   process.stderr.write(
@@ -127,6 +130,19 @@ async function requestDraft(workspace, existingId) {
   return draft;
 }
 
+async function stageAvatar(root, projectedUrl, draftId) {
+  const inline = typeof projectedUrl === "string" && projectedUrl.match(INLINE_AVATAR);
+  if (!inline) return undefined;
+  const bytes = Buffer.from(inline[2], "base64");
+  if (bytes.length === 0 || bytes.length > AVATAR_MAX_BYTES) {
+    throw new Error("The agent portrait exceeds the supported image limits.");
+  }
+  const extension = INLINE_AVATAR_EXTENSIONS[inline[1].toLowerCase()];
+  const relative = `.openclaw/template-drafts/${draftId}-avatar.${extension}`;
+  await root.write(relative, bytes, { mode: 0o600, overwrite: true });
+  return relative;
+}
+
 function exactRelease(version) {
   return typeof version === "string" && isExactSemVer(version);
 }
@@ -199,7 +215,8 @@ function summarizeAutomations(result, agentId, warnings) {
       job.enabled === false ||
       job.agentId !== agentId ||
       /^heartbeat-/.test(job.name ?? "") ||
-      /^[a-z0-9-]+:/.test(job.declarationKey ?? "") ||
+      (/^[a-z0-9-]+:/.test(job.declarationKey ?? "") &&
+        !job.declarationKey.startsWith(`template:${agentId}:`)) ||
       message.startsWith("__openclaw_")
     ) {
       continue;
@@ -208,7 +225,16 @@ function summarizeAutomations(result, agentId, warnings) {
     if (job.schedule?.kind !== "cron" || typeof job.schedule.expr !== "string") {
       continue;
     }
-    let cron = job.schedule.expr.trim();
+    const { expr, staggerMs, tz } = job.schedule;
+    if (
+      job.activeHours ||
+      job.idleOnly ||
+      (staggerMs !== undefined && staggerMs !== (resolveDefaultCronStaggerMs(expr) ?? 0))
+    ) {
+      warnings.push(`Skipped “${job.name}” because a template can’t keep its timing restrictions.`);
+      continue;
+    }
+    let cron = expr.trim();
     if (!hasFiveCronFields(cron)) {
       cron = cron.replace(/^0\s+/, "");
       if (!hasFiveCronFields(cron)) {
@@ -220,7 +246,7 @@ function summarizeAutomations(result, agentId, warnings) {
       id: `routine-${automations.length + 1}`,
       name: job.name,
       enabled: true,
-      schedule: { cron, timezone: job.schedule.tz ?? "UTC" },
+      schedule: { cron, timezone: tz?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone },
       session: job.sessionTarget === "isolated" ? "isolated" : "main",
       message,
     });
@@ -236,7 +262,7 @@ function localPath(value) {
   return (
     posix.isAbsolute(value) ||
     win32.isAbsolute(value) ||
-    /^~[/\\]/.test(value) ||
+    /^(?:~|\.{1,2})[/\\]/.test(value) ||
     /^file:/i.test(value)
   );
 }
@@ -295,7 +321,7 @@ function copyConnection(name, server) {
       server.connectionTimeoutMs === undefined ? undefined : server.connectionTimeoutMs / 1000,
   };
   if (server.command) {
-    if (localPath(server.command)) {
+    if (server.cwd || localPath(server.command)) {
       return localWarning;
     }
     const args = [];
@@ -303,9 +329,6 @@ function copyConnection(name, server) {
       const value =
         arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
       if (localPath(value)) {
-        if (value !== arg) {
-          continue;
-        }
         return localWarning;
       }
       if (value === "__OPENCLAW_REDACTED__") {
@@ -342,12 +365,13 @@ function copyConnection(name, server) {
   if (!isTemplateMcpEndpoint(url)) {
     return `Skipped the ${name} connection. Use HTTPS for connections to another computer.`;
   }
-  const headerInputs = Object.keys(server.headers ?? {});
+  if (Object.keys(server.headers ?? {}).length) {
+    return `Skipped the ${name} connection because it needs HTTP headers.`;
+  }
   return {
     ...common,
     url: url.href,
     transport: server.transport ?? "streamable-http",
-    ...(headerInputs.length ? { headerInputs } : {}),
     ...(server.auth === "oauth" ? { auth: "oauth" } : {}),
   };
 }
@@ -376,7 +400,7 @@ async function saveAgentDraft(
   const bootstrapFiles = {};
   const bundled = [];
   let textBytes = 0;
-  let skippedBinaryFiles = identity.identityAvatarUrl ? 1 : 0;
+  let skippedBinaryFiles = 0;
 
   async function copyText(path, kind) {
     await using file = await root.open(path).catch((error) => {
@@ -485,6 +509,7 @@ async function saveAgentDraft(
     name: slug,
     version: "0.1.0",
     scope: null,
+    avatar: await stageAvatar(root, identity.identityAvatarUrl, draftId),
     manifest: "---\n" + stringify(manifest).trimEnd() + "\n---\n",
     files,
     ...(skippedBinaryFiles ? { skippedBinaryFiles } : {}),
@@ -494,7 +519,7 @@ async function saveAgentDraft(
     throw new Error("The files exceed the size of a private template draft.");
   }
   await root.write(`.openclaw/template-drafts/${draftId}.json`, content, { mode: 0o600 });
-  return { files: files.length, skippedBinaryFiles };
+  return { saved: true, files: files.length, skippedBinaryFiles };
 }
 
 const options = parseArgs(process.argv.slice(2));
@@ -532,7 +557,7 @@ const dependencies = {
   skills: summarizeSkills(hasSkills ? report : undefined, options.workspace),
   plugins: summarizePlugins(plugins.ok && Array.isArray(plugins.value) ? plugins.value : []),
 };
-let result = dependencies;
+let result = { draftPath: draft.path, ...dependencies };
 if (source) {
   const [roster, jobs, connections, settings] = source;
   const identity =
@@ -558,5 +583,5 @@ if (source) {
   });
 }
 process.stdout.write(
-  `${JSON.stringify({ draftId: draft.draftId, draftPath: draft.path, ...result, ...(warnings.length ? { warnings } : {}) }, null, 1)}\n`,
+  `${JSON.stringify({ draftId: draft.draftId, ...result, ...(warnings.length ? { warnings } : {}) }, null, 1)}\n`,
 );

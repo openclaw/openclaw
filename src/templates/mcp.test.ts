@@ -100,17 +100,6 @@ it("drops the ref of an MCP server whose write never committed", async () => {
   expect(await configured("fixture")).toBeUndefined();
 });
 
-it("leaves a new header blank and reuses the recipient's configured value on another Add", async () => {
-  const connection = { url: "https://notes.example.test/mcp", transport: "streamable-http" };
-  const plan = fixturePlan(["notes"], { ...connection, headerInputs: ["Authorization"] });
-  await installTemplateMcpServersStateless(plan, { refs: [] });
-  expect((await configured("notes"))?.headers).toEqual({ Authorization: "" });
-  const headers = { Authorization: "fixture-recipient-value" };
-  await mcpConfigInternal.set({ name: "notes", server: { ...connection, headers } });
-  await installTemplateMcpServersStateless(plan, { refs: [] });
-  expect((await configured("notes"))?.headers).toEqual(headers);
-});
-
 it("matches a ${VAR} server by its declaration once the variable is set", async () => {
   vi.stubEnv("FIXTURE_MCP_TOKEN", "synthetic-token");
   vi.stubEnv("OTHER_FIXTURE_MCP_TOKEN", "synthetic-token");

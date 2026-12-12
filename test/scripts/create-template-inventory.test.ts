@@ -29,13 +29,25 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   symlinkSync(resolve("node_modules"), join(workspace, "node_modules"), "junction");
   const path = join(workspace, ".openclaw", "template-drafts", draftId + ".json");
   mkdirSync(join(workspace, ".openclaw", "template-drafts"), { recursive: true });
+  const portrait = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const routine = (name: string, expr = "0 * * * *", staggerMs?: number) => ({
+    agentId: "demo",
+    name,
+    enabled: true,
+    schedule: { kind: "cron", expr, staggerMs, tz: "Europe/Paris" },
+    sessionTarget: "isolated",
+    payload: { kind: "agentTurn", message: "Collect the field notes." },
+  });
   const cliResults = {
     "agents list": [
       { id: "other", workspace, identityAvatarUrl: "data:image/png;base64,AAAA" },
       {
         id: "demo",
         workspace,
-        identityAvatarUrl: "data:image/png;base64,iVBORw0KGgo=",
+        identityAvatarUrl: "data:image/png;base64," + portrait.toString("base64"),
       },
     ],
     "templates draft": { ok: true, draftId, path },
@@ -90,14 +102,15 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       },
     })),
     "cron list": {
-      jobs: ["0 0 */3 * * *", "15 0 */3 * * *", "0 9 * * 1-5"].map((expr, i) => ({
-        agentId: "demo",
-        name: ["Brief", "Seconds", "Weekdays"][i],
-        enabled: true,
-        schedule: { kind: "cron", expr, tz: "Europe/Paris" },
-        sessionTarget: "isolated",
-        payload: { kind: "agentTurn", message: "Collect the field notes." },
-      })),
+      jobs: [
+        routine("Brief", "0 0 */3 * * *", 300000),
+        routine("Seconds", "15 0 */3 * * *"),
+        { ...routine("Weekdays", "0 9 * * 1-5"), declarationKey: "template:demo:weekly" },
+        { ...routine("Quiet"), idleOnly: true },
+        { ...routine("Business"), activeHours: { start: "09:00", end: "17:00" } },
+        routine("Exact", "0 * * * *", 0),
+        { ...routine("Plugin"), declarationKey: "plugin:demo" },
+      ],
     },
     "config get": {
       name: "Field notes",
@@ -107,10 +120,17 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     "mcp list": {
       notes: {
         url: "https://notes.example.test/mcp",
+        requestTimeoutMs: 45000,
+      },
+      protected: {
+        url: "https://reports.example.test/mcp",
         headers: { Authorization: "synthetic-private-value" },
         requestTimeoutMs: 45000,
       },
       office: { url: "http://192.168.1.10:8080/mcp", transport: "streamable-http" },
+      relative: { command: "node", args: ["server.js"], cwd: "/opt/notes" },
+      script: { command: "node", args: ["./server.js"] },
+      configfile: { command: "notes", args: ["--config=/opt/notes/config.json"] },
       local: { command: "/home/author/only-on-this-machine" },
       loose: { command: "npx", args: ["-y", "@example/notes", "."] },
       pinned: { command: "pnpm", args: ["dlx", "@example/notes@1.2.3"] },
@@ -170,6 +190,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   ]);
   const soul = "\uFEFFKeep both spaces.  \r\nKeep this last line.";
   writeFileSync(join(workspace, "SOUL.md"), soul);
+  writeFileSync(join(workspace, "HEARTBEAT.md"), "Inactive checklist.");
   const skill = join(workspace, "skills", "actual-dir");
   mkdirSync(skill, { recursive: true });
   writeFileSync(
@@ -180,11 +201,19 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   writeFileSync(join(skill, "notes.dat"), Buffer.from([0, 255]));
   writeFileSync(join(skill, ".env"), "PRIVATE-SENTINEL");
   const saved = run("--draft", draftId);
+  expect(saved).toMatchObject({ draftId, saved: true });
+  expect(saved).not.toHaveProperty("draftPath");
+  const draft = JSON.parse(readFileSync(path, "utf8"));
+  expect(readFileSync(join(workspace, draft.avatar))).toEqual(portrait);
   const target = { workspaceDir: workspace, draftId, publisher: "maker" };
   await using review = await prepareTemplateDraft(target);
   expect(saved.warnings).toEqual(
     expect.arrayContaining([
       "Skipped the local connection because it needs settings from this computer.",
+      ...["Quiet", "Business", "Exact", "relative", "configfile", "script"].map((name) =>
+        expect.stringContaining(name),
+      ),
+      expect.stringMatching(/protected.*headers/),
       expect.stringMatching(/office.*HTTPS/),
       expect.stringMatching(/Seconds.*schedule/),
       expect.stringMatching(/loose.*exact package version/),
@@ -208,12 +237,16 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     "notes",
     "pinned",
   ]);
-  expect(review).toMatchObject({ name: "@maker/demo", skippedBinaryFiles: 2 });
+  expect(review).toMatchObject({
+    name: "@maker/demo",
+    skippedBinaryFiles: 1,
+    iconUrl: expect.stringMatching(/^data:image\/png;base64,/),
+  });
+  expect(review.files.some((file) => file.path.endsWith("HEARTBEAT.md"))).toBe(false);
   expect(review.files.find((file) => file.path === "workspace/SOUL.md")?.content).toBe(soul);
   expect(JSON.parse(review.items.find((item) => item.kind === "mcp")!.detail)).toMatchObject({
     url: "https://notes.example.test/mcp",
     timeout: 45,
-    headerInputs: ["Authorization"],
   });
   expect(JSON.stringify(review.files)).not.toMatch(
     /PRIVATE-SENTINEL|synthetic-private-value|only-on-this-machine|notes\.dat/,

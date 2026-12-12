@@ -106,11 +106,13 @@ investigating an unsuccessful import.
 
 Choose **Create template** from an agent’s sidebar menu, or ask the agent to save itself as a template. OpenClaw prepares a private draft in the same conversation. Review requires an administrator connection and a workspace on the Gateway host.
 
-The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files and script execute permissions. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files, including portraits. Check the copied text for personal details before publishing.
+The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files and script execute permissions. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files. The agent’s portrait goes through the existing image review described below. Check the copied text for personal details before publishing.
 
-Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries and HTTP headers carry names for the recipient to fill in. OpenClaw omits host paths and tells you when it skips a connection that requires a local path, a package without an exact version, or plain HTTP outside the local computer.
+Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries carry names for the recipient to fill in. Connections that require HTTP headers are skipped with a warning. OpenClaw omits host paths and tells you when it skips a connection that requires a local path, a package without an exact version, or plain HTTP outside the local computer.
 
-Templates use five-field cron schedules. Create template drops a leading seconds field of `0`, which keeps the same run time. It tells you when it skips a schedule it can’t preserve.
+**Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it skips a routine with active hours, an idle-only requirement, a custom delay or an unsupported schedule.
+
+Templates use five-field cron schedules. A leading seconds field of `0` can be removed without changing the clock time. The draft records the schedule’s time zone, falling back to the source host’s zone. **Add** uses the adding device’s time zone when available. A 9 a.m. routine runs at 9 a.m. there.
 
 For Coding, Messaging and Full profiles without an explicit allowlist, **Create template** lists the built-in tools by name. The copy keeps explicit additions, denials and workspace-only file access. The receiving host still applies its own tool policy.
 
@@ -138,9 +140,7 @@ A described Template includes the files authored for that proposal. Known privat
 credential-like text are rejected. Review the remaining text for personal facts
 and private context.
 
-An authored proposal may also name a
-single image in the agent's workspace, and review then shows that image on the
-card in place of the generic artwork. The image file itself is not copied.
+Review shows the agent’s local or embedded portrait on the card. OpenClaw never fetches a remote portrait. The original image stays on the source computer.
 OpenClaw decodes it and writes a new PNG, at most 512 pixels on its longer side
 and 512 KiB, so metadata stored in the original file is not published. That PNG
 is the package's `assets/icon.png`, which ClawHub uses as the Template's listing
@@ -318,7 +318,7 @@ automations:
     message: Summarize active incidents.
 ```
 
-A `workspace.files` entry can mark a script executable on the new agent:
+A `workspace.files` entry can mark a script executable on the new agent. Older strict readers reject templates that use this optional field.
 
 ```yaml
 workspace:
@@ -358,7 +358,7 @@ apply `delivery`. To post a summary to a channel, configure delivery in the
 automation's settings after Add. Previously added jobs keep their saved session
 target; change those in the automation's settings if needed.
 
-Environment entries use unresolved references such as `API_KEY: "${API_KEY}"`. A remote connection lists header names in `headerInputs`, for example `headerInputs: [Authorization]`. Add leaves a new header blank. Fill in the value under **Settings → MCP** before enabling automations that depend on it.
+Environment values remain unresolved references; never package credentials.
 Shared plugins and MCP servers must match existing declarations exactly or Add
 reports the conflict without replacing them. An MCP server's `timeout` and
 `connectTimeout` are in seconds; Add stores and compares them as
@@ -367,7 +367,7 @@ trust warnings require explicit consent. Automations are assigned to the new age
 If a declared plugin still needs setup, a referenced environment variable is
 missing, or an OAuth MCP server is not authorized, Add creates the declared
 automations disabled. Their schedules, prompts, and imported scratch stay intact.
-Fill in any missing connection headers or connect the requirement through its ordinary plugin or MCP controls, then enable
+Connect the requirement through its ordinary plugin or MCP controls, then enable
 the jobs through the agent's automation controls; Add does not create substitute
 routines or automatically enable disabled jobs later.
 

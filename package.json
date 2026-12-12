@@ -458,6 +458,7 @@
     "scripts/lib/bun-cli-launcher.mjs",
     "scripts/lib/openclaw-bun.json",
     "scripts/lib/javascript-statements.mjs",
+    "scripts/lib/cron-stagger.mjs",
     "scripts/lib/template-portability.mjs",
     "scripts/install-cli.sh",
     "scripts/install-policy.sh",

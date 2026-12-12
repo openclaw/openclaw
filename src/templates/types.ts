@@ -167,7 +167,6 @@ export type TemplateAddCapabilityChange = {
 
 export type TemplateLocalPrerequisite =
   | { kind: "environment"; mcpServer: string; name: string }
-  | { kind: "mcp-header"; mcpServer: string; name: string }
   | { kind: "oauth"; mcpServer: string }
   | {
       kind: "plugin-setup";
