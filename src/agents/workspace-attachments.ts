@@ -56,6 +56,7 @@ export async function prepareWorkspaceAttachments(
     },
   };
   const paths = new Map<string, string>();
+  const unavailable: string[] = [];
   for (const fact of turn.media ?? []) {
     assertCurrent();
     const ref = resolveMediaFactLocalRef(fact);
@@ -72,18 +73,23 @@ export async function prepareWorkspaceAttachments(
     }
     // Inbound store and channel remote-cache only, not arbitrary workspace files.
     const maxBytes = resolveStagedInputMaxBytes(turn.config ?? {});
-    const data = await readLocalMediaFile(source, [getMediaDir()], { maxBytes }).catch(
-      (error: unknown) => {
-        if (error instanceof FsSafeError && error.code === "too-large") {
-          throw new FsSafeError(
-            "too-large",
-            `${path.basename(fact.fileName?.trim() || source)} is larger than the ${formatMediaSize(maxBytes)} limit for files copied to a remote workspace; send a smaller file, or an operator can raise agents.defaults.mediaMaxMb`,
-            { cause: error },
-          );
-        }
+    let data: Buffer;
+    try {
+      data = await readLocalMediaFile(source, [getMediaDir()], { maxBytes });
+    } catch (error) {
+      const sizeBytes =
+        error instanceof FsSafeError && error.code === "too-large"
+          ? error.details?.sizeBytes
+          : undefined;
+      if (turn.requirePreparation || typeof sizeBytes !== "number") {
         throw error;
-      },
-    );
+      }
+      paths.set(source, "");
+      unavailable.push(
+        `[media unavailable: ${path.basename(fact.fileName?.trim() || source)} (${formatMediaSize(sizeBytes)}) is larger than the ${formatMediaSize(maxBytes)} limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`,
+      );
+      continue;
+    }
     assertCurrent();
     const directory = stagedInputDirectory(createHash("sha256").update(source).digest("hex"));
     await ensureStagedInputDirectory(root, directory, signal);
@@ -102,7 +108,9 @@ export async function prepareWorkspaceAttachments(
     paths.set(source, remotePath);
   }
   assertCurrent();
-  return paths.size
-    ? [...paths.values()].map((file) => `[media attached: ${file}]`).join("\n")
-    : undefined;
+  const lines = [
+    ...[...paths.values()].filter(Boolean).map((file) => `[media attached: ${file}]`),
+    ...unavailable,
+  ];
+  return lines.length ? lines.join("\n") : undefined;
 }
