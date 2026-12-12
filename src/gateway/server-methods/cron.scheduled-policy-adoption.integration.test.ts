@@ -48,6 +48,7 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import * as plugins from "../../plugins/runtime.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -58,6 +59,7 @@ import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { mintCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronAuthenticatedChannelRequester } from "../cron-creator-authority-grant.types.js";
 import { captureCronJobTurnTarget } from "../cron-job-turn-target.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { callCron, createHistoryJob, createReadService } from "./cron-read.test-support.js";
@@ -188,7 +190,13 @@ function createFixture() {
 
 it("lets a channel owner resume and reschedule only a currently authorized job", async () => {
   const { storePath, service, context, makeJob } = createFixture();
-  const { snapshot } = createTestCronOperatorSource(sessionKey).source;
+  const author = await recoveryFixture(
+    expectDefined(stateDir, "test state"),
+    ensureProfileForEmail("automation-author@example.test").id,
+    { context, config: cfg },
+  );
+  author.client.internal = { ...author.client.internal, operatorAccessAuthority: null };
+  const { snapshot } = author;
   const job = await service.add(makeJob({ enabled: false, owner: undefined }), {
     operatorSource: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "run", snapshot },
   });
@@ -222,6 +230,39 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     const source = expectDefined(paused.jobs[0]?.operatorSource, "saved sign-in");
     source.executionRevision = "retained-stale-execution";
     await saveCronStore(storePath, paused);
+    const pausedJob = expectDefined(paused.jobs[0], "paused job");
+    const sourceConversation = {
+      sessionKey,
+      sessionId: "reset-parent",
+      lifecycleRevision: "reset",
+    };
+    const captureRuntimeAuthority = vi.fn(() => ({
+      version: 1 as const,
+      runtimeId: "fixture",
+      namespace: "pause",
+      payload: {},
+    }));
+    await service.update(
+      job.id,
+      { enabled: false },
+      {
+        sourceConversation,
+        operatorSource: { ...source.source, sourceRunId: "pause-capture" },
+        operatorSourceCaptured: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...pausedJob,
+          sourceConversation,
+        }),
+        captureRuntimeAuthority,
+      },
+    );
+    const afterPause = expectDefined(await service.readJob(job.id), "unchanged paused job");
+    expect(afterPause.operatorSource).toEqual(source);
+    expect(resolveCronOperatorExecutionRevision(afterPause)).toBe(
+      resolveCronOperatorExecutionRevision(pausedJob),
+    );
+    expect(captureRuntimeAuthority).not.toHaveBeenCalled();
+    const expectedPaused = (await loadCronStore(storePath)).jobs;
     const resume = await update({ enabled: true });
     expect.soft(resume[0]).toBe(false);
     expect.soft(resume[2]?.details).toMatchObject({ code: "automation-edit-sign-in" });
@@ -239,7 +280,33 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
         },
       ),
     ).rejects.toThrow(/sign-in.*Automations/i);
-    expect((await loadCronStore(storePath)).jobs).toEqual(paused.jobs);
+    expect((await loadCronStore(storePath)).jobs).toEqual(expectedPaused);
+    const resave = await callCron(
+      context,
+      "cron.update",
+      {
+        id: job.id,
+        patch: {
+          enabled: false,
+          name: job.name,
+          schedule: job.schedule,
+          payload: job.payload,
+          sessionTarget: job.sessionTarget,
+          wakeMode: job.wakeMode,
+          delivery: job.delivery,
+        },
+      },
+      { client: author.client, hasCurrentClientAuthority: () => true },
+    );
+    const [resaveOk, , resaveError] = expectDefined(resave.mock.calls[0], "resave response");
+    expect(resaveOk, resaveError?.message).toBe(true);
+    const reauthorized = expectDefined(await service.readJob(job.id), "reauthorized paused job");
+    expect(reauthorized.enabled).toBe(false);
+    expect(reauthorized.operatorSource?.executionRevision).toBe(
+      resolveCronOperatorExecutionRevision(reauthorized),
+    );
+    expect((await update({ enabled: true }))[0]).toBe(true);
+    expect((await service.readJob(job.id))?.enabled).toBe(true);
   });
 });
 

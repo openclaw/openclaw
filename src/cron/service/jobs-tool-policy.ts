@@ -212,14 +212,12 @@ export function reconcileCronOperatorSource(params: {
   }
   const previousExecutionRevision =
     previousJob && resolveCronOperatorExecutionRevision(previousJob);
-  if (previous && previous.executionRevision !== previousExecutionRevision) {
+  if (!captured && previous && previous.executionRevision !== previousExecutionRevision) {
     if (!job.enabled && executionRevision === previousExecutionRevision) {
       job.operatorSource = previous;
       return;
     }
-    if (!captured) {
-      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
-    }
+    throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
   }
   const retained =
     previous &&
