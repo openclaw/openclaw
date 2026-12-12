@@ -16,6 +16,7 @@ type HelperSupervisorTargetState = {
   retryScheduled: boolean;
   stale: boolean;
   staleProcessId?: number;
+  injectedProcessId?: number;
   lastError?: string;
 };
 
@@ -31,6 +32,17 @@ type HelperSupervisorParams = {
 const FACETIME_HELPER_TARGETS = ["FaceTime"] as const;
 
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000] as const;
+// scripts/inject-helper.sh prints the process it loaded the helper into.
+const INJECTED_PROCESS_ID = /^Target .* PID: (\d+)$/m;
+
+function processIsAlive(processId: number): boolean {
+  try {
+    process.kill(processId, 0);
+    return true;
+  } catch (error) {
+    return !(error && typeof error === "object" && "code" in error && error.code === "ESRCH");
+  }
+}
 
 function targetForBundle(bundleIdentifier: string): FaceTimeHelperTarget | undefined {
   return DIAL_BUNDLES.has(bundleIdentifier) ? "FaceTime" : undefined;
@@ -183,18 +195,7 @@ export class FaceTimeHelperSupervisor {
       if (!state?.stale || state.staleProcessId !== processId) {
         return;
       }
-      let processAlive = true;
-      try {
-        process.kill(processId, 0);
-      } catch (error) {
-        processAlive = !(
-          error &&
-          typeof error === "object" &&
-          "code" in error &&
-          error.code === "ESRCH"
-        );
-      }
-      if (processAlive) {
+      if (processIsAlive(processId)) {
         this.#scheduleStaleProcessCheck(target, processId);
         return;
       }
@@ -244,6 +245,21 @@ export class FaceTimeHelperSupervisor {
     if (!state || state.connected || state.injecting || state.stale) {
       return;
     }
+    if (state.injectedProcessId !== undefined && processIsAlive(state.injectedProcessId)) {
+      // Each injection loads a fresh copy of the helper. A copy that is slow to connect, or
+      // that dropped its connection, keeps retrying on its own, so a second injection into
+      // the same process would leave two copies racing on every call. Wait for this one
+      // until its process exits.
+      state.attempts += 1;
+      const waiting = `The helper loaded into ${target} is not connected; restart ${target} if this lasts`;
+      if (state.lastError !== waiting) {
+        state.lastError = waiting;
+        this.params.logger.warn(`[facetime] ${waiting}`);
+      }
+      this.#scheduleRetry(target, state);
+      return;
+    }
+    state.injectedProcessId = undefined;
     state.injecting = true;
     state.attempts += 1;
     const script = resolve(this.params.pluginRoot, "scripts", "inject-helper.sh");
@@ -262,6 +278,8 @@ export class FaceTimeHelperSupervisor {
       if (result.code !== 0) {
         throw new Error(result.stderr || result.stdout || `exit ${result.code}`);
       }
+      const injectedProcessId = Number(INJECTED_PROCESS_ID.exec(result.stdout)?.[1]);
+      state.injectedProcessId = injectedProcessId > 0 ? injectedProcessId : undefined;
       state.lastError = undefined;
       this.params.logger.info(`[facetime] injected helper into ${target}`);
       if (!state.connected && !state.stale) {
@@ -283,6 +301,10 @@ export class FaceTimeHelperSupervisor {
     if (!this.#started) {
       return;
     }
+    this.#scheduleRetry(target, state);
+  }
+
+  #scheduleRetry(target: FaceTimeHelperTarget, state: HelperSupervisorTargetState): void {
     this.#refreshConnections();
     if (!state.connected && !state.stale) {
       const retryIndex = Math.min(state.attempts - 1, RETRY_DELAYS_MS.length - 1);
