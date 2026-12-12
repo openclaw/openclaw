@@ -225,9 +225,7 @@ export async function hydrateChatHistory(
         }
       }
     }
-    const reset = isHistoryCursor(response) && response.kind === "reset" ? response : undefined;
-    const cursorReset = reset !== undefined;
-    const replaceWindow = reset?.replaceWindow === true;
+    const cursorReset = isHistoryCursor(response) && response.kind === "reset";
     if (cursorReset) {
       // Retain the rejected cursor until publication so a superseding read
       // repeats the reset and fills any held prefix before adopting its tail.
@@ -238,9 +236,6 @@ export async function hydrateChatHistory(
     }
     if (isHistoryCursor(response) && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
-    }
-    if (replaceWindow && !isHistoryCursor(response)) {
-      response = { ...response, windowReset: true };
     }
     // The bounded run may refer to a row on this wire page. A held-gap fill can prepend rows.
     const runResponse = response;
@@ -256,13 +251,13 @@ export async function hydrateChatHistory(
     }
     // First history has no held transcript to reconcile. Load recovery only
     // after other async prerequisites, before capturing the state it may retain.
-    const { fillHeldHistoryGap, reconcileHistoryTail, pruneReplacedLiveRows } =
-      (!isHistoryCursor(response) && state.currentSessionId) || replaceWindow
+    const { fillHeldHistoryGap, reconcileHistoryTail, resetHistoryVisibility } =
+      !isHistoryCursor(response) && state.currentSessionId
         ? await import("./chat-history-held-gap.ts")
         : {
             fillHeldHistoryGap: undefined,
             reconcileHistoryTail: undefined,
-            pruneReplacedLiveRows: undefined,
+            resetHistoryVisibility: undefined,
           };
     if (!isCurrent()) {
       return undefined;
@@ -270,7 +265,6 @@ export async function hydrateChatHistory(
     // Cursor resets may return a bounded tail, not a replacement display window.
     if (
       cursorReset &&
-      !replaceWindow &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       fillHeldHistoryGap
@@ -426,9 +420,6 @@ export async function hydrateChatHistory(
       sessionId: nextSessionId,
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
-    if (replaceWindow && beforeCursorRead) {
-      pruneReplacedLiveRows?.(state, beforeCursorRead, res);
-    }
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     // Only the pane-owned reducer proves which live and pending rows survive;
     // terminal-renderer cleanup must not reclassify them as history. A new
@@ -438,7 +429,12 @@ export async function hydrateChatHistory(
       {
         type: "snapshotLoaded",
         messages: authoritativeMessages,
-        options: { shouldIncludeMessage: isVisibleChatHistoryMessage },
+        options: {
+          shouldIncludeMessage:
+            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
+              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+              : isVisibleChatHistoryMessage,
+        },
       },
       {
         scope,

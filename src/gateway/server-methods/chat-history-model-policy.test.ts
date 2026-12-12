@@ -619,13 +619,10 @@ describe("historical model disclosure", () => {
           let message =
             stage === "exact message" ? record(payload.message) : onlyRecord(payload.messages);
           if (stage.startsWith("delta")) {
-            expect(payload.kind).toBe("delta");
-            expect(preparedDelta?.kind).toBe("delta");
-            const wrappedCursor = payload.deltaCursor;
-            expect(wrappedCursor).toMatch(/^chat-delta:[0-9a-f-]{36}:/);
-            expect(String(wrappedCursor).split(":").at(-1)).toBe(
-              preparedDelta?.kind === "delta" ? preparedDelta.deltaCursor : undefined,
-            );
+            expect(payload).toMatchObject({
+              kind: "delta",
+              deltaCursor: preparedDelta?.kind === "delta" ? preparedDelta.deltaCursor : undefined,
+            });
             expect(message).toMatchObject({
               messageId: "history-policy-reply",
               sessionKey: scope.sessionKey,

@@ -63,7 +63,7 @@ export async function readChatHistoryDelta(
   const memory = captureSessionActorTranscriptRead(params.scope, signal);
   if (memory) {
     if (memory.missing) {
-      return { kind: "reset" as const, replaceWindow: true };
+      return { kind: "reset" as const };
     }
     const delta = await memory.read("session.history.delta", {
       options: chatHistoryDeltaLimits(params),
@@ -129,8 +129,7 @@ async function projectChatHistoryDelta(
   const maxBytes = Math.min(params.maxBytes ?? Infinity, CHAT_HISTORY_DELTA_MAX_BYTES);
   subagentCoordination.assertCurrent?.();
   if (!isAppendOnlySessionHistoryDelta(result)) {
-    // An unread suffix can contain a branch change; a bounded prefix cannot prove continuity.
-    return { kind: "reset" as const, replaceWindow: true };
+    return { kind: "reset" as const };
   }
   const entryMessages = result.events.map((row) =>
     row.messageSeq === undefined

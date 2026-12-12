@@ -56,7 +56,7 @@ it.each([
     };
     const request = vi
       .spyOn(state.client!, "request")
-      .mockResolvedValueOnce({ kind: "reset", replaceWindow: true })
+      .mockResolvedValueOnce({ kind: "reset" })
       .mockImplementationOnce(() => {
         started.resolve();
         return fresh.promise;

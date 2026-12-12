@@ -11,7 +11,10 @@ import {
   nativeHistoryMessageSourceId,
   prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
-import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import {
+  isVisibleChatHistoryMessage,
+  visibleChatHistoryMessages,
+} from "../../lib/chat/message-visibility.ts";
 import {
   nativeHistoryMessagePosition,
   type ChatHistoryPagination,
@@ -26,7 +29,7 @@ import {
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
-import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
+import { getChatSessionProjection } from "./history-merge.ts";
 
 /** Display order can relocate activity; cursor coverage follows physical rows. */
 function oldestPositionedHistoryMessage(messages: unknown[]) {
@@ -300,12 +303,16 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   };
 }
 
-export function pruneReplacedLiveRows(
+export function resetHistoryVisibility(
   state: ChatHistoryHost,
   beforeCursorRead: ReturnType<typeof getChatSessionProjection>,
   response: Pick<ChatHistoryResult, "inFlightRun" | "sessionInfo">,
-): void {
+  authoritativeMessages: unknown[],
+) {
   const previousLive = beforeCursorRead.entries.filter((entry) => entry.live && !entry.pending);
+  if (previousLive.length === 0) {
+    return isVisibleChatHistoryMessage;
+  }
   const activeRunId =
     response.inFlightRun?.runId ??
     (response.sessionInfo?.hasActiveRun === true ? state.chatRunId : undefined);
@@ -340,25 +347,24 @@ export function pruneReplacedLiveRows(
       completedMessages.add(terminal.message);
     }
   }
-  const entries = current.entries.filter((entry) => {
+  const stale = new Set<unknown>();
+  for (const entry of current.entries) {
     if (
-      !entry.live ||
-      entry.pending ||
-      completedMessages.has(entry.message) ||
-      (activeRunId && entry.identity?.runId === activeRunId)
+      entry.live &&
+      !entry.pending &&
+      entry.identity?.role === "assistant" &&
+      !completedMessages.has(entry.message) &&
+      !(activeRunId && entry.identity.runId === activeRunId) &&
+      previousLive.some(
+        (previous) =>
+          previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
+      )
     ) {
-      return true;
+      stale.add(entry.message);
     }
-    // A replay can rebuild the projection entry without changing the transcript row.
-    return !previousLive.some(
-      (previous) => previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
-    );
-  });
-  if (entries.length !== current.entries.length) {
-    publishChatSessionProjection(state, {
-      ...current,
-      entries,
-      messages: entries.map((entry) => entry.message),
-    });
   }
+  for (const message of authoritativeMessages) {
+    stale.delete(message);
+  }
+  return (message: unknown) => !stale.has(message) && isVisibleChatHistoryMessage(message);
 }

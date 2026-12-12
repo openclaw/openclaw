@@ -26,7 +26,7 @@ export function pendingSetRequests(request: Mock<GatewayBrowserClient["request"]
   const pending = new GatewayPendingRequests({
     createRequestId: () => prefix,
     nowMs: () => Date.now(),
-    onRequestTiming: ({ errorCode }) => {
+    onTiming: ({ errorCode }) => {
       if (errorCode) {
         retired.push(errorCode);
       }
