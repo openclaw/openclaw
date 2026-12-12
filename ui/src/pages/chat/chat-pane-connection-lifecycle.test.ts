@@ -102,7 +102,7 @@ function openingPane(approvals = false) {
     initialHistory: { ok: true; payload: ChatHistoryResult };
   }>();
   const history = {
-    messages: [{ role: "assistant", content: [{ type: "text", text: "Pipelined transcript" }] }],
+    messages: [nativeHistoryMessage(2, "Pipelined transcript")],
     sessionId: "pipeline-session",
   } satisfies ChatHistoryResult;
   const request = createReconnectRequest(history, {
