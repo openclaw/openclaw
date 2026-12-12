@@ -52,21 +52,22 @@ export function resolveToolCallArgumentsEncoding(
   return extractModelCompat(modelOrCompat)?.toolCallArgumentsEncoding;
 }
 
-function isOpenAiCompletionsModel(model: Model): model is Model<"openai-completions">;
-function isOpenAiCompletionsModel(model: ModelProviderConfig): boolean;
-function isOpenAiCompletionsModel(model: Model | ModelProviderConfig): boolean {
+function isOpenAiCompletionsModel(model: Model): model is Model<"openai-completions"> {
   return model.api === "openai-completions";
 }
 
 export function needsServingContextDiscovery(provider: ModelProviderConfig): boolean {
   return (
     provider.auth === "none" &&
-    isOpenAiCompletionsModel(provider) &&
     Boolean(provider.baseUrl) &&
-    provider.models?.some(
-      (model) =>
-        model.contextWindow === undefined && modelTransportRoutesPhysicallyMatch(provider, model),
-    )
+    provider.models?.some((model) => {
+      const api = model.api ?? provider.api;
+      return (
+        model.contextWindow === undefined &&
+        api === "openai-completions" &&
+        modelTransportRoutesPhysicallyMatch({ api, baseUrl: provider.baseUrl }, model)
+      );
+    })
   );
 }
 

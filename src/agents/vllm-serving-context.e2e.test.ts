@@ -213,10 +213,12 @@ it("keeps observed serving limits through authored overrides and catalog refresh
 
     served = 524_288;
     const custom = {
-      api: vllm.api,
       auth: "none" as const,
       baseUrl,
-      models: [model("upper", { contextWindow: undefined }), model("lower")],
+      models: [
+        model("upper", { api: vllm.api, contextWindow: undefined }),
+        model("lower", { api: vllm.api }),
+      ],
     };
     const live = await acquire({ models: { providers: { custom } } }, true);
     expect(live.templateModelRegistry.find("custom", "upper")?.contextWindow).toBe(524_288);
