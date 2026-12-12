@@ -57,6 +57,7 @@ describe("run entry durable fallback notices", () => {
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
+      privateCompletion?: true;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -113,6 +114,7 @@ describe("run entry durable fallback notices", () => {
           : { kind: "command-rpc" as const, hasCommittedSideEffect: () => false },
         sessionOverride: { kind: "preserve" },
         abortSignal: options.abortSignal,
+        privateCompletion: options.privateCompletion,
         onFallbackStep: async (step) => {
           steps.push(step);
           await options.onStep?.(step);
@@ -179,39 +181,44 @@ describe("run entry durable fallback notices", () => {
     ]);
   });
 
-  it("persists a real transition once, preserving callbacks and source-session binding", async () => {
-    using f = await fixture();
-    const result = await f.run();
-    expect(result.provider).toBe("anthropic");
-    expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
-    // Stickiness skips the second transition; this test covers de-duplication across repeated transitions.
-    resetStickyRateLimitFallbacksForTest();
-    expect((await f.run()).provider).toBe("anthropic");
-    expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
-      "next_fallback",
-      "succeeded",
-      "next_fallback",
-      "succeeded",
-    ]);
-    await f.run();
-    expect(f.candidates).toEqual([primary, backup, primary, backup, backup]);
-    const events = await loadTranscriptEvents(f.scope);
-    const notices = events
-      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
-      .filter(Boolean);
-    expect(notices).toEqual([
-      {
-        kind: "model-fallback",
-        runId: f.scope.runId,
-        fromModel: primary,
-        toModel: backup,
-        reason: "rate_limit",
-      },
-    ]);
-    expect(JSON.stringify(events)).not.toContain("synthetic-secret");
-    expect(JSON.stringify(events)).not.toContain("policy-only");
-    expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
-  });
+  it.each([undefined, true] as const)(
+    "persists a real transition once (privateCompletion=%s), preserving callbacks and source-session binding",
+    async (privateCompletion) => {
+      using f = await fixture({ privateCompletion });
+      const result = await f.run();
+      expect(result.provider).toBe("anthropic");
+      expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
+      // Stickiness skips the second transition; this test covers de-duplication across repeated transitions.
+      resetStickyRateLimitFallbacksForTest();
+      expect((await f.run()).provider).toBe("anthropic");
+      expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
+        "next_fallback",
+        "succeeded",
+        "next_fallback",
+        "succeeded",
+      ]);
+      await f.run();
+      expect(f.candidates).toEqual([primary, backup, primary, backup, backup]);
+      const events = await loadTranscriptEvents(f.scope);
+      const noticeMessages = events
+        .map((event) => asOptionalRecord(event)?.message)
+        .filter((message) => readModelFallbackNotice(message));
+      expect(noticeMessages[0]).toMatchObject(privateCompletion ? { display: false } : {});
+      const notices = noticeMessages.map((message) => readModelFallbackNotice(message));
+      expect(notices).toEqual([
+        {
+          kind: "model-fallback",
+          runId: f.scope.runId,
+          fromModel: primary,
+          toModel: backup,
+          reason: "rate_limit",
+        },
+      ]);
+      expect(JSON.stringify(events)).not.toContain("synthetic-secret");
+      expect(JSON.stringify(events)).not.toContain("policy-only");
+      expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
+    },
+  );
 
   it("keeps the fallback usable when notice storage and an observer fail", async () => {
     using f = await fixture({

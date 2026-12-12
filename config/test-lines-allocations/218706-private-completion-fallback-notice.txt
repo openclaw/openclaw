@@ -1,0 +1,2 @@
+36
+# Folds two focused regressions into existing suites: the durable model-fallback transition test now covers ordinary and private completion persistence (+7), and the existing outer CLI fallback fixture gains one command-to-entry forwarding case plus a spy (+29). No new test files.
