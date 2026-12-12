@@ -20,6 +20,12 @@ type ToolCall = {
   title?: string;
   startedAt: number;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
+  observed?: {
+    name?: string;
+    title?: string;
+    args?: Record<string, unknown>;
+    rawOutput?: unknown;
+  };
 };
 
 function readOutput(event: ToolCallEvent): string | undefined {
@@ -40,6 +46,10 @@ function readOutput(event: ToolCallEvent): string | undefined {
 export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
+  resolveLoopbackToolName?: (title: string) => string | undefined;
+  onResult?: (
+    result: Parameters<NonNullable<AgentHarnessAttemptParamsV2["observeToolTerminal"]>>[0],
+  ) => void;
 }) {
   const calls = new Map<string, ToolCall>();
   const finish = async (call: ToolCall, result: NonNullable<ToolCall["result"]>) => {
@@ -109,18 +119,40 @@ export function createAcpToolCallProjection(params: {
           },
         });
       }
-      if (call.result || (event.status !== "completed" && event.status !== "failed")) {
+      if (call.result) {
+        return;
+      }
+      const nextArgs = asOptionalRecord(event.rawInput);
+      const observed = (call.observed = {
+        name: event.kind && event.kind !== "other" ? event.kind : call.observed?.name,
+        title: event.title || call.observed?.title,
+        args: nextArgs && Object.keys(nextArgs).length > 0 ? nextArgs : call.observed?.args,
+        rawOutput: event.rawOutput !== undefined ? event.rawOutput : call.observed?.rawOutput,
+      });
+      if (event.status !== "completed" && event.status !== "failed") {
         return;
       }
       const isError = event.status === "failed";
       const output = readOutput(event);
-      await finish(call, {
-        text: output
-          ? truncateNativeToolTranscriptText(output, params.label)
-          : `${call.name} ${isError ? "failed" : "completed"}`,
-        isError,
-        unknown: false,
-        endedAt: Date.now(),
+      const text = output
+        ? truncateNativeToolTranscriptText(output, params.label)
+        : `${call.name} ${isError ? "failed" : "completed"}`;
+      await finish(call, { text, isError, unknown: false, endedAt: Date.now() });
+      call.observed = undefined;
+      const meta = observed.title ?? call.title;
+      const loopbackName =
+        (meta ? params.resolveLoopbackToolName?.(meta) : undefined) ??
+        (call.title ? params.resolveLoopbackToolName?.(call.title) : undefined);
+      params.onResult?.({
+        toolCallId: call.id,
+        toolName: loopbackName ?? observed.name ?? call.name,
+        arguments: observed.args ?? call.args,
+        ...(meta ? { meta } : {}),
+        result: observed.rawOutput ?? { content: [{ type: "text", text }] },
+        outcome: isError ? "failure" : "success",
+        executionStarted: true,
+        ...(loopbackName ? {} : { nativeMutation: { mutatingAction: true, replaySafe: false } }),
+        ...(isError ? { failure: { error: output ? text : event.text?.trim() || text } } : {}),
       });
     },
     async settle(): Promise<void> {

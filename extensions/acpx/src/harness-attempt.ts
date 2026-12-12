@@ -172,6 +172,7 @@ export async function runAcpHarnessAttempt(params: {
   let contextUsed: number | undefined;
   let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
+  let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
@@ -579,13 +580,13 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
-    const openclawToolTitles = new Set(
+    const openclawToolNames = new Map(
       loopback?.toolNames.flatMap((name) =>
-        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
+        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => [`${prefix}${name}`, name] as const),
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
-      if (openclawToolTitles.has(request.raw.toolCall.title ?? "")) {
+      if (openclawToolNames.has(request.raw.toolCall.title ?? "")) {
         return { outcome: "allow_once" };
       }
       if (contained) {
@@ -633,6 +634,10 @@ export async function runAcpHarnessAttempt(params: {
         emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
         await input.onAgentEvent?.(update);
         assertActive();
+      },
+      resolveLoopbackToolName: (title) => openclawToolNames.get(title),
+      onResult: (terminal) => {
+        lastToolError = input.observeToolTerminal?.(terminal)?.lastToolError;
       },
     });
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
@@ -788,13 +793,6 @@ export async function runAcpHarnessAttempt(params: {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
-    if (
-      (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
-      toolMetas.some((tool) => tool.isError) &&
-      !toolFacts?.didDeliverSourceReplyViaMessageTool
-    ) {
-      text = `${params.label} reported a failed tool operation and did not return an answer.`;
-    }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
     assertActive();
     const inputTokens = usage?.inputTokens ?? 0;
@@ -945,6 +943,7 @@ export async function runAcpHarnessAttempt(params: {
         }
       : {}),
     toolMetas,
+    ...(lastToolError ? { lastToolError } : {}),
     didSendViaMessagingTool: false,
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],

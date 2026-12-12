@@ -240,19 +240,152 @@ function failedToolStream(final?: string) {
 }
 
 it.each([undefined, "NO_REPLY"])(
-  "still explains a failed tool when the only send was a progress post (final %s)",
+  "preserves final %s and delegates failed-tool reporting to observeToolTerminal",
   async (final) => {
     toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
     failedToolStream(final);
-    await runToolsTurn();
+    const lastToolError = { toolName: "tool", error: "Send failed" };
+    const observeToolTerminal = vi.fn<
+      NonNullable<AgentHarnessAttemptParamsV2["observeToolTerminal"]>
+    >(() => ({
+      lastToolError,
+      executionStarted: true,
+      sideEffectEvidence: true,
+      effectReceipt: { state: "uncertain" },
+    }));
+    const result = await runToolsTurn(makeInput({ observeToolTerminal }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
     >;
-    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toContain(
-      "reported a failed tool operation",
+    const committedText = calls.at(-1)?.[0].message.content.at(-1)?.text;
+    expect(committedText).toBe(final);
+    expect(result.assistantTexts).toEqual(final ? [final] : []);
+    expect(observeToolTerminal).toHaveBeenCalledTimes(1);
+    expect(observeToolTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolCallId: "t-1",
+        toolName: "tool",
+        outcome: "failure",
+        executionStarted: true,
+        nativeMutation: { mutatingAction: true, replaySafe: false },
+        failure: { error: "Send failed" },
+      }),
     );
+    expect(result.lastToolError).toEqual(lastToolError);
   },
 );
+
+it("updates lastToolError across multi-event tool calls, intermediate rawOutput, and renamed loopback titles", async () => {
+  streamMock.consume.mockImplementation(
+    async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-1",
+        kind: "other",
+        status: "in_progress",
+        text: "",
+        rawInput: { path: "/missing" },
+        rawOutput: { error: "ENOENT", timedOut: true, timeoutMs: 5000 },
+      });
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-1",
+        kind: "read",
+        title: "read /missing",
+        status: "failed",
+        text: "",
+      });
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-1",
+        kind: "read",
+        status: "failed",
+        text: "duplicate terminal event",
+      });
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-2",
+        kind: "other",
+        title: "openclaw_message",
+        status: "in_progress",
+        text: "",
+      });
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-2",
+        kind: "other",
+        title: "Send reaction",
+        status: "completed",
+        text: "message (completed)",
+      });
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "NO_REPLY" });
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  const onAgentEvent = vi.fn();
+  const observeToolTerminal = vi.fn<
+    NonNullable<AgentHarnessAttemptParamsV2["observeToolTerminal"]>
+  >((observation) => ({
+    ...(observation.outcome === "failure"
+      ? { lastToolError: { toolName: observation.toolName, error: observation.failure?.error } }
+      : {}),
+    executionStarted: true,
+    sideEffectEvidence: true,
+    effectReceipt: {
+      state: observation.outcome === "failure" ? "uncertain" : "mutation_committed",
+    },
+  }));
+  const result = await runToolsTurn(makeInput({ observeToolTerminal, onAgentEvent }));
+  expect(observeToolTerminal).toHaveBeenCalledTimes(2);
+  expect(observeToolTerminal).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({
+      toolCallId: "t-1",
+      toolName: "read",
+      meta: "read /missing",
+      arguments: { path: "/missing" },
+      result: { error: "ENOENT", timedOut: true, timeoutMs: 5000 },
+      nativeMutation: { mutatingAction: true, replaySafe: false },
+      outcome: "failure",
+    }),
+  );
+  expect(observeToolTerminal).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({
+      toolCallId: "t-2",
+      toolName: "message",
+      meta: "Send reaction",
+      result: { content: [{ type: "text", text: "tool completed" }] },
+      outcome: "success",
+    }),
+  );
+  expect(observeToolTerminal.mock.calls[1]?.[0].nativeMutation).toBeUndefined();
+  const t1ToolEvents = onAgentEvent.mock.calls
+    .map(([event]) => event as { stream?: string; data?: { toolCallId?: string; name?: string } })
+    .filter((event) => event.stream === "tool" && event.data?.toolCallId === "t-1");
+  expect(t1ToolEvents.map((event) => event.data?.name)).toEqual(["tool", "tool"]);
+  expect(result.lastToolError).toBeUndefined();
+});
+
+it("does not fabricate a terminal tool error for unsettled tool calls on turn end", async () => {
+  streamMock.consume.mockImplementation(
+    async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-in-flight",
+        kind: "execute",
+        status: "in_progress",
+        text: "",
+      });
+      return { sawOutput: true, terminalStatus: "cancelled" };
+    },
+  );
+  const observeToolTerminal =
+    vi.fn<NonNullable<AgentHarnessAttemptParamsV2["observeToolTerminal"]>>();
+  const result = await runToolsTurn(makeInput({ observeToolTerminal }));
+  expect(observeToolTerminal).not.toHaveBeenCalled();
+  expect(result.lastToolError).toBeUndefined();
+});
 
 it("commits nothing when a Stop lands during the final status lookup", async () => {
   const controller = new AbortController();
