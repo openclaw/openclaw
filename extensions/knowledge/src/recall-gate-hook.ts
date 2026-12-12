@@ -80,7 +80,7 @@ export function registerRecallGateHook(
         const listed: { offered?: number; entries: GateEntry[] } = keyword
           ? message.trim()
             ? await runtime.enqueue(access.assertCurrent, () =>
-                runtime.client.call("gateCandidates", access, {
+                stores.recallRead(runtime.vaultId, "gateCandidates", access, {
                   message: message.slice(0, 20_000),
                   limit: policy.maxCandidates,
                   excerpts: policy.excerpts,
@@ -90,7 +90,7 @@ export function registerRecallGateHook(
               )
             : { offered: 0, entries: [] }
           : await runtime.enqueue(access.assertCurrent, () =>
-              runtime.client.call("gateIndex", access),
+              stores.recallRead(runtime.vaultId, "gateIndex", access),
             );
         const { entries } = listed;
         const result = await decide({

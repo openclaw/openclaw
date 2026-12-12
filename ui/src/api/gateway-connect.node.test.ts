@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { webcrypto } from "node:crypto";
 import {
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   GATEWAY_CLIENT_CAPS,
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -37,6 +38,35 @@ async function acceptConnect(
 
 describe("GatewayBrowserClient shared-auth handshake", () => {
   let client: GatewayBrowserClient;
+
+  it("retries after an error-only opening when native close throws", async () => {
+    const onClose = vi.fn();
+    const onReconnectScheduled = vi.fn();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    client = createClient({ onClose, onReconnectScheduled });
+    client.start();
+    const ws = getLatestWebSocket();
+    const close = vi.spyOn(ws, "close").mockImplementationOnce(() => {
+      throw new Error("native close failed");
+    });
+    for (const handler of ws.handlers.error) {
+      handler();
+    }
+
+    try {
+      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+    } finally {
+      close.mockRestore();
+    }
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onReconnectScheduled).toHaveBeenCalledExactlyOnceWith(800);
+    await vi.advanceTimersByTimeAsync(799);
+    expect(wsInstances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ["access-record-inactive", false],
