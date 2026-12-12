@@ -20,7 +20,6 @@ import {
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
-import { resolveMissingOperatorScope } from "../shared/operator-scope-compat.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
 import {
@@ -212,6 +211,7 @@ export async function prepareSessionPrincipalRunAuthority(
     if (!admitted) {
       const facts = {
         kind: "person",
+        operation: params.operation,
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
       } as const;
@@ -233,7 +233,11 @@ export async function prepareSessionPrincipalRunAuthority(
       throw new Error("Participation source does not match its original target.");
     }
     const requiredScope = ceiling ? "operator.sessions.read" : "operator.sessions.write";
-    admitSessionPrincipalScope(scopes, requiredScope, params.operation);
+    const sessionScope = admitSessionPrincipalScope(
+      admitted.authority,
+      requiredScope,
+      params.operation,
+    );
     // A policy adapter identifies the resolved person without manufacturing a transport grant.
     const client: GatewayClient = {
       connect: {
@@ -262,12 +266,7 @@ export async function prepareSessionPrincipalRunAuthority(
       context: params.context,
       method: "chat.send",
       ...(ceiling ? { participationRequired: true as const } : {}),
-      sessionScope:
-        bindSessionScope &&
-        !ceiling &&
-        resolveMissingOperatorScope(["operator.write"], scopes) !== null
-          ? "operator.sessions.write"
-          : undefined,
+      sessionScope: bindSessionScope ? sessionScope : undefined,
       requestParams: { agentId: params.agentId, sessionKey: params.sessionKey },
       assertInvocationCurrent: assertPrincipalCurrent,
       assertPrincipalTargetCurrent: (target) => {

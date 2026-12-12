@@ -290,6 +290,29 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     vi.restoreAllMocks();
   });
 
+  it("recaps a local profile's session without granting turn scopes when roles are off", async () => {
+    const profile = await ensureCanonicalUserProfileForEmail("local-owner@example.test");
+    const creator = await ensureCanonicalGatewayOwnerProfile("Creator");
+    await seedConversation(scope, "Checked irrigation.", {
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: creator.id },
+    });
+    await assignSessionOwnerInWorker(scope, {
+      expectedSessionId: scope.sessionId,
+      owner: { type: "human", id: profile.id },
+      assignedBy: { type: "human", id: creator.id },
+    });
+    await awaitPublication(
+      () => terminal(service),
+      () => view()?.state === "current" || view()?.state === "unavailable",
+    );
+    expect(complete.mock.calls[0]?.[0].operatorAuthority).toMatchObject({
+      profileId: profile.id,
+      scopes: [],
+    });
+    expect(read()?.activitySummary).toMatchObject(summary(1));
+  });
+
   it("finishes an admitted operator recap across access and routing changes and refuses the next recap", async () => {
     const { profile, provider } = await operatorRecaps(["test/utility"]);
     cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };

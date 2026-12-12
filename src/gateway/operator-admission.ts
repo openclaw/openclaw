@@ -94,12 +94,19 @@ export type OperatorAdmissionContext = Pick<
 >;
 
 export function admitSessionPrincipalScope(
-  scopes: readonly string[],
+  authority: AdmittedRunOperatorAuthority,
   required: "operator.sessions.read" | "operator.sessions.write",
   operation?: "activity-summary",
-): void {
-  if (operatorScopeSatisfied(required, scopes)) {
-    return;
+): "operator.sessions.write" | undefined {
+  // Without a role, session sharing alone decides access to the owner's recap.
+  if (operation === "activity-summary" && !authority.rolePolicy) {
+    return undefined;
+  }
+  if (operatorScopeSatisfied(required, authority.scopes)) {
+    return required === "operator.sessions.write" &&
+      !operatorScopeSatisfied("operator.write", authority.scopes)
+      ? required
+      : undefined;
   }
   if (operation === "activity-summary") {
     throw new OperatorRefusalError("role-denies");
@@ -186,7 +193,7 @@ type Facts = (
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
   // A session's person with no recorded source: a background turn admits only their role.
-  | { kind: "person"; snapshot: { profileId: string } }
+  | { kind: "person"; snapshot: { profileId: string }; operation?: "activity-summary" }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
@@ -694,7 +701,10 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         action: `start a session for agent "${facts.agentId}"`,
       });
     }
-    if (scopes.length === 0) {
+    // A local recap needs the registered owner's identity, never a grant to start a turn.
+    const recapOnly =
+      facts.kind === "person" && facts.operation === "activity-summary" && profile && !role;
+    if (scopes.length === 0 && !recapOnly) {
       throw new OperatorRefusalError("role-denies");
     }
     const originalModels =
