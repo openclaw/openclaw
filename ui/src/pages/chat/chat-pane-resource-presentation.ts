@@ -2,6 +2,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import { markdownSessionPublicOrigin } from "../../components/markdown-session-links.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { groupedToolOutputReader, requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -59,7 +60,9 @@ export function createChatPaneResourceProps() {
               if (
                 state.connected &&
                 !state.isRouteSessionPending?.() &&
-                (state.chatSessionMessageSubscription || requestsLiveToolOutput(state))
+                (state.chatSessionMessageSubscription ||
+                  chatHistoryRequests(state).subscriptionRetry ||
+                  requestsLiveToolOutput(state))
               ) {
                 void syncSelectedSessionMessageSubscription(state);
               }
