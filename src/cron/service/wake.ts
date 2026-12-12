@@ -42,6 +42,15 @@ export function resolveDeferredReceiverRunAt(
   nowMs: number,
   userTimezone?: string,
 ): number | undefined {
+  const atMs = job.pacing ? (job.state.runningAtMs ?? nowMs) : nowMs;
+  return forecastDeferredReceiverRunAt(job, atMs, userTimezone);
+}
+
+function forecastDeferredReceiverRunAt(
+  job: CronJob,
+  nowMs: number,
+  userTimezone?: string,
+): number | undefined {
   const next = job.state.nextRunAtMs;
   if (
     !isJobEnabled(job) ||
@@ -52,7 +61,9 @@ export function resolveDeferredReceiverRunAt(
     return undefined;
   }
   let runAt = next;
-  if (typeof job.state.runningAtMs === "number" || isCronJobActive(job.id)) {
+  const { runningAtMs, pacedNextRunAtMs } = job.state;
+  const reserved = pacedNextRunAtMs === next && (runningAtMs === undefined || runningAtMs < next);
+  if (!reserved && (runningAtMs !== undefined || isCronJobActive(job.id))) {
     // Running jobs retain their current slot until settlement; only a later occurrence can receive.
     const future =
       job.schedule.kind === "at"
@@ -220,7 +231,7 @@ export async function wake(
     if ((opts.hookAction === "wake" && candidate.trigger) || isRunningOnceReceiver(candidate)) {
       continue;
     }
-    const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
+    const runAtMs = forecastDeferredReceiverRunAt(candidate, nowMs, userTimezone);
     if (
       !target?.agentId ||
       !target.sessionKey ||
@@ -322,7 +333,7 @@ export async function wake(
       state.stopped ||
       !currentJob ||
       isRunningOnceReceiver(currentJob) ||
-      resolveDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
+      forecastDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
       resolveCronJobConfigRevision(currentJob) !== revision
     ) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");
@@ -348,14 +359,17 @@ export async function wake(
     assertReceiverCurrent();
   };
   assertCurrent();
+  const expectedTarget = opts.captureWakeTarget
+    ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
+    : opts.expectedTarget;
+  const current = job.pacing && state.store?.jobs.find((candidate) => candidate.id === job.id);
+  const cutoff = current && resolveDeferredReceiverRunAt(current, nowMs, userTimezone);
   const pending = state.deps.deferSessionEvent(
     text,
     job,
-    opts.captureWakeTarget
-      ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
-      : opts.expectedTarget,
+    expectedTarget,
     assertCurrent,
-    runAtMs,
+    cutoff ?? runAtMs,
     opts.coalescing
       ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
       : undefined,

@@ -26,6 +26,7 @@ import {
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { activeCronJobNoticeIds } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
@@ -280,6 +281,7 @@ export function createGatewayCronTargetResolver(
     job: CronStoredJob,
     incoming?: {
       id: string;
+      pacedNoticeIds?: Set<string>;
       notice: Omit<Notice, "conversation">;
       expectedTarget?: SessionEventTarget;
       assertCurrent: () => void;
@@ -459,6 +461,8 @@ export function createGatewayCronTargetResolver(
         const conversation = conversationFor(job, target, generation);
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
+          const paced = incoming?.pacedNoticeIds;
+          const belongsToRun = paced && (id === incoming?.id || paced.has(id));
           return enqueueAutomationSystemEvent(
             notice.text,
             { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) },
@@ -468,6 +472,7 @@ export function createGatewayCronTargetResolver(
                 notice.custody && notice.custody.kind !== "scheduled" ? true : undefined,
               receiverKey: key,
               durableKey: id,
+              restored: id !== incoming?.id,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),
               prepare: () => prepareSessionEventTargetForHost(target),
@@ -481,6 +486,7 @@ export function createGatewayCronTargetResolver(
                         conversation,
                         generation.sessionId,
                         target.generation,
+                        belongsToRun ? job.state.runningReceiptId : undefined,
                       ]),
                       assertCurrent: () => {
                         receiver.assertCurrent();
@@ -734,6 +740,7 @@ export function createGatewayCronTargetResolver(
                 liveRequesters.set(key, live);
               }
               await store.register(id, notice, { assertCurrent: incoming.assertCurrent });
+              incoming.pacedNoticeIds?.add(id);
             } catch (error) {
               withdrawAutomationSystemEvents("durableKey", id);
               releaseRequesters(key, [id]);
@@ -775,6 +782,12 @@ export function createGatewayCronTargetResolver(
     const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
+      pacedNoticeIds:
+        job.pacing &&
+        job.state.runningAtMs !== undefined &&
+        (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
+          ? activeCronJobNoticeIds(job.id)
+          : undefined,
       notice: {
         text,
         notBeforeRunAtMs,
@@ -998,13 +1011,18 @@ export function createGatewayCronTargetResolver(
         ),
       );
     },
-    rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
+    rescheduleDeferredSessionEvents(
+      jobId: string,
+      from: number | ReadonlySet<string>,
+      toMs: number,
+    ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
-        const cancelled = cancelDispatches(key);
+        const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
         for (const { key: id, value } of await store.entries()) {
-          if (value.notBeforeRunAtMs === fromMs || cancelled.has(id)) {
+          const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
+          if (matches || cancelled?.has(id)) {
             await store.register(id, { ...value, notBeforeRunAtMs: toMs });
             // Restore from the updated row rather than coalescing with the old live cutoff.
             withdrawAutomationSystemEvents("durableKey", id);

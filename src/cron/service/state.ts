@@ -241,7 +241,11 @@ export type CronServiceDeps = {
   restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
   /** Release same-process requester holds after the scheduler stops. Saved notices remain. */
   releaseDeferredSessionEvents?: () => Promise<void>;
-  rescheduleDeferredSessionEvents?: (jobId: string, fromMs: number, toMs: number) => Promise<void>;
+  rescheduleDeferredSessionEvents?: (
+    jobId: string,
+    from: number | ReadonlySet<string>,
+    toMs: number,
+  ) => Promise<void>;
   discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {

@@ -97,6 +97,7 @@ export type CronActiveJobMarker = {
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  deferredNoticeIds?: Set<string>;
   onceIntervalChangeId?: string;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
@@ -223,6 +224,15 @@ export function clearCronJobActive(jobId: string, marker?: CronActiveJobMarker) 
   }
   notifyActiveCronJobWaitersIfEmpty(state);
   notifyGatewayWorkMetricsChanged();
+}
+
+export function activeCronJobNoticeIds(jobId: string): Set<string> | undefined {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (!marker) {
+    return undefined;
+  }
+  marker.deferredNoticeIds ??= new Set();
+  return marker.deferredNoticeIds;
 }
 
 /** Records a durable schedule edit against the exact run that was active for it. */
