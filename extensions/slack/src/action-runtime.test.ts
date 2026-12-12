@@ -1,6 +1,11 @@
 import { WebClient } from "@slack/web-api";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SlackActionContext } from "./action-runtime.js";
@@ -414,13 +419,44 @@ it("authorizes a context-only download and reports unavailable attachments", asy
     expect.objectContaining({
       channelId: "C_ALLOWED",
       cfg,
-      maxBytes: 20 * 1024 * 1024,
     }),
   );
   expect(result.details).toMatchObject({
     ok: false,
     error: expect.stringMatching(/requested Slack channel or explicit thread/i),
   });
+});
+
+it("downloads with a limit changed during the turn and names the key when over it", async () => {
+  setRuntimeConfigSnapshot(slackConfig({ mediaMaxMb: 20 }));
+  const turnConfig = getRuntimeConfigSnapshot({ capture: true }) ?? slackConfig();
+  setRuntimeConfigSnapshot(slackConfig({ mediaMaxMb: 250 }));
+  downloadSlackFile.mockImplementationOnce(async (_fileId, opts) => {
+    if (opts && typeof opts === "object" && "onUnavailable" in opts && "overLimitReason" in opts) {
+      const { onUnavailable, overLimitReason } = opts;
+      if (typeof onUnavailable === "function") {
+        onUnavailable(overLimitReason);
+      }
+    }
+    return null;
+  });
+  try {
+    const result = await handleSlackAction(
+      { action: "downloadFile", fileId: "F123", to: "channel:C1" },
+      turnConfig,
+    );
+    expect(downloadSlackFile).toHaveBeenCalledWith(
+      "F123",
+      expect.objectContaining({ maxBytes: 250 * 1024 * 1024 }),
+    );
+    expect(result.details).toMatchObject({
+      ok: false,
+      error:
+        "File could not be downloaded: larger than the 250 MB limit; raise channels.slack.mediaMaxMb to allow it.",
+    });
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
 });
 
 it("returns non-image downloadFile results as file metadata instead of image content", async () => {

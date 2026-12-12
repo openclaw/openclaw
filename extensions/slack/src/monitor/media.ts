@@ -19,6 +19,7 @@ import {
   type FetchLike,
   captureChannelReadAuthority,
   fetchWithRuntimeDispatcher,
+  MediaFetchError,
   saveRemoteMedia,
   slackMediaLog,
   unlinkIfExists,
@@ -258,6 +259,8 @@ export async function resolveSlackMedia(params: {
   isRefreshedFileAllowed?: (file: SlackFile) => boolean;
   token: string;
   maxBytes: number;
+  /** Unavailable-file reason for a file over `maxBytes`; names the limit and how to raise it. */
+  overLimitReason?: string;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -317,6 +320,14 @@ export async function resolveSlackMedia(params: {
         try {
           return await downloadSlackMediaFile({ ...params, file, url, govSlack });
         } catch (error) {
+          if (
+            params.overLimitReason &&
+            error instanceof MediaFetchError &&
+            error.code === "max_bytes"
+          ) {
+            reason = params.overLimitReason;
+            break;
+          }
           // Download errors can contain URLs and response bodies; redact before bounding
           // the text shared by diagnostics and model context, even with log redaction off.
           reason = redactToolPayloadText(formatErrorMessage(error))
@@ -352,6 +363,7 @@ export async function resolveSlackAttachmentContent(params: {
   client?: SlackWebClient;
   token: string;
   maxBytes: number;
+  overLimitReason?: string;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;

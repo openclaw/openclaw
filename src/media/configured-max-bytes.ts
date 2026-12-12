@@ -1,5 +1,7 @@
 import { maxBytesForKind, type MediaKind } from "@openclaw/media-core/constants";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
+import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChatAttachmentMaxBytes } from "../gateway/chat-attachment-policy.js";
 import { normalizeAccountId } from "../routing/account-id.js";
@@ -37,27 +39,105 @@ export function resolveGeneratedImageDownloadMaxBytes(cfg: OpenClawConfig | unde
   return Math.max(resolveGeneratedMediaMaxBytes(cfg, "image"), GENERATED_IMAGE_DOWNLOAD_MAX_BYTES);
 }
 
+function readConfiguredChannelMediaMaxMb(params: {
+  cfg: OpenClawConfig;
+  channel?: string | null;
+  accountId?: string | null;
+}): { mb: number; source: "account" | "channel" } | undefined {
+  const channelId = params.channel?.trim();
+  const accountId = params.accountId?.trim();
+  const channelObj = asOptionalObjectRecord(
+    channelId ? params.cfg.channels?.[channelId] : undefined,
+  );
+  const accountCfg =
+    accountId && channelId
+      ? asOptionalObjectRecord(
+          resolveChannelAccountEntry(
+            asOptionalObjectRecord(channelObj?.accounts),
+            accountId,
+            channelId,
+            normalizeAccountId,
+          ),
+        )
+      : undefined;
+  if (typeof accountCfg?.mediaMaxMb === "number") {
+    return { mb: accountCfg.mediaMaxMb, source: "account" };
+  }
+  return typeof channelObj?.mediaMaxMb === "number"
+    ? { mb: channelObj.mediaMaxMb, source: "channel" }
+    : undefined;
+}
+
 /** Reads channel/account media caps from raw channel config without requiring typed account schemas. */
 export function resolveChannelAccountMediaMaxMb(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
   accountId?: string | null;
 }): number | undefined {
-  const channelId = params.channel?.trim();
-  const accountId = params.accountId?.trim();
-  const channelCfg = channelId ? params.cfg.channels?.[channelId] : undefined;
-  const channelObj = asOptionalObjectRecord(channelCfg);
-  const channelMediaMax =
-    typeof channelObj?.mediaMaxMb === "number" ? channelObj.mediaMaxMb : undefined;
-  const accountsObj = asOptionalObjectRecord(channelObj?.accounts);
-  const accountCfg =
-    accountId && channelId
-      ? asOptionalObjectRecord(
-          resolveChannelAccountEntry(accountsObj, accountId, channelId, normalizeAccountId),
-        )
-      : undefined;
-  const accountMediaMax = accountCfg?.mediaMaxMb;
-  return (typeof accountMediaMax === "number" ? accountMediaMax : undefined) ?? channelMediaMax;
+  return readConfiguredChannelMediaMaxMb(params)?.mb;
+}
+
+function mbToBytes(mb: number | undefined): number | undefined {
+  return typeof mb === "number" && Number.isFinite(mb) && mb > 0
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(mb * MB))
+    : undefined;
+}
+
+export type ChannelMediaDirection = "inbound" | "outbound";
+
+export type ChannelMediaLimit = {
+  maxBytes: number;
+  /** Which setting decided the cap; `platform` is the channel's declared platform limit. */
+  source: "account" | "channel" | "agent" | "platform" | "default";
+  channel: string;
+  accountId?: string;
+};
+
+/**
+ * Owns the byte cap for media a channel account downloads (`inbound`) or uploads (`outbound`).
+ * Order: account `mediaMaxMb`, channel `mediaMaxMb`, `agents.defaults.mediaMaxMb`, the channel's
+ * declared platform limit, then the core default. Reads the current runtime config on each call
+ * so a config change applies to the next transfer without a channel restart.
+ */
+export function resolveChannelMediaLimit(params: {
+  cfg: OpenClawConfig;
+  channel: string;
+  accountId?: string | null;
+  direction: ChannelMediaDirection;
+}): ChannelMediaLimit {
+  const cfg = createRuntimeConfigReader(params.cfg)();
+  const channel = params.channel.trim();
+  const accountId = params.accountId?.trim() || undefined;
+  const base = { channel, ...(accountId ? { accountId } : {}) };
+  const configured = readConfiguredChannelMediaMaxMb({ cfg, channel, accountId });
+  const configuredBytes = mbToBytes(configured?.mb);
+  if (configured && configuredBytes !== undefined) {
+    return { ...base, maxBytes: configuredBytes, source: configured.source };
+  }
+  const agentBytes = mbToBytes(cfg.agents?.defaults?.mediaMaxMb);
+  if (agentBytes !== undefined) {
+    return { ...base, maxBytes: agentBytes, source: "agent" };
+  }
+  const platformBytes = mbToBytes(
+    getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.[params.direction],
+  );
+  if (platformBytes !== undefined) {
+    return { ...base, maxBytes: platformBytes, source: "platform" };
+  }
+  return { ...base, maxBytes: MEDIA_MAX_BYTES, source: "default" };
+}
+
+/** Names the cap and the next step for a file over it: the config key, or the platform itself. */
+export function formatChannelMediaLimitExceeded(limit: ChannelMediaLimit): string {
+  const mb = Math.round((limit.maxBytes / MB) * 10) / 10;
+  if (limit.source === "platform") {
+    return `larger than the ${mb} MB file limit of ${limit.channel}`;
+  }
+  const key =
+    limit.source === "account" && limit.accountId
+      ? `channels.${limit.channel}.accounts.${limit.accountId}.mediaMaxMb`
+      : `channels.${limit.channel}.mediaMaxMb`;
+  return `larger than the ${mb} MB limit; raise ${key} to allow it`;
 }
 
 /** Staging follows explicit admission limits without lowering the existing floor. */

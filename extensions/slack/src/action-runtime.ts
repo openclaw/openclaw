@@ -16,6 +16,10 @@ import {
   createLazyRuntimeMethodBinder,
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import { listSlackReadableConversations } from "./action-channel-list.js";
@@ -649,21 +653,30 @@ export async function handleSlackAction(
         const { channelId } = target;
         await assertReadTargetAllowed(target);
         const threadId = readStringParam(params, "threadId") ?? readStringParam(params, "replyTo");
-        const maxBytes = account.config?.mediaMaxMb
-          ? account.config.mediaMaxMb * 1024 * 1024
-          : 20 * 1024 * 1024;
+        const mediaLimit = resolveChannelMediaLimit({
+          cfg,
+          channel: "slack",
+          accountId: account.accountId,
+          direction: "inbound",
+        });
+        let unavailableReason: string | undefined;
         const readOpts = buildActionOpts("read", target.teamId);
         const downloaded = await slackActionRuntime.downloadSlackFile(fileId, {
           ...readOpts,
-          maxBytes,
+          maxBytes: mediaLimit.maxBytes,
+          overLimitReason: formatChannelMediaLimitExceeded(mediaLimit),
+          onUnavailable: (reason) => {
+            unavailableReason = reason;
+          },
           channelId,
           threadId,
         });
         if (!downloaded) {
           return jsonResult({
             ok: false,
-            error:
-              "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible and within the size limit.",
+            error: unavailableReason
+              ? `File could not be downloaded: ${unavailableReason}.`
+              : "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible.",
           });
         }
         if (!downloaded.contentType?.trim().toLowerCase().startsWith("image/")) {
