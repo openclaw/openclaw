@@ -5,6 +5,7 @@ import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
+import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
@@ -89,13 +90,18 @@ export async function publishStaging(staging: Staging): Promise<string> {
 }
 
 async function stagingLinks(staging: Staging) {
+  const found: string[] = [];
+  visitDirectoryTreeStrictSync(
+    staging.releaseRoot,
+    ({ relativePath, dirent }) => {
+      if (dirent.isSymbolicLink()) {
+        found.push(path.join(staging.releaseRoot, relativePath));
+      }
+    },
+    { maxEntries: Number.MAX_SAFE_INTEGER },
+  );
   const links: Array<{ path: string; target: string; type: "junction" | "file" }> = [];
-  const entries = await fs.readdir(staging.releaseRoot, { recursive: true, withFileTypes: true });
-  for (const entry of entries) {
-    if (!entry.isSymbolicLink()) {
-      continue;
-    }
-    const link = path.join(entry.parentPath, entry.name);
+  for (const link of found) {
     const target = await fs.readlink(link);
     if (!path.isAbsolute(target) || !isPathInside(staging.path, target)) {
       continue;
