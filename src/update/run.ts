@@ -260,6 +260,7 @@ export async function prepareUpdate(params: {
       const servingVersion = owner ? owner.version : serving.version;
       const knownBuild =
         !owner ||
+        (!serving.selection && owner.isCurrentProcess === true) ||
         (serving.selection && owner.root === serving.root && servingVersion === serving.version);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
@@ -724,7 +725,7 @@ export async function prepareUpdate(params: {
       // migrated the database beyond this CLI's reader floor.
       return {
         status: "pending",
-        ...(firstSwitch ? { record } : {}),
+        record,
       };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {

@@ -63,6 +63,7 @@ const confirmDowngrade = vi.hoisted(() =>
 );
 const gatewayRunId = vi.hoisted(() => "e901d247-3929-4f73-94ef-0e54efbcfb73");
 const createRun = vi.hoisted(() => vi.fn(async () => ({ runId: gatewayRunId })));
+const finishRun = vi.hoisted(() => vi.fn(async () => undefined));
 const mutateConfig = vi.hoisted(() => vi.fn());
 // Keep ordinary promise timers real; the polling case installs its controlled wait.
 vi.mock("node:timers/promises", async (importOriginal) => {
@@ -117,6 +118,7 @@ vi.mock("./run.js", async (importOriginal) => ({
 vi.mock("../infra/update-run-write.async.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-run-write.async.js")>()),
   createUpdateRunAsync: createRun,
+  finishUpdateRunAsync: finishRun,
 }));
 vi.mock("../infra/update-run-reader.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-run-reader.js")>()),
@@ -200,7 +202,10 @@ afterEach(async () => {
   localRun.origin = {};
 
   confirmDowngrade.mockReset();
-  createRun.mockClear();
+  createRun.mockReset();
+  createRun.mockResolvedValue({ runId: gatewayRunId });
+  finishRun.mockReset();
+  finishRun.mockResolvedValue(undefined);
   mutateConfig.mockReset();
   sent.length = 0;
   prepared.length = 0;
@@ -314,33 +319,36 @@ it("does not dispatch an update if shared-state custody cannot be released", asy
   expect(sent).toEqual([]);
 });
 
-it("prepares one first-switch run without restarting or reopening state after trial publication", async () => {
-  const readRun = vi
-    .spyOn(updateRunReader, "getUpdateRunAsync")
-    .mockRejectedValue(new Error("old reader opened state after publication"));
-  prepareReply.mockImplementationOnce(async (params) => {
-    expect(createRun).toHaveBeenCalledOnce();
-    expect(mutateConfig).toHaveBeenCalledOnce();
-    const record = createUpdateRunRecordFixture(params.runId, {
-      status: "running",
-      phase: "activating",
+it.each([false, true])(
+  "returns the published trial record without reopening state (first switch: %s)",
+  async (firstSwitch) => {
+    const readRun = vi
+      .spyOn(updateRunReader, "getUpdateRunAsync")
+      .mockRejectedValue(new Error("old reader opened state after publication"));
+    prepareReply.mockImplementationOnce(async (params) => {
+      expect(createRun).toHaveBeenCalledOnce();
+      expect(mutateConfig).toHaveBeenCalledTimes(firstSwitch ? 1 : 0);
+      const record = createUpdateRunRecordFixture(params.runId, {
+        status: "running",
+        phase: "activating",
+      });
+      return { status: "pending", record };
     });
-    return { status: "pending", record };
-  });
-  await runReleaseUpdateCli({
-    json: true,
-    restart: false,
-    runningRoot: root,
-    channel: "dev",
-    firstDevSwitch: {},
-  });
-  expect(prepared).toEqual([expect.objectContaining({ runId: gatewayRunId })]);
-  expect(createRun).toHaveBeenCalledOnce();
-  expect(mutateConfig).toHaveBeenCalledOnce();
-  expect(sent).toEqual([]);
-  expect(readRun).not.toHaveBeenCalled();
-  expect(process.exitCode).toBe(0);
-});
+    await runReleaseUpdateCli({
+      json: true,
+      restart: false,
+      runningRoot: root,
+      ...(firstSwitch ? { channel: "dev" as const, firstDevSwitch: {} } : { sha: "a".repeat(40) }),
+    });
+    expect(prepared).toEqual([expect.objectContaining({ runId: gatewayRunId })]);
+    expect(createRun).toHaveBeenCalledOnce();
+    expect(mutateConfig).toHaveBeenCalledTimes(firstSwitch ? 1 : 0);
+    expect(sent).toEqual([]);
+    expect(readRun).not.toHaveBeenCalled();
+    expect(finishRun).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  },
+);
 
 it.each([
   { version: "2026.11.7-beta.1", expected: "beta", requested: undefined, stored: undefined },
@@ -372,6 +380,78 @@ it.each([
       }),
     ]);
     expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ before: { version } }));
+  },
+);
+
+it("preserves preparation and settlement failures", async () => {
+  const preparationError = new Error("preparation failed");
+  const settlementError = new Error("settlement failed");
+  prepareReply.mockRejectedValueOnce(preparationError);
+  finishRun.mockRejectedValueOnce(settlementError);
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: false, runningRoot: root }),
+  ).rejects.toMatchObject({ errors: [preparationError, settlementError] });
+});
+
+it("preserves preparation errors after recording the failed run", async () => {
+  const error = new Error("preparation failed");
+  prepareReply.mockRejectedValueOnce(error);
+  await expect(runReleaseUpdateCli({ json: true, restart: false, runningRoot: root })).rejects.toBe(
+    error,
+  );
+});
+
+it("does not settle a run after preparation returns and projection fails", async () => {
+  const error = new Error("projection failed");
+  vi.spyOn(updateRunReader, "getUpdateRunAsync").mockRejectedValueOnce(error);
+  prepareReply.mockResolvedValueOnce({
+    status: "current",
+    version: VERSION,
+    pluginsChanged: false,
+  });
+  await expect(runReleaseUpdateCli({ json: true, restart: false, runningRoot: root })).rejects.toBe(
+    error,
+  );
+  expect(finishRun).not.toHaveBeenCalled();
+});
+
+it("does not create a run when serving observation exhausts the deadline", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const started = Date.now();
+  vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockImplementation(async () => {
+    vi.setSystemTime(started + 100);
+    return undefined;
+  });
+  await expect(
+    runReleaseUpdateCli({ json: true, restart: false, runningRoot: root, timeoutMs: 50 }),
+  ).rejects.toThrow("did not finish in time");
+  expect(createRun).not.toHaveBeenCalled();
+});
+
+it.each(["timeout", "preparation"] as const)(
+  "settles an admitted local run after %s failure",
+  async (failure) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const started = Date.now();
+    if (failure === "timeout") {
+      createRun.mockImplementationOnce(async () => {
+        vi.setSystemTime(started + 100);
+        return { runId: gatewayRunId };
+      });
+    } else {
+      prepareReply.mockRejectedValueOnce(new Error("preparation failed"));
+    }
+    await expect(
+      runReleaseUpdateCli({ json: true, restart: false, runningRoot: root, timeoutMs: 50 }),
+    ).rejects.toThrow(failure === "timeout" ? "did not finish in time" : "preparation failed");
+    expect(finishRun).toHaveBeenCalledOnce();
+    expect(finishRun).toHaveBeenCalledWith(
+      gatewayRunId,
+      expect.objectContaining({
+        status: "failed",
+        reason: failure === "timeout" ? "timeout" : "update-failed",
+      }),
+    );
   },
 );
 
@@ -581,14 +661,17 @@ it.each(nextStartScenarios)(
     const deadline = Date.now() + 5_000;
     localRun.status = "running";
     localRun.phase = "activating";
-    vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
-      createUpdateRunRecordFixture("run-cli", { ...localRun, after: { version: VERSION } }),
-    );
     prepareReply.mockImplementationOnce(async () => {
       if (scenario === "expired-before-restart") {
         vi.setSystemTime(deadline);
       }
-      return { status: "pending" };
+      return {
+        status: "pending",
+        record: createUpdateRunRecordFixture("run-cli", {
+          ...localRun,
+          after: { version: VERSION },
+        }),
+      };
     });
     // Without a service, nothing answers the restart request.
     if (scenario === "restart-unconfirmed" || scenario === "no-service") {

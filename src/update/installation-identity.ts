@@ -289,7 +289,7 @@ export async function readGitUpdateInstallation(
     return { root: installation.root, version: await readServingBuildVersion(installation.root) };
   }
   if (owner.pid === process.pid) {
-    return { root: installation.root, version: VERSION };
+    return { root: installation.root, version: VERSION, isCurrentProcess: true as const };
   }
   const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
   const hello = owner.port

@@ -114,6 +114,10 @@ it.each([
       fs.writeFileSync(path.join(root, "package.json"), '{"name":"openclaw","version":"2026.9.3"}');
       runGit("add", "package.json");
       runGit("-c", "commit.gpgsign=false", "commit", "-m", "unserved source");
+      if (channel === "dev") {
+        runGit("config", "--worktree", "branch.main.remote", ".");
+        runGit("config", "--worktree", "branch.main.merge", "refs/heads/main");
+      }
     }
     vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue(
       ownerVersion === undefined ? undefined : { root: servingRoot, version: ownerVersion },
@@ -145,7 +149,7 @@ it.each([
       5_000,
     );
     expect(target).toMatchObject({
-      root: servingRoot,
+      root,
       channel,
       storedChannel: null,
       updateInstallKind: "git",
@@ -160,10 +164,10 @@ it.each([
       await expect(
         inspectGitDryRunTargetSchemaVersions({ root: target!.root, channel, timeoutMs: 5000 }),
       ).resolves.toMatchObject({
-        sha: execFileSync("git", ["-C", servingRoot, "rev-parse", "HEAD"], {
+        sha: execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
           encoding: "utf8",
         }).trim(),
-        version: "2026.9.1",
+        version: "2026.9.3",
       });
     }
     expect(fs.readFileSync(indexPath)).toEqual(index);

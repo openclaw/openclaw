@@ -35,7 +35,7 @@ import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
-import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { createUpdateRunAsync, finishUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
@@ -755,14 +755,6 @@ async function updateWithoutGateway(
       : undefined;
   const runningRoot = installation?.root ?? opts.runningRoot;
   const currentVersion = installation ? installation.version : VERSION;
-  const { runId } = await createUpdateRunAsync({
-    trigger: "cli",
-    before: opts.gitTag ? {} : { version: currentVersion },
-  });
-  if (!opts.json) {
-    defaultRuntime.log(`Update run: ${runId}`);
-  }
-  // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
   const channel =
     opts.channel ??
     opts.storedChannel ??
@@ -775,30 +767,52 @@ async function updateWithoutGateway(
         : (await resolveStartupInstallStatus(false, new AbortController().signal)).status),
       currentVersion,
     }).channel;
-  const outcome = await prepareUpdate({
-    runId,
-    runningRoot,
-    firstDevSwitch: opts.firstDevSwitch,
-    runningVersion: VERSION,
-    channel,
-    requestedChannel: opts.channel,
-    sha: opts.sha,
-    tag: opts.tag,
-    gitPin: opts.gitTag
-      ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
-      : undefined,
-    timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
-    acceptCapabilities: opts.acceptCapabilities,
+  requireUpdateBudget(deadline);
+  const { runId } = await createUpdateRunAsync({
+    trigger: "cli",
+    before: opts.gitTag ? {} : { version: currentVersion },
   });
-  if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
+  let outcome: Awaited<ReturnType<typeof prepareUpdate>>;
+  try {
+    if (!opts.json) {
+      defaultRuntime.log(`Update run: ${runId}`);
+    }
+    // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
+    outcome = await prepareUpdate({
+      runId,
+      runningRoot,
+      firstDevSwitch: opts.firstDevSwitch,
+      runningVersion: VERSION,
+      channel,
+      requestedChannel: opts.channel,
+      sha: opts.sha,
+      tag: opts.tag,
+      gitPin: opts.gitTag
+        ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+        : undefined,
+      timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+      acceptCapabilities: opts.acceptCapabilities,
+    });
+  } catch (error) {
+    await finishUpdateRunAsync(runId, {
+      status: "failed",
+      reason: error === deadline.expired ? "timeout" : "update-failed",
+      nextAction: "Run openclaw update status to inspect this run, then retry the update.",
+    }).catch((finishError: unknown) => {
+      throw new AggregateError(
+        [error, finishError],
+        "The local update failed and its outcome could not be recorded.",
+        { cause: error },
+      );
+    });
+    throw error;
+  }
+  // Preparation hands a published trial to its successor. Later observation or restart
+  // failures must not settle that successor's run from this CLI.
+  if (outcome.status === "failed" || outcome.status === "pending") {
     return outcome.record;
   }
-  if (
-    (opts.tag || opts.gitTag || opts.sha) &&
-    opts.restart &&
-    outcome.status === "current" &&
-    outcome.pluginsChanged
-  ) {
+  if ((opts.tag || opts.gitTag || opts.sha) && opts.restart && outcome.pluginsChanged) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(

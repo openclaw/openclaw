@@ -524,35 +524,46 @@ export async function fetchGitUpdateTarget(params: {
       return result(cachedTarget.available);
     }
     const source = await readGitReleaseSource({ root, channel: "stable", step });
-    if (!source?.remote) {
-      throw new UpdatePreMutationError(
-        "git-target-lookup-failed",
-        "A release remote is required to fetch the selected commit. Configure branch.main.remote or fetch the commit into this checkout, then retry openclaw update --sha.",
+    const remotes = source
+      ? [
+          ...(source.remote ? [source.remote] : []),
+          ...source.remotes.filter((remote) => remote !== source.remote),
+        ]
+      : [];
+    for (const [index, remote] of remotes.entries()) {
+      const fetched = await runClassifiedGitStep(
+        createGitStepFactory(source!.root, workStep)(
+          name,
+          ...RELEASE_FETCH_ARGS,
+          ...EXPLICIT_FETCH_ARGS,
+          remote,
+          devTarget.ref,
+        ),
+        (fetch) => {
+          const interrupted =
+            fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
+          const available = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
+          if (!available && !interrupted && index < remotes.length - 1) {
+            fetch.advisory = {
+              kind: "recoverable-maintenance",
+              message:
+                "The selected commit is unavailable on this remote; checking the next configured remote.",
+            };
+          }
+          return { interrupted, available };
+        },
       );
-    }
-    const fetched = await runStep(
-      createGitStepFactory(source.root, workStep)(
-        name,
-        ...RELEASE_FETCH_ARGS,
-        ...EXPLICIT_FETCH_ARGS,
-        source.remote,
-        devTarget.ref,
-      ),
-    );
-    if (isFailedUpdateStep(fetched)) {
-      if (
-        fetched.termination === "signal" ||
-        fetched.exitCode === 130 ||
-        fetched.exitCode === 143
-      ) {
+      if (fetched.interrupted) {
         return result(false);
       }
-      throw new UpdatePreMutationError(
-        "git-target-lookup-failed",
-        "The selected commit is unavailable from the release remote. Check remote access or fetch the commit from its intended source, then retry openclaw update --sha.",
-      );
+      if (fetched.available) {
+        return { ...result(true), releaseRoot: source!.root };
+      }
     }
-    return { ...result(true), releaseRoot: source.root };
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The selected commit is unavailable from the configured remotes. Check remote access or fetch the commit from its intended source, then retry openclaw update --sha.",
+    );
   }
   const source = await readGitReleaseSource({ root, channel, step, tag: params.releaseTag });
   if (!source) {

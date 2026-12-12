@@ -171,6 +171,13 @@ it.each([
     expect(await git(checkout, "show-ref")).toBe(protectedRefs);
     expect(await fs.readFile(fetchHeadPath, "utf8")).toBe(fetchHead);
     expect(await fs.readFile(configPath, "utf8")).toBe(config);
+    const secondary = await commit(unrelated, "2100.1.2");
+    await expect(
+      resolveTarget({ kind: "git", checkout, channel: "dev", sha: secondary }),
+    ).resolves.toMatchObject({ sha: secondary, version: "2100.1.2" });
+    expect(await git(checkout, "show-ref")).toBe(protectedRefs);
+    expect(await fs.readFile(fetchHeadPath, "utf8")).toBe(fetchHead);
+    expect(await fs.readFile(configPath, "utf8")).toBe(config);
     const missing = "0".repeat(pinned.length);
     await expect(
       resolveTarget({ kind: "git", checkout, channel: "dev", sha: missing }),

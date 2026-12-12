@@ -46,7 +46,10 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
-import { readGitUpdateInstallation } from "../../update/installation-identity.js";
+import {
+  detectUpdateInstall,
+  readGitUpdateInstallation,
+} from "../../update/installation-identity.js";
 import {
   assertServingReleaseSettled,
   captureServingRelease,
@@ -306,6 +309,13 @@ export async function resolveUpdateCommandTarget(
       updateInstallKind = switchToGit ? "git" : switchToPackage ? "package" : installKind;
       if (updateInstallKind !== "package") {
         root = gitUpdateInstallation?.root ?? discoveredRoot;
+        if (gitUpdateInstallation) {
+          // Preparation selects from the common checkout, independently of the serving worktree.
+          const installation = await detectUpdateInstall(root);
+          if (installation.kind === "git") {
+            root = installation.checkout;
+          }
+        }
         managedServiceRoot = undefined;
       }
       if (updateInstallKind !== "package" && configReadFailure) {

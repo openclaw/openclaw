@@ -13,6 +13,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as gitCommit from "../infra/git-commit.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -90,6 +91,40 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
 });
+
+it.each([true, false])(
+  "keeps loaded commit identity only for the current process (self=%s)",
+  async (self) => {
+    const fixture = await selectedRelease();
+    await fs.unlink(path.join(fixture.prefix, "openclaw"));
+    vi.spyOn(gitCommit, "resolveLoadedCommitHash").mockReturnValue(fixture.servingSha);
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+      root: fixture.serving,
+      version: servingVersion,
+      ...(self ? { isCurrentProcess: true as const } : {}),
+    });
+    const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
+      ok: false,
+      reason: "fixture-build-stopped",
+      stderrTail: "Foreign process build is not assumed current",
+    });
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.serving,
+      runningVersion: servingVersion,
+      channel: "dev",
+      sha: fixture.servingSha,
+      node,
+    });
+    expect(outcome).toMatchObject(
+      self
+        ? { status: "current", version: servingVersion }
+        : { status: "failed", reason: "fixture-build-stopped" },
+    );
+    expect(build).toHaveBeenCalledTimes(self ? 0 : 1);
+  },
+);
 
 it.each([null, "2026.12.1"])(
   "uses the locked serving version %s independently of loaded and artifact versions",
