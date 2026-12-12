@@ -864,7 +864,10 @@ export async function readPreferredGitChannelTarget(params: {
   channel: PreferredGitChannelTarget["channel"];
   sha: string;
   timeoutMs: number;
-}): Promise<PreferredGitChannelTarget | undefined> {
+  currentVersion?: string | null;
+  selectedVersion?: string;
+  signal?: AbortSignal;
+}): Promise<(PreferredGitChannelTarget & { eligible: boolean }) | undefined> {
   const runGit: CommandRunner = async (argv, options) => {
     const root = argv[2];
     if (argv[0] !== "git" || argv[1] !== "-C" || !root) {
@@ -872,6 +875,7 @@ export async function readPreferredGitChannelTarget(params: {
     }
     const result = await executeGitCommand(root, argv.slice(3), {
       ...options,
+      ...(params.signal ? { signal: params.signal } : {}),
       killProcessTree: true,
       terminateOnOutputLimit: true,
       env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
@@ -925,13 +929,37 @@ export async function readPreferredGitChannelTarget(params: {
       if (!fetched.ok || !fetched.releaseRemote) {
         return undefined;
       }
-      return readGitRemoteChannelTarget({
+      const target = await readGitRemoteChannelTarget({
         root,
         remote: fetched.releaseRemote,
         channel: params.channel,
         runCommand,
         timeoutMs: params.timeoutMs,
       });
+      if (!target) return undefined;
+      const metadata = await readGitTargetSchemaVersions({
+        root,
+        revision: target.sha,
+        runCommand,
+        timeoutMs: params.timeoutMs,
+        signal: params.signal,
+      });
+      if (metadata.status !== "ok" || !metadata.version) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The advertised Git release manifest could not be read. Retry update status before selecting this release.",
+        );
+      }
+      return {
+        ...target,
+        eligible: !getImplicitGitDowngrade({
+          channel: params.channel,
+          explicit: false,
+          currentVersion: params.currentVersion,
+          selectedVersion: params.selectedVersion,
+          target: { ...target, version: metadata.version },
+        }),
+      };
     },
   );
   if (!target || cleanupFailed) {

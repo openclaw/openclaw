@@ -1272,7 +1272,10 @@ In Nix mode (`OPENCLAW_NIX_MODE=1`), mutating `openclaw update` runs are disable
 </Note>
 
 <Warning>
-Downgrades require confirmation because older versions can break configuration.
+Downgrades normally require confirmation because older versions can break
+configuration. An explicit `--sha` authorizes the selected commit, including a
+downgrade, without another prompt; exact `--tag` updates still require confirmation
+or `--yes` when the target may be older.
 If the install has already migrated sessions to SQLite, restore archived legacy
 transcript artifacts before starting an older file-backed version. See
 [Doctor: Downgrading after session SQLite migration](/cli/doctor#downgrading-after-session-sqlite-migration).

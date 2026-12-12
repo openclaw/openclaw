@@ -9,6 +9,7 @@ import {
   resolveStatusRegistryUpdateChannel,
   resolveUpdateAvailability,
   toPublicUpdateCheckResult,
+  type GitUpdateAvailabilitySource,
 } from "../../commands/status.update.js";
 import { readSourceConfigBestEffort } from "../../config/config.js";
 import { applyImplicitAgentRosterDefaults } from "../../config/implicit-agent-roster.js";
@@ -63,7 +64,7 @@ import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { formatCliCommand } from "../command-format.js";
 import { parseUpdateTimeoutMs, resolveUpdateRoot, type UpdateStatusOptions } from "./shared.js";
 import { readUpdateRecoverySetStatus } from "./status-recovery.js";
-import { inspectUpdateReleaseStatus } from "./status-releases.js";
+import { inspectUpdateReleaseStatus, readSelectedUpdateRelease } from "./status-releases.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
 import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery.js";
@@ -136,11 +137,15 @@ async function inspectUpdateStatus(
     }
   };
 
-  const [root, config, runtimeFindings] = await Promise.all([
+  const [root, initialConfig, runtimeFindings] = await Promise.all([
     inspect<string | null>("installation root", resolveUpdateRoot, null),
-    inspect<OpenClawConfig>("configuration", readSourceConfigBestEffort, {}),
+    inspect("configuration", () => readUpdateChannelConfig(false, { dryRun: true }), undefined),
     inspect("Node runtime", collectNodeRuntimeFindings, []),
   ]);
+  const config = initialConfig
+    ? initialConfig.configSnapshot.sourceConfig
+    : await inspect<OpenClawConfig>("configuration", readSourceConfigBestEffort, {});
+  const configValidated = initialConfig?.configSnapshot.valid === true;
   const migrationWarningErrors: string[] = [];
   const databaseInspectionPromise = inspect(
     "state database",
@@ -210,6 +215,9 @@ async function inspectUpdateStatus(
       migrationWarningErrors[0] = message;
     },
   );
+  // Target eligibility must not wait for history or Gateway enrichment; share
+  // this selected-release observation with the later resident status projection.
+  const selectedReleasePromise = inspect("resident release", readSelectedUpdateRelease, undefined);
   const channelContext = root
     ? await inspect(
         "serving installation",
@@ -223,14 +231,6 @@ async function inspectUpdateStatus(
     : undefined;
   const currentVersion = channelContext ? channelContext.currentVersion : null;
   const configChannel = normalizeUpdateChannel(config.update?.channel);
-  const gitTargetChannel =
-    opts.json && (configChannel === "stable" || configChannel === "beta")
-      ? await inspect(
-          "channel configuration",
-          () => readUpdateChannelConfig(false).then(({ storedChannel }) => storedChannel),
-          null,
-        )
-      : null;
 
   let updateInspectionError: string | undefined;
   let resolvedChannel: UpdateChannel | null | undefined;
@@ -247,6 +247,10 @@ async function inspectUpdateStatus(
             useDetachedDevUpstream: configChannel === "dev",
             includeRegistry: true,
             resolveRegistryChannel: (identity) => {
+              if (!configValidated) {
+                resolvedChannel = null;
+                return null;
+              }
               const reconciled = reconcileUpdateChannelIdentity(channelContext, identity);
               if (reconciled.error) {
                 updateInspectionError = reconciled.error;
@@ -293,6 +297,10 @@ async function inspectUpdateStatus(
   if (inspectionError) {
     update = { ...update, error: { status: "failed", message: inspectionError } };
   }
+
+  const gitTargetChannel = configValidated ? resolvedChannel : null;
+
+  const selectedRelease = await selectedReleasePromise;
   const git = update.git;
   const currentSha = git?.sha;
   const preferredTarget =
@@ -311,12 +319,27 @@ async function inspectUpdateStatus(
                   sourceFallback: root ?? undefined,
                   sha: currentSha,
                   channel: gitTargetChannel,
+                  currentVersion,
+                  selectedVersion: selectedRelease?.version ?? undefined,
+                  signal,
                   timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
                 }),
             ),
           undefined,
         )
       : undefined;
+
+  const availabilitySource: GitUpdateAvailabilitySource | undefined =
+    update.installKind === "git" && (gitTargetChannel === "stable" || gitTargetChannel === "beta")
+      ? preferredTarget
+        ? { target: preferredTarget, eligible: preferredTarget.eligible }
+        : null
+      : update.installKind === "git" && gitTargetChannel === "dev"
+        ? "dev"
+        : update.installKind === "git" && gitTargetChannel == null
+          ? null
+          : undefined;
+  const updateAvailability = resolveUpdateAvailability(update, currentVersion, availabilitySource);
 
   const channelInfo =
     !channelContext && !configChannel
@@ -335,7 +358,6 @@ async function inspectUpdateStatus(
         });
   const channelLabel = channelInfo.label;
 
-  const updateAvailability = resolveUpdateAvailability(update, currentVersion);
   let immutableCoverage;
   let immutableCoverageLines: string[] = [];
   if (update.immutable) {
@@ -454,6 +476,7 @@ async function inspectUpdateStatus(
     await inspectUpdateReleaseStatus({
       root,
       registryScope: channelContext?.installation ? "installation" : "cli",
+      selectedRelease: selectedReleasePromise,
       config,
       update,
       progressUnavailable,
@@ -466,7 +489,17 @@ async function inspectUpdateStatus(
     const publicUpdate = toPublicUpdateCheckResult(update);
     defaultRuntime.writeJson({
       update: preferredTarget
-        ? { ...publicUpdate, git: { ...publicUpdate.git, preferredTarget } }
+        ? {
+            ...publicUpdate,
+            git: {
+              ...publicUpdate.git,
+              preferredTarget: {
+                channel: preferredTarget.channel,
+                tag: preferredTarget.tag,
+                sha: preferredTarget.sha,
+              },
+            },
+          }
         : publicUpdate,
       currentVersion,
       channel: {
@@ -520,7 +553,10 @@ async function inspectUpdateStatus(
     releaseStatus?.notice ??
     (releaseStatus?.trial && ["pending", "trial", "restoring"].includes(releaseStatus.trial.phase)
       ? `release ${releaseStatus.trial.version} · ${releaseStatus.trial.phase}`
-      : formatUpdateOneLiner(update, currentVersion).replace(/^Update:\s*/i, ""));
+      : formatUpdateOneLiner(update, currentVersion, availabilitySource).replace(
+          /^Update:\s*/i,
+          "",
+        ));
   const tableWidth = getTerminalTableWidth();
   const installLabel =
     update.installKind === "host"
@@ -741,7 +777,7 @@ async function inspectUpdateStatus(
     automaticUpdateHint ??
     (activeRun || progressUnavailable || releaseStatus?.notice
       ? null
-      : formatUpdateAvailableHint(update, currentVersion));
+      : formatUpdateAvailableHint(update, currentVersion, availabilitySource));
   if (updateHint) {
     printWarning(updateHint);
   }

@@ -17,6 +17,15 @@ import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { confirmGatewayReachable } from "../daemon-cli/restart-health-probe.js";
 
+export async function readSelectedUpdateRelease() {
+  return readPackageReleaseIdentity(path.join(resolvePrefix(), "openclaw")).catch(
+    (error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) return undefined;
+      throw error;
+    },
+  );
+}
+
 /** Read-only projection of resident and legacy package-release facts for update status. */
 export async function inspectUpdateReleaseStatus({
   root,
@@ -27,6 +36,7 @@ export async function inspectUpdateReleaseStatus({
   remainingMs,
   safeMessage,
   registryScope = "cli",
+  selectedRelease: selectedReleasePromise,
 }: {
   root: string | null;
   config: OpenClawConfig;
@@ -36,6 +46,7 @@ export async function inspectUpdateReleaseStatus({
   remainingMs: () => number;
   safeMessage: (message: string) => string;
   registryScope?: "cli" | "installation";
+  selectedRelease?: ReturnType<typeof readSelectedUpdateRelease>;
 }) {
   let packageActivation;
   let packageActivationError: string | undefined;
@@ -51,17 +62,8 @@ export async function inspectUpdateReleaseStatus({
     : [];
 
   // The selected state slot is independent of the package that invoked this command.
-  const selectedRelease = await inspect(
-    "resident release",
-    () =>
-      readPackageReleaseIdentity(path.join(resolvePrefix(), "openclaw")).catch((error: unknown) => {
-        if (hasErrnoCode(error, "ENOENT")) {
-          return undefined;
-        }
-        throw error;
-      }),
-    undefined,
-  );
+  const selectedRelease = await (selectedReleasePromise ??
+    inspect("resident release", readSelectedUpdateRelease, undefined));
   const releaseStatus = selectedRelease
     ? await inspect(
         "resident status",

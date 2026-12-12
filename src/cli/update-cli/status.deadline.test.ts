@@ -12,6 +12,8 @@ const mocks = {
     }),
   ),
   run: vi.fn(),
+  preferred: vi.fn(),
+  selected: vi.fn(async () => undefined),
   list: vi.fn(async () => []),
   migrations: vi.fn(async () => []),
   sessionMigration: vi.fn(() => ({ warnings: [] as string[], historicalNotices: [] as string[] })),
@@ -22,6 +24,13 @@ const overrides = {
   "../../runtime.js": { defaultRuntime: mocks },
   "../../update/channel-context.js": { readUpdateChannelContext: mocks.context },
   "./shared.js": { resolveUpdateRoot: async () => "/fixture/openclaw" },
+  "./status-releases.js": { readSelectedUpdateRelease: mocks.selected },
+  "./update-command-config.js": {
+    readUpdateChannelConfig: async () => ({
+      configSnapshot: { sourceConfig: mocks.sourceConfig(), valid: true },
+    }),
+  },
+  "../../infra/update-runner-git-target.js": { readPreferredGitChannelTarget: mocks.preferred },
   "./update-command-database-engine.js": {
     withUpdateDatabaseEngine: async (_env: NodeJS.ProcessEnv, run: () => Promise<unknown>) => run(),
   },
@@ -79,6 +88,7 @@ afterEach(() => {
     installation: undefined,
   });
   mocks.list.mockResolvedValue([]);
+  mocks.preferred.mockReset();
   mocks.migrations.mockResolvedValue([]);
   mocks.sessionMigration.mockReturnValue({ warnings: [], historicalNotices: [] });
 });
@@ -87,6 +97,45 @@ const delayed = <T>(value: T, ms: number) =>
   new Promise<T>((resolve) => {
     setTimeout(() => resolve(value), ms);
   });
+
+it("retains preferred release availability while independent history reaches its deadline", async () => {
+  mocks.sourceConfig.mockReturnValue({
+    gateway: { mode: "remote" },
+    update: { channel: "stable" },
+  });
+  mocks.context.mockResolvedValue({
+    root: "/fixture/serving",
+    installKind: "git",
+    currentVersion: "2026.9.1",
+    installation: undefined,
+  });
+  mocks.check.mockResolvedValue({
+    root: "/fixture/serving",
+    installKind: "git",
+    packageManager: "pnpm",
+    git: { root: "/fixture/serving", sha: "a".repeat(40), dirty: false, branch: "main", tag: null },
+  });
+  mocks.run.mockImplementation(() => new Promise<never>(() => {}));
+  const target = { channel: "stable", tag: "v2026.9.2", sha: "b".repeat(40) };
+  mocks.preferred.mockResolvedValue({ ...target, eligible: true });
+  vi.useFakeTimers();
+  const pending = updateStatusCommand({ json: true });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(mocks.preferred).toHaveBeenCalledOnce();
+  expect(mocks.writeJson).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_001);
+  await pending;
+  expect(mocks.selected).toHaveBeenCalledOnce();
+  expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
+    update: { git: { preferredTarget: target } },
+    availability: { available: true, hasGitUpdate: true },
+    runStatusError: "Update history inspection unavailable",
+  });
+  expect(mocks.writeJson.mock.lastCall?.[0].inspectionErrors).toContainEqual({
+    section: "update history",
+    message: expect.stringMatching(/timed out/iu),
+  });
+});
 
 it("keeps history available when a short update-check timeout expires first", async () => {
   mocks.check.mockImplementation(() => delayed({ installKind: "unknown" }, 1000));

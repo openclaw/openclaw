@@ -538,6 +538,7 @@ async function checkGitUpdateStatus(params: {
             fetchTarget.mergeRef,
             ...exclusions,
           );
+          if (preparationSource && fetched) assertCompleteGitMetadata(fetched);
           fetchedCommit =
             fetched?.code === 0
               ? await readGit("rev-parse", "--verify", "FETCH_HEAD^{commit}")
@@ -556,10 +557,14 @@ async function checkGitUpdateStatus(params: {
             ? await readGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", trackingRevision)
             : null;
       const upstreamRevision = `${trackingRevision}^{commit}`;
+      // Preparation consumes the fetched commit even when the configured source
+      // has no tracking destination. A missing local ref must not erase that fact.
       let upstreamCommit =
-        (!params.fetch || fetchOk === true) && upstream && sha
-          ? await readGit("rev-parse", "--verify", upstreamRevision)
-          : null;
+        preparationSource && fetchOk === true && fetchTarget?.remote !== "."
+          ? fetchedCommit
+          : (!params.fetch || fetchOk === true) && upstream && sha
+            ? await readGit("rev-parse", "--verify", upstreamRevision)
+            : null;
       if (params.fetch && fetchTarget?.remote !== "." && upstreamCommit !== fetchedCommit) {
         upstreamCommit = null;
       }

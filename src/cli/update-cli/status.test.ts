@@ -4,7 +4,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import * as configModule from "../../config/config.js";
+import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type * as GatewayCall from "../../gateway/call.js";
 import { recordDeferredPluginMigrations as recordMigrations } from "../../infra/deferred-plugin-migrations.js";
 import {
@@ -17,6 +18,7 @@ import {
   updateMigrationManifestTarget as updateMigration,
   writeSessionSqliteMigrationManifest as writeMigration,
 } from "../../infra/session-sqlite-migration-manifest.js";
+import { normalizeUpdateChannel } from "../../infra/update-channels.js";
 import * as updateCheck from "../../infra/update-check.js";
 import * as immutableInspection from "../../infra/update-immutable-inspection.js";
 import { readUpdateRunDriver } from "../../infra/update-run-driver.js";
@@ -46,6 +48,7 @@ import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand as updateStatus } from "./status.js";
 import { registerUpdateStatusWarningTests } from "./status.warnings.test-support.js";
+import * as channelConfig from "./update-command-config.js";
 
 const runtime = vi.hoisted(() => ({
   log: vi.fn(),
@@ -115,6 +118,25 @@ function mockImmutable(
     ...(latestVersion ? { registry: { latestVersion } } : {}),
   });
 }
+function mockStatusConfig(config: OpenClawConfig) {
+  vi.spyOn(channelConfig, "readUpdateChannelConfig").mockResolvedValue({
+    configSnapshot: createConfigFileSnapshot({
+      path: "/fixture/openclaw.json",
+      exists: true,
+      raw: null,
+      parsed: config,
+      sourceConfig: config,
+      runtimeConfig: config,
+      valid: true,
+      issues: [],
+      warnings: [],
+      legacyIssues: [],
+    }),
+    configReadFailure: undefined,
+    legacyConfigPlan: undefined,
+    storedChannel: normalizeUpdateChannel(config.update?.channel),
+  });
+}
 async function textStatus() {
   await updateStatus({});
   return outputText();
@@ -136,13 +158,15 @@ beforeEach(() => {
 });
 
 it("names the service-account write refusal and the selected root update command", async () => {
-  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+  mockStatusConfig({
     update: { channel: "beta", auto: { enabled: true } },
   });
   vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
 
   await textStatus();
 
+  expect(channelConfig.readUpdateChannelConfig).toHaveBeenCalledTimes(1);
+  expect(channelConfig.readUpdateChannelConfig).toHaveBeenCalledWith(false, { dryRun: true });
   expectOutput(
     "Automatic core updates cannot apply",
     "package is not writable by the service account",
@@ -217,7 +241,7 @@ it.each([
     channelProbeErrors: [],
   });
   if (fixture.remote) {
-    vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+    mockStatusConfig({
       gateway: { mode: "remote" },
     });
   }
@@ -319,7 +343,7 @@ it.each([
     completedAtMs,
   );
   if (remote) {
-    vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+    mockStatusConfig({
       agents: { defaults: { model: { primary: "openai/gpt-5" } } },
       gateway: { mode: "remote" },
     });

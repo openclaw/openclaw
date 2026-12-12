@@ -102,21 +102,40 @@ export async function getUpdateCheckResult(params: {
   return update;
 }
 
+export type GitUpdatePreference = {
+  target: { channel: "stable" | "beta"; tag: string; sha: string };
+  eligible: boolean;
+};
+/** Undefined keeps legacy lookup; null has no release; dev uses its fetched source counts. */
+export type GitUpdateAvailabilitySource = GitUpdatePreference | "dev" | null;
+
 export function resolveUpdateAvailability(
   update: UpdateCheckResult,
   currentVersion: string | null = VERSION,
+  gitSource?: GitUpdateAvailabilitySource,
 ) {
   const latestVersion =
     update.installKind === "host" || update.installKind === "immutable"
       ? null
       : (update.registry?.latestVersion ?? null);
   const registryCmp = latestVersion ? compareSemverStrings(currentVersion, latestVersion) : null;
-  const hasRegistryUpdate = !update.error && registryCmp != null && registryCmp < 0;
+  const hasRegistryUpdate =
+    gitSource === undefined && !update.error && registryCmp != null && registryCmp < 0;
   const gitBehind =
     !update.error && update.installKind === "git" && typeof update.git?.behind === "number"
       ? update.git.behind
       : null;
-  const hasGitUpdate = gitBehind != null && gitBehind > 0;
+  // A selected release owns channel availability; branch counts and npm cannot
+  // replace it. Prefer recorded build identity over the existing HEAD freshness fallback.
+  const release = gitSource && gitSource !== "dev" ? gitSource : undefined;
+  const hasGitUpdate = release
+    ? !update.error &&
+      update.installKind === "git" &&
+      update.git?.dirty === false &&
+      Boolean(update.git.builtSha ?? update.git.sha) &&
+      (update.git.builtSha ?? update.git.sha) !== release.target.sha &&
+      release.eligible
+    : (gitSource === undefined || gitSource === "dev") && gitBehind != null && gitBehind > 0;
 
   return {
     available: hasGitUpdate || hasRegistryUpdate,
@@ -130,13 +149,17 @@ export function resolveUpdateAvailability(
 export function formatUpdateAvailableHint(
   update: UpdateCheckResult,
   currentVersion: string | null = VERSION,
+  gitSource?: GitUpdateAvailabilitySource,
 ): string | null {
-  const availability = resolveUpdateAvailability(update, currentVersion);
+  const availability = resolveUpdateAvailability(update, currentVersion, gitSource);
   if (!availability.available) {
     return null;
   }
 
   const details: string[] = [];
+  if (availability.hasGitUpdate && gitSource && gitSource !== "dev") {
+    details.push(`git ${gitSource.target.tag}`);
+  }
   if (availability.hasGitUpdate && availability.gitBehind != null) {
     details.push(
       `git behind ${availability.gitBehind}${update.git?.countsCached ? " (cached)" : ""}`,
@@ -152,6 +175,7 @@ export function formatUpdateAvailableHint(
 export function formatUpdateOneLiner(
   update: UpdateCheckResult,
   currentVersion: string | null = VERSION,
+  gitSource?: GitUpdateAvailabilitySource,
 ): string {
   if (update.installKind === "host" && update.installOwner) {
     return `Update: ${formatInstallOwnerMessage(update.installOwner)}`;
@@ -176,6 +200,13 @@ export function formatUpdateOneLiner(
   if (update.installKind === "git" && update.git) {
     const branch = update.git.branch ? `git ${update.git.branch}` : "git";
     parts.push(branch);
+    if (gitSource && gitSource !== "dev") {
+      parts.push(
+        resolveUpdateAvailability(update, currentVersion, gitSource).hasGitUpdate
+          ? `update ${gitSource.target.tag}`
+          : `release ${gitSource.target.tag}`,
+      );
+    }
     if (update.git.upstream) {
       parts.push(`↔ ${update.git.upstream}`);
     }
@@ -221,7 +252,9 @@ export function formatUpdateOneLiner(
       : "npm latest";
   if (update.registry?.latestVersion) {
     const cmp = compareSemverStrings(currentVersion, update.registry.latestVersion);
-    if (cmp === null) {
+    if (gitSource !== undefined) {
+      parts.push(`${registryLabel} ${update.registry.latestVersion}`);
+    } else if (cmp === null) {
       parts.push(`${registryLabel} ${update.registry.latestVersion} (current version unknown)`);
     } else if (cmp === 0) {
       if (update.installKind !== "git") {

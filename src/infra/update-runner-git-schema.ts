@@ -1,9 +1,14 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
+import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { isAbortError } from "./abort-signal.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
 type GitTargetSchemaMetadata =
@@ -22,14 +27,28 @@ export async function readGitTargetSchemaVersions(params: {
   root: string;
   revision: string;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<GitTargetSchemaMetadata> {
   let result: Awaited<ReturnType<CommandRunner>>;
   try {
+    params.signal?.throwIfAborted();
     result = await params.runCommand(
       ["git", "-C", params.root, "show", `${params.revision}:package.json`],
-      { cwd: params.root, timeoutMs: params.timeoutMs },
+      {
+        cwd: params.root,
+        timeoutMs: params.timeoutMs,
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
     );
+    params.signal?.throwIfAborted();
   } catch (error) {
+    if (
+      hasCommandProcessCleanupError(error) ||
+      isAbortError(error) ||
+      readCommandProcessFailure(error)?.termination === "signal"
+    )
+      throw error;
+    params.signal?.throwIfAborted();
     return { status: "unreadable", reason: String(error) };
   }
   if (result.code !== 0) {

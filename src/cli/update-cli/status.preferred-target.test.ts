@@ -22,6 +22,7 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
   defaultRuntime: runtime,
 }));
+vi.mock("../../version.js", () => ({ VERSION: "2026.9.1" }));
 vi.mock("../../gateway/call.js", () => ({
   callGateway: async () => {
     throw new Error("Gateway unavailable");
@@ -51,11 +52,20 @@ it.each(["checkout", "linked", "bare"] as const)(
     await git(source, "config", "user.name", "OpenClaw Test");
     await git(source, "config", "user.email", "test@openclaw.invalid");
     await fs.writeFile(path.join(source, "tracked.txt"), "unchanged\n");
-    await git(source, "add", "tracked.txt");
+    await fs.writeFile(
+      path.join(source, "package.json"),
+      '{"name":"openclaw","version":"2026.9.1"}',
+    );
+    await git(source, "add", "tracked.txt", "package.json");
     await git(source, "commit", "--allow-empty", "-m", "original release");
     await git(source, "tag", "v2026.9.1");
     await git(source, "commit", "--allow-empty", "-m", "corrected release");
     const sha = await git(source, "rev-parse", "HEAD");
+    await fs.writeFile(
+      path.join(source, "package.json"),
+      '{"name":"openclaw","version":"2026.9.2"}',
+    );
+    await git(source, "add", "package.json");
     await git(source, "commit", "--allow-empty", "-m", "next release");
     const nextSha = await git(source, "rev-parse", "HEAD");
     if (kind === "bare") {
@@ -113,7 +123,7 @@ it.each(["checkout", "linked", "bare"] as const)(
     );
     const configPath = path.join(base, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    const read = async (config: object) => {
+    const read = async (config: object, json = true) => {
       await fs.writeFile(configPath, JSON.stringify(config));
       const oldTime = new Date(1_234_567_890_000);
       await fs.utimes(path.join(serving, "tracked.txt"), oldTime, oldTime);
@@ -146,7 +156,8 @@ it.each(["checkout", "linked", "bare"] as const)(
           };
         }),
       );
-      await updateStatusCommand({ json: true });
+      runtime.log.mockClear();
+      await updateStatusCommand({ json });
       for (const snapshot of bookkeeping) {
         expect(await git(snapshot.cwd, "show-ref")).toBe(snapshot.refs);
         expect(await git(snapshot.cwd, "config", "--show-origin", "--list")).toBe(snapshot.config);
@@ -154,16 +165,24 @@ it.each(["checkout", "linked", "bare"] as const)(
         expect(await fs.readFile(snapshot.indexPath)).toEqual(snapshot.index);
       }
       expect(await git(root, "rev-parse", "HEAD")).toBe(sha);
-      return runtime.writeJson.mock.lastCall?.[0];
+      return json ? runtime.writeJson.mock.lastCall?.[0] : runtime.log.mock.calls.flat().join("\n");
     };
-    const expectNoTarget = async (config: object = { update: { channel: "stable" } }) =>
-      expect(await read(config)).not.toHaveProperty("update.git.preferredTarget");
-    const expectTarget = async (channel: string, tag: string, targetSha: string) =>
-      expect(await read({ update: { channel } })).toHaveProperty("update.git.preferredTarget", {
+    const expectNoTarget = async (config: object = { update: { channel: "stable" } }) => {
+      const status = await read(config);
+      expect(status).not.toHaveProperty("update.git.preferredTarget");
+      expect(status).toMatchObject({ availability: { available: false } });
+    };
+    const expectTarget = async (channel: string, tag: string, targetSha: string) => {
+      const status = await read({ update: { channel } });
+      expect(status).toHaveProperty("update.git.preferredTarget", {
         channel,
         tag,
         sha: targetSha,
       });
+      expect(status).toMatchObject({
+        availability: { available: true, hasGitUpdate: true, hasRegistryUpdate: false },
+      });
+    };
     for (const channel of ["stable", "beta"] as const) {
       expect(await read({ update: { channel } })).toMatchObject({
         channel: { config: channel, value: channel },
@@ -188,6 +207,57 @@ it.each(["checkout", "linked", "bare"] as const)(
     for (const channel of ["stable", "beta"] as const) {
       await expectTarget(channel, "v2026.9.2", nextSha);
     }
+    for (const [tag, channel] of [
+      ["v2026.9.1-1", "stable"],
+      ["v2026.9.1-beta.1", "beta"],
+    ] as const) {
+      await git(serving, "tag", tag, sha);
+      expect(await read({})).toMatchObject({
+        channel: { value: channel },
+        update: { git: { preferredTarget: { channel, tag: "v2026.9.2", sha: nextSha } } },
+        availability: { available: true, hasGitUpdate: true },
+      });
+      await git(serving, "tag", "-d", tag);
+    }
+    expect(await read({ update: { channel: "stable" } }, false)).toContain("update v2026.9.2");
+    for (const versions of [
+      { currentVersion: "2026.9.3" },
+      { currentVersion: "2026.9.1", selectedVersion: "2026.9.3" },
+      { currentVersion: null, selectedVersion: "2026.9.3" },
+    ]) {
+      expect(
+        await readPreferredGitChannelTarget({
+          root: serving,
+          sourceFallback: root,
+          channel: "stable",
+          sha,
+          timeoutMs: 5000,
+          ...versions,
+        }),
+      ).toMatchObject({ tag: "v2026.9.2", sha: nextSha, eligible: false });
+    }
+    expect(
+      await readPreferredGitChannelTarget({
+        root: serving,
+        sourceFallback: root,
+        channel: "stable",
+        sha,
+        timeoutMs: 5000,
+        currentVersion: null,
+      }),
+    ).toMatchObject({ eligible: true });
+    await git(source, "tag", "v2026.9.3", sha);
+    expect(
+      await readPreferredGitChannelTarget({
+        root: serving,
+        sourceFallback: root,
+        channel: "stable",
+        sha,
+        timeoutMs: 5000,
+        currentVersion: "2026.9.2",
+      }),
+    ).toMatchObject({ tag: "v2026.9.3", sha, eligible: false });
+    await git(source, "tag", "-d", "v2026.9.3");
     await git(root, "tag", "v2026.9.3", sha);
     await expectTarget("stable", "v2026.9.2", nextSha);
     await git(root, "tag", "-d", "v2026.9.3");

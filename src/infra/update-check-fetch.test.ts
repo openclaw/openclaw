@@ -138,6 +138,45 @@ async function objectStorageKiB(root: string) {
   );
 }
 
+it.each([false, true])(
+  "compares the private dev fetch without a tracking destination (excluded=%s)",
+  (excluded) =>
+    withRemote(async (source, receiver, initial) => {
+      await git(source, "branch", "other");
+      await git(source, "clone", source, receiver);
+      await git(
+        receiver,
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/other:refs/remotes/origin/other",
+      );
+      await git(receiver, "update-ref", "-d", "refs/remotes/origin/main");
+      if (excluded)
+        await git(receiver, "config", "--add", "remote.origin.fetch", "^refs/heads/main");
+      await commit(source, "new main commit");
+      const target = await git(source, "rev-parse", "HEAD");
+      const fetchHead = path.join(receiver, ".git", "FETCH_HEAD");
+      await fs.writeFile(fetchHead, "retained fetch record\n");
+      const refs = await git(receiver, "show-ref");
+      const config = await fs.readFile(path.join(receiver, ".git", "config"));
+      const result = await inspect(receiver, {
+        preparationSourceRoot: receiver,
+        resolveRegistryChannel: () => "dev",
+      });
+      expect(result.git).toMatchObject({
+        sha: initial,
+        upstream: null,
+        upstreamSha: excluded ? null : target,
+        fetchOk: !excluded,
+        ahead: excluded ? null : 0,
+        behind: excluded ? null : 1,
+      });
+      expect(await git(receiver, "show-ref")).toBe(refs);
+      expect(await fs.readFile(path.join(receiver, ".git", "config"))).toEqual(config);
+      expect(await fs.readFile(fetchHead, "utf8")).toBe("retained fetch record\n");
+    })(),
+);
+
 it.each(["stdoutTruncatedBytes", "stderrTruncatedBytes"] as const)(
   "does not select or fetch a fallback after incomplete status metadata (%s)",
   (field) =>
