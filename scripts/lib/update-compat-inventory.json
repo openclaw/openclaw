@@ -76132,6 +76132,4956 @@
           ]
         }
       ]
+    },
+    {
+      "version": "2026.12.9",
+      "buildId": "2026.12.9-release-1ffc7c24dd1d-2026-12-11T08-32-44.680Z",
+      "commit": "1ffc7c24dd1d7def70742d88cb6137c91f8f2d39",
+      "integrity": "sha512-ThFIudZz8Br7H8ZG4gXlN0oft2yU/ltVXom3O1zEBnFlI8i+L1TkZrCCDMviwm7UNMzmnkRvJJHW9fCbipj/Rg==",
+      "schemaVersions": {
+        "state": 42,
+        "agent": 47
+      },
+      "chunks": [
+        {
+          "path": "call-B6ICodYM.mjs",
+          "imports": [
+            {
+              "importer": "service-state-CA8LGoHs.mjs",
+              "owner": "src/daemon/schtasks-process.ts",
+              "exports": [
+                "callGatewayCli"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "callGatewayCli",
+              "origin": {
+                "module": "src/gateway/call.ts",
+                "symbol": "callGatewayCli"
+              }
+            }
+          ]
+        },
+        {
+          "path": "cli--ojY-yGd.mjs",
+          "imports": [
+            {
+              "importer": "update-command-admission-report-Ck4Z3jy_.mjs",
+              "owner": "src/cli/update-cli/update-command-admission-report.ts",
+              "exports": [
+                "runReleaseUpdateCli"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runReleaseUpdateCli",
+              "origin": {
+                "module": "src/update/cli.ts",
+                "symbol": "runReleaseUpdateCli"
+              }
+            }
+          ]
+        },
+        {
+          "path": "config-SoIsUAiI.mjs",
+          "imports": [
+            {
+              "importer": "schema-preflight-BEM0gZq2.mjs",
+              "owner": "src/cli/update-cli/schema-preflight.ts",
+              "exports": [
+                "resolveDatabaseEngineSelection"
+              ]
+            },
+            {
+              "importer": "update-command-database-engine-BYQPz9Wc.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "resolveDatabaseEngineSelection"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveDatabaseEngineSelection",
+              "origin": {
+                "module": "src/infra/database-engine/config.ts",
+                "symbol": "resolveDatabaseEngineSelection"
+              }
+            }
+          ]
+        },
+        {
+          "path": "config/config.js",
+          "imports": [
+            {
+              "importer": "update-command-migrate-DqahtzJU.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "readConfigFileSnapshot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readConfigFileSnapshot",
+              "origin": {
+                "module": "src/config/io.runtime.ts",
+                "symbol": "readConfigFileSnapshot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "context-DavGEvQ1.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BYQPz9Wc.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "withDatabaseEngineSelection"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withDatabaseEngineSelection",
+              "origin": {
+                "module": "src/infra/database-engine/context.ts",
+                "symbol": "withDatabaseEngineSelection"
+              }
+            }
+          ]
+        },
+        {
+          "path": "database-backup-H8XTjxkR.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-DqahtzJU.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "discardPostgresSchemaCaptures"
+              ]
+            },
+            {
+              "importer": "update-command-terminal-BCuWx_f9.mjs",
+              "owner": "src/cli/update-cli/update-command-database-backup.ts",
+              "exports": [
+                "discardPostgresSchemaCaptures"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "discardPostgresSchemaCaptures",
+              "origin": {
+                "module": "src/snapshot/database-backup.ts",
+                "symbol": "discardPostgresSchemaCaptures"
+              }
+            }
+          ]
+        },
+        {
+          "path": "deferred-Bc0kpRkt.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "createDeferredCore"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createDeferredCore",
+              "origin": {
+                "module": "src/shared/deferred.ts",
+                "symbol": "createDeferredCore"
+              }
+            }
+          ]
+        },
+        {
+          "path": "detect-package-manager-CrOHtwCN.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-k7YPlRC9.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "detectPackageManager"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "detectPackageManager",
+              "origin": {
+                "module": "src/infra/detect-package-manager.ts",
+                "symbol": "detectPackageManager"
+              }
+            }
+          ]
+        },
+        {
+          "path": "doctor-maintenance-Bq7E4SH0.mjs",
+          "imports": [
+            {
+              "importer": "update-command-finalize-gsRfsE0i.mjs",
+              "owner": "src/cli/update-cli/update-command-finalize.ts",
+              "exports": [
+                "beginDoctorMaintenance"
+              ]
+            },
+            {
+              "importer": "update-command-post-update-BSWBwVUL.mjs",
+              "owner": "src/cli/update-cli/update-command-resume.ts",
+              "exports": [
+                "beginDoctorMaintenance"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "beginDoctorMaintenance",
+              "origin": {
+                "module": "src/commands/doctor-maintenance.ts",
+                "symbol": "beginDoctorMaintenance"
+              }
+            }
+          ]
+        },
+        {
+          "path": "dotenv-Cv9ghm2p.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BYQPz9Wc.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "loadDotEnvAsync"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "loadDotEnvAsync",
+              "origin": {
+                "module": "src/infra/dotenv.ts",
+                "symbol": "loadDotEnvAsync"
+              }
+            }
+          ]
+        },
+        {
+          "path": "env-vars-Do_xO6Vy.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BYQPz9Wc.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "cloneEnvWithPlatformSemantics"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "cloneEnvWithPlatformSemantics",
+              "origin": {
+                "module": "src/config/config-env-vars.ts",
+                "symbol": "cloneEnvWithPlatformSemantics"
+              }
+            }
+          ]
+        },
+        {
+          "path": "exec-Cv8KrcAP.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "runCommandWithTimeout"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runCommandWithTimeout",
+              "origin": {
+                "module": "src/process/exec-runner.ts",
+                "symbol": "runCommandWithTimeout"
+              }
+            }
+          ]
+        },
+        {
+          "path": "exec-file-4rScNBx4.mjs",
+          "imports": [
+            {
+              "importer": "systemd-unavailable-CzqhkKvW.mjs",
+              "owner": "src/daemon/systemd-unavailable.ts",
+              "exports": [
+                "execFileUtf8"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "execFileUtf8",
+              "origin": {
+                "module": "src/daemon/exec-file.ts",
+                "symbol": "execFileUtf8"
+              }
+            }
+          ]
+        },
+        {
+          "path": "file-lock-D5vd0HK3.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "withFileLock"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withFileLock",
+              "origin": {
+                "module": "src/plugin-sdk/file-lock.ts",
+                "symbol": "withFileLock"
+              }
+            }
+          ]
+        },
+        {
+          "path": "gateway-boot-lifecycle-5zN-YXti.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-CPClai6_.mjs",
+              "owner": "src/cli/update-cli/update-command-service-resident-restart.ts",
+              "exports": [
+                "didGatewayExitForReplacedInstallation"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "didGatewayExitForReplacedInstallation",
+              "origin": {
+                "module": "src/infra/gateway-boot-lifecycle.ts",
+                "symbol": "didGatewayExitForReplacedInstallation"
+              }
+            }
+          ]
+        },
+        {
+          "path": "gateway-entrypoint-B5V_4nkD.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNx_tR-R.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "buildGatewayInstallEntrypointCandidates"
+              ]
+            },
+            {
+              "importer": "launchd-service-files-CNx_tR-R.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "resolveGatewayInstallEntrypoint"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "buildGatewayInstallEntrypointCandidates",
+              "origin": {
+                "module": "src/daemon/gateway-entrypoint.ts",
+                "symbol": "buildGatewayInstallEntrypointCandidates"
+              }
+            },
+            {
+              "exported": "resolveGatewayInstallEntrypoint",
+              "origin": {
+                "module": "src/daemon/gateway-entrypoint.ts",
+                "symbol": "resolveGatewayInstallEntrypoint"
+              }
+            }
+          ]
+        },
+        {
+          "path": "infra/errors.js",
+          "imports": [
+            {
+              "importer": "runtime-cleanup-CLW12ZnU.mjs",
+              "owner": "src/cli/runtime-cleanup.ts",
+              "exports": [
+                "formatErrorMessage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "formatErrorMessage",
+              "origin": {
+                "module": "src/infra/errors.ts",
+                "symbol": "formatErrorMessage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "inspect-BBk1xxr8.mjs",
+          "imports": [
+            {
+              "importer": "systemd-scope-BsiAt-wb.mjs",
+              "owner": "src/daemon/systemd-scope.ts",
+              "exports": [
+                "findSystemGatewayServices"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "findSystemGatewayServices",
+              "origin": {
+                "module": "src/daemon/inspect.ts",
+                "symbol": "findSystemGatewayServices"
+              }
+            }
+          ]
+        },
+        {
+          "path": "io-Br2-syPf.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BYQPz9Wc.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "createConfigIO"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createConfigIO",
+              "origin": {
+                "module": "src/config/io.factory.ts",
+                "symbol": "createConfigIO"
+              }
+            }
+          ]
+        },
+        {
+          "path": "io.invalid-config-81J51sKh.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BYQPz9Wc.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "isConfigReadFailure"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "isConfigReadFailure",
+              "origin": {
+                "module": "src/config/io.invalid-config.ts",
+                "symbol": "isConfigReadFailure"
+              }
+            }
+          ]
+        },
+        {
+          "path": "io.runtime-Oyll9Cik.mjs",
+          "imports": [
+            {
+              "importer": "gateway-service-probe-hosts-11LxNtOC.mjs",
+              "owner": "src/daemon/gateway-service-probe-hosts.ts",
+              "exports": [
+                "createConfigIO"
+              ]
+            },
+            {
+              "importer": "service-B7LkzB2j.mjs",
+              "owner": "src/daemon/future-config-guard.ts",
+              "exports": [
+                "readConfigFileSnapshot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createConfigIO",
+              "origin": {
+                "module": "src/config/io.factory.ts",
+                "symbol": "createConfigIO"
+              }
+            },
+            {
+              "exported": "readConfigFileSnapshot",
+              "origin": {
+                "module": "src/config/io.runtime.ts",
+                "symbol": "readConfigFileSnapshot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "launchd-foreign-jobs-Ryftfpt1.mjs",
+          "imports": [
+            {
+              "importer": "restart-storm-fO4rPLiq.mjs",
+              "owner": "src/daemon/restart-storm.ts",
+              "exports": [
+                "findForeignLaunchdJobs"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "findForeignLaunchdJobs",
+              "origin": {
+                "module": "src/daemon/launchd-foreign-jobs.ts",
+                "symbol": "findForeignLaunchdJobs"
+              }
+            }
+          ]
+        },
+        {
+          "path": "launchd-runtime-CBNZU1oF.mjs",
+          "imports": [
+            {
+              "importer": "gateway-crash-cause-D51PhQxX.mjs",
+              "owner": "src/daemon/gateway-crash-cause.ts",
+              "exports": [
+                "probeLaunchAgentState",
+                "readLaunchAgentRuntime"
+              ]
+            },
+            {
+              "importer": "run-main-service-installation-Xij6GZKT.mjs",
+              "owner": "src/daemon/service-command.ts",
+              "exports": [
+                "readLaunchAgentProgramArguments"
+              ]
+            },
+            {
+              "importer": "update-command-service-publication-CYAYZhE5.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "readLoadedLaunchAgentState"
+              ]
+            },
+            {
+              "importer": "update-command-service-publication-CYAYZhE5.mjs",
+              "owner": "src/cli/update-cli/update-command-service-revalidation.ts",
+              "exports": [
+                "readCorrespondingLaunchAgentCommand"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "probeLaunchAgentState",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "probeLaunchAgentState"
+              }
+            },
+            {
+              "exported": "readCorrespondingLaunchAgentCommand",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readCorrespondingLaunchAgentCommand"
+              }
+            },
+            {
+              "exported": "readLaunchAgentProgramArguments",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readLaunchAgentProgramArguments"
+              }
+            },
+            {
+              "exported": "readLaunchAgentRuntime",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readLaunchAgentRuntime"
+              }
+            },
+            {
+              "exported": "readLoadedLaunchAgentState",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readLoadedLaunchAgentState"
+              }
+            }
+          ]
+        },
+        {
+          "path": "legacy-config-repair-VJ6BptJr.mjs",
+          "imports": [
+            {
+              "importer": "schema-preflight-BEM0gZq2.mjs",
+              "owner": "src/cli/update-cli/schema-preflight.ts",
+              "exports": [
+                "planLegacyConfigForUpdateChannel"
+              ]
+            },
+            {
+              "importer": "update-command-config-U8R0LK9C.mjs",
+              "owner": "src/cli/update-cli/update-command-config.ts",
+              "exports": [
+                "planLegacyConfigForUpdateChannel"
+              ]
+            },
+            {
+              "importer": "update-command-config-U8R0LK9C.mjs",
+              "owner": "src/cli/update-cli/update-command-config.ts",
+              "exports": [
+                "repairLegacyConfigForUpdateChannel"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "planLegacyConfigForUpdateChannel",
+              "origin": {
+                "module": "src/commands/doctor/legacy-config-repair.ts",
+                "symbol": "planLegacyConfigForUpdateChannel"
+              }
+            },
+            {
+              "exported": "repairLegacyConfigForUpdateChannel",
+              "origin": {
+                "module": "src/commands/doctor/legacy-config-repair.ts",
+                "symbol": "repairLegacyConfigForUpdateChannel"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-root-DoWjCcqC.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "resolveOpenClawPackageRoot"
+              ]
+            },
+            {
+              "importer": "launchd-service-files-CNx_tR-R.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "resolveOpenClawPackageRoot"
+              ]
+            },
+            {
+              "importer": "program-args-DmLzduvk.mjs",
+              "owner": "src/daemon/program-args.ts",
+              "exports": [
+                "resolveOpenClawPackageRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveOpenClawPackageRoot",
+              "origin": {
+                "module": "src/infra/openclaw-root.ts",
+                "symbol": "resolveOpenClawPackageRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-state-lease-worker-operation-CsaCY_tv.mjs",
+          "imports": [
+            {
+              "importer": "deferred-plugin-migrations-BMEPhyGw.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "prepareOpenClawStateLeaseWorkerRuntime"
+              ]
+            },
+            {
+              "importer": "deferred-plugin-migrations-BMEPhyGw.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "runWithOpenClawStateLeaseWorker"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "prepareOpenClawStateLeaseWorkerRuntime",
+              "origin": {
+                "module": "src/state/openclaw-state-lease-worker-storage.ts",
+                "symbol": "prepareOpenClawStateLeaseStorageRuntime"
+              }
+            },
+            {
+              "exported": "runWithOpenClawStateLeaseWorker",
+              "origin": {
+                "module": "src/state/openclaw-state-lease-worker-operation.ts",
+                "symbol": "runWithOpenClawStateLeaseWorker"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-state-read-worker-Dp7Ex8dD.mjs",
+          "imports": [
+            {
+              "importer": "update-command-terminal-BCuWx_f9.mjs",
+              "owner": "src/cli/update-cli/update-command-database-backup.ts",
+              "exports": [
+                "retireIdleOpenClawStateReadWorkers"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "retireIdleOpenClawStateReadWorkers",
+              "origin": {
+                "module": "src/state/openclaw-state-read-worker.ts",
+                "symbol": "retireIdleOpenClawStateReadWorkers"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-state-worker-store-dHxRd_VO.mjs",
+          "imports": [
+            {
+              "importer": "deferred-plugin-migrations-BMEPhyGw.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "createOpenClawStateWorkerLease",
+                "executeOpenClawStateWorker",
+                "openOpenClawStateWorkerCleanupStore",
+                "runOpenClawStateWorkerOperation"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createOpenClawStateWorkerLease",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "createOpenClawStateWorkerLease"
+              }
+            },
+            {
+              "exported": "executeOpenClawStateWorker",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "executeOpenClawStateWorker"
+              }
+            },
+            {
+              "exported": "openOpenClawStateWorkerCleanupStore",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "openOpenClawStateWorkerCleanupStore"
+              }
+            },
+            {
+              "exported": "runOpenClawStateWorkerOperation",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "runOpenClawStateWorkerOperation"
+              }
+            }
+          ]
+        },
+        {
+          "path": "package-dist-inventory-Bljjm6Y-.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "collectPackageDistContentInventoryErrors"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "collectPackageDistContentInventoryErrors",
+              "origin": {
+                "module": "src/infra/package-dist-inventory.ts",
+                "symbol": "collectPackageDistContentInventoryErrors"
+              }
+            }
+          ]
+        },
+        {
+          "path": "package-json-Nb6_Cm5z.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "readPackageVersion"
+              ]
+            },
+            {
+              "importer": "update-execution.runtime-k7YPlRC9.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "readPackageVersion"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readPackageVersion",
+              "origin": {
+                "module": "src/infra/package-json.ts",
+                "symbol": "readPackageVersion"
+              }
+            }
+          ]
+        },
+        {
+          "path": "package-update-steps-CT07WObI.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "runGlobalPackageUpdateSteps"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runGlobalPackageUpdateSteps",
+              "origin": {
+                "module": "src/infra/package-update-steps.ts",
+                "symbol": "runGlobalPackageUpdateSteps"
+              }
+            }
+          ]
+        },
+        {
+          "path": "path-prepend-jjoHHtkJ.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "applyPathPrepend"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "applyPathPrepend",
+              "origin": {
+                "module": "src/infra/path-prepend.ts",
+                "symbol": "applyPathPrepend"
+              }
+            }
+          ]
+        },
+        {
+          "path": "plugin-lifecycle-lease-CTDedZRW.mjs",
+          "imports": [
+            {
+              "importer": "deferred-plugin-migrations-BMEPhyGw.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "hasPluginLifecycleLease",
+                "hasPluginLifecycleLeaseDemand",
+                "runAfterPluginLifecycleCommit",
+                "runOutsidePluginLifecycleLease",
+                "withPluginArtifactCleanupLease",
+                "withPluginLifecycleLease",
+                "withPluginLifecycleLeaseAsync"
+              ]
+            },
+            {
+              "importer": "deferred-plugin-migrations-BMEPhyGw.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "withPluginLifecycleLease"
+              ]
+            },
+            {
+              "importer": "deferred-plugin-migrations-BMEPhyGw.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "withPluginLifecycleLeaseAsync"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "hasPluginLifecycleLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "hasPluginLifecycleLease"
+              }
+            },
+            {
+              "exported": "hasPluginLifecycleLeaseDemand",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "hasPluginLifecycleLeaseDemand"
+              }
+            },
+            {
+              "exported": "runAfterPluginLifecycleCommit",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "runAfterPluginLifecycleCommit"
+              }
+            },
+            {
+              "exported": "runOutsidePluginLifecycleLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "runOutsidePluginLifecycleLease"
+              }
+            },
+            {
+              "exported": "withPluginArtifactCleanupLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "withPluginArtifactCleanupLease"
+              }
+            },
+            {
+              "exported": "withPluginLifecycleLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "withPluginLifecycleLease"
+              }
+            },
+            {
+              "exported": "withPluginLifecycleLeaseAsync",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "withPluginLifecycleLeaseAsync"
+              }
+            }
+          ]
+        },
+        {
+          "path": "pool-BWffuBvi.mjs",
+          "imports": [
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "preparePostgresPoolForUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-database-engine-BYQPz9Wc.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "preparePostgresPoolForUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "preparePostgresPoolForUpdate",
+              "origin": {
+                "module": "src/infra/postgres-sync/pool.ts",
+                "symbol": "preparePostgresPoolForUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "program-args-CsXDw8Kt.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "planCliEntrypoint"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "planCliEntrypoint",
+              "origin": {
+                "module": "src/daemon/program-args.ts",
+                "symbol": "planCliEntrypoint"
+              }
+            }
+          ]
+        },
+        {
+          "path": "repair-launcher-EY8QNc56.mjs",
+          "imports": [
+            {
+              "importer": "update-repair-command-BnP2RnTX.mjs",
+              "owner": "src/cli/update-cli/update-repair-command.ts",
+              "exports": [
+                "repairLegacyGitReleaseLauncher"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "repairLegacyGitReleaseLauncher",
+              "origin": {
+                "module": "src/update/repair-launcher.ts",
+                "symbol": "repairLegacyGitReleaseLauncher"
+              }
+            }
+          ]
+        },
+        {
+          "path": "restart-health-probe-C-jPfcxY.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-DqahtzJU.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "waitForGatewayHttpReadiness"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "waitForGatewayHttpReadiness",
+              "origin": {
+                "module": "src/cli/daemon-cli/restart-health-probe.ts",
+                "symbol": "waitForGatewayHttpReadiness"
+              }
+            }
+          ]
+        },
+        {
+          "path": "runtime-cleanup-resources-RXbcqZwV.mjs",
+          "imports": [
+            {
+              "importer": "runtime-cleanup-CLW12ZnU.mjs",
+              "owner": "src/cli/runtime-cleanup.ts",
+              "exports": [
+                "finalizeCliResources"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "finalizeCliResources",
+              "origin": {
+                "module": "src/cli/runtime-cleanup-resources.ts",
+                "symbol": "finalizeCliResources"
+              }
+            }
+          ]
+        },
+        {
+          "path": "runtime-paths-DtXA4Ecf.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNx_tR-R.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "resolveReplacementServiceNode"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveReplacementServiceNode",
+              "origin": {
+                "module": "src/daemon/runtime-paths.ts",
+                "symbol": "resolveReplacementServiceNode"
+              }
+            }
+          ]
+        },
+        {
+          "path": "runtime-pin-state-CdEZsK5U.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNx_tR-R.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "commitDaemonRuntimePin",
+                "readDaemonRuntimePin",
+                "withDaemonRuntimePinMigration"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "commitDaemonRuntimePin",
+              "origin": {
+                "module": "src/daemon/runtime-pin-state.ts",
+                "symbol": "commitDaemonRuntimePin"
+              }
+            },
+            {
+              "exported": "readDaemonRuntimePin",
+              "origin": {
+                "module": "src/daemon/runtime-pin-state.ts",
+                "symbol": "readDaemonRuntimePin"
+              }
+            },
+            {
+              "exported": "withDaemonRuntimePinMigration",
+              "origin": {
+                "module": "src/daemon/runtime-pin-state.ts",
+                "symbol": "withDaemonRuntimePinMigration"
+              }
+            }
+          ]
+        },
+        {
+          "path": "schtasks-layout-TPXqdeMt.mjs",
+          "imports": [
+            {
+              "importer": "inspect-BmX291fc.mjs",
+              "owner": "src/daemon/inspect.ts",
+              "exports": [
+                "readScheduledTaskCommand",
+                "readStartupEntryCommand",
+                "resolveStartupEntryPath",
+                "resolveStartupEntryPaths",
+                "resolveTaskName"
+              ]
+            },
+            {
+              "importer": "inspect-BmX291fc.mjs",
+              "owner": "src/daemon/inspect.ts",
+              "exports": [
+                "readScheduledTaskCommand",
+                "resolveTaskName"
+              ]
+            },
+            {
+              "importer": "run-main-service-installation-Xij6GZKT.mjs",
+              "owner": "src/daemon/service-command.ts",
+              "exports": [
+                "readScheduledTaskCommand"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readScheduledTaskCommand",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "readScheduledTaskCommand"
+              }
+            },
+            {
+              "exported": "readStartupEntryCommand",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "readStartupEntryCommand"
+              }
+            },
+            {
+              "exported": "resolveStartupEntryPath",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "resolveStartupEntryPath"
+              }
+            },
+            {
+              "exported": "resolveStartupEntryPaths",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "resolveStartupEntryPaths"
+              }
+            },
+            {
+              "exported": "resolveTaskName",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "resolveTaskName"
+              }
+            }
+          ]
+        },
+        {
+          "path": "schtasks-state-probe-Dn_OG73Q.mjs",
+          "imports": [
+            {
+              "importer": "inspect-BmX291fc.mjs",
+              "owner": "src/daemon/inspect.ts",
+              "exports": [
+                "listScheduledTasks"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "listScheduledTasks",
+              "origin": {
+                "module": "src/daemon/schtasks-state-probe.ts",
+                "symbol": "listScheduledTasks"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-CTiF1L78.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-publication-CYAYZhE5.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "readGatewayServiceState",
+                "resolveGatewayService"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readGatewayServiceState",
+              "origin": {
+                "module": "src/daemon/service-state.ts",
+                "symbol": "readGatewayServiceState"
+              }
+            },
+            {
+              "exported": "resolveGatewayService",
+              "origin": {
+                "module": "src/daemon/service.ts",
+                "symbol": "resolveGatewayService"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-env-merge-CuJVip7n.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNx_tR-R.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "mergeGatewayServiceEnv"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "mergeGatewayServiceEnv",
+              "origin": {
+                "module": "src/daemon/service-env-merge.ts",
+                "symbol": "mergeGatewayServiceEnv"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-operation-lock-CO_yQs0D.mjs",
+          "imports": [
+            {
+              "importer": "systemd-service-files-BlhF0maW.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "withSystemdServiceReadBinding"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withSystemdServiceReadBinding",
+              "origin": {
+                "module": "src/daemon/service-operation-lock.ts",
+                "symbol": "withSystemdServiceReadBinding"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-policy-xml-CslYpkcH.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNx_tR-R.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "preserveServicePolicyXml"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "preserveServicePolicyXml",
+              "origin": {
+                "module": "src/daemon/service-policy-xml.ts",
+                "symbol": "preserveServicePolicyXml"
+              }
+            }
+          ]
+        },
+        {
+          "path": "shared-BNeBNcHV.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-DqahtzJU.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "resolveUpdateRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveUpdateRoot",
+              "origin": {
+                "module": "src/cli/update-cli/shared.ts",
+                "symbol": "resolveUpdateRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "state-migrations.daemon-runtime-pins-BCPA1Cih.mjs",
+          "imports": [
+            {
+              "importer": "runtime-pin-state-DZKKHpW0.mjs",
+              "owner": "src/daemon/runtime-pin-state.ts",
+              "exports": [
+                "copyDaemonRuntimePins"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "copyDaemonRuntimePins",
+              "origin": {
+                "module": "src/infra/state-migrations.daemon-runtime-pins.ts",
+                "symbol": "copyDaemonRuntimePins"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-definition-mutation-BP9v6gER.mjs",
+          "imports": [
+            {
+              "importer": "systemd-scope-BsiAt-wb.mjs",
+              "owner": "src/daemon/systemd-scope.ts",
+              "exports": [
+                "readSystemdDefinitionMutationCapability"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readSystemdDefinitionMutationCapability",
+              "origin": {
+                "module": "src/daemon/systemd-definition-mutation.ts",
+                "symbol": "readSystemdDefinitionMutationCapability"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-lifecycle-cS2eAFN5.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-CPClai6_.mjs",
+              "owner": "src/cli/update-cli/update-command-service-maintenance.ts",
+              "exports": [
+                "assertSystemdServiceActionAllowed"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "assertSystemdServiceActionAllowed",
+              "origin": {
+                "module": "src/daemon/systemd-lifecycle.ts",
+                "symbol": "assertSystemdServiceActionAllowed"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-loaded-unit-inventory-Dx627SVw.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-publication-CYAYZhE5.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "hasSystemdManager"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "hasSystemdManager",
+              "origin": {
+                "module": "src/daemon/systemd-loaded-unit-inventory.ts",
+                "symbol": "hasSystemdManager"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-maintenance-BQH_TQ-l.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-CPClai6_.mjs",
+              "owner": "src/cli/update-cli/update-command-service-maintenance.ts",
+              "exports": [
+                "prepareSystemdGatewayMaintenance"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "prepareSystemdGatewayMaintenance",
+              "origin": {
+                "module": "src/daemon/systemd-maintenance.ts",
+                "symbol": "prepareSystemdGatewayMaintenance"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-peer-GKG0Gz_9.mjs",
+          "imports": [
+            {
+              "importer": "systemd-service-files-BlhF0maW.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "admitSystemdServiceReadBinding"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "admitSystemdServiceReadBinding",
+              "origin": {
+                "module": "src/daemon/systemd-peer.ts",
+                "symbol": "admitSystemdServiceReadBinding"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-scope-It-3npQK.mjs",
+          "imports": [
+            {
+              "importer": "systemd-service-files-BlhF0maW.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "findInstalledSystemdGatewayScope"
+              ]
+            },
+            {
+              "importer": "systemd-service-files-BlhF0maW.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "findInstalledSystemdGatewayScope"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "findInstalledSystemdGatewayScope",
+              "origin": {
+                "module": "src/daemon/systemd-scope.ts",
+                "symbol": "findInstalledSystemdGatewayScope"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-service-files-CjryYMdw.mjs",
+          "imports": [
+            {
+              "importer": "run-main-service-installation-Xij6GZKT.mjs",
+              "owner": "src/daemon/service-command.ts",
+              "exports": [
+                "readSystemdServiceExecStart"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readSystemdServiceExecStart",
+              "origin": {
+                "module": "src/daemon/systemd-service-files.ts",
+                "symbol": "readSystemdServiceExecStart"
+              }
+            }
+          ]
+        },
+        {
+          "path": "terminal-core/prompt-style.js",
+          "imports": [
+            {
+              "importer": "shared-B4ID6SYb.mjs",
+              "owner": "src/cli/update-cli/shared.ts",
+              "exports": [
+                "stylePromptMessage"
+              ]
+            },
+            {
+              "importer": "update-command-target-BoY-xs0G.mjs",
+              "owner": "src/cli/update-cli/update-snapshot-space-cleanup.ts",
+              "exports": [
+                "stylePromptMessage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "stylePromptMessage",
+              "origin": {
+                "module": "packages/terminal-core/src/prompt-style.ts",
+                "symbol": "stylePromptMessage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "terminal-core/safe-text.js",
+          "imports": [
+            {
+              "importer": "update-command-immutable-Cbw3OPZE.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "sanitizeTerminalText"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "sanitizeTerminalText",
+              "origin": {
+                "module": "packages/terminal-core/src/safe-text.ts",
+                "symbol": "sanitizeTerminalText"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-candidate-admission-Be5OgKbK.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-k7YPlRC9.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "runUpdateCandidateAdmission"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runUpdateCandidateAdmission",
+              "origin": {
+                "module": "src/infra/update-candidate-admission.ts",
+                "symbol": "runUpdateCandidateAdmission"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-candidate-state-BhrfCaVU.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-receipts-CN0R1wkl.mjs",
+              "owner": "src/cli/update-cli/update-command-database-receipts.ts",
+              "exports": [
+                "readUpdateDatabaseGenerationsIsolated"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readUpdateDatabaseGenerationsIsolated",
+              "origin": {
+                "module": "src/infra/update-candidate-state.inspection.ts",
+                "symbol": "readUpdateDatabaseGenerationsIsolated"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-artifact-CbUJXL0j.mjs",
+          "imports": [
+            {
+              "importer": "update-command-initialization-run-BxLA8Kma.mjs",
+              "owner": "src/cli/update-cli/update-command-initialization-run.ts",
+              "exports": [
+                "runFreshUpdateArtifact"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runFreshUpdateArtifact",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-artifact.ts",
+                "symbol": "runFreshUpdateArtifact"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-database-context-DNbit6-9.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-CLxbHb8n.mjs",
+              "owner": "src/cli/update-cli/update-command-schema.ts",
+              "exports": [
+                "inspectUpdateDatabaseContexts",
+                "inspectUpdateManagedServices"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "inspectUpdateDatabaseContexts",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-database-context.ts",
+                "symbol": "inspectUpdateDatabaseContexts"
+              }
+            },
+            {
+              "exported": "inspectUpdateManagedServices",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-database-context.ts",
+                "symbol": "inspectUpdateManagedServices"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-failure-recovery-BFaHGWzq.mjs",
+          "imports": [
+            {
+              "importer": "update-command-finalize-gsRfsE0i.mjs",
+              "owner": "src/cli/update-cli/update-finalization-lifecycle.ts",
+              "exports": [
+                "verifyUpdateFailureRecovery"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "verifyUpdateFailureRecovery",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-failure-recovery.ts",
+                "symbol": "verifyUpdateFailureRecovery"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-fresh-doctor-Dx9G1_d3.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-recovery-BpDM9FGP.mjs",
+              "owner": "src/cli/update-cli/update-command-service-recovery.ts",
+              "exports": [
+                "runUpdateFinalizationDoctorInFreshProcess"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runUpdateFinalizationDoctorInFreshProcess",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-fresh-doctor.ts",
+                "symbol": "runUpdateFinalizationDoctorInFreshProcess"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-git-Bv_O9qIN.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-CLxbHb8n.mjs",
+              "owner": "src/cli/update-cli/update-command-schema.ts",
+              "exports": [
+                "inspectGitDryRunTargetSchemaVersions"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "inspectGitDryRunTargetSchemaVersions",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-git.ts",
+                "symbol": "inspectGitDryRunTargetSchemaVersions"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-immutable-DgPdoPOn.mjs",
+          "imports": [
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "tryRunImmutableUpdateCommand"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "tryRunImmutableUpdateCommand",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-immutable.ts",
+                "symbol": "tryRunImmutableUpdateCommand"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-initialization-CIzJEDcW.mjs",
+          "imports": [
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "updateStateNeedsInitialization"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "updateStateNeedsInitialization",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-initialization.ts",
+                "symbol": "updateStateNeedsInitialization"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-initialization-run-BxLA8Kma.mjs",
+          "imports": [
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "initializeAndRunUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "initializeAndRunUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-initialization-run.ts",
+                "symbol": "initializeAndRunUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-node-runtime-resolution-BB9-iREu.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-CLxbHb8n.mjs",
+              "owner": "src/cli/update-cli/update-command-runtime-preflight.ts",
+              "exports": [
+                "resolveTargetNodeRuntime"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveTargetNodeRuntime",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-node-runtime-resolution.ts",
+                "symbol": "resolveTargetNodeRuntime"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-package-CCT7s8Si.mjs",
+          "imports": [
+            {
+              "importer": "update-command-initialization-run-BxLA8Kma.mjs",
+              "owner": "src/cli/update-cli/update-command-initialization-run.ts",
+              "exports": [
+                "stagePackageInstallUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "stagePackageInstallUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-package.ts",
+                "symbol": "stagePackageInstallUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-package-identity-DXi166ht.mjs",
+          "imports": [
+            {
+              "importer": "update-command-verification-DJNrYxVA.mjs",
+              "owner": "src/cli/update-cli/update-command-verification.ts",
+              "exports": [
+                "readPackageUpdateIdentity"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readPackageUpdateIdentity",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-package-identity.ts",
+                "symbol": "readPackageUpdateIdentity"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-plugin-preflight-C9yxUsM7.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-CLxbHb8n.mjs",
+              "owner": "src/cli/update-cli/update-command-schema.ts",
+              "exports": [
+                "preflightConfiguredNpmPluginTargets"
+              ]
+            },
+            {
+              "importer": "update-execution.runtime-k7YPlRC9.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "preflightConfiguredNpmPluginTargets"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "preflightConfiguredNpmPluginTargets",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-plugin-preflight.ts",
+                "symbol": "preflightConfiguredNpmPluginTargets"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-post-activation-inspections-Cu08clZB.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-DqahtzJU.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "runPostActivationInspections"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runPostActivationInspections",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-post-activation-inspections.ts",
+                "symbol": "runPostActivationInspections"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-service-drain-BFfUnhVX.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-CPClai6_.mjs",
+              "owner": "src/cli/update-cli/update-command-service-resident-restart.ts",
+              "exports": [
+                "withGatewayMaintenanceDrain"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withGatewayMaintenanceDrain",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-service-drain.ts",
+                "symbol": "withGatewayMaintenanceDrain"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-execution.runtime-k7YPlRC9.mjs",
+          "imports": [
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "resumePostCoreUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "createUpdateCommandExecutionGuards"
+              ]
+            },
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "finishAlreadyCurrentUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "continueMigratedUpdateInFreshProcess",
+                "createUpdateCommandFinalizationFence",
+                "executeMutableUpdate",
+                "finishAlreadyCurrentUpdate",
+                "finishUpdate",
+                "inspectActivatedUpdateState",
+                "restoreFailedUpdateDatabases"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "continueMigratedUpdateInFreshProcess",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-migrated.ts",
+                "symbol": "continueMigratedUpdateInFreshProcess"
+              }
+            },
+            {
+              "exported": "createUpdateCommandExecutionGuards",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-execution-guards.ts",
+                "symbol": "createUpdateCommandExecutionGuards"
+              }
+            },
+            {
+              "exported": "createUpdateCommandFinalizationFence",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-recovery.ts",
+                "symbol": "createUpdateCommandFinalizationFence"
+              }
+            },
+            {
+              "exported": "executeMutableUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-execution.ts",
+                "symbol": "executeMutableUpdate"
+              }
+            },
+            {
+              "exported": "finishAlreadyCurrentUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-noop.ts",
+                "symbol": "finishAlreadyCurrentUpdate"
+              }
+            },
+            {
+              "exported": "finishUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-post-update.ts",
+                "symbol": "finishUpdate"
+              }
+            },
+            {
+              "exported": "inspectActivatedUpdateState",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-migrated.ts",
+                "symbol": "inspectActivatedUpdateState"
+              }
+            },
+            {
+              "exported": "restoreFailedUpdateDatabases",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-database-backup.ts",
+                "symbol": "restoreFailedUpdateDatabases"
+              }
+            },
+            {
+              "exported": "resumePostCoreUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-resume.ts",
+                "symbol": "resumePostCoreUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-global-D3ZKoU2j.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "collectInstalledGlobalPackageErrors"
+              ]
+            },
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "createGlobalInstallEnv",
+                "resolveGlobalInstallTarget"
+              ]
+            },
+            {
+              "importer": "program-args-DmLzduvk.mjs",
+              "owner": "src/daemon/program-args.ts",
+              "exports": [
+                "resolvePnpmGlobalInstallOwner"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "collectInstalledGlobalPackageErrors",
+              "origin": {
+                "module": "src/infra/update-global.ts",
+                "symbol": "collectInstalledGlobalPackageErrors"
+              }
+            },
+            {
+              "exported": "createGlobalInstallEnv",
+              "origin": {
+                "module": "src/infra/update-global-env.ts",
+                "symbol": "createGlobalInstallEnv"
+              }
+            },
+            {
+              "exported": "resolveGlobalInstallTarget",
+              "origin": {
+                "module": "src/infra/update-global.ts",
+                "symbol": "resolveGlobalInstallTarget"
+              }
+            },
+            {
+              "exported": "resolvePnpmGlobalInstallOwner",
+              "origin": {
+                "module": "src/infra/update-global.ts",
+                "symbol": "resolvePnpmGlobalInstallOwner"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-global-pnpm-retired-DujPr1zG.mjs",
+          "imports": [
+            {
+              "importer": "service-reconciliation-BoLTd-Q5.mjs",
+              "owner": "src/daemon/service-reconciliation.ts",
+              "exports": [
+                "isRetiredPnpmGenerationOfInstall"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "isRetiredPnpmGenerationOfInstall",
+              "origin": {
+                "module": "src/infra/update-global-pnpm-retired.ts",
+                "symbol": "isRetiredPnpmGenerationOfInstall"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-immutable-activation-4Z52EE4m.mjs",
+          "imports": [
+            {
+              "importer": "update-command-immutable-Cbw3OPZE.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "activateImmutableUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-immutable-Cbw3OPZE.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "recoverImmutableUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "activateImmutableUpdate",
+              "origin": {
+                "module": "src/infra/update-immutable-activation.ts",
+                "symbol": "activateImmutableUpdate"
+              }
+            },
+            {
+              "exported": "recoverImmutableUpdate",
+              "origin": {
+                "module": "src/infra/update-immutable-activation.ts",
+                "symbol": "recoverImmutableUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-immutable-inspection-CRzmc__M.mjs",
+          "imports": [
+            {
+              "importer": "status-CMNUGpaD.mjs",
+              "owner": "src/cli/update-cli/status.ts",
+              "exports": [
+                "formatImmutableUpdateCoverage",
+                "inspectImmutableUpdateCoverage"
+              ]
+            },
+            {
+              "importer": "update-command-immutable-Cbw3OPZE.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "formatImmutableUpdateCoverage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "formatImmutableUpdateCoverage",
+              "origin": {
+                "module": "src/infra/update-immutable-inspection.ts",
+                "symbol": "formatImmutableUpdateCoverage"
+              }
+            },
+            {
+              "exported": "inspectImmutableUpdateCoverage",
+              "origin": {
+                "module": "src/infra/update-immutable-inspection.ts",
+                "symbol": "inspectImmutableUpdateCoverage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-install-root-NkJaGWir.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-k7YPlRC9.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "resolveUpdateInstallRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveUpdateInstallRoot",
+              "origin": {
+                "module": "src/infra/update-install-root.ts",
+                "symbol": "resolveUpdateInstallRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-managed-service-handoff-B9yZ6Tgf.mjs",
+          "imports": [
+            {
+              "importer": "update-command-admission-report-Ck4Z3jy_.mjs",
+              "owner": "src/cli/update-cli/update-command-run.ts",
+              "exports": [
+                "assertManagedServiceUpdateHandoffRoot"
+              ]
+            },
+            {
+              "importer": "update-command-post-update-BSWBwVUL.mjs",
+              "owner": "src/cli/update-cli/update-command-resume.ts",
+              "exports": [
+                "assertManagedServiceUpdateHandoffRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "assertManagedServiceUpdateHandoffRoot",
+              "origin": {
+                "module": "src/infra/update-managed-service-handoff-root.ts",
+                "symbol": "assertManagedServiceUpdateHandoffRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-managed-service-handoff-current-D8wcspxQ.mjs",
+          "imports": [
+            {
+              "importer": "launchd-XqVeQy9i.mjs",
+              "owner": "src/daemon/launchd-stop.ts",
+              "exports": [
+                "isCurrentManagedServiceUpdateHandoffProcess"
+              ]
+            },
+            {
+              "importer": "update-command-executor-D5oWWdOV.mjs",
+              "owner": "src/cli/update-cli/update-command-executor.ts",
+              "exports": [
+                "isCurrentManagedServiceUpdateHandoffProcess"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "isCurrentManagedServiceUpdateHandoffProcess",
+              "origin": {
+                "module": "src/infra/update-managed-service-handoff-current.ts",
+                "symbol": "isCurrentManagedServiceUpdateHandoffProcess"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-recovery-backup-status-DBpOI4-t.mjs",
+          "imports": [
+            {
+              "importer": "status-CMNUGpaD.mjs",
+              "owner": "src/cli/update-cli/status-recovery.ts",
+              "exports": [
+                "inspectUpdateRecoveryBackups"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "inspectUpdateRecoveryBackups",
+              "origin": {
+                "module": "src/infra/update-recovery-backup-status.ts",
+                "symbol": "inspectUpdateRecoveryBackups"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-recovery-baseline-capture-HN8s5qfo.mjs",
+          "imports": [
+            {
+              "importer": "update-command-initialization-run-BxLA8Kma.mjs",
+              "owner": "src/cli/update-cli/update-command-initialization-run.ts",
+              "exports": [
+                "captureUpdateRecoveryBaseline"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "captureUpdateRecoveryBaseline",
+              "origin": {
+                "module": "src/infra/update-recovery-baseline-capture.ts",
+                "symbol": "captureUpdateRecoveryBaseline"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-retained-runtime-__z0hODD.mjs",
+          "imports": [
+            {
+              "importer": "update-command-DmKBpQ2I.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "withRetainedUpdateRuntime"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withRetainedUpdateRuntime",
+              "origin": {
+                "module": "src/infra/update-retained-runtime.ts",
+                "symbol": "withRetainedUpdateRuntime"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-run-ledger-SkPPr5RQ.mjs",
+          "imports": [
+            {
+              "importer": "shared-B4ID6SYb.mjs",
+              "owner": "src/cli/update-cli/shared.ts",
+              "exports": [
+                "finishUpdateRun"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "finishUpdateRun",
+              "origin": {
+                "module": "src/infra/update-run-write.ts",
+                "symbol": "finishUpdateRun"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-run-step-BxdEKHDo.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-DqahtzJU.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "updateRunStepsFromResultStep"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "updateRunStepsFromResultStep",
+              "origin": {
+                "module": "src/infra/update-run-step.ts",
+                "symbol": "updateRunStepsFromResultStep"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-runner-command-BYbomntZ.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-C2Rr0duz.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "runStep"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runStep",
+              "origin": {
+                "module": "src/infra/update-runner-command.ts",
+                "symbol": "runStep"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-runner-git-target-CCERrfcR.mjs",
+          "imports": [
+            {
+              "importer": "status-CMNUGpaD.mjs",
+              "owner": "src/cli/update-cli/status.ts",
+              "exports": [
+                "readPreferredGitChannelTarget"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readPreferredGitChannelTarget",
+              "origin": {
+                "module": "src/infra/update-runner-git-target.ts",
+                "symbol": "readPreferredGitChannelTarget"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-triage-BaI6rJ3K.mjs",
+          "imports": [
+            {
+              "importer": "update-command-triage-BfDQIh8t.mjs",
+              "owner": "src/cli/update-cli/update-command-triage.ts",
+              "exports": [
+                "prepareUpdateFailureTriage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "prepareUpdateFailureTriage",
+              "origin": {
+                "module": "src/infra/update-triage.ts",
+                "symbol": "prepareUpdateFailureTriage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "version-gqEkcf6t.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-k7YPlRC9.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "VERSION"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "VERSION",
+              "origin": {
+                "module": "src/version.ts",
+                "symbol": "VERSION"
+              }
+            }
+          ]
+        },
+        {
+          "path": "windows-powershell-spawn-TlSGtB8V.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-publication-CYAYZhE5.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS",
+              "origin": {
+                "module": "src/infra/windows-powershell-spawn.ts",
+                "symbol": "WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS"
+              }
+            }
+          ]
+        },
+        {
+          "path": "worker-native-lifecycle-B1XSmtU8.mjs",
+          "imports": [
+            {
+              "importer": "update-command-terminal-BCuWx_f9.mjs",
+              "owner": "src/cli/update-cli/update-command-database-backup.ts",
+              "exports": [
+                "captureRetainedNativeWorkerSource"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "captureRetainedNativeWorkerSource",
+              "origin": {
+                "module": "src/infra/worker-native-lifecycle.ts",
+                "symbol": "captureRetainedNativeWorkerSource"
+              }
+            }
+          ]
+        },
+        {
+          "path": "worker-task-pool-BImUhJNO.mjs",
+          "imports": [
+            {
+              "importer": "launchd-operator-disable-DqZ6YCk4.mjs",
+              "owner": "src/daemon/launchd-operator-disable.ts",
+              "exports": [
+                "WorkerTaskPool"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "WorkerTaskPool",
+              "origin": {
+                "module": "src/infra/worker-task-pool.ts",
+                "symbol": "WorkerTaskPool"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2026.12.10",
+      "buildId": "2026.12.10-release-0f68edcaed4a-2026-12-12T02-10-21.797Z",
+      "commit": "0f68edcaed4adacaf1ce2df4d887bf603949b664",
+      "integrity": "sha512-oERunOShJYs4NPndCVGsui/QwZAKuDCgTC8UprOh4tC6Ifk9ZutMIqHVVHlEb8zyBKUyI+MZiyZdmE0V4WEliQ==",
+      "schemaVersions": {
+        "state": 42,
+        "agent": 47
+      },
+      "chunks": [
+        {
+          "path": "call-ngorx2Nv.mjs",
+          "imports": [
+            {
+              "importer": "service-state-9XQSOuyB.mjs",
+              "owner": "src/daemon/schtasks-process.ts",
+              "exports": [
+                "callGatewayCli"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "callGatewayCli",
+              "origin": {
+                "module": "src/gateway/call.ts",
+                "symbol": "callGatewayCli"
+              }
+            }
+          ]
+        },
+        {
+          "path": "cli-BgJdmSsv.mjs",
+          "imports": [
+            {
+              "importer": "update-command-admission-report-C_tNyVLU.mjs",
+              "owner": "src/cli/update-cli/update-command-admission-report.ts",
+              "exports": [
+                "runReleaseUpdateCli"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runReleaseUpdateCli",
+              "origin": {
+                "module": "src/update/cli.ts",
+                "symbol": "runReleaseUpdateCli"
+              }
+            }
+          ]
+        },
+        {
+          "path": "config-BPQbEEZf.mjs",
+          "imports": [
+            {
+              "importer": "schema-preflight-BlqvPJ9M.mjs",
+              "owner": "src/cli/update-cli/schema-preflight.ts",
+              "exports": [
+                "resolveDatabaseEngineSelection"
+              ]
+            },
+            {
+              "importer": "update-command-database-engine-BDbGEa3L.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "resolveDatabaseEngineSelection"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveDatabaseEngineSelection",
+              "origin": {
+                "module": "src/infra/database-engine/config.ts",
+                "symbol": "resolveDatabaseEngineSelection"
+              }
+            }
+          ]
+        },
+        {
+          "path": "config/config.js",
+          "imports": [
+            {
+              "importer": "update-command-migrate-C2czwQVu.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "readConfigFileSnapshot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readConfigFileSnapshot",
+              "origin": {
+                "module": "src/config/io.runtime.ts",
+                "symbol": "readConfigFileSnapshot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "context-DavGEvQ1.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BDbGEa3L.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "withDatabaseEngineSelection"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withDatabaseEngineSelection",
+              "origin": {
+                "module": "src/infra/database-engine/context.ts",
+                "symbol": "withDatabaseEngineSelection"
+              }
+            }
+          ]
+        },
+        {
+          "path": "database-backup-DgTRHcDE.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-C2czwQVu.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "discardPostgresSchemaCaptures"
+              ]
+            },
+            {
+              "importer": "update-command-terminal-Bf8zNdL2.mjs",
+              "owner": "src/cli/update-cli/update-command-database-backup.ts",
+              "exports": [
+                "discardPostgresSchemaCaptures"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "discardPostgresSchemaCaptures",
+              "origin": {
+                "module": "src/snapshot/database-backup.ts",
+                "symbol": "discardPostgresSchemaCaptures"
+              }
+            }
+          ]
+        },
+        {
+          "path": "deferred-Bc0kpRkt.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "createDeferredCore"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createDeferredCore",
+              "origin": {
+                "module": "src/shared/deferred.ts",
+                "symbol": "createDeferredCore"
+              }
+            }
+          ]
+        },
+        {
+          "path": "detect-package-manager-CrOHtwCN.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-HvmDMXHi.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "detectPackageManager"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "detectPackageManager",
+              "origin": {
+                "module": "src/infra/detect-package-manager.ts",
+                "symbol": "detectPackageManager"
+              }
+            }
+          ]
+        },
+        {
+          "path": "doctor-maintenance-B0881wIs.mjs",
+          "imports": [
+            {
+              "importer": "update-command-finalize-BoXWvdFs.mjs",
+              "owner": "src/cli/update-cli/update-command-finalize.ts",
+              "exports": [
+                "beginDoctorMaintenance"
+              ]
+            },
+            {
+              "importer": "update-command-post-update-Dpt9LfaG.mjs",
+              "owner": "src/cli/update-cli/update-command-resume.ts",
+              "exports": [
+                "beginDoctorMaintenance"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "beginDoctorMaintenance",
+              "origin": {
+                "module": "src/commands/doctor-maintenance.ts",
+                "symbol": "beginDoctorMaintenance"
+              }
+            }
+          ]
+        },
+        {
+          "path": "dotenv-uIwqPiZY.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BDbGEa3L.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "loadDotEnvAsync"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "loadDotEnvAsync",
+              "origin": {
+                "module": "src/infra/dotenv.ts",
+                "symbol": "loadDotEnvAsync"
+              }
+            }
+          ]
+        },
+        {
+          "path": "env-vars-Do_xO6Vy.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BDbGEa3L.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "cloneEnvWithPlatformSemantics"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "cloneEnvWithPlatformSemantics",
+              "origin": {
+                "module": "src/config/config-env-vars.ts",
+                "symbol": "cloneEnvWithPlatformSemantics"
+              }
+            }
+          ]
+        },
+        {
+          "path": "exec-Cv8KrcAP.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "runCommandWithTimeout"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runCommandWithTimeout",
+              "origin": {
+                "module": "src/process/exec-runner.ts",
+                "symbol": "runCommandWithTimeout"
+              }
+            }
+          ]
+        },
+        {
+          "path": "exec-file-4rScNBx4.mjs",
+          "imports": [
+            {
+              "importer": "systemd-unavailable-CzqhkKvW.mjs",
+              "owner": "src/daemon/systemd-unavailable.ts",
+              "exports": [
+                "execFileUtf8"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "execFileUtf8",
+              "origin": {
+                "module": "src/daemon/exec-file.ts",
+                "symbol": "execFileUtf8"
+              }
+            }
+          ]
+        },
+        {
+          "path": "file-lock-D5vd0HK3.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "withFileLock"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withFileLock",
+              "origin": {
+                "module": "src/plugin-sdk/file-lock.ts",
+                "symbol": "withFileLock"
+              }
+            }
+          ]
+        },
+        {
+          "path": "gateway-boot-lifecycle-CUerTwxE.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-BfkRMpms.mjs",
+              "owner": "src/cli/update-cli/update-command-service-resident-restart.ts",
+              "exports": [
+                "didGatewayExitForReplacedInstallation"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "didGatewayExitForReplacedInstallation",
+              "origin": {
+                "module": "src/infra/gateway-boot-lifecycle.ts",
+                "symbol": "didGatewayExitForReplacedInstallation"
+              }
+            }
+          ]
+        },
+        {
+          "path": "gateway-entrypoint-B5V_4nkD.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNNiPVs1.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "buildGatewayInstallEntrypointCandidates"
+              ]
+            },
+            {
+              "importer": "launchd-service-files-CNNiPVs1.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "resolveGatewayInstallEntrypoint"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "buildGatewayInstallEntrypointCandidates",
+              "origin": {
+                "module": "src/daemon/gateway-entrypoint.ts",
+                "symbol": "buildGatewayInstallEntrypointCandidates"
+              }
+            },
+            {
+              "exported": "resolveGatewayInstallEntrypoint",
+              "origin": {
+                "module": "src/daemon/gateway-entrypoint.ts",
+                "symbol": "resolveGatewayInstallEntrypoint"
+              }
+            }
+          ]
+        },
+        {
+          "path": "infra/errors.js",
+          "imports": [
+            {
+              "importer": "runtime-cleanup-BLZWFJg5.mjs",
+              "owner": "src/cli/runtime-cleanup.ts",
+              "exports": [
+                "formatErrorMessage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "formatErrorMessage",
+              "origin": {
+                "module": "src/infra/errors.ts",
+                "symbol": "formatErrorMessage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "inspect-Cj-yLgfF.mjs",
+          "imports": [
+            {
+              "importer": "systemd-scope-DkWRof90.mjs",
+              "owner": "src/daemon/systemd-scope.ts",
+              "exports": [
+                "findSystemGatewayServices"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "findSystemGatewayServices",
+              "origin": {
+                "module": "src/daemon/inspect.ts",
+                "symbol": "findSystemGatewayServices"
+              }
+            }
+          ]
+        },
+        {
+          "path": "io-DbDr1yE0.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BDbGEa3L.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "createConfigIO"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createConfigIO",
+              "origin": {
+                "module": "src/config/io.factory.ts",
+                "symbol": "createConfigIO"
+              }
+            }
+          ]
+        },
+        {
+          "path": "io.invalid-config-81J51sKh.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-engine-BDbGEa3L.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "isConfigReadFailure"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "isConfigReadFailure",
+              "origin": {
+                "module": "src/config/io.invalid-config.ts",
+                "symbol": "isConfigReadFailure"
+              }
+            }
+          ]
+        },
+        {
+          "path": "io.runtime-BYfY_3Md.mjs",
+          "imports": [
+            {
+              "importer": "gateway-service-probe-hosts-D8QGqIBO.mjs",
+              "owner": "src/daemon/gateway-service-probe-hosts.ts",
+              "exports": [
+                "createConfigIO"
+              ]
+            },
+            {
+              "importer": "service-Ax2fawfK.mjs",
+              "owner": "src/daemon/future-config-guard.ts",
+              "exports": [
+                "readConfigFileSnapshot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createConfigIO",
+              "origin": {
+                "module": "src/config/io.factory.ts",
+                "symbol": "createConfigIO"
+              }
+            },
+            {
+              "exported": "readConfigFileSnapshot",
+              "origin": {
+                "module": "src/config/io.runtime.ts",
+                "symbol": "readConfigFileSnapshot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "launchd-foreign-jobs-C4VqY5kr.mjs",
+          "imports": [
+            {
+              "importer": "restart-storm-Bw5yv50e.mjs",
+              "owner": "src/daemon/restart-storm.ts",
+              "exports": [
+                "findForeignLaunchdJobs"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "findForeignLaunchdJobs",
+              "origin": {
+                "module": "src/daemon/launchd-foreign-jobs.ts",
+                "symbol": "findForeignLaunchdJobs"
+              }
+            }
+          ]
+        },
+        {
+          "path": "launchd-runtime-DmA7Xl_q.mjs",
+          "imports": [
+            {
+              "importer": "gateway-crash-cause-ClYyqedG.mjs",
+              "owner": "src/daemon/gateway-crash-cause.ts",
+              "exports": [
+                "probeLaunchAgentState",
+                "readLaunchAgentRuntime"
+              ]
+            },
+            {
+              "importer": "run-main-service-installation-BfxpyS1S.mjs",
+              "owner": "src/daemon/service-command.ts",
+              "exports": [
+                "readLaunchAgentProgramArguments"
+              ]
+            },
+            {
+              "importer": "update-command-service-publication-DtRTPF2O.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "readLoadedLaunchAgentState"
+              ]
+            },
+            {
+              "importer": "update-command-service-publication-DtRTPF2O.mjs",
+              "owner": "src/cli/update-cli/update-command-service-revalidation.ts",
+              "exports": [
+                "readCorrespondingLaunchAgentCommand"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "probeLaunchAgentState",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "probeLaunchAgentState"
+              }
+            },
+            {
+              "exported": "readCorrespondingLaunchAgentCommand",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readCorrespondingLaunchAgentCommand"
+              }
+            },
+            {
+              "exported": "readLaunchAgentProgramArguments",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readLaunchAgentProgramArguments"
+              }
+            },
+            {
+              "exported": "readLaunchAgentRuntime",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readLaunchAgentRuntime"
+              }
+            },
+            {
+              "exported": "readLoadedLaunchAgentState",
+              "origin": {
+                "module": "src/daemon/launchd-runtime.ts",
+                "symbol": "readLoadedLaunchAgentState"
+              }
+            }
+          ]
+        },
+        {
+          "path": "legacy-config-repair-Nvp1Y4ob.mjs",
+          "imports": [
+            {
+              "importer": "schema-preflight-BlqvPJ9M.mjs",
+              "owner": "src/cli/update-cli/schema-preflight.ts",
+              "exports": [
+                "planLegacyConfigForUpdateChannel"
+              ]
+            },
+            {
+              "importer": "update-command-config-BHWHIGvI.mjs",
+              "owner": "src/cli/update-cli/update-command-config.ts",
+              "exports": [
+                "planLegacyConfigForUpdateChannel"
+              ]
+            },
+            {
+              "importer": "update-command-config-BHWHIGvI.mjs",
+              "owner": "src/cli/update-cli/update-command-config.ts",
+              "exports": [
+                "repairLegacyConfigForUpdateChannel"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "planLegacyConfigForUpdateChannel",
+              "origin": {
+                "module": "src/commands/doctor/legacy-config-repair.ts",
+                "symbol": "planLegacyConfigForUpdateChannel"
+              }
+            },
+            {
+              "exported": "repairLegacyConfigForUpdateChannel",
+              "origin": {
+                "module": "src/commands/doctor/legacy-config-repair.ts",
+                "symbol": "repairLegacyConfigForUpdateChannel"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-root-DoWjCcqC.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "resolveOpenClawPackageRoot"
+              ]
+            },
+            {
+              "importer": "launchd-service-files-CNNiPVs1.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "resolveOpenClawPackageRoot"
+              ]
+            },
+            {
+              "importer": "program-args-DmLzduvk.mjs",
+              "owner": "src/daemon/program-args.ts",
+              "exports": [
+                "resolveOpenClawPackageRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveOpenClawPackageRoot",
+              "origin": {
+                "module": "src/infra/openclaw-root.ts",
+                "symbol": "resolveOpenClawPackageRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-state-lease-worker-operation-CsaCY_tv.mjs",
+          "imports": [
+            {
+              "importer": "deferred-plugin-migrations-zjlFAaDk.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "prepareOpenClawStateLeaseWorkerRuntime"
+              ]
+            },
+            {
+              "importer": "deferred-plugin-migrations-zjlFAaDk.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "runWithOpenClawStateLeaseWorker"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "prepareOpenClawStateLeaseWorkerRuntime",
+              "origin": {
+                "module": "src/state/openclaw-state-lease-worker-storage.ts",
+                "symbol": "prepareOpenClawStateLeaseStorageRuntime"
+              }
+            },
+            {
+              "exported": "runWithOpenClawStateLeaseWorker",
+              "origin": {
+                "module": "src/state/openclaw-state-lease-worker-operation.ts",
+                "symbol": "runWithOpenClawStateLeaseWorker"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-state-read-worker-Dp7Ex8dD.mjs",
+          "imports": [
+            {
+              "importer": "update-command-terminal-Bf8zNdL2.mjs",
+              "owner": "src/cli/update-cli/update-command-database-backup.ts",
+              "exports": [
+                "retireIdleOpenClawStateReadWorkers"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "retireIdleOpenClawStateReadWorkers",
+              "origin": {
+                "module": "src/state/openclaw-state-read-worker.ts",
+                "symbol": "retireIdleOpenClawStateReadWorkers"
+              }
+            }
+          ]
+        },
+        {
+          "path": "openclaw-state-worker-store-dHxRd_VO.mjs",
+          "imports": [
+            {
+              "importer": "deferred-plugin-migrations-zjlFAaDk.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "createOpenClawStateWorkerLease",
+                "executeOpenClawStateWorker",
+                "openOpenClawStateWorkerCleanupStore",
+                "runOpenClawStateWorkerOperation"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "createOpenClawStateWorkerLease",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "createOpenClawStateWorkerLease"
+              }
+            },
+            {
+              "exported": "executeOpenClawStateWorker",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "executeOpenClawStateWorker"
+              }
+            },
+            {
+              "exported": "openOpenClawStateWorkerCleanupStore",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "openOpenClawStateWorkerCleanupStore"
+              }
+            },
+            {
+              "exported": "runOpenClawStateWorkerOperation",
+              "origin": {
+                "module": "src/state/openclaw-state-worker-store.ts",
+                "symbol": "runOpenClawStateWorkerOperation"
+              }
+            }
+          ]
+        },
+        {
+          "path": "package-dist-inventory-Bljjm6Y-.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "collectPackageDistContentInventoryErrors"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "collectPackageDistContentInventoryErrors",
+              "origin": {
+                "module": "src/infra/package-dist-inventory.ts",
+                "symbol": "collectPackageDistContentInventoryErrors"
+              }
+            }
+          ]
+        },
+        {
+          "path": "package-json-Nb6_Cm5z.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "readPackageVersion"
+              ]
+            },
+            {
+              "importer": "update-execution.runtime-HvmDMXHi.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "readPackageVersion"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readPackageVersion",
+              "origin": {
+                "module": "src/infra/package-json.ts",
+                "symbol": "readPackageVersion"
+              }
+            }
+          ]
+        },
+        {
+          "path": "package-update-steps-D-irKPml.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "runGlobalPackageUpdateSteps"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runGlobalPackageUpdateSteps",
+              "origin": {
+                "module": "src/infra/package-update-steps.ts",
+                "symbol": "runGlobalPackageUpdateSteps"
+              }
+            }
+          ]
+        },
+        {
+          "path": "path-prepend-jjoHHtkJ.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "applyPathPrepend"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "applyPathPrepend",
+              "origin": {
+                "module": "src/infra/path-prepend.ts",
+                "symbol": "applyPathPrepend"
+              }
+            }
+          ]
+        },
+        {
+          "path": "plugin-lifecycle-lease-CTDedZRW.mjs",
+          "imports": [
+            {
+              "importer": "deferred-plugin-migrations-zjlFAaDk.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "hasPluginLifecycleLease",
+                "hasPluginLifecycleLeaseDemand",
+                "runAfterPluginLifecycleCommit",
+                "runOutsidePluginLifecycleLease",
+                "withPluginArtifactCleanupLease",
+                "withPluginLifecycleLease",
+                "withPluginLifecycleLeaseAsync"
+              ]
+            },
+            {
+              "importer": "deferred-plugin-migrations-zjlFAaDk.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "withPluginLifecycleLease"
+              ]
+            },
+            {
+              "importer": "deferred-plugin-migrations-zjlFAaDk.mjs",
+              "owner": "src/infra/deferred-plugin-migrations.ts",
+              "exports": [
+                "withPluginLifecycleLeaseAsync"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "hasPluginLifecycleLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "hasPluginLifecycleLease"
+              }
+            },
+            {
+              "exported": "hasPluginLifecycleLeaseDemand",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "hasPluginLifecycleLeaseDemand"
+              }
+            },
+            {
+              "exported": "runAfterPluginLifecycleCommit",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "runAfterPluginLifecycleCommit"
+              }
+            },
+            {
+              "exported": "runOutsidePluginLifecycleLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "runOutsidePluginLifecycleLease"
+              }
+            },
+            {
+              "exported": "withPluginArtifactCleanupLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "withPluginArtifactCleanupLease"
+              }
+            },
+            {
+              "exported": "withPluginLifecycleLease",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "withPluginLifecycleLease"
+              }
+            },
+            {
+              "exported": "withPluginLifecycleLeaseAsync",
+              "origin": {
+                "module": "src/plugins/plugin-lifecycle-lease.ts",
+                "symbol": "withPluginLifecycleLeaseAsync"
+              }
+            }
+          ]
+        },
+        {
+          "path": "pool-BWffuBvi.mjs",
+          "imports": [
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "preparePostgresPoolForUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-database-engine-BDbGEa3L.mjs",
+              "owner": "src/cli/update-cli/update-command-database-engine.ts",
+              "exports": [
+                "preparePostgresPoolForUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "preparePostgresPoolForUpdate",
+              "origin": {
+                "module": "src/infra/postgres-sync/pool.ts",
+                "symbol": "preparePostgresPoolForUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "program-args-CsXDw8Kt.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "planCliEntrypoint"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "planCliEntrypoint",
+              "origin": {
+                "module": "src/daemon/program-args.ts",
+                "symbol": "planCliEntrypoint"
+              }
+            }
+          ]
+        },
+        {
+          "path": "repair-launcher-EY8QNc56.mjs",
+          "imports": [
+            {
+              "importer": "update-repair-command-D_bnc519.mjs",
+              "owner": "src/cli/update-cli/update-repair-command.ts",
+              "exports": [
+                "repairLegacyGitReleaseLauncher"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "repairLegacyGitReleaseLauncher",
+              "origin": {
+                "module": "src/update/repair-launcher.ts",
+                "symbol": "repairLegacyGitReleaseLauncher"
+              }
+            }
+          ]
+        },
+        {
+          "path": "restart-health-probe-CAl0712p.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-C2czwQVu.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "waitForGatewayHttpReadiness"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "waitForGatewayHttpReadiness",
+              "origin": {
+                "module": "src/cli/daemon-cli/restart-health-probe.ts",
+                "symbol": "waitForGatewayHttpReadiness"
+              }
+            }
+          ]
+        },
+        {
+          "path": "runtime-cleanup-resources-PH76hc6s.mjs",
+          "imports": [
+            {
+              "importer": "runtime-cleanup-BLZWFJg5.mjs",
+              "owner": "src/cli/runtime-cleanup.ts",
+              "exports": [
+                "finalizeCliResources"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "finalizeCliResources",
+              "origin": {
+                "module": "src/cli/runtime-cleanup-resources.ts",
+                "symbol": "finalizeCliResources"
+              }
+            }
+          ]
+        },
+        {
+          "path": "runtime-paths-DtXA4Ecf.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNNiPVs1.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "resolveReplacementServiceNode"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveReplacementServiceNode",
+              "origin": {
+                "module": "src/daemon/runtime-paths.ts",
+                "symbol": "resolveReplacementServiceNode"
+              }
+            }
+          ]
+        },
+        {
+          "path": "runtime-pin-state-hKJ3gg92.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNNiPVs1.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "commitDaemonRuntimePin",
+                "readDaemonRuntimePin",
+                "withDaemonRuntimePinMigration"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "commitDaemonRuntimePin",
+              "origin": {
+                "module": "src/daemon/runtime-pin-state.ts",
+                "symbol": "commitDaemonRuntimePin"
+              }
+            },
+            {
+              "exported": "readDaemonRuntimePin",
+              "origin": {
+                "module": "src/daemon/runtime-pin-state.ts",
+                "symbol": "readDaemonRuntimePin"
+              }
+            },
+            {
+              "exported": "withDaemonRuntimePinMigration",
+              "origin": {
+                "module": "src/daemon/runtime-pin-state.ts",
+                "symbol": "withDaemonRuntimePinMigration"
+              }
+            }
+          ]
+        },
+        {
+          "path": "schtasks-layout-TPXqdeMt.mjs",
+          "imports": [
+            {
+              "importer": "inspect-CBwDqQwO.mjs",
+              "owner": "src/daemon/inspect.ts",
+              "exports": [
+                "readScheduledTaskCommand",
+                "readStartupEntryCommand",
+                "resolveStartupEntryPath",
+                "resolveStartupEntryPaths",
+                "resolveTaskName"
+              ]
+            },
+            {
+              "importer": "inspect-CBwDqQwO.mjs",
+              "owner": "src/daemon/inspect.ts",
+              "exports": [
+                "readScheduledTaskCommand",
+                "resolveTaskName"
+              ]
+            },
+            {
+              "importer": "run-main-service-installation-BfxpyS1S.mjs",
+              "owner": "src/daemon/service-command.ts",
+              "exports": [
+                "readScheduledTaskCommand"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readScheduledTaskCommand",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "readScheduledTaskCommand"
+              }
+            },
+            {
+              "exported": "readStartupEntryCommand",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "readStartupEntryCommand"
+              }
+            },
+            {
+              "exported": "resolveStartupEntryPath",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "resolveStartupEntryPath"
+              }
+            },
+            {
+              "exported": "resolveStartupEntryPaths",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "resolveStartupEntryPaths"
+              }
+            },
+            {
+              "exported": "resolveTaskName",
+              "origin": {
+                "module": "src/daemon/schtasks-layout.ts",
+                "symbol": "resolveTaskName"
+              }
+            }
+          ]
+        },
+        {
+          "path": "schtasks-state-probe-Dn_OG73Q.mjs",
+          "imports": [
+            {
+              "importer": "inspect-CBwDqQwO.mjs",
+              "owner": "src/daemon/inspect.ts",
+              "exports": [
+                "listScheduledTasks"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "listScheduledTasks",
+              "origin": {
+                "module": "src/daemon/schtasks-state-probe.ts",
+                "symbol": "listScheduledTasks"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-DQMuhNMO.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-publication-DtRTPF2O.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "readGatewayServiceState",
+                "resolveGatewayService"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readGatewayServiceState",
+              "origin": {
+                "module": "src/daemon/service-state.ts",
+                "symbol": "readGatewayServiceState"
+              }
+            },
+            {
+              "exported": "resolveGatewayService",
+              "origin": {
+                "module": "src/daemon/service.ts",
+                "symbol": "resolveGatewayService"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-env-merge-CuJVip7n.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNNiPVs1.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "mergeGatewayServiceEnv"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "mergeGatewayServiceEnv",
+              "origin": {
+                "module": "src/daemon/service-env-merge.ts",
+                "symbol": "mergeGatewayServiceEnv"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-operation-lock-BKp0QB3K.mjs",
+          "imports": [
+            {
+              "importer": "systemd-service-files-B2k-vDE2.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "withSystemdServiceReadBinding"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withSystemdServiceReadBinding",
+              "origin": {
+                "module": "src/daemon/service-operation-lock.ts",
+                "symbol": "withSystemdServiceReadBinding"
+              }
+            }
+          ]
+        },
+        {
+          "path": "service-policy-xml-CslYpkcH.mjs",
+          "imports": [
+            {
+              "importer": "launchd-service-files-CNNiPVs1.mjs",
+              "owner": "src/daemon/launchd-service-files.ts",
+              "exports": [
+                "preserveServicePolicyXml"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "preserveServicePolicyXml",
+              "origin": {
+                "module": "src/daemon/service-policy-xml.ts",
+                "symbol": "preserveServicePolicyXml"
+              }
+            }
+          ]
+        },
+        {
+          "path": "shared-BsyyNany.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-C2czwQVu.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "resolveUpdateRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveUpdateRoot",
+              "origin": {
+                "module": "src/cli/update-cli/shared.ts",
+                "symbol": "resolveUpdateRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "state-migrations.daemon-runtime-pins-DcLGPAx_.mjs",
+          "imports": [
+            {
+              "importer": "runtime-pin-state-D8hBCvqY.mjs",
+              "owner": "src/daemon/runtime-pin-state.ts",
+              "exports": [
+                "copyDaemonRuntimePins"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "copyDaemonRuntimePins",
+              "origin": {
+                "module": "src/infra/state-migrations.daemon-runtime-pins.ts",
+                "symbol": "copyDaemonRuntimePins"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-definition-mutation-DlTysaQ0.mjs",
+          "imports": [
+            {
+              "importer": "systemd-scope-DkWRof90.mjs",
+              "owner": "src/daemon/systemd-scope.ts",
+              "exports": [
+                "readSystemdDefinitionMutationCapability"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readSystemdDefinitionMutationCapability",
+              "origin": {
+                "module": "src/daemon/systemd-definition-mutation.ts",
+                "symbol": "readSystemdDefinitionMutationCapability"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-lifecycle-DwdYvCP8.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-BfkRMpms.mjs",
+              "owner": "src/cli/update-cli/update-command-service-maintenance.ts",
+              "exports": [
+                "assertSystemdServiceActionAllowed"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "assertSystemdServiceActionAllowed",
+              "origin": {
+                "module": "src/daemon/systemd-lifecycle.ts",
+                "symbol": "assertSystemdServiceActionAllowed"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-loaded-unit-inventory-Dx627SVw.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-publication-DtRTPF2O.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "hasSystemdManager"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "hasSystemdManager",
+              "origin": {
+                "module": "src/daemon/systemd-loaded-unit-inventory.ts",
+                "symbol": "hasSystemdManager"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-maintenance-Br_sLBx5.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-BfkRMpms.mjs",
+              "owner": "src/cli/update-cli/update-command-service-maintenance.ts",
+              "exports": [
+                "prepareSystemdGatewayMaintenance"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "prepareSystemdGatewayMaintenance",
+              "origin": {
+                "module": "src/daemon/systemd-maintenance.ts",
+                "symbol": "prepareSystemdGatewayMaintenance"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-peer-Cr08Hfjc.mjs",
+          "imports": [
+            {
+              "importer": "systemd-service-files-B2k-vDE2.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "admitSystemdServiceReadBinding"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "admitSystemdServiceReadBinding",
+              "origin": {
+                "module": "src/daemon/systemd-peer.ts",
+                "symbol": "admitSystemdServiceReadBinding"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-scope-CBU7IP7d.mjs",
+          "imports": [
+            {
+              "importer": "systemd-service-files-B2k-vDE2.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "findInstalledSystemdGatewayScope"
+              ]
+            },
+            {
+              "importer": "systemd-service-files-B2k-vDE2.mjs",
+              "owner": "src/daemon/systemd-service-files.ts",
+              "exports": [
+                "findInstalledSystemdGatewayScope"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "findInstalledSystemdGatewayScope",
+              "origin": {
+                "module": "src/daemon/systemd-scope.ts",
+                "symbol": "findInstalledSystemdGatewayScope"
+              }
+            }
+          ]
+        },
+        {
+          "path": "systemd-service-files-DjV6P1-s.mjs",
+          "imports": [
+            {
+              "importer": "run-main-service-installation-BfxpyS1S.mjs",
+              "owner": "src/daemon/service-command.ts",
+              "exports": [
+                "readSystemdServiceExecStart"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readSystemdServiceExecStart",
+              "origin": {
+                "module": "src/daemon/systemd-service-files.ts",
+                "symbol": "readSystemdServiceExecStart"
+              }
+            }
+          ]
+        },
+        {
+          "path": "terminal-core/prompt-style.js",
+          "imports": [
+            {
+              "importer": "shared-BcDi-XCv.mjs",
+              "owner": "src/cli/update-cli/shared.ts",
+              "exports": [
+                "stylePromptMessage"
+              ]
+            },
+            {
+              "importer": "update-command-target-BAJX5uRw.mjs",
+              "owner": "src/cli/update-cli/update-snapshot-space-cleanup.ts",
+              "exports": [
+                "stylePromptMessage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "stylePromptMessage",
+              "origin": {
+                "module": "packages/terminal-core/src/prompt-style.ts",
+                "symbol": "stylePromptMessage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "terminal-core/safe-text.js",
+          "imports": [
+            {
+              "importer": "update-command-immutable-BV2SiM8n.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "sanitizeTerminalText"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "sanitizeTerminalText",
+              "origin": {
+                "module": "packages/terminal-core/src/safe-text.ts",
+                "symbol": "sanitizeTerminalText"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-candidate-admission-Be5OgKbK.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-HvmDMXHi.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "runUpdateCandidateAdmission"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runUpdateCandidateAdmission",
+              "origin": {
+                "module": "src/infra/update-candidate-admission.ts",
+                "symbol": "runUpdateCandidateAdmission"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-candidate-state-Bqr5XU_-.mjs",
+          "imports": [
+            {
+              "importer": "update-command-database-receipts-BcdNMqZ4.mjs",
+              "owner": "src/cli/update-cli/update-command-database-receipts.ts",
+              "exports": [
+                "readUpdateDatabaseGenerationsIsolated"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readUpdateDatabaseGenerationsIsolated",
+              "origin": {
+                "module": "src/infra/update-candidate-state.inspection.ts",
+                "symbol": "readUpdateDatabaseGenerationsIsolated"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-artifact-Bkns0C2f.mjs",
+          "imports": [
+            {
+              "importer": "update-command-initialization-run-rNss0H5j.mjs",
+              "owner": "src/cli/update-cli/update-command-initialization-run.ts",
+              "exports": [
+                "runFreshUpdateArtifact"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runFreshUpdateArtifact",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-artifact.ts",
+                "symbol": "runFreshUpdateArtifact"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-database-context-BCy4F-9s.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-WUHomEeA.mjs",
+              "owner": "src/cli/update-cli/update-command-schema.ts",
+              "exports": [
+                "inspectUpdateDatabaseContexts",
+                "inspectUpdateManagedServices"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "inspectUpdateDatabaseContexts",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-database-context.ts",
+                "symbol": "inspectUpdateDatabaseContexts"
+              }
+            },
+            {
+              "exported": "inspectUpdateManagedServices",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-database-context.ts",
+                "symbol": "inspectUpdateManagedServices"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-failure-recovery-QQyUYfTJ.mjs",
+          "imports": [
+            {
+              "importer": "update-command-finalize-BoXWvdFs.mjs",
+              "owner": "src/cli/update-cli/update-finalization-lifecycle.ts",
+              "exports": [
+                "verifyUpdateFailureRecovery"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "verifyUpdateFailureRecovery",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-failure-recovery.ts",
+                "symbol": "verifyUpdateFailureRecovery"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-fresh-doctor-D3iGTqJY.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-recovery-D8lyl0fx.mjs",
+              "owner": "src/cli/update-cli/update-command-service-recovery.ts",
+              "exports": [
+                "runUpdateFinalizationDoctorInFreshProcess"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runUpdateFinalizationDoctorInFreshProcess",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-fresh-doctor.ts",
+                "symbol": "runUpdateFinalizationDoctorInFreshProcess"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-git-Lz8eOitG.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-WUHomEeA.mjs",
+              "owner": "src/cli/update-cli/update-command-schema.ts",
+              "exports": [
+                "inspectGitDryRunTargetSchemaVersions"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "inspectGitDryRunTargetSchemaVersions",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-git.ts",
+                "symbol": "inspectGitDryRunTargetSchemaVersions"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-immutable-wnSZcJsC.mjs",
+          "imports": [
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "tryRunImmutableUpdateCommand"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "tryRunImmutableUpdateCommand",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-immutable.ts",
+                "symbol": "tryRunImmutableUpdateCommand"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-initialization-BIiN8WuV.mjs",
+          "imports": [
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "updateStateNeedsInitialization"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "updateStateNeedsInitialization",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-initialization.ts",
+                "symbol": "updateStateNeedsInitialization"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-initialization-run-rNss0H5j.mjs",
+          "imports": [
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "initializeAndRunUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "initializeAndRunUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-initialization-run.ts",
+                "symbol": "initializeAndRunUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-node-runtime-resolution-BB9-iREu.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-WUHomEeA.mjs",
+              "owner": "src/cli/update-cli/update-command-runtime-preflight.ts",
+              "exports": [
+                "resolveTargetNodeRuntime"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveTargetNodeRuntime",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-node-runtime-resolution.ts",
+                "symbol": "resolveTargetNodeRuntime"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-package-BM7vJdTt.mjs",
+          "imports": [
+            {
+              "importer": "update-command-initialization-run-rNss0H5j.mjs",
+              "owner": "src/cli/update-cli/update-command-initialization-run.ts",
+              "exports": [
+                "stagePackageInstallUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "stagePackageInstallUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-package.ts",
+                "symbol": "stagePackageInstallUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-package-identity-DXi166ht.mjs",
+          "imports": [
+            {
+              "importer": "update-command-verification-WPKp1ftt.mjs",
+              "owner": "src/cli/update-cli/update-command-verification.ts",
+              "exports": [
+                "readPackageUpdateIdentity"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readPackageUpdateIdentity",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-package-identity.ts",
+                "symbol": "readPackageUpdateIdentity"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-plugin-preflight-Bloc4n5J.mjs",
+          "imports": [
+            {
+              "importer": "update-command-schema-WUHomEeA.mjs",
+              "owner": "src/cli/update-cli/update-command-schema.ts",
+              "exports": [
+                "preflightConfiguredNpmPluginTargets"
+              ]
+            },
+            {
+              "importer": "update-execution.runtime-HvmDMXHi.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "preflightConfiguredNpmPluginTargets"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "preflightConfiguredNpmPluginTargets",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-plugin-preflight.ts",
+                "symbol": "preflightConfiguredNpmPluginTargets"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-post-activation-inspections-BeWKg1_U.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-C2czwQVu.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "runPostActivationInspections"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runPostActivationInspections",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-post-activation-inspections.ts",
+                "symbol": "runPostActivationInspections"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-command-service-drain-36BrWKIp.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-maintenance-BfkRMpms.mjs",
+              "owner": "src/cli/update-cli/update-command-service-resident-restart.ts",
+              "exports": [
+                "withGatewayMaintenanceDrain"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withGatewayMaintenanceDrain",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-service-drain.ts",
+                "symbol": "withGatewayMaintenanceDrain"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-execution.runtime-HvmDMXHi.mjs",
+          "imports": [
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "resumePostCoreUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "createUpdateCommandExecutionGuards"
+              ]
+            },
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "finishAlreadyCurrentUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "continueMigratedUpdateInFreshProcess",
+                "createUpdateCommandFinalizationFence",
+                "executeMutableUpdate",
+                "finishAlreadyCurrentUpdate",
+                "finishUpdate",
+                "inspectActivatedUpdateState",
+                "restoreFailedUpdateDatabases"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "continueMigratedUpdateInFreshProcess",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-migrated.ts",
+                "symbol": "continueMigratedUpdateInFreshProcess"
+              }
+            },
+            {
+              "exported": "createUpdateCommandExecutionGuards",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-execution-guards.ts",
+                "symbol": "createUpdateCommandExecutionGuards"
+              }
+            },
+            {
+              "exported": "createUpdateCommandFinalizationFence",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-recovery.ts",
+                "symbol": "createUpdateCommandFinalizationFence"
+              }
+            },
+            {
+              "exported": "executeMutableUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-execution.ts",
+                "symbol": "executeMutableUpdate"
+              }
+            },
+            {
+              "exported": "finishAlreadyCurrentUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-noop.ts",
+                "symbol": "finishAlreadyCurrentUpdate"
+              }
+            },
+            {
+              "exported": "finishUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-post-update.ts",
+                "symbol": "finishUpdate"
+              }
+            },
+            {
+              "exported": "inspectActivatedUpdateState",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-migrated.ts",
+                "symbol": "inspectActivatedUpdateState"
+              }
+            },
+            {
+              "exported": "restoreFailedUpdateDatabases",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-database-backup.ts",
+                "symbol": "restoreFailedUpdateDatabases"
+              }
+            },
+            {
+              "exported": "resumePostCoreUpdate",
+              "origin": {
+                "module": "src/cli/update-cli/update-command-resume.ts",
+                "symbol": "resumePostCoreUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-global-D3ZKoU2j.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "collectInstalledGlobalPackageErrors"
+              ]
+            },
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "createGlobalInstallEnv",
+                "resolveGlobalInstallTarget"
+              ]
+            },
+            {
+              "importer": "program-args-DmLzduvk.mjs",
+              "owner": "src/daemon/program-args.ts",
+              "exports": [
+                "resolvePnpmGlobalInstallOwner"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "collectInstalledGlobalPackageErrors",
+              "origin": {
+                "module": "src/infra/update-global.ts",
+                "symbol": "collectInstalledGlobalPackageErrors"
+              }
+            },
+            {
+              "exported": "createGlobalInstallEnv",
+              "origin": {
+                "module": "src/infra/update-global-env.ts",
+                "symbol": "createGlobalInstallEnv"
+              }
+            },
+            {
+              "exported": "resolveGlobalInstallTarget",
+              "origin": {
+                "module": "src/infra/update-global.ts",
+                "symbol": "resolveGlobalInstallTarget"
+              }
+            },
+            {
+              "exported": "resolvePnpmGlobalInstallOwner",
+              "origin": {
+                "module": "src/infra/update-global.ts",
+                "symbol": "resolvePnpmGlobalInstallOwner"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-global-pnpm-retired-DujPr1zG.mjs",
+          "imports": [
+            {
+              "importer": "service-reconciliation-CrqX4Zbd.mjs",
+              "owner": "src/daemon/service-reconciliation.ts",
+              "exports": [
+                "isRetiredPnpmGenerationOfInstall"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "isRetiredPnpmGenerationOfInstall",
+              "origin": {
+                "module": "src/infra/update-global-pnpm-retired.ts",
+                "symbol": "isRetiredPnpmGenerationOfInstall"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-immutable-activation-BFOimZiw.mjs",
+          "imports": [
+            {
+              "importer": "update-command-immutable-BV2SiM8n.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "activateImmutableUpdate"
+              ]
+            },
+            {
+              "importer": "update-command-immutable-BV2SiM8n.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "recoverImmutableUpdate"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "activateImmutableUpdate",
+              "origin": {
+                "module": "src/infra/update-immutable-activation.ts",
+                "symbol": "activateImmutableUpdate"
+              }
+            },
+            {
+              "exported": "recoverImmutableUpdate",
+              "origin": {
+                "module": "src/infra/update-immutable-activation.ts",
+                "symbol": "recoverImmutableUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-immutable-inspection-h8KM0lOX.mjs",
+          "imports": [
+            {
+              "importer": "status-2ZazgUyx.mjs",
+              "owner": "src/cli/update-cli/status.ts",
+              "exports": [
+                "formatImmutableUpdateCoverage",
+                "inspectImmutableUpdateCoverage"
+              ]
+            },
+            {
+              "importer": "update-command-immutable-BV2SiM8n.mjs",
+              "owner": "src/cli/update-cli/update-command-immutable.ts",
+              "exports": [
+                "formatImmutableUpdateCoverage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "formatImmutableUpdateCoverage",
+              "origin": {
+                "module": "src/infra/update-immutable-inspection.ts",
+                "symbol": "formatImmutableUpdateCoverage"
+              }
+            },
+            {
+              "exported": "inspectImmutableUpdateCoverage",
+              "origin": {
+                "module": "src/infra/update-immutable-inspection.ts",
+                "symbol": "inspectImmutableUpdateCoverage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-install-root-NkJaGWir.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-HvmDMXHi.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "resolveUpdateInstallRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "resolveUpdateInstallRoot",
+              "origin": {
+                "module": "src/infra/update-install-root.ts",
+                "symbol": "resolveUpdateInstallRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-managed-service-handoff-BLduKaEc.mjs",
+          "imports": [
+            {
+              "importer": "update-command-admission-report-C_tNyVLU.mjs",
+              "owner": "src/cli/update-cli/update-command-run.ts",
+              "exports": [
+                "assertManagedServiceUpdateHandoffRoot"
+              ]
+            },
+            {
+              "importer": "update-command-post-update-Dpt9LfaG.mjs",
+              "owner": "src/cli/update-cli/update-command-resume.ts",
+              "exports": [
+                "assertManagedServiceUpdateHandoffRoot"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "assertManagedServiceUpdateHandoffRoot",
+              "origin": {
+                "module": "src/infra/update-managed-service-handoff-root.ts",
+                "symbol": "assertManagedServiceUpdateHandoffRoot"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-managed-service-handoff-current-CR61Is2b.mjs",
+          "imports": [
+            {
+              "importer": "launchd-D9_OQCy2.mjs",
+              "owner": "src/daemon/launchd-stop.ts",
+              "exports": [
+                "isCurrentManagedServiceUpdateHandoffProcess"
+              ]
+            },
+            {
+              "importer": "update-command-executor-BnWYoU80.mjs",
+              "owner": "src/cli/update-cli/update-command-executor.ts",
+              "exports": [
+                "isCurrentManagedServiceUpdateHandoffProcess"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "isCurrentManagedServiceUpdateHandoffProcess",
+              "origin": {
+                "module": "src/infra/update-managed-service-handoff-current.ts",
+                "symbol": "isCurrentManagedServiceUpdateHandoffProcess"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-recovery-backup-status-B-ZiQPPp.mjs",
+          "imports": [
+            {
+              "importer": "status-2ZazgUyx.mjs",
+              "owner": "src/cli/update-cli/status-recovery.ts",
+              "exports": [
+                "inspectUpdateRecoveryBackups"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "inspectUpdateRecoveryBackups",
+              "origin": {
+                "module": "src/infra/update-recovery-backup-status.ts",
+                "symbol": "inspectUpdateRecoveryBackups"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-recovery-baseline-capture-g-1HbNKn.mjs",
+          "imports": [
+            {
+              "importer": "update-command-initialization-run-rNss0H5j.mjs",
+              "owner": "src/cli/update-cli/update-command-initialization-run.ts",
+              "exports": [
+                "captureUpdateRecoveryBaseline"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "captureUpdateRecoveryBaseline",
+              "origin": {
+                "module": "src/infra/update-recovery-baseline-capture.ts",
+                "symbol": "captureUpdateRecoveryBaseline"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-retained-runtime-o5Baz-8R.mjs",
+          "imports": [
+            {
+              "importer": "update-command-CUyqum0r.mjs",
+              "owner": "src/cli/update-cli/update-command.ts",
+              "exports": [
+                "withRetainedUpdateRuntime"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "withRetainedUpdateRuntime",
+              "origin": {
+                "module": "src/infra/update-retained-runtime.ts",
+                "symbol": "withRetainedUpdateRuntime"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-run-ledger-5VGR-pl9.mjs",
+          "imports": [
+            {
+              "importer": "shared-BcDi-XCv.mjs",
+              "owner": "src/cli/update-cli/shared.ts",
+              "exports": [
+                "finishUpdateRun"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "finishUpdateRun",
+              "origin": {
+                "module": "src/infra/update-run-write.ts",
+                "symbol": "finishUpdateRun"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-run-step-BxdEKHDo.mjs",
+          "imports": [
+            {
+              "importer": "update-command-migrate-C2czwQVu.mjs",
+              "owner": "src/cli/update-cli/update-command-migrate.ts",
+              "exports": [
+                "updateRunStepsFromResultStep"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "updateRunStepsFromResultStep",
+              "origin": {
+                "module": "src/infra/update-run-step.ts",
+                "symbol": "updateRunStepsFromResultStep"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-runner-command-C2HYLBVU.mjs",
+          "imports": [
+            {
+              "importer": "durable-service-entrypoint-CzgKZZhv.mjs",
+              "owner": "src/daemon/durable-service-entrypoint.ts",
+              "exports": [
+                "runStep"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "runStep",
+              "origin": {
+                "module": "src/infra/update-runner-command.ts",
+                "symbol": "runStep"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-runner-git-target-D4naOFs-.mjs",
+          "imports": [
+            {
+              "importer": "status-2ZazgUyx.mjs",
+              "owner": "src/cli/update-cli/status.ts",
+              "exports": [
+                "readPreferredGitChannelTarget"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "readPreferredGitChannelTarget",
+              "origin": {
+                "module": "src/infra/update-runner-git-target.ts",
+                "symbol": "readPreferredGitChannelTarget"
+              }
+            }
+          ]
+        },
+        {
+          "path": "update-triage-DQuh1juB.mjs",
+          "imports": [
+            {
+              "importer": "update-command-triage-CIeJ7T3E.mjs",
+              "owner": "src/cli/update-cli/update-command-triage.ts",
+              "exports": [
+                "prepareUpdateFailureTriage"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "prepareUpdateFailureTriage",
+              "origin": {
+                "module": "src/infra/update-triage.ts",
+                "symbol": "prepareUpdateFailureTriage"
+              }
+            }
+          ]
+        },
+        {
+          "path": "version-gqEkcf6t.mjs",
+          "imports": [
+            {
+              "importer": "update-execution.runtime-HvmDMXHi.mjs",
+              "owner": "src/cli/update-cli/update-command-candidate-validation.ts",
+              "exports": [
+                "VERSION"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "VERSION",
+              "origin": {
+                "module": "src/version.ts",
+                "symbol": "VERSION"
+              }
+            }
+          ]
+        },
+        {
+          "path": "windows-powershell-spawn-TlSGtB8V.mjs",
+          "imports": [
+            {
+              "importer": "update-command-service-publication-DtRTPF2O.mjs",
+              "owner": "src/daemon/managed-gateway-bindings.ts",
+              "exports": [
+                "WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS",
+              "origin": {
+                "module": "src/infra/windows-powershell-spawn.ts",
+                "symbol": "WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS"
+              }
+            }
+          ]
+        },
+        {
+          "path": "worker-native-lifecycle-B1XSmtU8.mjs",
+          "imports": [
+            {
+              "importer": "update-command-terminal-Bf8zNdL2.mjs",
+              "owner": "src/cli/update-cli/update-command-database-backup.ts",
+              "exports": [
+                "captureRetainedNativeWorkerSource"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "captureRetainedNativeWorkerSource",
+              "origin": {
+                "module": "src/infra/worker-native-lifecycle.ts",
+                "symbol": "captureRetainedNativeWorkerSource"
+              }
+            }
+          ]
+        },
+        {
+          "path": "worker-task-pool-BImUhJNO.mjs",
+          "imports": [
+            {
+              "importer": "launchd-operator-disable-CCLOjYw-.mjs",
+              "owner": "src/daemon/launchd-operator-disable.ts",
+              "exports": [
+                "WorkerTaskPool"
+              ]
+            }
+          ],
+          "exports": [
+            {
+              "exported": "WorkerTaskPool",
+              "origin": {
+                "module": "src/infra/worker-task-pool.ts",
+                "symbol": "WorkerTaskPool"
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -13038,8 +13038,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "(inputs.expected_sha == '' || inputs.run_telegram) && (github.event_name != 'workflow_dispatch' || inputs.matrix_scenario == '')",
     );
     for (const channel of ["discord", "whatsapp", "slack"]) {
+      const aggregateRun =
+        channel === "slack"
+          ? "inputs.expected_sha == ''"
+          : "(inputs.expected_sha == '' && github.event_name != 'schedule')";
       expect(workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, `run_live_${channel}`).if).toBe(
-        `(inputs.expected_sha == '' || inputs.run_${channel}) && ${manualScenarioGuard}`,
+        `(${aggregateRun} || inputs.run_${channel}) && ${manualScenarioGuard}`,
       );
     }
     expect(releaseWorkflow).not.toContain("qa_live_matrix_release_checks");

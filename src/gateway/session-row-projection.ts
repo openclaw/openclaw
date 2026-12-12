@@ -40,6 +40,7 @@ import {
 } from "./session-row-projection-publication.js";
 import * as records from "./session-row-projection-record.js";
 import { createSessionRowRefresh } from "./session-row-projection-refresh.js";
+import { observeSessionRowProjectionRetention } from "./session-row-projection-retention.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import {
   createSessionRowTopology,
@@ -78,6 +79,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
   const dirty = new Set<string>();
+  const pendingLinks = new Set<string>();
   const rowFacts = rowMembership.createSessionRowFactsReadiness(rows, () => projection);
   let topologyDirty = true,
     disposed = false;
@@ -210,6 +212,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   function remove(id: string) {
     archive.forget(id);
     transcriptUpdates.remove(id);
+    pendingLinks.delete(id);
     const row = rows.get(id);
     if (row) {
       childRows.remove(row);
@@ -234,14 +237,26 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     dirty.delete(id);
   }
   function put(row: records.Row) {
-    const previous = rows.get(records.identity(row));
+    const rowId = records.identity(row);
+    const previous = rows.get(rowId);
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
     if (previous && previous.generation !== row.generation) {
-      transcriptUpdates.remove(records.identity(row));
+      transcriptUpdates.remove(rowId);
     }
-    rows.set(records.identity(row), row);
+    rows.set(rowId, row);
+    const sharing = row.sharingEntry;
+    if (
+      sharing &&
+      sharing !== row.storedEntry &&
+      (sharing.parentSessionKey !== row.storedEntry?.parentSessionKey ||
+        sharing.spawnedBy !== row.storedEntry?.spawnedBy)
+    ) {
+      pendingLinks.add(rowId);
+    } else if (pendingLinks.size) {
+      pendingLinks.delete(rowId);
+    }
     rowFacts.track(row, row.unresolvedDatabaseFacts);
     rowIdentities.indexSessionRow(row, indexes, false, previous);
     placementFacts.update(row, previous, (sessionId) =>
@@ -461,6 +476,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rows,
       byParent,
       dirty,
+      pendingLinks,
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
@@ -643,7 +659,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     for (const unsubscribe of stop) {
       unsubscribe();
     }
-    [rows, stores, byStore, byAgent, byParent, byKey, dirty].forEach((map) => map.clear());
+    [rows, stores, byStore, byAgent, byParent, byKey, dirty, pendingLinks].forEach((map) =>
+      map.clear(),
+    );
     rowFacts.clear();
     creators.dispose();
     archive.clear();
@@ -887,6 +905,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       records.snapshot(describe(query), metadata.current, options),
     dispose,
   };
+  stop.push(observeSessionRowProjectionRetention(rows, projection));
   return projection;
 }
 
