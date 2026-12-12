@@ -431,7 +431,7 @@ export async function executeJobCore(
       occurrence,
       abortSignal,
       options,
-    );
+    ).catch(cronOperatorSourceRefusal);
     return triggerEval ? { ...result, triggerEval } : result;
   } finally {
     occurrence?.release();
