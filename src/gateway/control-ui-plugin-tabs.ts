@@ -224,7 +224,10 @@ export function listControlUiPluginTabAuthGrants(
   callerScopes: readonly string[],
 ): ControlUiPluginTabAuthGrant[] {
   const registry = getPluginRegistryForContext();
-  if (!registry || !authorizeOperatorScopesForRequiredScope(READ_SCOPE, callerScopes).allowed) {
+  if (
+    !registry ||
+    !authorizeOperatorScopesForRequiredScope(SESSION_READ_SCOPE, callerScopes).allowed
+  ) {
     return [];
   }
   const grants = new Map<string, ControlUiPluginTabAuthGrant>();
@@ -243,10 +246,13 @@ export function listControlUiPluginTabAuthGrants(
       pluginId: plugin.id,
       path: assetPath,
       match: "prefix",
-      scopes: [READ_SCOPE],
+      scopes: [SESSION_READ_SCOPE],
     });
   }
-  for (const tab of projectControlUiPluginTabs(registry.controlUiDescriptors ?? [], callerScopes)) {
+  const tabs = authorizeOperatorScopesForRequiredScope(READ_SCOPE, callerScopes).allowed
+    ? projectControlUiPluginTabs(registry.controlUiDescriptors ?? [], callerScopes)
+    : [];
+  for (const tab of tabs) {
     if (!tab.path) {
       continue;
     }
