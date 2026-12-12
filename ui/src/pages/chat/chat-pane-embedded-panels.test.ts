@@ -136,6 +136,8 @@ it("renders and updates the shared workspace catalog inside the Files panel", as
   expect(query(".workspace-desktop")).toBe(rail);
   expect(rail.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("notes");
   element(rail, 'button[aria-label="notes.txt"]').click();
+  // The click loads the file-content module before it can issue the read.
+  await vi.dynamicImportSettled();
   await vi.waitFor(() =>
     expect(sessions.getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, "notes.txt", {
       agentId: "main",
