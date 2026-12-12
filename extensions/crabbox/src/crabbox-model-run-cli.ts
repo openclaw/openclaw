@@ -124,16 +124,6 @@ export function registerCrabboxModelRunCommand({
                 ...commandOptions.env,
               },
             });
-          const help = await command(["--help"]);
-          if (
-            help.termination !== "exit" ||
-            help.code !== 0 ||
-            !/(?:^|\n)\s+-{1,2}upstream-proxy-env(?:\s|$)/u.test(`${help.stdout}\n${help.stderr}`)
-          ) {
-            throw new Error(
-              "This Crabbox binary lacks native egress run support; update Crabbox first",
-            );
-          }
           const result = await withConfiguredModelEgress(
             {
               config,

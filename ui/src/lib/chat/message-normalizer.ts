@@ -24,12 +24,14 @@ import { splitMediaOutput } from "../../../../src/media/parse-output.js";
 import { readClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { readTemplatePluginInstallNotice } from "../../../../src/shared/template-install-notice.js";
+import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import { getMediaFileExtension, labelForMediaPath } from "../media-file-extension.ts";
 import { AutomationCreationCardBlock } from "./automation-creation-card.ts";
 import type { NormalizedMessage, MessageContentItem, MessageImageSource } from "./chat-types.ts";
 import { getMessageDerivations, readMessageDerivations } from "./message-derivations.ts";
 import { normalizeAttachmentContentBlock } from "./message-normalizer-attachments.ts";
 import {
+  normalizeSenderIdentity,
   resolveMessageSender,
   resolveMessageSenderLabel,
   type SenderIdentity,
@@ -224,12 +226,24 @@ export function isStandaloneToolMessageForDisplay(message: unknown): boolean {
 export function readCanvasContentPreview(content: unknown): CanvasPreview | null {
   const item = asOptionalRecord(content);
   const preview = item?.type === "canvas" ? asOptionalRecord(item.preview) : undefined;
-  if (
-    !preview ||
-    preview.kind !== "canvas" ||
-    preview.surface === "tool_card" ||
-    preview.render !== "url"
-  ) {
+  if (!preview || preview.kind !== "canvas" || preview.surface === "tool_card") {
+    return null;
+  }
+  if (preview.render === "input") {
+    const input = readWidgetInputPreview(preview.input);
+    const viewId = readStringField(preview, "viewId");
+    return input && viewId?.startsWith("input:")
+      ? {
+          kind: "canvas",
+          surface: "assistant_message",
+          render: "input",
+          viewId,
+          title: input.title,
+          input,
+        }
+      : null;
+  }
+  if (preview.render !== "url") {
     return null;
   }
   const result: CanvasPreview = { kind: "canvas", surface: "assistant_message", render: "url" };
@@ -238,6 +252,10 @@ export function readCanvasContentPreview(content: unknown): CanvasPreview | null
     if (value !== undefined) {
       result[key] = value;
     }
+  }
+  const inputViewId = readStringField(preview, "inputViewId");
+  if (inputViewId?.startsWith("input:")) {
+    result.inputViewId = inputViewId;
   }
   const preferredHeight = asFiniteNumber(preview.preferredHeight);
   if (preferredHeight !== undefined) {
@@ -603,6 +621,8 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const senderLabel = resolveMessageSenderLabel(m, metaSender);
   const sender = metaSender ?? (senderLabel ? { name: senderLabel } : null);
   const sourceClients = role === "user" ? readMessageClientSources(m) : [];
+  const suggestedBy =
+    role === "user" ? normalizeSenderIdentity(asOptionalRecord(openClawMeta?.suggestedBy)) : null;
 
   content = stripMessageDisplayMetadata(content, role);
   const senderSession = readMessageSenderSession(m.senderSession);
@@ -615,6 +635,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
     senderLabel,
     ...(senderSession ? { senderSession } : {}),
     ...(sender ? { sender } : {}),
+    ...(suggestedBy ? { suggestedBy } : {}),
     ...(sourceClients.length ? { sourceClients } : {}),
     ...(audioAsVoice ? { audioAsVoice: true } : {}),
     ...(replyPreviewText || replyPreviewSender

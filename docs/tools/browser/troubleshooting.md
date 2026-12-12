@@ -29,6 +29,10 @@ OpenClaw never starts an `attachOnly` CDP browser, but it waits up to about 30 s
 that is listening and still starting, without spending the action timeout. If the endpoint refuses
 the connection, the operation fails immediately: start the browser or its socket, then retry.
 
+## Browser service rate limit (HTTP 429)
+
+Wait for the delay in the error, or for a session to become free if no delay was given. OpenClaw does not automatically repeat the browser action.
+
 ## Inspection times out but screenshots work
 
 Snapshots and page-text reads use a browser automation connection that can become

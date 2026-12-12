@@ -20,6 +20,11 @@ import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlit
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import {
@@ -33,6 +38,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 import { refusePendingInputCommit } from "../pending-input-commit.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import * as storeLookup from "../session-utils-store-lookup.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { registerChatCollectedInputReplayCases } from "./chat-send-collected-input-replay.test-support.js";
@@ -93,6 +99,23 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
+    await using fixture = await createBrowserFollowupFixture();
+    dispatchInboundMessageMock.mockImplementationOnce(async () => {
+      markGatewayRestartDraining();
+      throw new GatewayDrainingError();
+    });
+    try {
+      expectStarted(await fixture.send());
+      await fixture.finishDispatch();
+      expect((await pending(fixture)).items).toMatchObject([
+        { runId: fixture.params.idempotencyKey, state: "queued" },
+      ]);
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+  });
+
   it("retains pending-input custody while retrying a transient post-ACK projection failure", async () => {
     await using fixture = await createBrowserFollowupFixture({ transientProjectionFailures: 1 });
     const ack = await fixture.send();
@@ -330,6 +353,65 @@ describe("ordinary chat input admission", () => {
     },
   );
 
+  it("stamps a typed message with the model the session inherits from its parent", async () => {
+    await using fixture = await createBrowserFollowupFixture({
+      sessionKey: "agent:main:dashboard:inherit-child",
+    });
+    const parentKey = "agent:main:dashboard:inherit-parent";
+    replaceSessionEntrySync(
+      { ...fixture.scope, sessionKey: parentKey },
+      {
+        sessionId: "inherit-parent",
+        updatedAt: Date.now(),
+        providerOverride: "openai",
+        modelOverride: "parent-pick",
+        modelOverrideSource: "user",
+        modelOverrideRouteResolution: "resolved",
+      },
+    );
+    // No selection of its own: the session's turns run on the parent's pick.
+    await patchSessionEntryCore(fixture.scope, () => ({ parentSessionKey: parentKey }));
+    fixture.params.queueMode = "followup";
+
+    expectStarted(await fixture.send());
+    const recorder = await fixture.dispatchedRecorder;
+    const committed = await recorder.persistApproved();
+
+    const inherited = { provider: "openai", model: "parent-pick" };
+    expect(committed?.message["__openclaw"]).toMatchObject({ modelSelection: inherited });
+    expect(loadSessionEntry(fixture.scope)?.lastSubmittedModel).toEqual(inherited);
+    expect(loadSessionEntry(fixture.scope)).not.toHaveProperty("modelOverride");
+  });
+
+  it("stops a session without reading the parent it inherits its model from", async () => {
+    await using fixture = await createBrowserFollowupFixture({
+      sessionKey: "agent:main:dashboard:inherit-child",
+    });
+    await patchSessionEntryCore(fixture.scope, () => ({
+      parentSessionKey: "agent:main:dashboard:inherit-parent",
+    }));
+    const lookup = storeLookup.resolveGatewaySessionStoreTargetWithStoreAsync;
+    using _ = vi
+      .spyOn(storeLookup, "resolveGatewaySessionStoreTargetWithStoreAsync")
+      .mockImplementation(async (params) => {
+        if (params.key.includes("inherit-parent")) {
+          throw new Error("parent session database unavailable");
+        }
+        return await lookup(params);
+      });
+
+    const respond = await fixture.send(vi.fn(), undefined, {
+      ...fixture.params,
+      message: "/stop",
+      idempotencyKey: "stop-inheriting-child",
+    });
+
+    expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+      true,
+      expect.objectContaining({ aborted: true }),
+    ]);
+  });
+
   it.each([{ acp: false }, { acp: true }, { acp: true, restart: true }])(
     "keeps idle input custody with its runtime (%j)",
     async ({ acp, restart }) => {
@@ -404,26 +486,39 @@ describe("ordinary chat input admission", () => {
     },
   );
 
-  it.each(["worker-turn", "remote-exec"] as const)(
-    "holds an idle %s browser input in custody while its workspace is syncing",
-    async (executionMode) => {
-      await using fixture = await createBrowserFollowupFixture({ active: false });
+  it.each([
+    { executionMode: "worker-turn", state: "requested" },
+    { executionMode: "remote-exec", state: "requested" },
+    { executionMode: "worker-turn", state: "syncing" },
+    { executionMode: "remote-exec", state: "syncing" },
+  ] as const)(
+    "holds an idle $executionMode input in durable custody while placement is $state",
+    async ({ executionMode, state }) => {
+      await using fixture = await createBrowserFollowupFixture({
+        active: false,
+        emptyTranscript: state === "requested",
+      });
+      if (state === "requested") {
+        fixture.params.expectedLeafEntryId = null;
+      }
       const placements = createWorkerSessionPlacementStore();
       const requested = await placements.startDispatch({ ...fixture.scope, executionMode });
-      const provisioning = await placements.transition({
-        sessionId: fixture.scope.sessionId,
-        from: "requested",
-        to: "provisioning",
-        expectedGeneration: requested.generation,
-        patch: { environmentId: "setup-environment" },
-      });
-      await placements.transition({
-        sessionId: fixture.scope.sessionId,
-        from: "provisioning",
-        to: "syncing",
-        expectedGeneration: provisioning.generation,
-        patch: { workerBundleHash: "a".repeat(64) },
-      });
+      if (state === "syncing") {
+        const provisioning = await placements.transition({
+          sessionId: fixture.scope.sessionId,
+          from: "requested",
+          to: "provisioning",
+          expectedGeneration: requested.generation,
+          patch: { environmentId: "setup-environment" },
+        });
+        await placements.transition({
+          sessionId: fixture.scope.sessionId,
+          from: "provisioning",
+          to: "syncing",
+          expectedGeneration: provisioning.generation,
+          patch: { workerBundleHash: "a".repeat(64) },
+        });
+      }
       fixture.context.workerSessionPlacementService = placements;
       const sql = observeHostDataSql();
       try {
@@ -436,8 +531,86 @@ describe("ordinary chat input admission", () => {
           total: 1,
           items: [{ state: "queued", runId: fixture.params.idempotencyKey }],
         });
+        expectInFlight(await fixture.send(), fixture.params.idempotencyKey);
+        expect((await pending(fixture)).total).toBe(1);
       } finally {
         sql.restore();
+      }
+    },
+  );
+
+  it.each(["abort", "failure"] as const)(
+    "retains a staged first cloud input after startup %s",
+    async (outcome) => {
+      await using fixture = await createBrowserFollowupFixture({
+        active: false,
+        emptyTranscript: true,
+      });
+      fixture.params.expectedLeafEntryId = null;
+      const placements = createWorkerSessionPlacementStore();
+      await placements.startDispatch({ ...fixture.scope, executionMode: "worker-turn" });
+      fixture.context.workerSessionPlacementService = placements;
+      const failure = new Error(
+        "Cloud device enrollment failed. Stop the cloud device, then retry your message.",
+      );
+      if (outcome === "failure") {
+        dispatchInboundMessageMock.mockRejectedValueOnce(failure);
+      }
+      expectStarted(await fixture.send());
+      if (outcome === "abort") {
+        const source = rpcSourceTesting.get(fixture.params.idempotencyKey);
+        if (!source) {
+          throw new Error("Expected the staged input's cancellation owner");
+        }
+        source.input.abortSignal.addEventListener("abort", fixture.releaseDispatch, { once: true });
+        const params = {
+          sessionKey: fixture.scope.sessionKey,
+          runId: fixture.params.idempotencyKey,
+          userInitiated: true,
+        };
+        const respond = vi.fn<RespondFn>();
+        await handleGatewayRequest({
+          req: { type: "req", id: "stop-startup", method: "chat.abort", params },
+          client: fixture.client,
+          context: fixture.context,
+          respond,
+          isWebchatConnect: () => true,
+        });
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+      }
+      await fixture.finishDispatch();
+      if (outcome === "abort") {
+        expect(await pending(fixture)).toMatchObject({
+          total: 1,
+          items: [
+            {
+              state: "cancelled",
+              endCause: "user-stop",
+              runId: fixture.params.idempotencyKey,
+              message: { content: fixture.params.message },
+            },
+          ],
+        });
+        expect(fixture.readTranscript()).toEqual([]);
+      } else {
+        expect(await pending(fixture)).toEqual({ total: 0, items: [] });
+        expect(fixture.readTranscript()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "message",
+              message: expect.objectContaining({
+                role: "user",
+                content: fixture.params.message,
+                idempotencyKey: `${fixture.params.idempotencyKey}:user`,
+              }),
+            }),
+          ]),
+        );
+        expect(fixture.context.broadcast).toHaveBeenCalledWith(
+          "chat",
+          expect.objectContaining({ state: "error", errorMessage: `Error: ${failure.message}` }),
+          expect.anything(),
+        );
       }
     },
   );
@@ -517,7 +690,7 @@ describe("ordinary chat input admission", () => {
         expect(isRpcSourceActive(active)).toBe(false);
         expect(isRpcSourceQueued(active)).toBe(true);
         active.adapter.abortStopReason = "rpc";
-        requestRpcSourceCancellation(active);
+        requestRpcSourceCancellation(active, undefined);
       });
       const respond = await fixture.send();
       expect(fixture.beforeApprove).toHaveBeenCalledOnce();

@@ -1,4 +1,5 @@
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { WorkerModelObservation } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type {
   WorkerTurnAdmissionParams,
   WorkerTurnAdmissionResult,
@@ -23,7 +24,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
-import type { AssistantMessage } from "../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   type GatewayRootWorkAdmissionContinuationScope,
@@ -40,6 +41,7 @@ import type { WorkerExecApprovalOwner } from "./worker-exec-approval-contract.js
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import type { WorkerGitHubBindingGrant } from "./worker-github-binding-contract.js";
 import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
+import type { WorkerToolAdmissionOwner } from "./worker-tool-admission-contract.js";
 import type { WorkerTurnPromptCacheContext } from "./worker-turn-prompt.types.js";
 
 const workerTurnClaimClosedHandlers = resolveGlobalMap<
@@ -88,7 +90,9 @@ type BoundWorkerTurnOwner = {
     toolSurface?: WorkerGatewayToolRuntime;
     inference?: WorkerInferenceExecutor;
     admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
+    toolAdmission?: WorkerToolAdmissionOwner;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     githubGrant?: WorkerGitHubBindingGrant;
@@ -176,7 +180,7 @@ export async function bindWorkerTurnOwner(
   const runAuthority = getActiveAgentRunDelegatedAuthority(operationalRunInstance);
   if (!path || !runAuthority) {
     scope?.release();
-    throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+    throw new Error(`Session ${claim.sessionId} run ended. Start a new turn.`);
   }
   let claimAuthority: PlacementTurnClaimAuthority | undefined;
   const approvalLifetime = new AbortController();
@@ -192,11 +196,10 @@ export async function bindWorkerTurnOwner(
         prepared.identity.agentId !== sessionTarget.agentId ||
         prepared.identity.sessionKey !== sessionTarget.sessionKey
       ) {
-        throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+        throw new Error(`Session ${claim.sessionId} worker turn ended. Start a new turn.`);
       }
     };
     assertRunActive();
-    operatorAuthority?.assertCurrent();
     assertPreparedCurrent();
     delegatedAuthority = claimAgentRunApprovalAuthority(runAuthority, [approvalLifetime.signal]);
   } catch (error) {
@@ -209,7 +212,7 @@ export async function bindWorkerTurnOwner(
   claim = authority.claim;
   const owners = workerTurnOwners.get(path) ?? new Map();
   const refuseOwner: () => never = () => {
-    throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+    throw new Error(`Session ${claim.sessionId} worker turn ended. Start a new turn.`);
   };
   const delegatedSource = captureAgentRunDelegatedSourceAssertion(delegatedAuthority, refuseOwner);
   if (!delegatedSource) {
@@ -229,7 +232,7 @@ export async function bindWorkerTurnOwner(
     delegatedSource.assertBinding();
   };
   const assertActive = composeSessionSourceAssertion(
-    [delegatedSource.assertCurrent, assertRunActive, operatorAuthority?.assertCurrent],
+    [delegatedSource.assertCurrent, assertRunActive],
     (assertSources) => {
       assertSources();
       assertOwnerCurrent();
@@ -397,17 +400,11 @@ export function readWorkerTurnPromptCacheContext(
   return resolveWorkerTurnRuntime(identity)?.promptCacheContext;
 }
 
-export function bindWorkerTurnCapabilities(
+function requireOwnedTurnOwner(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
-  capabilities: {
-    toolSurface: WorkerGatewayToolRuntime;
-    prepareReplyMedia?: WorkerReplyMediaPreparer;
-    inference?: WorkerInferenceExecutor;
-    admitTurn?: WorkerTurnAdmission;
-    execApproval?: WorkerExecApprovalOwner;
-  },
-): () => void {
+  message: string,
+): BoundWorkerTurnOwner {
   const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
   const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
   if (
@@ -416,8 +413,29 @@ export function bindWorkerTurnCapabilities(
     !owner.runtime.claimAuthority.isCurrent() ||
     !validateAgentRunDelegatedAuthority(owner.runtime.delegatedAuthority)
   ) {
-    throw new Error("Worker turn has no admitted tool surface owner");
+    throw new Error(message);
   }
+  return owner;
+}
+
+export function bindWorkerTurnCapabilities(
+  store: WorkerTurnExecutionIdentityStore,
+  claim: WorkerSessionTurnClaim,
+  capabilities: {
+    toolSurface: WorkerGatewayToolRuntime;
+    prepareReplyMedia?: WorkerReplyMediaPreparer;
+    inference?: WorkerInferenceExecutor;
+    admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
+    execApproval?: WorkerExecApprovalOwner;
+    toolAdmission?: WorkerToolAdmissionOwner;
+  },
+): () => void {
+  const owner = requireOwnedTurnOwner(
+    store,
+    claim,
+    "Worker turn has no admitted tool surface owner",
+  );
   owner.runtime.toolSurface?.abort();
   Object.assign(owner.runtime, capabilities);
   owner.runtime.inputApproved = false;
@@ -441,21 +459,36 @@ export function getWorkerTurnExecApproval(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.execApproval;
 }
 
+export function bindWorkerTurnToolAdmission(
+  store: WorkerTurnExecutionIdentityStore,
+  claim: WorkerSessionTurnClaim,
+  toolAdmission: WorkerToolAdmissionOwner,
+): void {
+  requireOwnedTurnOwner(
+    store,
+    claim,
+    "Worker tool admission lost its admitted turn owner",
+  ).runtime.toolAdmission = toolAdmission;
+}
+
+export function getWorkerTurnToolAdmission(
+  identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
+) {
+  return resolveWorkerTurnRuntime(identity)?.toolAdmission;
+}
+
 /** The exact admitted turn retains the grant; reconnects cannot elect another issuer. */
 export function bindWorkerTurnGitHubGrant(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
   grant: WorkerGitHubBindingGrant,
 ): void {
-  const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
-  const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
-  if (
-    !owner ||
-    owner.claimKey !== claimKey(claim) ||
-    !owner.runtime.claimAuthority.isCurrent() ||
-    !validateAgentRunDelegatedAuthority(owner.runtime.delegatedAuthority) ||
-    owner.runtime.githubGrant
-  ) {
+  const owner = requireOwnedTurnOwner(
+    store,
+    claim,
+    "Worker GitHub grant lost its admitted turn owner",
+  );
+  if (owner.runtime.githubGrant) {
     throw new Error("Worker GitHub grant lost its admitted turn owner");
   }
   owner.runtime.githubGrant = grant;
@@ -476,6 +509,20 @@ export function assertWorkerTurnGitHubGrantCurrent(
   expected?.assertCurrent?.();
 }
 
+export function getWorkerTurnModelObserver(
+  identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
+) {
+  return resolveWorkerTurnRuntime(identity)?.observeModel;
+}
+
+export function getAdmittedWorkerTurnModelObserver(
+  identity: WorkerConnectionIdentity,
+  stage: WorkerModelObservation["stage"],
+) {
+  return admittedWorkerTurnRuntime(identity, stage === "cancelled" ? "settlement" : "execution")
+    ?.observeModel;
+}
+
 export function getWorkerTurnInference(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.inference;
 }
@@ -486,26 +533,33 @@ function assertWorkerTurnInputApproval(runtime: BoundWorkerTurnOwner["runtime"] 
   }
 }
 
-export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity): void {
-  const runtime = resolveWorkerTurnRuntime(identity);
+function admittedWorkerTurnRuntime(
+  identity: WorkerConnectionIdentity,
+  phase: "execution" | "settlement",
+) {
+  const runtime =
+    phase === "settlement"
+      ? resolveBoundWorkerTurnRuntime(identity)
+      : resolveWorkerTurnRuntime(identity);
   if (
     runtime?.admitTurn ||
     identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
   ) {
     assertWorkerTurnInputApproval(runtime);
-    runtime?.assertActive();
+    if (phase === "execution") {
+      runtime?.assertActive();
+    }
   }
+  return runtime;
+}
+
+export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity): void {
+  admittedWorkerTurnRuntime(identity, "execution");
 }
 
 /** Cancellation closes execution, but the exact claim retains its prior input decision. */
 export function assertWorkerTurnLiveEventInputAdmitted(identity: WorkerConnectionIdentity): void {
-  const runtime = resolveBoundWorkerTurnRuntime(identity);
-  if (
-    runtime?.admitTurn ||
-    identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
-  ) {
-    assertWorkerTurnInputApproval(runtime);
-  }
+  admittedWorkerTurnRuntime(identity, "settlement");
 }
 
 export async function admitWorkerTurnInput(
@@ -519,7 +573,7 @@ export async function admitWorkerTurnInput(
   }
   const assertCurrent = () => {
     if (!validate()) {
-      throw new Error("Worker turn admission authority changed");
+      throw new Error("Worker turn placement changed during admission. Start a new turn.");
     }
     runtime.assertActive();
   };
@@ -604,10 +658,10 @@ export function runWorkerTurnAdmissionContinuation<T>(
 }
 
 /** Host-owned preparation runs at append time, after any awaited transcript admission. */
-export function prepareWorkerTurnTranscriptMessage(
+export function prepareWorkerTurnTranscriptMessage<T extends AssistantHistoryMessage>(
   identity: WorkerConnectionIdentity,
-  message: AssistantMessage,
-): AssistantMessage {
+  message: T,
+): T {
   return (
     resolveWorkerTurnRuntime(identity)?.prepareAssistantTranscriptMessage?.(
       message,

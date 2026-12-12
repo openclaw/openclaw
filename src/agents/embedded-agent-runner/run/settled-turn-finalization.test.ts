@@ -1,14 +1,20 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
+import { resolveSourceReplyExpectation } from "../../../auto-reply/reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import * as modelsConfig from "../../models-config-state.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { NormalizedUsage } from "../../usage.js";
-import { mergeUsageIntoAccumulator } from "../usage-accumulator.js";
+import {
+  mergeAttemptToolSummaryIntoAccumulator,
+  mergeUsageIntoAccumulator,
+} from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "./lane-runtime.js";
+import { buildTraceToolSummary } from "./run-attempt-result.js";
 import { useFinalizationAdmission } from "./settled-finalization-harness.test-support.js";
 import {
   prepareTerminalWithSettledTurnFinalization as finalize,
@@ -23,6 +29,7 @@ import {
   finalizationReply,
   settledBatch,
   textAssistant,
+  toolAssistant as callAssistant,
 } from "./settled-turn-fixtures.test-support.js";
 import { isEmbeddedRunTerminalTimeout } from "./terminal-outcome.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
@@ -122,11 +129,93 @@ function finalizationInput(
 describe("prepareTerminalWithSettledTurnFinalization", () => {
   afterEach(() => vi.useRealTimers());
 
+  it.each([
+    [undefined, SILENT_REPLY_TOKEN, false],
+    ["mcp.authLogin", SILENT_REPLY_TOKEN, false],
+    ["plugins.install", SILENT_REPLY_TOKEN, false],
+    ["mcp.authLogin", "", true],
+  ] as const)(
+    "settles an inline view in webchat (source=%s, final=%j, generates a reply=%s)",
+    async (sourceTool, finalText, shouldFinalize) => {
+      const inputProvenance = sourceTool
+        ? { kind: "internal_system" as const, sourceTool }
+        : undefined;
+      const callId = "show-card";
+      const toolName = "show_connection";
+      const view = {
+        pluginId: "fixture",
+        viewId: "connection",
+        version: 1,
+        payload: {},
+        summary: "Connection controls.",
+      };
+      const assistant = textAssistant(finalText);
+      const messages = [
+        callAssistant([callId, toolName]),
+        {
+          ...makeTextToolResult(callId, toolName, view.summary, false, 1),
+          details: {
+            pluginInlineView: view,
+            pluginInlineViewInvocation: { pluginId: view.pluginId, toolCallId: callId, toolName },
+          },
+        },
+        assistant,
+      ];
+      const attempt = makeAttempt({
+        messagesSnapshot: messages,
+        settledTurnFinalizationContext: { source: "openclaw-transcript", messages },
+        assistantTexts: finalText ? [finalText] : [],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+        currentAttemptCompletedAssistant: assistant,
+        toolMetas: [{ toolCallId: callId, toolName, replaySafe: false }],
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      });
+      const input = finalizationInput(attempt, {
+        trigger: "user",
+        messageChannel: "webchat",
+        inputProvenance,
+        terminalReplyExpectation: resolveSourceReplyExpectation({
+          ctx: { Provider: "webchat", InputProvenance: inputProvenance },
+          cfg: {},
+        }),
+        sourceReplyDeliveryMode: "automatic",
+      });
+      backendMocks.finalize.mockResolvedValue(finalizationReply("answered", "Recovered reply."));
+      const settled = await finalize(input);
+      expect(backendMocks.finalize).toHaveBeenCalledTimes(shouldFinalize ? 1 : 0);
+      expect(settled.finalizationOutcome).toBe(shouldFinalize ? "answered" : "not-attempted");
+      const resolved = await resolveEmbeddedRunTerminal(
+        makeTerminalInput({
+          runParams: input.terminalBase.runParams,
+          attempt: settled.attempt,
+          prepared: settled.prepared,
+          terminalState: settled.terminalState,
+          settledTurnFinalizationOutcome: settled.finalizationOutcome,
+        }),
+      );
+      assert(resolved.action === "complete");
+      expect(resolved.result.meta.error).toBeUndefined();
+      if (shouldFinalize) {
+        expect(resolved.result.payloads?.map((p) => p.text)).toEqual(["Recovered reply."]);
+      } else {
+        expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
+        expect(resolved.result.payloads).toBeUndefined();
+      }
+    },
+  );
+
   it.each<{ name: string; usage: NormalizedUsage; expected?: number }>([
     {
       name: "recorded zero",
       usage: { input: 100, cost: { total: 0, totalOrigin: "provider-billed" } },
       expected: 0,
+    },
+    {
+      name: "recorded paid",
+      usage: { input: 100, cost: { total: 0.007, totalOrigin: "provider-billed" } },
+      expected: 0.007,
     },
     { name: "final unknown", usage: { input: 100, costStatus: "unavailable" } },
   ])("settles $name before optional pricing", async ({ usage, expected }) => {
@@ -137,6 +226,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, usage);
     const result = await finalize(input);
     expect(result.prepared.agentMeta.costUsd).toBe(expected);
+    expect(result.prepared.agentMeta.usage?.cost).toEqual(usage.cost);
     expect(source).not.toHaveBeenCalled();
     expect(backendMocks.finalize).not.toHaveBeenCalled();
   });
@@ -189,7 +279,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["length", "stop"] as const)(
     "labels a recovered summary only when the settled turn was cut off (%s)",
     async (stopReason) => {
-      // #178300: a tool-free summary of a cut-off turn must not read as a clean finish.
+      // A tool-free summary of a cut-off turn must not read as a clean finish.
       backendMocks.finalize.mockResolvedValueOnce(
         finalizationReply("answered", "All steps are complete."),
       );
@@ -225,10 +315,15 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["answered", "empty"] as const)(
     "carries only a real finalizer answer across message-tool-only suppression (%s)",
     async (outcome) => {
-      // #181226: the stranded-reply retry finalizes in message_tool_only mode with the
+      // The stranded-reply retry finalizes in message_tool_only mode with the
       // harness-captured context. A real answer must reach the source channel; a failed
       // recovery must leave no visible text for the retry's diagnostic to misread.
       const attempt = settledAttempt(false);
+      attempt.messagingToolSentTargets = [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ];
+      attempt.messagingToolSentTexts = ["Started the run, I will report back."];
+      attempt.sourceReplyDeliveryState = "missing";
       attempt.settledTurnFinalizationContext = { source: "harness", data: [] } as never;
       const input = finalizationInput(attempt, { sourceReplyDeliveryMode: "message_tool_only" });
       backendMocks.finalize.mockResolvedValueOnce(
@@ -460,6 +555,32 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     }
     await vi.advanceTimersByTimeAsync(EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS + 1);
     expect(input.finalization.abortSignal.aborted).toBe(false);
+  });
+
+  it.each([
+    { name: "successful tools", failed: false },
+    { name: "failed tool", failed: true },
+  ])("preserves tool totals through tool-free finalization ($name)", async ({ failed }) => {
+    const attempt = settledAttempt(failed);
+    const input = finalizationInput(attempt);
+    const { usageAccumulator } = input.terminalBase;
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, { calls: 1, tools: ["glob"] });
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, buildTraceToolSummary(attempt));
+    const expected = {
+      calls: 3,
+      tools: ["glob", "read", "exec"],
+      failures: Number(failed),
+      ...(failed ? { unresolvedError: { toolName: "exec" } } : {}),
+    };
+    backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", "Done."));
+
+    const result = await finalize(input);
+
+    expect(backendMocks.finalize).toHaveBeenCalledTimes(1);
+    expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({ disableTools: true });
+    expect(result.finalizationOutcome).toBe("answered");
+    expect(result.prepared.runToolSummary).toStrictEqual(expected);
+    expect(usageAccumulator.toolSummary?.calls).toBe(expected.calls);
   });
 
   it("normalizes an unlimited budget when the finalizer publishes no deadline", async () => {
@@ -803,6 +924,90 @@ it("preserves a preceding input's answer while current delivery remains pending"
     precedingInputAnswer: true,
   });
 });
+function steeredAttempt(currentText?: string) {
+  const earlier = textAssistant("Earlier answer.");
+  const toolCall = callAssistant(["tool-exec", "exec"]);
+  const toolResult = makeTextToolResult("tool-exec", "exec", "done", false, 3);
+  const current = currentText
+    ? textAssistant(currentText)
+    : textAssistant(undefined, {
+        content: [
+          { type: "thinking", thinking: "Internal reasoning.", thinkingSignature: "sig-1" },
+        ],
+      });
+  return makeAttempt({
+    lastAssistant: current,
+    currentAttemptAssistant: current,
+    currentAttemptCompletedAssistant: current,
+    assistantTexts: currentText ? ["Earlier answer.", currentText] : ["Earlier answer."],
+    answerSegments: [
+      {
+        textEnd: 1,
+        messageEnd: 1,
+        finalMessageStart: 1,
+        lastAssistant: earlier,
+        sourceReplyDeliveryState: "missing",
+      },
+    ],
+    messagesSnapshot: [
+      { role: "user", content: "First question", timestamp: 1 },
+      earlier,
+      { role: "user", content: "Steered follow-up", timestamp: 2 },
+      toolCall,
+      toolResult,
+      current,
+    ],
+    toolMetas: [{ toolName: "exec", isError: false, replaySafe: false }],
+    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+    currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    sourceReplyDeliveryState: "missing",
+  });
+}
+
+it("finalizes an unanswered steered follow-up after settled tools while preserving the earlier answer", async () => {
+  backendMocks.finalize.mockResolvedValueOnce(
+    finalizationReply("answered", "Steered follow-up answer."),
+  );
+  const attempt = steeredAttempt();
+  const settled = await finalize(finalizationInput(attempt));
+  expect(backendMocks.finalize).toHaveBeenCalledTimes(1);
+  expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({ disableTools: true });
+  expect(settled.finalizationOutcome).toBe("answered");
+  expect(settled.prepared.payloadsWithToolMedia).toEqual([
+    expect.objectContaining({ text: "Earlier answer." }),
+    expect.objectContaining({ text: "Steered follow-up answer." }),
+  ]);
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)).toMatchObject({
+    precedingInputAnswer: true,
+  });
+  expect(
+    getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![0]!)
+      ?.deliverDespiteSourceReplySuppression,
+  ).toBeUndefined();
+  expect(getReplyPayloadMetadata(settled.prepared.payloadsWithToolMedia![1]!)).toMatchObject({
+    deliverDespiteSourceReplySuppression: true,
+  });
+});
+it.each([
+  ["current-input answer", "Current answer.", ["Earlier answer.", "Current answer."]],
+  ["intentional NO_REPLY", SILENT_REPLY_TOKEN, ["Earlier answer."]],
+] as const)(
+  "skips finalization when a steered follow-up already has %s",
+  async (_label, currentText, expectedTexts) => {
+    const settled = await finalize(finalizationInput(steeredAttempt(currentText)));
+    expect(backendMocks.finalize).not.toHaveBeenCalled();
+    expect(settled.finalizationOutcome).toBe("not-attempted");
+    const payloads = settled.prepared.payloadsWithToolMedia;
+    expect(payloads?.map((payload) => payload.text)).toEqual(expectedTexts);
+    expect(getReplyPayloadMetadata(payloads![0]!)).toMatchObject({ precedingInputAnswer: true });
+    for (const payload of payloads ?? []) {
+      expect(
+        getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression,
+      ).toBeUndefined();
+    }
+  },
+);
 it.each([
   ["required", "missing", "phased"],
   ["result-required", "missing", "empty"],

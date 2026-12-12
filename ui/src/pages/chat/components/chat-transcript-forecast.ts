@@ -124,7 +124,9 @@ export function hold(
     return element?.isConnected === true && element.dataset.preparedRow !== "true";
   });
   const edge = active.slice(0, Math.max(laidOut, 0)).findLastIndex((index) => !known(index));
-  const held = new Set(active.splice(0, edge + 1).map(key));
+  const end = virtualizer.range?.endIndex;
+  const holdCount = edge >= 0 && end !== undefined && active[edge]! < end ? edge + 1 : 0;
+  const held = new Set(active.splice(0, holdCount).map(key));
   for (const row of held) {
     keys.add(row);
   }

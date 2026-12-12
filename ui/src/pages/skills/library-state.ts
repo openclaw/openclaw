@@ -58,6 +58,7 @@ export type LibraryDraft = {
   baseFiles: readonly Readonly<SkillLibraryFile>[];
   revisions: SkillsLibraryReadResult["revisions"];
   selectedFile: string;
+  removedFile?: { file: Readonly<SkillLibraryFile>; index: number };
   rollbackRevision: string;
 };
 
@@ -494,6 +495,7 @@ export function createSkillLibrary(
         }
         draft.entry = receipt.entry;
         draft.baseFiles = savedFiles;
+        delete draft.removedFile;
         draft.baseContent = savedContent;
         draft.importedFiles = false;
         draft.revisions = [
@@ -555,6 +557,7 @@ export function createSkillLibrary(
             draft.baseContent = read.content;
             draft.files = read.files;
             draft.baseFiles = read.files;
+            delete draft.removedFile;
             draft.revisions = read.revisions;
             draft.selectedFile = "SKILL.md";
             draft.rollbackRevision = "";

@@ -65,14 +65,6 @@ it("does not turn a profile import into reauthorization of mismatched or broader
 
 it("does not rewrite sandbox targets with different subjects, explicit assignments or broader scopes", () => {
   const snapshot = legacyMemberSnapshot();
-  const operator = {
-    profileId: snapshot.profileId,
-    openclawIdPrincipal: snapshot.openclawIdPrincipal,
-    scopes: snapshot.scopes,
-    assignedRole: null,
-    githubLogin: null,
-    gatewayAccessGrant: snapshot.grant,
-  };
   for (const patch of [
     { profileId: "other" },
     { assignedRole: "viewer" },
@@ -81,7 +73,9 @@ it("does not rewrite sandbox targets with different subjects, explicit assignmen
   ]) {
     const job = {
       ...makeCronJob({ schedule: { kind: "stream", command: ["watch-source"] } }),
-      streamSandbox: makeCronStreamSandboxTarget({ operator: { ...operator, ...patch } }),
+      streamSandbox: makeCronStreamSandboxTarget({
+        operatorSource: { kind: "gateway", snapshot: { ...snapshot, ...patch } },
+      }),
     };
     expect(importLegacyCronMemberSources(job, memberRoleImport)).toBe(job);
   }

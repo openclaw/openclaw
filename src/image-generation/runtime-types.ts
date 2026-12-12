@@ -7,7 +7,8 @@ import type {
   ImageGenerationResult,
 } from "./types.js";
 
-export type GenerateImageParams = Omit<ImageGenerationRequest, "provider" | "model"> & {
+export type GenerateImageParams = Omit<ImageGenerationRequest, "provider" | "model" | "agent"> & {
+  agentId?: string;
   modelOverride?: string;
   /** Resolution inferred from reference images; omitted for incompatible fallback models. */
   inferredResolution?: ImageGenerationResolution;

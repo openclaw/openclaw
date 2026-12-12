@@ -26,11 +26,15 @@ import {
   readPreparedSessionEntryPublicationSource,
   preparedSharingChanges,
 } from "./session-accessor.sqlite-entry-cache-publication-state.js";
-import { prepareSessionActorTranscriptAuthority } from "./session-actor-transaction.js";
+import {
+  prepareSessionActorTranscriptAuthority,
+  readSessionActorTransactionState,
+} from "./session-actor-transaction.js";
 import type {
   SessionTranscriptAuthority,
   SessionTranscriptAuthorityReceipt,
 } from "./session-transcript-authority.types.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
 const staged = resolveGlobalSingleton(
   Symbol.for("openclaw.transcriptAuthorityStaged"),
@@ -49,15 +53,72 @@ export function readPreparedSessionTranscriptChange(change: SessionRowChange) {
   return prepared.get(sessionRowChangeSource(change))?.fact;
 }
 
-/** Only the final committed same-session postimage can release a projection waiter. */
-export function readFinalSessionTranscriptProjection(change: SessionRowChange) {
+/**
+ * Completeness is not continuity: a rebuild can be complete after dropping old search rows.
+ * `forwardSearchAppend` is set by appends and by rewrites the store certified as
+ * projection- and admission-preserving, which keep every indexed search row byte-identical.
+ */
+export function preservesTranscriptSearchRows(
+  value: SessionTranscriptAuthority | undefined,
+  previousGeneration?: SessionTranscriptAuthority["generation"],
+): boolean {
+  return (
+    value?.forwardSearchAppend === true &&
+    value.projectionReady === true &&
+    value.needsRebuild === 0 &&
+    value.generation !== null &&
+    value.rawSeq !== null &&
+    value.indexedSeq === value.rawSeq &&
+    !value.destructiveRewrite &&
+    !value.unchangedPrefix &&
+    (previousGeneration === undefined || previousGeneration === value.generation)
+  );
+}
+
+/** Follow only a contiguous chain of committed corrections strictly beyond the completed turn. */
+export function retainCompletedTurnTranscriptAnchor(
+  source: TranscriptEntryAnchor,
+  databaseIdentity: SessionTranscriptAuthorityReceipt["source"]["identity"],
+) {
+  let through = source;
+  const release = sessionChanges.subscribeFacts((change) => {
+    if (!("sessionKey" in change) || change.sessionKey !== source.sessionKey) {
+      return;
+    }
+    const committed = readFinalTranscriptAuthority(change);
+    if (!committed) {
+      return;
+    }
+    const { sessionId, generation, unchangedPrefix } = committed;
+    if (
+      generation &&
+      sessionId === source.sessionId &&
+      unchangedPrefix?.previousGeneration === through.generation &&
+      unchangedPrefix.firstChangedSeq > source.rawSeq &&
+      readPreparedSessionEntryPublicationSource(change).identity === databaseIdentity
+    ) {
+      through = { ...source, generation };
+    }
+  });
+  return {
+    get through() {
+      return through;
+    },
+    release,
+  };
+}
+
+function readFinalTranscriptAuthority(change: SessionRowChange) {
   const entry = prepared.get(sessionRowChangeSource(change));
-  return !change.factsInvalidated &&
-    entry?.publication.final &&
-    entry.fact.kind === "postimage" &&
-    entry.fact.value.projectionReady
+  return !change.factsInvalidated && entry?.publication.final && entry.fact.kind === "postimage"
     ? entry.fact.value
     : undefined;
+}
+
+/** Only the final committed same-session postimage can release a projection waiter. */
+export function readFinalSessionTranscriptProjection(change: SessionRowChange) {
+  const committed = readFinalTranscriptAuthority(change);
+  return committed?.projectionReady ? committed : undefined;
 }
 
 function receiptChanges(
@@ -151,12 +212,9 @@ export function publishSessionTranscriptAuthority(
   database: OpenClawAgentDatabase,
   context: SessionTranscriptAuthority,
 ): void {
+  const previous = staged.get(database.db)?.get(context.sessionKey)?.facts.get(context.sessionKey);
   let preparedContext = context;
   if (context.lastAssistantMessage === "unchanged") {
-    const previous = staged
-      .get(database.db)
-      ?.get(context.sessionKey)
-      ?.facts.get(context.sessionKey);
     // A turn can append several messages before its one committed receipt is published.
     if (previous?.kind === "postimage" && previous.value.sessionId === context.sessionId) {
       preparedContext = {
@@ -168,9 +226,66 @@ export function publishSessionTranscriptAuthority(
       };
     }
   }
+  const postimage = prepareSessionActorTranscriptAuthority(database, preparedContext);
+  // Workers transfer only the last receipt per key. A later healthy append cannot
+  // turn an earlier rewrite or indeterminate mutation into an all-forward commit.
+  const keepForward =
+    !previous ||
+    previous.kind === "unchanged" ||
+    (previous.kind === "postimage" &&
+      previous.value.sessionId === postimage.sessionId &&
+      preservesTranscriptSearchRows(previous.value, postimage.generation));
   publishTranscriptFact(database, context.sessionKey, {
     kind: "postimage",
-    value: Object.freeze(prepareSessionActorTranscriptAuthority(database, preparedContext)),
+    value: Object.freeze(
+      postimage.forwardSearchAppend && !keepForward
+        ? { ...postimage, forwardSearchAppend: undefined }
+        : postimage,
+    ),
+  });
+}
+
+/** A suppressed mutation touch cannot certify the search rows in a committed dirty prefix. */
+export function publishIndeterminateTranscriptAppend(
+  database: OpenClawAgentDatabase,
+  sessionKey: string,
+): void {
+  publishTranscriptFact(database, sessionKey, { kind: "unknown" });
+}
+
+/**
+ * A turn advances its own watermark, so it skips the mutation touch. The projection still needs
+ * the receipt: without it every turn looked like an uncertified write and fenced recall.
+ * The postimage comes from the actor's committed transcript projection, never a fresh read, and
+ * goes through the shared publisher so a rewrite deferred in the same transaction stays attached.
+ * The session identity is the caller's resolved scope: `hot.entry` is an optional cache, and a
+ * missing entry must not turn a healthy append into an uncertified write.
+ */
+export function publishForwardTranscriptAppendFromActor(
+  database: OpenClawAgentDatabase,
+  actor: NonNullable<ReturnType<typeof readSessionActorTransactionState>>,
+  sessionId: string,
+  sessionKey: string,
+): void {
+  const projection = actor.transcript.projection;
+  if (
+    projection?.needsRebuild ||
+    projection?.hasUnclassifiedEvents ||
+    projection?.indexedSeq !== actor.hot.transcript.version.rawSeq
+  ) {
+    publishTranscriptFact(database, sessionKey, { kind: "unknown" });
+    return;
+  }
+  publishSessionTranscriptAuthority(database, {
+    ...actor.hot.transcript.version,
+    sessionId,
+    sessionKey,
+    leafEventId: projection.leafEventId ?? null,
+    indexedSeq: projection.indexedSeq,
+    activeMessageCount: projection.activeMessageCount ?? null,
+    needsRebuild: 0,
+    projectionReady: true,
+    forwardSearchAppend: true,
   });
 }
 
@@ -282,10 +397,16 @@ function isTranscriptReceipt(value: unknown): value is SessionTranscriptAuthorit
       row.sessionKey !== key ||
       typeof row.sessionId !== "string" ||
       (row.generation !== null && typeof row.generation !== "string") ||
+      (row.unchangedPrefix !== undefined &&
+        (!isRecord(row.unchangedPrefix) ||
+          typeof row.unchangedPrefix.previousGeneration !== "string" ||
+          !Number.isSafeInteger(row.unchangedPrefix.firstChangedSeq))) ||
       (row.leafEventId !== null && typeof row.leafEventId !== "string") ||
       ![row.rawSeq, row.updatedAt, row.indexedSeq, row.activeMessageCount].every(nullableNumber) ||
       (row.needsRebuild !== null && row.needsRebuild !== 0 && row.needsRebuild !== 1) ||
       (row.projectionReady !== undefined && row.projectionReady !== true) ||
+      (row.forwardSearchAppend !== undefined && row.forwardSearchAppend !== true) ||
+      (row.destructiveRewrite !== undefined && row.destructiveRewrite !== true) ||
       (row.hasMessages !== undefined && typeof row.hasMessages !== "boolean") ||
       (row.lastMessagePreview !== undefined &&
         row.lastMessagePreview !== null &&

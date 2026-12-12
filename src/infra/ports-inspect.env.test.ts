@@ -1,4 +1,5 @@
 import { readFile, realpath, writeFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -10,6 +11,18 @@ import {
   withSyntheticDiagnosticEnv,
 } from "./diagnostic-env.test-support.js";
 import { inspectPortConnections, inspectPortUsage, inspectPortUsages } from "./ports-inspect.js";
+import { listenServer } from "./ports.test-support.js";
+
+it.runIf(process.platform === "win32")(
+  "identifies the parent of a listening child",
+  async ({ skip }) => {
+    await using server = net.createServer();
+    const { port } = await listenServer(skip, server, 0, "127.0.0.1");
+    const result = await inspectPortUsage(port, { knownRuntimePid: process.ppid });
+    expect(result.listeners).toMatchObject([{ pid: process.pid, ppid: process.ppid }]);
+  },
+  30_000,
+);
 
 // Only command location is substituted; the runner, env merge, Execa, and child are real.
 vi.mock("./ports-lsof.js", () => ({ resolveLsofCommand: async () => "lsof" }));

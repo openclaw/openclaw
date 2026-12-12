@@ -7,6 +7,7 @@ import {
   writeRestartSentinel,
   type RestartSentinelPayload,
 } from "./restart-sentinel.js";
+import { isFullGitObjectId, type HistoricalDevTarget } from "./update-dev-target.js";
 import {
   resolveUpdateRestartNoticeMeta,
   shouldPublishUpdateRestartNotice,
@@ -43,7 +44,10 @@ const CONTROL_PLANE_UPDATE_PENDING_REASONS = new Set<string>([
 
 export type ControlPlaneUpdateSentinelMetaFile = {
   version: 1;
-  meta: UpdateRestartSentinelMeta & { triageContextPath?: string };
+  meta: UpdateRestartSentinelMeta & {
+    triageContextPath?: string;
+    historicalDev?: HistoricalDevTarget;
+  };
 };
 
 export function buildControlPlaneUpdateRestartHealthPendingResult(
@@ -77,6 +81,24 @@ export function isPendingControlPlaneUpdateRestartSentinel(
 function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta"] | null {
   if (!isRecord(value)) {
     return null;
+  }
+  let historicalDev: HistoricalDevTarget | undefined;
+  if (value.historicalDev !== undefined) {
+    if (!isRecord(value.historicalDev) || !isRecord(value.historicalDev.cursor)) {
+      return null;
+    }
+    const { sha } = value.historicalDev;
+    const { tip, at, replayFrom } = value.historicalDev.cursor;
+    const isOid = (v: unknown): v is string => typeof v === "string" && isFullGitObjectId(v);
+    if (
+      !isOid(sha) ||
+      !isOid(tip) ||
+      !isOid(at) ||
+      (replayFrom !== undefined && !isOid(replayFrom))
+    ) {
+      return null;
+    }
+    historicalDev = { sha, cursor: { tip, at, replayFrom } };
   }
   const sessionKey = readNonBlankString(value.sessionKey);
   const runId = readNonBlankString(value.runId);
@@ -135,6 +157,7 @@ function normalizeMeta(value: unknown): ControlPlaneUpdateSentinelMetaFile["meta
       : undefined;
   return {
     ...(runId ? { runId } : {}),
+    ...(historicalDev ? { historicalDev } : {}),
     ...(foregroundOrigin ? { foregroundOrigin } : {}),
     ...(value.completionOwner === "gateway-restart"
       ? { completionOwner: "gateway-restart" as const }

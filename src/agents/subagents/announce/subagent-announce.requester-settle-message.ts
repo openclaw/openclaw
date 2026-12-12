@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import {
   isDeliverableMessageChannel,
@@ -29,17 +30,10 @@ export function buildRequesterSettleWakeMessage(params: {
   children: readonly SubagentRunRecord[];
   /** Members of the same yielded batch that are still working and report later. */
   pendingMembers?: readonly SubagentRunRecord[];
+  requesterIsSubagent?: boolean;
   completionChannel?: string;
   requesterOrigin: DeliveryContext | undefined;
-  retainedMessage?: string;
-  retryMissingResult: boolean;
 }): string {
-  if (params.retainedMessage !== undefined) {
-    return params.retainedMessage;
-  }
-  const retryInstruction = params.retryMissingResult
-    ? "[Subagent Context] The previous continuation ended without the required result. Continue from the current transcript and provide the missing result; do not repeat completed actions."
-    : "";
   const child = params.children.length === 1 ? params.children[0] : undefined;
   const pauseNotice =
     child?.pauseReason === "sessions_yield" ? child.requesterSettleWake?.pauseNotice : undefined;
@@ -54,7 +48,6 @@ export function buildRequesterSettleWakeMessage(params: {
       }),
       `The child will resume only through sessions_send to ${child.childSessionKey}. Do not wait for its completion without sending the needed continuation.`,
       wrapPromptDataBlock({ label: "Acknowledgment", text: pauseNotice.acknowledgment }),
-      ...(retryInstruction ? [retryInstruction] : []),
     ].join("\n");
   }
   const deliveredChildren = params.children.filter((entry) => !needsRequesterSettleFindings(entry));
@@ -93,6 +86,11 @@ export function buildRequesterSettleWakeMessage(params: {
     ...(pending.length
       ? [
           `[Subagent Context] These results are ready, but ${pending.length} other subagent(s) from this batch are still working: ${pendingNames.join("; ")}. Each remaining result arrives later as its own completion. If the request needs those results before you answer, call sessions_yield to wait for them; otherwise act on the ready results now without reporting the batch as finished.`,
+          ...(params.requesterIsSubagent
+            ? []
+            : [
+                `[Subagent Context] If nothing needs the user's attention before the remaining results arrive, reply with exactly ${SILENT_REPLY_TOKEN}: this turn ends quietly and each remaining result wakes this session again.`,
+              ]),
         ]
       : [
           params.descendantsUnsettled
@@ -105,7 +103,7 @@ export function buildRequesterSettleWakeMessage(params: {
     params.parentOnly
       ? `[Subagent Context] ${buildSubagentPrivateCompletionInstruction(params.requesterOrigin)}`
       : params.yieldedFinalDeliverable
-        ? "[Subagent Context] Child results are internal input. Answer the original conversation under its normal reply rules: if replies there must go through the message tool, send your answer with it. Continue any unfinished work, and avoid repeating an update already delivered."
+        ? "[Subagent Context] Child results are internal input, not a message from the user. Write your answer to the user of the original conversation, addressed to them directly, under that conversation's normal reply rules: if replies there must go through the message tool, send your answer with it. Continue any unfinished work, and avoid repeating an update already delivered."
         : params.requireVisibleReply
           ? "[Subagent Context] Child completion delivery is internal; the original user request still requires your visible final answer only after the requested outcome is complete or genuinely blocked."
           : "[Subagent Context] Review the settled results and continue any unfinished work. Avoid repeating a consolidated final answer that was already delivered.",
@@ -128,7 +126,6 @@ export function buildRequesterSettleWakeMessage(params: {
       : []),
     params.findings ??
       "(each child result was announced individually in earlier completion events)",
-    ...(retryInstruction ? [retryInstruction] : []),
   ].join("\n");
 }
 

@@ -98,6 +98,7 @@ export function completeContext(context: ApplicationContext) {
     source.subscribe ??= subscribe;
   }
   fillMissing(context.agents, {
+    isDeleting: defaultAgents.isDeleting,
     state: context.agents.state ?? defaultAgents.state,
     files: (agentId: string | null | undefined) => defaultAgents.files(agentId),
     ensureList: context.agents.ensureList ?? (async () => context.agents.state.agentsList),
@@ -226,6 +227,11 @@ export function gateway(current: ApplicationGatewaySnapshot): ApplicationContext
       return () => snapshots.delete(notify);
     }),
   } as unknown as ApplicationContext["gateway"];
+  // Real Gateway connection publication binds the hello before any consumer reads.
+  createGatewayMetadataObserver((next) => next === result.snapshot).synchronize(
+    createApplicationGatewaySnapshot(),
+    current,
+  );
   eventListeners.set(result, listeners);
   gatewayListeners.set(result, snapshots);
   return result;
@@ -280,6 +286,7 @@ export function agentsCapability(ensureFiles: () => Promise<AgentsFilesListResul
       agentsList,
     },
     listRead: null,
+    isDeleting: () => false,
     files: () => ({ list: null, loading: false, error: null, read: null }),
     ensureList: vi.fn(async () => agentsList),
     refreshList: vi.fn(async () => agentsList),

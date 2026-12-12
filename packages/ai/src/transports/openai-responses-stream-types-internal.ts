@@ -3,6 +3,7 @@ import type {
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
+import type { ProviderToolResultObserver } from "../provider-options.js";
 import type {
   AzureResponsesTextContentPart,
   AzureResponsesTextDeltaEvent,
@@ -37,6 +38,9 @@ export type OpenAIResponsesStreamEvent =
 export type ResponsesStreamOptions = FirstStreamEventInternalOptions & {
   canRetryIdentityConflict?: () => boolean;
   asyncToolExecution?: boolean;
+  onProviderToolResult?: ProviderToolResultObserver;
+  /** The HTTP attempt that delivered the event; recovery can replace it mid-stream. */
+  getResponseHeaders?: () => Headers | undefined;
   serviceTier?: ResponseCreateParamsStreaming["service_tier"];
   /** Lifetime from the dispatched payload, not the authored config (which a route may omit). */
   promptCacheTtl?: StreamOptions["promptCacheTtl"];

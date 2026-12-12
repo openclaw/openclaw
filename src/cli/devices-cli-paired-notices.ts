@@ -31,8 +31,8 @@ function buildPendingNodeApprovalNotice(device: PairedDevice, opts: NodesRpcOpts
   const action = device.nodeSurface ? "reapproval" : "approval";
   const label =
     normalizeOptionalString(device.operatorLabel) ??
-    normalizeOptionalString(pending.displayName) ??
     normalizeOptionalString(device.nodeSurface?.displayName) ??
+    normalizeOptionalString(pending.displayName) ??
     normalizeOptionalString(device.displayName) ??
     device.deviceId;
   const command = formatPairingApproveCommand("nodes", requestId, { timeout: opts.timeout });

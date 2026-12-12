@@ -21,6 +21,7 @@ import {
   completeOAuthCallback,
   startMcpOAuthAuthorization,
 } from "../../agents/mcp-oauth.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { resolveOperatorMcpOAuthConnection } from "../../plugins/mcp-auth-status.js";
@@ -112,9 +113,6 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
     }
     const initialServer = structuredClone(connection.server);
     const assertServerCurrent = () => {
-      if (client.invalidated || !client.connect.scopes?.includes("operator.admin")) {
-        throw new Error("Sign-in authority is no longer active.");
-      }
       if (
         context.getGatewayMethodRegistry?.() !== methodRegistry ||
         !isDeepStrictEqual(initialServer, resolveConnection()?.server) ||
@@ -132,6 +130,10 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
       assertCurrent: assertServerCurrent,
       createSession: (assertCurrent) =>
         new WizardSession(async (prompter, signal, runner) => {
+          // Keep the original physical chat target until this wizard cancels or hands it to chat.
+          const target = request.sessionMutationAuthorization?.admittedTarget;
+          const releaseTarget = target && request.sessionMutationAuthorization?.retain?.();
+          using _ = { [Symbol.dispose]: () => releaseTarget?.() };
           let attemptState: string | undefined;
           let saved = false;
           const browser = createProviderBrowserAuthSession({
@@ -245,6 +247,23 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
               `MCP sign-in failed for server "${params.serverName}": ${reason}`,
             );
             throw message ? new Error(message) : failure();
+          }
+          // Reopening an already authorized account never saves tokens or starts another turn.
+          if (saved && target) {
+            try {
+              const { continuePluginCardChat } = await import("./plugin-card-chat.js");
+              await continuePluginCardChat(request, target, {
+                method: "mcp.authLogin",
+                attemptId: params.sessionId,
+                resource: params.serverName,
+                message: `Sign-in to the MCP server ${params.serverName} from the plugin card in this chat succeeded. Continue the user's request that needed this connection. Use the connected tools as needed. Do not ask the user to repeat the request. This sign-in does not grant access to a separate app account; leave its consent to the user.`,
+              });
+            } catch (error) {
+              // A replaced chat does not undo the saved credentials or turn sign-in into an error.
+              context.logGateway.warn(
+                `Could not continue chat after MCP sign-in: ${formatErrorMessage(error)}`,
+              );
+            }
           }
         }),
     });

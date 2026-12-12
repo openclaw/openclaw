@@ -83,12 +83,41 @@ const nativePluginUiLogs = ["", "native-ui-opt-out/"]
     "native-ui-opt-out/update.err",
     "native-ui-opt-out/candidate-gateway.log",
   ]);
+const formerlyBundledDoctorLogs = [
+  "registry.log",
+  ...[
+    "published-package",
+    "before-validate",
+    "before-plugins",
+    "doctor-fix",
+    "after-plugins",
+    "after-inspect",
+    "after-validate",
+  ].flatMap((step) => [`${step}.out`, `${step}.err`]),
+].map((name) => `formerly-bundled-doctor-${name}`);
+
 const logNames = [
   "baseline-install.log",
   "baseline-companion.json",
+  "baseline-update.json",
+  "baseline-update.err",
+  "baseline-update.exit",
   "install.log",
   "update.json",
   "update.err",
+  ...["update.json", "recovery-update.json"].flatMap((name) =>
+    [
+      ".serving-before",
+      ".trial",
+      ".trial.after",
+      ".status",
+      ".settled",
+      ".probe",
+      ".probe.err",
+    ].map((suffix) => `${name}${suffix}`),
+  ),
+  "pending-activation-launcher.log",
+  "pending-activation.json",
   "update-noop.json",
   "update-noop.err",
   ...siblingRefusalLogs,
@@ -110,6 +139,7 @@ const logNames = [
   "doctor-lint.json",
   "doctor-lint.err",
   "formerly-bundled-doctor.log",
+  ...formerlyBundledDoctorLogs,
   "volume-doctor-budget.json",
   "baseline-doctor.log",
   "workshop-doctor-recovery.json",
@@ -1950,7 +1980,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
       writerVersion: proof.interruption.writerVersion,
       candidateVersion: proof.candidate.version,
       candidateSha256: proof.candidate.tarballSha256,
-      nextVersion: proof.nextUpdate.installed.version,
+      nextVersion: proof.activation.serving.version,
       helperPreserved: true,
       retainedBytesPreserved: true,
       repeatRepairPassed: true,
@@ -2086,6 +2116,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         "recovery-update.json",
         ...(snapshot.scenario === "custom-plugin-siblings" ? siblingRefusalLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? backupRollbackLogs : []),
+        ...(snapshot.scenario === "legacy-operator-state" ? formerlyBundledDoctorLogs : []),
         ...(pluginPolicy ? pluginPolicyLogs : []),
         ...(nativeAssignments?.status === "not-applicable"
           ? ["native-assignment-eligibility.json"]
@@ -2200,8 +2231,11 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     if (typeof text !== "string" || Buffer.byteLength(text) > inputLimit) {
       throw new Error();
     }
+    // Keep every baseline preflight step available for the first-hop finding;
+    // the existing input and report limits still bound publication.
+    const logOutputLimit = label === "baseline-update.json" ? inputLimit : outputLimit;
     let redacted = redactSensitiveText(text, { mode: "tools" });
-    if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > outputLimit) {
+    if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > logOutputLimit) {
       const context = failedUpdateContext(text, label);
       if (context) {
         // Keep execution order explicit; this is a diagnostic prelude, not reordered steps.
@@ -2219,8 +2253,9 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     let result = "";
     for (const line of lines) {
       const next = tail ? line + result : result + line;
-      if (Buffer.byteLength(JSON.stringify(next)) > outputLimit) {
-        omissions[label] = "redacted output truncated at a complete line (16 KiB)";
+      if (Buffer.byteLength(JSON.stringify(next)) > logOutputLimit) {
+        omissions[label] =
+          `redacted output truncated at a complete line (${logOutputLimit / 1024} KiB)`;
         break;
       }
       result = next;

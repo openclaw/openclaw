@@ -66,6 +66,7 @@ export type PreparedDiscordMessageAccess = Pick<
   | "resolveChannelIngress"
 > & {
   allowed: boolean;
+  ignoreOtherMentions: boolean;
   ingress: ResolvedChannelMessageIngress;
   allowTextCommands: boolean;
   displayChannelName?: string;
@@ -143,6 +144,7 @@ async function resolveDiscordMessageAccess(
       })
     : await resolveDiscordTextCommandAccess({
         ...common,
+        isGroupDm: facts.isGroupDm,
         ownerAllowFrom: policy.allowFrom,
         memberAccessConfigured: member.hasAccessRestrictions,
         memberAllowed: member.memberAllowed,

@@ -107,15 +107,19 @@ it(
 
       first.release();
       expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
-      expect(await session.wait(queued.runId)).toMatchObject({ status: "error" });
-      expect(session.chatStates(queued.runId).at(-1)).toBe("aborted");
+      expect(await session.wait(queued.runId)).toMatchObject({
+        status: "error",
+        error: expect.stringContaining("The sign-in it was started with is no longer valid."),
+      });
+      expect(session.chatStates(queued.runId).at(-1)).toBe("error");
+      expect(gateway.model.requests).toHaveLength(1);
       expect(deliveries(session, "Bob queued before losing access.")).toEqual([0]);
       expect(session.executedRuns()).toEqual([original.runId]);
       // Cancellation stays readable; it must retain no executable queue custody.
       expect((await session.history()).pendingInputs).toMatchObject({
         total: 1,
         queuedCount: 0,
-        items: [{ state: "cancelled", runId: queued.runId }],
+        items: [{ state: "cancelled", endCause: "policy-refused", runId: queued.runId }],
       });
     }),
 );

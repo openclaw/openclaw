@@ -303,7 +303,7 @@ it.each(["agent", "chat"] as const)(
       // An earlier identity observer can retire the live caller after COMMIT.
       const abort = onSessionIdentityMutation((mutation) => {
         if (mutation.kind === "replace" && mutation.previous.sessionId === entry.sessionId) {
-          requestRpcSourceCancellation(run.entry);
+          requestRpcSourceCancellation(run.entry, undefined);
           run.cleanup();
         }
       });
