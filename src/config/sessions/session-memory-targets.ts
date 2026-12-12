@@ -4,7 +4,10 @@ import {
   listSessionTranscriptArchivesReadOnly,
   listSessionTranscriptInstances,
 } from "./session-history-read.js";
-import { selectMemorySessionTargets } from "./session-memory-targets-policy.js";
+import {
+  hasMemorySessionSelectors,
+  selectMemorySessionTargets,
+} from "./session-memory-targets-policy.js";
 import type {
   MemorySessionSelectors,
   MemorySessionTarget,
@@ -21,7 +24,7 @@ export function readMemorySessionTargets(
   params: MemorySessionSelectors & { env?: NodeJS.ProcessEnv },
   continuation?: CanonicalSessionReaderContinuation,
 ): MemorySessionTarget[] {
-  if (!params.sessionIds?.length && !params.hookSources?.length && !params.participants?.length) {
+  if (!hasMemorySessionSelectors(params)) {
     return [];
   }
   const scope = { ...params, projection: "list" } as const;

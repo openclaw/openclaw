@@ -220,20 +220,55 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
       collectMemoryCliValues,
       [],
     )
+    .option(
+      "--channel <id>",
+      "Channel plugin ID across accounts (requires --chat-type)",
+      collectMemoryCliValues,
+      [],
+    )
+    .option(
+      "--chat-type <type>",
+      "Recorded chat type: direct, group, or channel (requires --channel)",
+      collectMemoryCliValues,
+      [],
+    )
     .option("--since <date>", "Only include sessions observed on or after this date")
     .option("--dry-run", "Report everything that would be deleted without writing", false)
     .option("--json", "Print the complete machine-readable deletion report")
-    .action(async (opts: MemoryForgetCommandOptions) => {
-      if (!opts.session?.length && !opts.hookSource?.length && !opts.participant?.length) {
-        throw new Error(
-          "Memory forget requires --session <id-or-key>, --hook-source <source>, or --participant <actor-id>.",
-        );
-      }
-      await runMemoryCliCommand(async () => {
-        const runtime = await import("./cli.runtime.js");
-        await runtime.runMemoryForget(opts);
-      });
-    });
+    .action(
+      async ({
+        channel,
+        chatType,
+        ...opts
+      }: MemoryForgetCommandOptions & { channel: string[]; chatType: string[] }) => {
+        const otherSelectors =
+          opts.session?.length || opts.hookSource?.length || opts.participant?.length;
+        if (channel.length || chatType.length) {
+          const id = channel[0]?.trim();
+          const type = chatType[0];
+          if (!id || channel.length !== 1 || chatType.length !== 1) {
+            throw new Error("Specify --channel and --chat-type together, exactly once.");
+          }
+          if (type !== "direct" && type !== "group" && type !== "channel") {
+            throw new Error("--chat-type must be direct, group, or channel.");
+          }
+          if (otherSelectors) {
+            throw new Error(
+              "--channel and --chat-type cannot be combined with --session, --hook-source, or --participant.",
+            );
+          }
+          opts.channelScope = { channel: id, chatType: type };
+        } else if (!otherSelectors) {
+          throw new Error(
+            "Memory forget requires --session, --hook-source, --participant, or both --channel and --chat-type.",
+          );
+        }
+        await runMemoryCliCommand(async () => {
+          const runtime = await import("./cli.runtime.js");
+          await runtime.runMemoryForget(opts);
+        });
+      },
+    );
 
   agentCommand("promote", "Rank short-term recalls and optionally append top entries to MEMORY.md")
     .option("--limit <n>", "Max candidates", memoryCliNumberOption("--limit", "positive integer"))

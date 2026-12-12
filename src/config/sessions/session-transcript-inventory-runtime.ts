@@ -12,6 +12,7 @@ import {
   type SelectedSessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
+import { hasMemorySessionSelectors } from "./session-memory-targets-policy.js";
 import {
   resolveMemorySessionSince,
   unresolvedMemorySessionTarget,
@@ -122,7 +123,7 @@ export async function readSessionTranscriptCorpusInWorker(
 }
 
 export async function resolveMemorySessionTargetsInWorker(input: MemorySessionSelectors) {
-  if (!input.sessionIds?.length && !input.hookSources?.length && !input.participants?.length) {
+  if (!hasMemorySessionSelectors(input)) {
     return [];
   }
   const memory = captureMemoryInventory(input);

@@ -4,6 +4,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
+  type MemorySessionSelectors,
   listSessionTranscriptCorpusEntriesForAgent,
   resolveMemorySessionTargetsAsync,
   streamSessionEntry,
@@ -63,6 +64,7 @@ type MemoryForgetParams = {
   agentId: string;
   sessionIds?: string[];
   hookSources?: string[];
+  channelScope?: MemorySessionSelectors["channelScope"];
   participants?: string[];
   since?: string;
   dryRun?: boolean;
@@ -80,8 +82,15 @@ type MemoryForgetContext = {
 type MemoryForgetAttempt = { kind: "complete"; report: MemoryForgetReport } | { kind: "reprepare" };
 
 export async function forgetMemoryEntries(params: MemoryForgetParams): Promise<MemoryForgetReport> {
-  if (!params.sessionIds?.length && !params.hookSources?.length && !params.participants?.length) {
-    throw new Error("memory forget requires a session, hook source, or participant selector");
+  if (
+    !params.channelScope &&
+    !params.sessionIds?.length &&
+    !params.hookSources?.length &&
+    !params.participants?.length
+  ) {
+    throw new Error(
+      "memory forget requires a session, hook source, participant, or channel and chat type",
+    );
   }
   const workspaceDir = resolveAgentWorkspaceDir(params.cfg, params.agentId);
   const run = async (): Promise<MemoryForgetReport> => {
@@ -92,6 +101,7 @@ export async function forgetMemoryEntries(params: MemoryForgetParams): Promise<M
         storePath: resolveStorePath(params.cfg.session?.store, { agentId: params.agentId }),
         sessionIds: params.sessionIds,
         hookSources: params.hookSources,
+        channelScope: params.channelScope,
         participants: params.participants,
         since: params.since,
       }),
