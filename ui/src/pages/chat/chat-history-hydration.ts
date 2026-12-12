@@ -199,6 +199,7 @@ export async function hydrateChatHistory(
     // The snapshot covers activity emitted before the foreground observer was
     // admitted; subsequent activity arrives through its acknowledged full stream.
     const cursor = readChatHistoryCursor(state);
+    const beforeCursorRead = cursor === undefined ? undefined : getChatSessionProjection(state);
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
@@ -250,10 +251,14 @@ export async function hydrateChatHistory(
     }
     // First history has no held transcript to reconcile. Load recovery only
     // after other async prerequisites, before capturing the state it may retain.
-    const { fillHeldHistoryGap, reconcileHistoryTail } =
+    const { fillHeldHistoryGap, reconcileHistoryTail, resetHistoryVisibility } =
       !isHistoryCursor(response) && state.currentSessionId
         ? await import("./chat-history-held-gap.ts")
-        : { fillHeldHistoryGap: undefined, reconcileHistoryTail: undefined };
+        : {
+            fillHeldHistoryGap: undefined,
+            reconcileHistoryTail: undefined,
+            resetHistoryVisibility: undefined,
+          };
     if (!isCurrent()) {
       return undefined;
     }
@@ -424,7 +429,12 @@ export async function hydrateChatHistory(
       {
         type: "snapshotLoaded",
         messages: authoritativeMessages,
-        options: { shouldIncludeMessage: isVisibleChatHistoryMessage },
+        options: {
+          shouldIncludeMessage:
+            cursorReset && beforeCursorRead && resetHistoryVisibility && !nextPagination.hasMore
+              ? resetHistoryVisibility(state, beforeCursorRead, res, authoritativeMessages)
+              : isVisibleChatHistoryMessage,
+        },
       },
       {
         scope,
