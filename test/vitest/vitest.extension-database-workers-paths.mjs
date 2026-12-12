@@ -536,6 +536,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/telegram/src/bot.media.stickers-and-fragments.test.ts",
   "extensions/telegram/src/bot.test.ts",
   "extensions/telegram/src/channel.gateway.test.ts",
+  "extensions/telegram/src/message-cache.lifecycle.test.ts",
   "extensions/telegram/src/message-cache.retained.test.ts",
   "extensions/telegram/src/message-cache.test.ts",
   "extensions/telegram/src/miniapp/routes.test.ts",
