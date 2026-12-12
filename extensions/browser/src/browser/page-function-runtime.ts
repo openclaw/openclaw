@@ -21,15 +21,16 @@ export function evaluateBrowserFunction(
       "then" in result &&
       typeof result.then === "function"
     ) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       return Promise.race([
         Promise.resolve(result),
         new Promise<never>((_, reject) => {
-          setTimeout(
+          timer = setTimeout(
             () => reject(new Error(`evaluate timed out after ${options.timeoutMs}ms`)),
             options.timeoutMs,
           );
         }),
-      ]);
+      ]).finally(() => clearTimeout(timer));
     }
     return result;
   } catch (error) {
