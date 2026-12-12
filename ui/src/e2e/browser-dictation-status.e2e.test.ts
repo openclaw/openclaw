@@ -75,7 +75,7 @@ async function openDictation(
     ...options,
     methodResponses: { ...createDictationMethodResponses(), ...options.methodResponses },
   });
-  await installTalkBrowserFixtures(page);
+  await installTalkBrowserFixtures(page, "dictation");
   await page.goto(`${baseUrl}${route}`);
   return {
     gateway,
@@ -154,23 +154,22 @@ async function exercisePhoneRecording(
     const picker = surface.locator('button[aria-label="Microphone input"]');
     await abort.waitFor();
     const active = await sample("reply");
-    expect(await abort.getAttribute("aria-label")).toBe("Stop generating");
+    expect(await abort.getAttribute("aria-label")).toBe("Stop");
     expect(active.abort?.hit).toBe(true);
-    expect(await mic.count()).toBe(0);
+    expect(active.mic?.hit).toBe(true);
     expect(await talk.count()).toBe(0);
     expect(
       await surface.locator(".agent-chat__composer-actions .chat-send-btn:visible").count(),
-    ).toBe(1);
-    const menuBox = (await picker.boundingBox())!;
-    expect(active.abort!.edge).toBeLessThan(menuBox.x);
-    // macOS WebKit uses Option-Tab to visit every control.
-    const engine = page.context().browser()?.browserType().name() ?? "webkit";
-    const tab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
-    await abort.focus();
-    await page.keyboard.press(tab);
-    expect(await isFocused(picker)).toBe(true);
-    await page.keyboard.press("Enter");
+    ).toBe(2);
+    expect(await picker.count()).toBe(0);
+    expect(active.mic!.edge).toBeLessThanOrEqual(active.abort!.left);
+    const plus = surface.getByRole("button", { name: "Add attachment", exact: true });
+    const options = page.getByRole("menuitem", { name: "Microphone options", exact: true });
+    const systemDefault = page.getByRole("menuitemradio", { name: "System default", exact: true });
     const startTalk = page.getByRole("menuitem", { name: "Tap to talk", exact: true });
+    await plus.tap();
+    await options.tap();
+    await systemDefault.waitFor();
     if (talkReady) {
       await startTalk.waitFor();
       await page.screenshot({
@@ -180,19 +179,25 @@ async function exercisePhoneRecording(
     } else {
       expect(await startTalk.count()).toBe(0);
     }
-    await page.keyboard.press("Escape");
-    expect(await isFocused(picker)).toBe(true);
-    await page.keyboard.press(`Shift+${tab}`);
-    expect(await isFocused(abort)).toBe(true);
+    await systemDefault.tap();
+    await systemDefault.waitFor({ state: "hidden" });
+    expect(await isFocused(plus)).toBe(true);
+    expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+    await mic.tap();
+    await admit();
+    await stop.waitFor();
+    await stop.tap();
+    await close();
+    await mic.waitFor();
     await gateway.deferNext("chat.abort");
-    await page.keyboard.press("Enter");
+    await abort.tap();
     await gateway.waitForRequest("chat.abort");
     expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
-    expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+    expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-    await picker.focus();
-    const pickerNode = (await picker.elementHandle())!;
+    await mic.focus();
+    const micNode = (await mic.elementHandle())!;
     await gateway.resolveDeferred("chat.abort");
     await gateway.emitGatewayEvent("chat", {
       runId: "review-run",
@@ -201,12 +206,10 @@ async function exercisePhoneRecording(
     });
     await mic.waitFor();
     expect(
-      await pickerNode.evaluate((node) => node.isConnected && node === document.activeElement),
+      await micNode.evaluate((node) => node.isConnected && node === document.activeElement),
     ).toBe(true);
     if (talkReady) {
-      await page.keyboard.press(tab);
-      expect(await isFocused(talk)).toBe(true);
-      await page.keyboard.press("Enter");
+      await talk.tap();
       await gateway.waitForRequest("talk.client.create");
     }
     return;
@@ -241,29 +244,30 @@ async function exercisePhoneRecording(
   await expectDraft(textarea, draft);
   expect(idle.resting === "single-line").toBe(entry === "empty");
   if (safari) {
-    expect(recording).toMatchObject({ ipad: safari === "iPad", focused: false, keyboard: false });
+    expect(recording).toMatchObject({ ipad: true, focused: false, keyboard: false });
     await textarea.focus();
     const focused = await sample("refocused");
     expect(focused).toMatchObject({
       focused: true,
       keyboard: false,
-      send: { right: safari === "iPad" ? 43 : 9 },
+      send: { right: 43 },
     });
     await textarea.blur();
-    expect((await sample("reblurred")).send?.right).toBe(9);
+    expect((await sample("reblurred")).send?.right).toBe(43);
   }
   for (const stage of [recording, await sample("transcript")]) {
-    expect.soft(stage.ipad).toBe(safari === "iPad" || variant === "ipad");
+    expect.soft(stage.ipad).toBe(Boolean(safari) || variant === "ipad");
     expect.soft(stage.mic?.hit).toBe(true);
     expect.soft(stage.send?.hit).toBe(true);
-    expect.soft(stage.mic!.x).toBeCloseTo(idle.mic!.x, 0);
+    expect.soft(stage.mic!.left).toBeLessThan(idle.mic!.x);
+    expect.soft(stage.mic!.edge).toBeGreaterThan(idle.mic!.x);
     expect.soft(stage.mic!.top).toBeLessThan(idle.mic!.y);
     expect.soft(stage.mic!.end).toBeGreaterThan(idle.mic!.y);
-    if (variant === "ipad") {
+    if (safari || variant === "ipad") {
       expect.soft(stage.send!.right).toBeGreaterThanOrEqual(36);
       expect.soft(stage.send!.right).toBeCloseTo(idle.send!.right, 0);
     } else {
-      expect.soft(stage.send!.right).toBeCloseTo(variant === "narrow" ? 5 : 9, 0);
+      expect.soft(stage.send!.right).toBeCloseTo(9, 0);
     }
     if (entry === "empty") {
       expect.soft(stage.wave!.end).toBeLessThanOrEqual(stage.mic!.top);
@@ -304,12 +308,12 @@ suite.define(() => {
     suite.withPage(phone, ({ page }) => exercisePhoneRecording(page, entry)),
   );
 
-  it("renders only response Stop when Talk is unavailable", () =>
+  it("keeps response Stop and dictation available when Talk is unavailable", () =>
     suite.withPage(phone, ({ page }) =>
       exercisePhoneRecording(page, "active", undefined, undefined, undefined, false),
     ));
 
-  it("keeps the compact and editing action inset equal on a narrow phone", () =>
+  it("keeps dictation controls reachable on a narrow phone", () =>
     suite.withPage({ ...phone, viewport: { width: 320, height: 760 } }, ({ page }) =>
       exercisePhoneRecording(page, "empty", undefined, "narrow"),
     ));
@@ -410,11 +414,12 @@ suite.define(() => {
             route + "-" + (width ?? 390) + (desktopIdentity ? "-ipad" : "-phone"),
           );
           const physicalRight = () => footer.evaluate((el) => getComputedStyle(el).paddingRight);
-          expect(await physicalRight()).toBe("8px");
+          const blurredRight = desktopIdentity && route === "chat" ? "42px" : "8px";
+          expect(await physicalRight()).toBe(blurredRight);
           await textarea.focus();
           expect(await physicalRight()).toBe(desktopIdentity ? "42px" : "8px");
           await textarea.blur();
-          expect(await physicalRight()).toBe("8px");
+          expect(await physicalRight()).toBe(blurredRight);
           await stop.tap();
           await gateway.waitForRequest("talk.session.close");
           await close();
@@ -437,7 +442,7 @@ suite.define(() => {
             expect(geometry.mic!.bottom).toBeCloseTo(geometry.send!.bottom, 0);
             expect(geometry.send!.bottom).toBeGreaterThan(4);
           } else {
-            expect(geometry.send).toMatchObject({ right: 9, bottom: 1 });
+            expect(geometry.send).toMatchObject({ right: desktopIdentity ? 43 : 9, bottom: 1 });
           }
         },
       ),
@@ -589,7 +594,7 @@ suite.define(() => {
             },
           });
           const microphone = button(page, "Dictation", true);
-          await button(page, "Stop generating", true).waitFor();
+          await button(page, "Stop", true).waitFor();
           await textarea.fill("Also:");
           const dictatedDraft = "Also: Please check the tests too.";
           await page
@@ -1000,6 +1005,20 @@ suite.define(() => {
       },
     ));
 
+  it("records on the first tap when transcription becomes ready before Talk settings load", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway, admit } = await openDictation(page, {
+        heldMethods: ["talk.catalog", "talk.config"],
+      });
+      await gateway.waitForRequest("talk.catalog");
+      await button(page, "Dictation", true).click();
+      await gateway.resolveDeferred("talk.catalog");
+      await admit();
+      await gateway.waitForRequest("talk.session.appendAudio");
+      await gateway.resolveDeferred("talk.config");
+      expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
+    }));
+
   it("gates unavailable voice capabilities in the microphone picker", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -1013,11 +1032,13 @@ suite.define(() => {
 
       await gateway.waitForRequest("chat.startup");
       await gateway.waitForRequest("talk.catalog");
-      await gateway.resolveDeferred("talk.catalog");
       await gateway.resolveDeferred("chat.startup");
       await page.getByText(TALK_READY_HISTORY_MESSAGE.content, { exact: true }).waitFor();
       await button(page, "Dictation", true).click();
+      await gateway.resolveDeferred("talk.catalog");
+      await button(page, "Set up dictation", true).waitFor();
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+      await button(page, "Microphone input", true).click();
       expect(await button(page, "Tap to talk", true).count()).toBe(0);
       const unavailable = page.locator('[data-status="unavailable"]');
       await expect.poll(() => unavailable.count()).toBe(2);

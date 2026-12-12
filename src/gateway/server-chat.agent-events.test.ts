@@ -1018,6 +1018,60 @@ describe("agent event handler", () => {
     h.nowSpy?.mockRestore();
   });
 
+  it("keeps chat frames identical for native appends, item switches, and corrections", async () => {
+    const rows = [
+      { itemId: "one", text: "Start\n", delta: "Start\n" },
+      { itemId: "one", text: "Start\nMore", delta: "More", base: "Start\n" },
+      { itemId: "two", text: "\nSecond \uD83D", delta: "\nSecond \uD83D" },
+      { itemId: "two", text: "\nSecond 🚀", delta: "\uDE80", base: "\nSecond \uD83D" },
+      {
+        itemId: "two",
+        text: "\nSecond 🚀\nMEDIA:./plot.png\n",
+        delta: "\nMEDIA:./plot.png\n",
+        base: "\nSecond 🚀",
+        managedMediaUrls: ["./plot.png"],
+      },
+      { itemId: "one", text: "Start\nMore again", delta: " again", base: "Start\nMore" },
+      { itemId: "draft", text: "Draft.", replace: true, replaceable: true },
+      { itemId: "draft", text: "Draft. More", delta: " More", base: "Draft." },
+      { itemId: "draft", text: "Final.", replace: true },
+    ];
+    async function replay(useAppendBase: boolean) {
+      resetAgentEventsForTest({ preserveListeners: true });
+      const runId = "run-native-append-parity";
+      const h = createHarness({ now: 20_000 });
+      h.register(runId, "session-native-append-parity", runId);
+      const unsubscribe = subscribeAgentEvents(h.handler);
+      try {
+        for (const [index, { base, ...data }] of rows.entries()) {
+          h.nowSpy?.mockReturnValue(20_000 + index * 100);
+          emitRuntimeAgentEvent({
+            runId,
+            stream: "assistant",
+            data,
+            assistantAppendBase: useAppendBase ? base : undefined,
+          });
+          h.chatRunState.flushPendingText(runId);
+        }
+        emitRuntimeAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
+        await unsubscribe.drain();
+        expect(h.chat().at(-1)?.[1]).toMatchObject({
+          state: "final",
+          message: { content: [{ text: "Final." }] },
+        });
+        expect(h.deltas()).toContain("More");
+        expect(JSON.stringify(h.agent())).not.toContain("assistantAppendBase");
+        return JSON.stringify(h.chat());
+      } finally {
+        await unsubscribe();
+        await h.handler.dispose();
+        h.chatRunState.clear();
+        h.nowSpy?.mockRestore();
+      }
+    }
+    expect(await replay(true)).toBe(await replay(false));
+  });
+
   it("flushes buffered chat delta before tool start events", async () => {
     let now = 12_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);

@@ -1,16 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { load as loadSqliteVec } from "sqlite-vec";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
 import * as startupMigrations from "../commands/doctor-startup-migrations.js";
 import * as automaticConfigRepair from "../commands/doctor/shared/automatic-config-repair.js";
 import * as legacyConfig from "../commands/doctor/shared/legacy-config-compat.js";
+import { createTestModelDefinition } from "../commands/test-runtime-config-helpers.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -25,7 +27,9 @@ import {
   OUTBOUND_DELIVERY_QUEUE_NAME,
 } from "../infra/outbound/delivery-queue-namespaces.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
+import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
+import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
@@ -33,6 +37,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
@@ -63,6 +68,47 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("preserves explicit native Codex provider routes across gateway startup", async () => {
+  await withOpenClawTestState({ label: "boot-native-codex-provider" }, async (state) => {
+    const primary = "openai-compatible/vendor/project/primary";
+    const child = "openai-compatible/vendor/project/child";
+    const provider = {
+      baseUrl: "http://127.0.0.1:9/v1",
+      api: "openai-responses" as const,
+      nativeCodexRouting: true,
+      models: [createTestModelDefinition(primary), createTestModelDefinition(child)],
+    };
+    const defaults = {
+      model: "codex/" + primary,
+      subagents: { model: "codex/" + child },
+      models: { ["codex/" + primary]: {}, ["codex/" + child]: {} },
+    };
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      plugins: { allow: ["codex"] },
+      models: { providers: { codex: provider } },
+      agents: { defaults },
+    });
+    const readSnapshot = async () => ({
+      snapshot: await createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+      }).readConfigFileSnapshot(),
+    });
+    for (let start = 0; start < 2; start++) {
+      const { snapshot } = await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
+      expect(snapshot.valid).toBe(true);
+      const persisted = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
+      expect(persisted.models.providers).toEqual({ codex: provider });
+      expect(persisted.agents.defaults).toMatchObject({
+        ...defaults,
+        modelPolicy: { allow: Object.keys(defaults.models) },
+      });
+    }
+  });
 });
 
 it("retries config repair after trial rollback and records convergence after commit", async () => {
@@ -761,8 +807,12 @@ describe("canonical in-place migration", () => {
           await lock?.release();
         }
       };
-      const result = await upgrade();
+      const stage = vi.spyOn(snapshotStaging, "createSqliteSnapshotStagingDirectory");
+      const result = await withLiveStateReads(() => upgrade());
       expect(result, JSON.stringify(result)).toEqual({ status: "upgraded" });
+      // After the recovery image is published, session repair reads the live database.
+      expect(stage).not.toHaveBeenCalled();
+      stage.mockRestore();
       publication.mockRestore();
       if (trial) {
         const repairedConfig = JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"));
@@ -918,6 +968,47 @@ describe("canonical in-place migration", () => {
   );
 });
 
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "names the agent database and a recovery step when its migration cannot write",
+  async () => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-agent-readonly-"));
+    dirs.push(stateDir);
+    const env = {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+    };
+    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
+    const statePath = path.join(stateDir, "state", "openclaw.sqlite");
+    const agentPath = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+    for (const file of [statePath, agentPath]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+    }
+    {
+      using state = new DatabaseSync(statePath);
+      state.exec(getOpenClawStatePredecessorSchema(41));
+      state.exec(`PRAGMA user_version = 41;
+        INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+          VALUES ('primary', 'global', 41, 1, 1);`);
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(getOpenClawAgentMigrationSchema(43));
+      agent.exec(`PRAGMA user_version = 43;
+        INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
+          VALUES ('primary', 'agent', 43, 'main', 1, 1);`);
+    }
+    fs.chmodSync(agentPath, 0o444);
+    const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    locks.push(lock);
+    const result = await lock!.run(() =>
+      upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
+    );
+    fs.chmodSync(agentPath, 0o600);
+    expect(result).toMatchObject({ status: "refused" });
+    const reason = result.status === "refused" ? result.reason : "";
+    expect(reason).toContain(`Database: ${agentPath}`);
+    expect(reason).toContain("openclaw doctor --fix");
+  },
+);
+
 describe("upgradeStateDirectory version zero", () => {
   it("leaves a fresh empty catalog to the normal bootstrap", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-v0-"));
@@ -937,5 +1028,47 @@ describe("upgradeStateDirectory version zero", () => {
       upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
     );
     expect(result).toEqual({ status: "current" });
+  });
+});
+
+it("admits the convergence receipt off the host thread without repeating the main-thread check", async () => {
+  await withOpenClawTestState({ label: "startup-receipt" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      agents: { defaults: { model: { primary: "openai/gpt-6-astra" } } },
+    });
+    const { path: pathname } = openOpenClawStateDatabase({ env: state.env });
+    await closeOpenClawStateDatabaseAsync();
+    revokeSqliteDatabaseAdmissionsForPath(pathname);
+    const warning = vi.fn();
+    const observation = observeSqliteReadSql(StatementSync.prototype);
+    try {
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        await lock!.run(() =>
+          upgradeStateDirectory({ env: state.env, log: { info() {}, warn: warning } }),
+        );
+      } finally {
+        await lock?.release();
+      }
+      // The later Gateway opener must consume the worker's proof, not scan again.
+      openOpenClawStateDatabase({ env: state.env });
+      expect(observation.queries.filter((sql) => /integrity_check/iu.test(sql))).toEqual([]);
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      observation.restore();
+      await closeOpenClawStateDatabaseAsync();
+    }
+    using database = new DatabaseSync(pathname, { readOnly: true });
+    expect(
+      database
+        .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
+        .get("state.upgrade.convergedBuild")?.value_json,
+    ).toEqual(expect.any(String));
   });
 });

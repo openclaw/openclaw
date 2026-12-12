@@ -421,8 +421,11 @@ export function getBundledChannelPlugin(id: ChannelId): ChannelPlugin | undefine
   return getBundledChannelArtifactForRoot("plugin", id, rootScope);
 }
 
-export function getBundledChannelSecrets(id: ChannelId): ChannelPlugin["secrets"] | undefined {
-  const rootScope = resolveBundledChannelRootScope();
+export function getBundledChannelSecrets(
+  id: ChannelId,
+  env: NodeJS.ProcessEnv = process.env,
+): ChannelPlugin["secrets"] | undefined {
+  const rootScope = resolveBundledChannelRootScope(env);
   return getBundledChannelArtifactForRoot("secrets", id, rootScope);
 }
 

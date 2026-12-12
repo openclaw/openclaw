@@ -369,7 +369,19 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       await repository?.revalidate(request.signal);
     }
     assertBindingCurrent();
-    return { ...prepared, assertCurrent: assertBindingCurrent };
+    const snapshotId =
+      prepared.verifiedInitialState && record.leaseId && projectSnapshot
+        ? await providerFor(record.providerId).resolvePreparedRepositorySnapshot?.(
+            record.leaseId,
+            projectSnapshot.baseCommit,
+          )
+        : undefined;
+    assertBindingCurrent();
+    return {
+      ...prepared,
+      ...(snapshotId ? { checkpointSnapshot: { providerId: record.providerId, snapshotId } } : {}),
+      assertCurrent: assertBindingCurrent,
+    };
   };
 
   const startTunnel = async (request: WorkerTunnelRequest): Promise<WorkerTunnelHandle> => {

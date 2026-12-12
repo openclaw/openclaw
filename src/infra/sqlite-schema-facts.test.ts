@@ -67,6 +67,22 @@ describe("admitted SQLite schema facts", () => {
     return { filename, database };
   }
 
+  it.each([false, true])(
+    "preserves prior SQLite admission on rejection (admitted: %s)",
+    (admitted) => {
+      const database = openDatabase(undefined, admitted);
+      const rejection = new Error("schema version rejected");
+      expect(() =>
+        admitSqliteSchema(database, () => {
+          throw rejection;
+        }),
+      ).toThrow(rejection);
+      expect(getAdmittedSqliteSchemaFacts(database)?.userVersion).toBe(admitted ? 1 : undefined);
+      admitSqliteSchema(database);
+      expect(getAdmittedSqliteSchemaFacts(database)?.userVersion).toBe(1);
+    },
+  );
+
   it("keeps read receipts stable for mutation words while tracking callback writes", () => {
     const database = openDatabase();
     const before = readSqliteDatabaseWriteRevision(database);

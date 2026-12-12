@@ -16,7 +16,7 @@ import {
   WORKER_GATEWAY_TOOL_METHODS,
   WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
-} from "./worker-gateway-tool.js";
+} from "./worker-gateway-tool-schemas.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "./worker-model-observation.js";
 import {
   WORKER_PROTOCOL_MAX_FEATURES,
@@ -40,6 +40,10 @@ import {
   workerRequestSchema,
   workerResponseSchema,
 } from "./worker-protocol-primitives.js";
+import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+} from "./worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "./worker-turn-admission.js";
 
 export * from "./worker-session-tools.js";
@@ -97,6 +101,8 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE,
   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
   WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
   // Execution context is a build-bound V2 dialect. Do not advertise legacy
   // launch V2: an older gateway would adopt this worker and send the old shape.
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
@@ -203,6 +209,15 @@ const WorkerHelloOkSchema = closedObject({
   toolSurface: Type.Optional(WorkerToolSurfaceSchema),
   reportModelCalls: Type.Optional(Type.Literal(true)),
   observeToolAttempts: Type.Optional(Type.Literal(true)),
+  admitToolCalls: Type.Optional(Type.Literal(true)),
+  admitToolCallsInteractive: Type.Optional(Type.Literal(true)),
+  admitToolCallNames: Type.Optional(
+    Type.Array(WorkerIdentifierSchema, {
+      minItems: 1,
+      maxItems: 256,
+      uniqueItems: true,
+    }),
+  ),
   reportExecReviewEnvOrigin: Type.Optional(Type.Literal(true)),
   policy: closedObject({
     heartbeatIntervalMs: Type.Integer({ minimum: 1 }),
@@ -407,6 +422,7 @@ const WorkerLiveToolPayloadSchema = Type.Union([
     ...WorkerLiveToolCommonProperties,
     phase: Type.Literal("start"),
     args: Type.Unknown(),
+    parentToolCallId: Type.Optional(WorkerProviderIdSchema),
   }),
   closedObject({
     ...WorkerLiveToolCommonProperties,

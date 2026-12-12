@@ -3,7 +3,7 @@ import type {
   WorkerExecApprovalResult,
 } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 
-export type WorkerExecApprovalTurnSource = {
+export type WorkerApprovalTurnSource = {
   turnSourceChannel?: string;
   turnSourceTo?: string;
   turnSourceAccountId?: string;
@@ -17,7 +17,7 @@ export type WorkerExecApprovalOwner = (
     call: <T>(
       method: "exec.approval.request" | "exec.approval.waitDecision",
       params: Record<string, unknown>,
-      turnSource: WorkerExecApprovalTurnSource | undefined,
+      turnSource: WorkerApprovalTurnSource | undefined,
     ) => Promise<T>;
     signal?: AbortSignal;
     environmentId: string;

@@ -29,6 +29,11 @@ import { resolvePrefix } from "../../update/store.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { resolveGatewayScopedTools } from "../tool-resolution.js";
 
+vi.mock("../../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../version.js")>()),
+  VERSION: "2026.12.1",
+}));
+
 const prepareUpdate = vi.hoisted(() => vi.fn(async () => ({ status: "failed" })));
 const install = vi.hoisted((): { root: string; kind: "git" | "package" | "unknown" } => ({
   root: "/tmp/openclaw-checkout",
@@ -321,8 +326,6 @@ it.each(["git", "package"] as const)(
 it("restarts into the prepared release after the requested delay", async () => {
   prepareUpdate.mockResolvedValueOnce({
     status: "pending",
-    target: { version: "2.0.0" },
-    releaseRoot: "/tmp/release",
   } as never);
   const { payload } = await invoke({ restartDelayMs: 7000 });
   expect(payload).toMatchObject({ ok: true });
@@ -579,7 +582,7 @@ it.each(["slack", "discord"] as const)(
         runtimeInfo: { channel },
       });
       const action = expectDefined(
-        prompt.match(/`gateway`\s+([\w.]+)\s+only for built-in-updater installs/u)?.[1],
+        prompt.match(/`gateway` runs `([\w.]+)` \(built-in-updater installs\)/u)?.[1],
         "prompt-advertised update action",
       );
       expect(action).toBe("update.run");

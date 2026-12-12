@@ -75,23 +75,6 @@ struct ChatNewDraftFocus: ViewModifier {
         }
     }
 }
-
-struct ChatDraftIdentityPlacement: ViewModifier {
-    @Environment(\.openClawChatDraftIdentity) private var identity
-
-    func body(content: Content) -> some View {
-        content.overlay {
-            if let identity {
-                GeometryReader { geometry in
-                    let available = geometry.size.height
-                    // Balance the focal point against the composer below in the actual transcript viewport.
-                    let fraction = available < 250 ? 0.5 : 0.4
-                    identity.position(x: geometry.size.width / 2, y: available * fraction)
-                }
-            }
-        }
-    }
-}
 #endif
 
 struct ChatTranscriptNoticeInset<Banner: View>: ViewModifier {

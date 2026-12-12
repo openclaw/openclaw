@@ -64,7 +64,6 @@ import {
   createTranscriptCommitIdentity,
   createTurnMessages,
   messageIdempotencyKey,
-  PROVIDER_REPLAY,
   RUN_EPOCH,
   SESSION_ID,
   ZERO_USAGE,
@@ -803,11 +802,7 @@ describe("worker transcript commit application", () => {
     expect(reopened.getEntries()).toMatchObject([
       { message: { role: "user", content: [{ type: "text", text: literalUserText }] } },
       {
-        message: {
-          role: "assistant",
-          __openclaw: { runId: IDENTITY.runId },
-          providerReplay: PROVIDER_REPLAY,
-        },
+        message: { role: "assistant", __openclaw: { runId: IDENTITY.runId } },
       },
       {
         message: {
@@ -831,7 +826,6 @@ describe("worker transcript commit application", () => {
       runId: IDENTITY.runId,
     });
     expect(updates[0]?.message).not.toHaveProperty("openclawDelivery");
-    expect(updates[1]?.message).not.toHaveProperty("providerReplay");
     expect(updates[1]?.message).not.toHaveProperty("itemId");
     expect(updates[1]).not.toHaveProperty("assistantItemIds");
     expect(reopened.getEntries()[1]).not.toHaveProperty("message.itemId");
@@ -856,19 +850,13 @@ describe("worker transcript commit application", () => {
     const updates: InternalSessionTranscriptUpdate[] = [];
     unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
     const text = "Sender: <operator>\nActive exec sessions: none";
-    const carrier = buildRuntimeContextCustomMessage(
-      text,
-      [{ kind: "conversation-data", text }],
-      true,
-    );
+    const fragments = [{ kind: "conversation-data" as const, text }];
+    const carrier = buildRuntimeContextCustomMessage(text, fragments);
     if (!Value.Check(WorkerTranscriptMessageSchema, carrier)) {
       throw new Error("Worker schema rejected the runtime-owned context message");
     }
-    const quoted = JSON.stringify(text);
-    const content = String(carrier.content);
-    expect(carrier.details).toMatchObject({
-      dataRanges: [{ start: content.indexOf(quoted), end: content.length }],
-    });
+    expect(carrier.content).toBe(text);
+    expect(carrier.details).toMatchObject({ fragments, runtimeContextCarrier: true });
     // A fallback written before quote labels had the append marker but no ranges.
     const legacy = buildSystemUpdateMessage(
       "Earlier runtime update",

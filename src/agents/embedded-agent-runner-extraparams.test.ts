@@ -172,7 +172,7 @@ describe("applyExtraParamsToAgent", () => {
       capturedOptions = options;
       return createAssistantMessageEventStream();
     };
-    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn, undefined);
+    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn);
 
     void streamFn(params.model, { messages: [] }, params.options);
 
@@ -383,7 +383,6 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload).toStrictEqual({
-      context_management: [{ type: "compaction", compact_threshold: 80000 }],
       parallel_tool_calls: true,
       store: true,
       text: { verbosity: "low" },

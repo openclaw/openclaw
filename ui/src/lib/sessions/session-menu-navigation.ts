@@ -2,6 +2,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { normalizeBasePath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { UI_COMMAND_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
@@ -93,7 +94,9 @@ export async function runSessionNavigationAction<TRouteId extends string>(
             gateway.snapshot.client === client &&
             gateway.snapshot.hello === hello,
         };
-        const { copySessionMarkdown } = await import("./session-menu-markdown.runtime.ts");
+        const { copySessionMarkdown } = await retryControlUiImport(
+          () => import("./session-menu-markdown.runtime.ts"),
+        );
         copied = await copySessionMarkdown(target);
       } else {
         copied = await copyToClipboard(params.session.sessionId ?? "");

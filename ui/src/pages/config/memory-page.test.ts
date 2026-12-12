@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -70,6 +71,34 @@ function dreamingInput(element: HTMLElement) {
   }
   return input;
 }
+
+it("links a bookmarked Memories tab to the selected agent’s Knowledge search", async () => {
+  const config = { plugins: { slots: { memory: "knowledge" } } };
+  const { element, context } = createPage(
+    {
+      configObject: config,
+      agents: [{ id: "main" }, { id: "research" }],
+      selectedAgentId: "research",
+      routeData: memoryTabRoute("memories"),
+    },
+    false,
+  );
+  let pages: Array<{ key: string }> = [];
+  const subscribe = vi.fn<(notify: () => void) => () => void>(() => () => {});
+  Object.assign(context.plugins, { registrations: () => pages, subscribe });
+  context.runtimeConfig.state.configSnapshot = configSnapshot(config);
+  mountMemoryPage(element);
+  await waitForSolid(() =>
+    expect(element.querySelector('[data-settings-view="memory/memories"]')).toBeTruthy(),
+  );
+  expect(element.textContent).not.toContain("Search Knowledge");
+  pages = [{ key: "knowledge/overview" }];
+  subscribe.mock.calls.forEach(([notify]) => notify());
+  await waitText(element, "Search Knowledge");
+  expect(
+    element.querySelector<HTMLAnchorElement>(".memory-page__panel a")?.getAttribute("href"),
+  ).toBe("/plugin?plugin=knowledge&id=overview&p.agent=research&p.view=search");
+});
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));
@@ -210,6 +239,18 @@ it("falls back to read-only add-on status rows without operator.admin", async ()
   expect(addonSwitch(element, "Active memory")).toBeNull();
   expect(addonSwitch(element, "Memory wiki")).toBeNull();
   expect(element.querySelector("a.memory-page__nav-row")?.textContent).toContain("All plugins");
+});
+
+it("skips plugins.list and config.schema.lookup without operator.read", async () => {
+  const { element, request, lookupSchemaPath, publishPluginGeneration } = createPage({
+    catalog: [addon("active-memory", true)],
+    scopes: ["operator.sessions.read"],
+  });
+  await waitForSolid(() => expect(addonStatus(element, "Active memory")).toBe("Unknown"));
+  publishPluginGeneration(1);
+  flush();
+  expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.list");
+  expect(lookupSchemaPath).not.toHaveBeenCalled();
 });
 
 it("ignores an older catalog reload from a parallel add-on mutation", async () => {
@@ -663,7 +704,7 @@ it.each([
   { configOwner: "custom-memory", catalog: "unavailable" },
   { configOwner: "memory-core", catalog: "same-ID override" },
 ])(
-  "keeps the complete presentation available for $configOwner with an unknown schema and $catalog catalog",
+  "shows settings while $configOwner support is unknown and names it when unsupported ($catalog catalog)",
   async ({ configOwner, catalog }) => {
     const schema = deferred<unknown>();
     const patchForm = vi.fn();
@@ -699,6 +740,11 @@ it.each([
       expect(runtimeConfig.removeFormValue).toHaveBeenCalledWith(frequencyPath);
       schema.resolve({ schema: { type: "object", additionalProperties: false }, children: [] });
       await waitText(element, "Not available for this engine");
+      expect(
+        [...element.querySelectorAll(".settings-row__desc")].map((row) => row.textContent),
+      ).toContain(
+        `The ${configOwner} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.`,
+      );
       expect(element.querySelector('input[aria-label="Schedule (cron)"]')).toBeNull();
     } finally {
       schema.resolve({ type: "object" });

@@ -20,7 +20,8 @@ import * as preparation from "../agents/cli-runner/prepare.test-support.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import "../auto-reply/dispatch.js";
 import { prewarmConfigDrivenReplyRuntime } from "../auto-reply/reply/get-reply-from-config.runtime.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-batch.js";
+import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
@@ -39,7 +40,7 @@ let state: testState.OpenClawTestState;
 let config: OpenClawConfig;
 const contexts: PreparedCliRunContext[] = [];
 const admissions: PreparedAgentRunAdmission[] = [];
-const receipts: sessionEvents.SessionEventReceipt[] = [];
+const receipts: SessionEventReceipt[] = [];
 const sessionKeys: string[] = [];
 const workspacePath = (name: string) => path.join(state.workspaceDir, name);
 const expectMissing = (name: string) =>
@@ -90,8 +91,8 @@ beforeAll(async () => {
     resolveExecutionArgs: ({ baseArgs }) => baseArgs,
   });
   mcp.setMinimalCliPrepareDeps(preparation.setCliRunnerPrepareTestDeps);
-  const enqueue = sessionEvents.enqueueSessionEventForHost;
-  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((...args) => {
+  const enqueue = sessionEvents.enqueueBatchedSessionEventForHost;
+  vi.spyOn(sessionEvents, "enqueueBatchedSessionEventForHost").mockImplementation((...args) => {
     const receipt = enqueue(...args);
     receipts.push(receipt);
     return receipt;

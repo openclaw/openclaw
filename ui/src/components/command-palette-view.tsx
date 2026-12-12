@@ -200,9 +200,15 @@ function PaletteSearch(props: {
     return null;
   };
   const results = () => props.results;
+  const showInventoryNotices = () =>
+    current().filter === "all" && Boolean(current().searchQuery.trim());
+  const skillSearchFailed = () => showInventoryNotices() && current().skillSearchFailed;
+  const pluginSearchFailed = () => showInventoryNotices() && current().pluginSearchFailed;
   const notices = () =>
     [
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
+      skillSearchFailed() ? t("palette.skillSearchFailed") : null,
+      pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
         : current().sessionSearchIndexing
@@ -218,6 +224,8 @@ function PaletteSearch(props: {
     !isPending(props.modelRead) &&
     !current().remoteSearchOffline &&
     !current().modelSearchError &&
+    !skillSearchFailed() &&
+    !pluginSearchFailed() &&
     !current().sessionSearchFailed &&
     !current().sessionSearchPartial &&
     !current().sessionSearchIndexing;
@@ -607,7 +615,10 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                           }
                         }}
                       >
-                        <Icon name={current().draft.submitting ? "loader" : "arrowUp"} />
+                        {/* Separate elements so the busy spin ends with its svg; see StartControl. */}
+                        <Show when={current().draft.submitting} fallback={<Icon name="arrowUp" />}>
+                          <Icon name="loader" />
+                        </Show>
                       </button>
                     </openclaw-tooltip>
                   </div>

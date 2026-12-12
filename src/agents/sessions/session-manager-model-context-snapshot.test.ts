@@ -33,6 +33,7 @@ import {
   historyLane,
   sessionStoreLane,
 } from "../../config/sessions/session-transcript-worker-resources.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../../config/sessions/session-transcript-worker.types.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import {
@@ -232,7 +233,10 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
           const reader = prepareHydration();
           for (const selection of [
             { sessionKey: "other-session", entryIds: [entryId] },
-            { sessionKey: target.sessionKey, entryIds: Array<string>(65).fill(entryId) },
+            {
+              sessionKey: target.sessionKey,
+              entryIds: Array<string>(MAX_SESSION_ROW_FACTS_KEYS + 1).fill(entryId),
+            },
           ]) {
             await expect(reader.readCohort!(selection, () => {})).rejects.toThrow(
               "Transcript hydration cohort must select its own bounded session",

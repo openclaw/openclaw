@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { withSystemEventOwner } from "../../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../../infra/system-events.js";
 import type { ExplicitRunStopSource } from "../../../sessions/session-run-stopped.js";
@@ -24,7 +25,7 @@ export function enqueueStoppedSubagentsNotice(params: {
     return;
   }
   const shown = params.labels
-    .map((label) => label.replace(/\s+/g, " ").trim().slice(0, 80))
+    .map((label) => truncateUtf16Safe(label.replace(/\s+/g, " ").trim(), 80))
     .filter(Boolean)
     .slice(0, STOP_NOTICE_MAX_LABELS);
   const more = params.killed - shown.length;

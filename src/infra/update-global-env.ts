@@ -33,9 +33,7 @@ async function resolvePortableGitPathPrepend(): Promise<string[]> {
 export type GlobalInstallManager = "npm" | "pnpm" | "bun";
 
 /** Keeps package-manager invocations unattended: a Corepack shim must not prompt. */
-export function applyNonInteractivePackageManagerEnv(
-  env: Record<string, string | undefined>,
-): void {
+function applyNonInteractivePackageManagerEnv(env: Record<string, string | undefined>): void {
   if (!env.COREPACK_ENABLE_DOWNLOAD_PROMPT?.trim()) {
     env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
   }
