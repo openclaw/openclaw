@@ -173,6 +173,11 @@ it.each([
     );
     if (fallback) {
       expect(result.outputs[0]?.text).toBe("cli transcript");
+      expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /audio used working-transcribe after earlier entries failed: .*\(failed\)/,
+        ),
+      );
       expectExec("working-transcribe", [expect.any(String)], expect.any(Object));
     } else {
       expect(result.outputs).toEqual([]);
@@ -220,6 +225,29 @@ it("uses capability language and entry prompt precedence without logging prompts
     log.mockRestore();
     verbose.mockRestore();
   }
+});
+
+it("keeps CLI prompt and transcript text out of the fallback warning", async () => {
+  const marker = "PRIVATE-PROMPT-AND-TRANSCRIPT";
+  runExecMock.mockRejectedValueOnce(
+    Object.assign(new Error(`Command failed: failing-transcribe --prompt ${marker}\n${marker}`), {
+      code: 1,
+    }),
+  );
+  await withAudioFixture("openclaw-cli-fallback-content", async (fixture) => {
+    const base: MediaUnderstandingModelConfig = { type: "cli", capabilities: ["audio"] };
+    const failing = {
+      ...base,
+      command: "failing-transcribe",
+      args: ["--prompt", marker, "{{AttachmentPath}}"],
+    };
+    const working = { ...base, command: "working-transcribe", args: ["{{AttachmentPath}}"] };
+    const result = await runModels(fixture, [failing, working]);
+    expect(result.outputs[0]?.text).toBe("cli transcript");
+    const warning = vi.mocked(logWarn).mock.calls.flat().join("\n");
+    expect(warning).toContain("used working-transcribe after earlier entries failed");
+    expect(warning).not.toContain(marker);
+  });
 });
 
 it("substitutes an unset language as an empty argument instead of dropping it", async () => {
