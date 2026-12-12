@@ -1,3 +1,7 @@
+import {
+  type PersistentResponsesTurn,
+  readResponsesInputReplayState,
+} from "@openclaw/ai/internal/openai";
 import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
 import { normalizeCodexResponsesBaseUrlForOpenAISdk } from "@openclaw/ai/transports";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -123,6 +127,9 @@ function toWorkerStreamEvent(
 
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
+  persistent:
+    | { reasoning: PersistentResponsesTurn; replay: Map<string, Record<string, unknown>> }
+    | undefined,
   params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
@@ -145,6 +152,15 @@ export const executePreparedWorkerInference = async (
   const context = buildContext(request.context);
   if (!context) {
     return inferenceError("invalid-context");
+  }
+  if (persistent?.replay.size) {
+    context.messages = context.messages.map((message) => {
+      const replay =
+        message.role === "assistant" &&
+        message.responseId &&
+        persistent.replay.get(message.responseId);
+      return replay ? { ...message, openclawResponsesInputReplay: replay } : message;
+    });
   }
   if (
     splitTrailingAuthProfile(`${request.modelRef.provider}/${request.modelRef.model}`).profile ||
@@ -195,7 +211,9 @@ export const executePreparedWorkerInference = async (
         ? { temperature: request.options.temperature }
         : {}),
       ...(request.options.maxTokens !== undefined ? { maxTokens: request.options.maxTokens } : {}),
-      ...(request.options.reasoning !== undefined ? { reasoning: request.options.reasoning } : {}),
+      ...(!persistent && request.options.reasoning !== undefined
+        ? { reasoning: request.options.reasoning }
+        : {}),
       ...(request.options.thinkingBudgets
         ? { thinkingBudgets: { ...request.options.thinkingBudgets } }
         : {}),
@@ -361,6 +379,7 @@ export const executePreparedWorkerInference = async (
     try {
       const events = await stream(model, context, {
         ...streamOptions,
+        ...(persistent ? { persistentReasoning: persistent.reasoning } : {}),
         ...(reasoning !== undefined ? { reasoning: mapThinkingLevel(reasoning) } : {}),
         signal: providerSignal,
         sessionId: request.sessionId,
@@ -441,6 +460,12 @@ export const executePreparedWorkerInference = async (
               event.message.usage,
               WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
             );
+          }
+          if (persistent && event.message.responseId) {
+            const replay = readResponsesInputReplayState(event.message);
+            if (replay) {
+              persistent.replay.set(event.message.responseId, replay);
+            }
           }
           return { type: "done", message: terminal.message };
         }

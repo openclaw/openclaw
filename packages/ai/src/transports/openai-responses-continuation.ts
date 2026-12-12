@@ -62,7 +62,7 @@ export type ResponsesContinuationState = {
   lastResponseItems: ResponseOutputItem[];
   pendingToolCalls?: Array<{ callId: string; itemId?: string }>;
 };
-type ContinuationResponse = { id: string; output: ResponseOutputItem[] };
+type ContinuationResponse = { id: string; output: ResponseOutputItem[]; store?: boolean | null };
 export type ResponsesContinuationStatus =
   | "continued"
   | "explicit_previous_response_id"
@@ -687,6 +687,55 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
       headers,
     ]),
   );
+}
+
+export class PersistentResponsesTurn {
+  #identity?: string;
+  #previous?: ResponsesContinuationState;
+  #replay?: readonly unknown[];
+
+  prepare(
+    params: HttpContinuationIdentity & {
+      request: ResponsesContinuationRequest;
+      resumingTool: boolean;
+    },
+  ) {
+    const identity = connectionIdentity(params);
+    const previous = this.#previous;
+    const { request, continuationStatus } = resolveResponsesContinuationRequest(
+      previous && params.resumingTool
+        ? {
+            ...previous,
+            lastRequest: { ...previous.lastRequest, service_tier: params.request.service_tier },
+          }
+        : previous,
+      params.request,
+    );
+    if (
+      (this.#identity !== undefined && this.#identity !== identity) ||
+      ((this.#identity !== undefined || params.resumingTool) && continuationStatus !== "continued")
+    ) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+    this.#identity = identity;
+    this.#previous = undefined;
+    const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
+    const wire = replay ? { ...params.request, input: replay } : request;
+    return {
+      // On the first request the session may already have a validated stored prefix.
+      request: previous ? wire : undefined,
+      commit: (response: ContinuationResponse) => {
+        this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
+        const stored = params.request.store === true && response.store === true;
+        this.#replay = stored
+          ? undefined
+          : [...(replay ?? params.request.input ?? []), ...response.output];
+        return stored;
+      },
+    };
+  }
 }
 
 function continuationKey(sessionId: string, identity: HttpContinuationIdentity): string {

@@ -12,6 +12,7 @@ import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
+import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import { agentSessionRunWarmCompaction, type AgentSessionConfig } from "./agent-session-types.js";
@@ -296,16 +297,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     // Each streamed event resets one request's timeout; every request, regeneration and cold
     // retry of this compaction shares one ceiling.
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
-    const bound = (request: CheckpointRequest): CheckpointRequest =>
-      timeoutMs === undefined
-        ? request
-        : (instruction, signal) =>
-            compactWithSafetyTimeout(
-              (timeoutSignal, resetTimeout) =>
-                request(instruction, timeoutSignal ?? signal, resetTimeout),
-              timeoutMs,
-              { abortSignal: signal, deadlineAt },
-            );
+    const bound =
+      (request: CheckpointRequest): CheckpointRequest =>
+      (instruction, signal, onProgress) =>
+        checkpointSummaryRequest.run(true, () =>
+          timeoutMs === undefined
+            ? request(instruction, signal, onProgress)
+            : compactWithSafetyTimeout(
+                (timeoutSignal, resetTimeout) =>
+                  request(instruction, timeoutSignal ?? signal, resetTimeout),
+                timeoutMs,
+                { abortSignal: signal, deadlineAt },
+              ),
+        );
     const warmSummary = options.warmSummary && bound(options.warmSummary);
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
