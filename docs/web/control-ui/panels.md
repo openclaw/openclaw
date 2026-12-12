@@ -21,8 +21,10 @@ them. Each session remembers its own layout in this browser. For shortcuts, see
 
 On phones, use the **Panels** button. The selected tool fills the conversation area.
 
-- **Details** shows task progress, pull requests, and automations. **Pause all**
-  pauses future runs of every automation you can manage in this session.
+- **Details** shows task progress, pull requests, and automations. On desktop,
+  **Pull requests** shows up to five entries. With nine linked requests, select
+  **Show 4 more** to see all nine or **Show less** to return to five.
+  **Pause all** pauses future runs of every automation you can manage in this session.
   **Resume** restarts only the ones you paused together, until you reload the page.
 - In **Review**, choose **Sync locally** to copy a command that mirrors the
   session's committed changes in a local checkout.

@@ -15,6 +15,13 @@ export type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 
 export function ChatPullRequests(props: ChatPullRequestsProps) {
   const parentPresented = useContext(ContentPresentation);
+  const loadingRows = () => {
+    if (!props.publishedOnly && showWorkRow(props)) {
+      return 1;
+    }
+    const count = chatPullRequestRows(props).length;
+    return props.previewLimit && count > props.previewLimit ? props.previewLimit + 1 : count;
+  };
   const Content = lazy(() => import("./chat-pull-requests-content.tsx"), {
     export: "ChatPullRequestsContent",
   });
@@ -76,13 +83,7 @@ export function ChatPullRequests(props: ChatPullRequestsProps) {
               }
             >
               <div class="chat-prs" role="status" aria-busy="true" aria-label={t("common.loading")}>
-                <Repeat
-                  count={
-                    !props.publishedOnly && showWorkRow(props)
-                      ? 1
-                      : chatPullRequestRows(props).length
-                  }
-                >
+                <Repeat count={loadingRows()}>
                   {() => (
                     <div class="chat-pr chat-pr--compact chat-pr--summary" aria-hidden="true">
                       <span class="skeleton skeleton-line skeleton-line--long" />
