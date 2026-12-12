@@ -11,6 +11,7 @@ import {
 } from "../agents/github-host.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import type { GitHubPublicationRow } from "../state/github-publication-read.types.js";
 import { decodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import { readGitHubPublicationSessionLifecycleInWorker } from "../state/github-publication-session-lifecycles.js";
 import {
@@ -146,7 +147,7 @@ export async function inspectOwnGitHubPullRequest(params: {
   requester: GitHubPublicationRequesterPolicyV2;
   assertCurrent: () => void;
   /** The receipt the caller just completed; the session does not select it until it binds the PR. */
-  published?: PublicationRow;
+  published?: GitHubPublicationRow;
 }): Promise<{
   result: Inspection;
   details: Awaited<ReturnType<typeof readOwnGitHubPullRequest>>["details"];
