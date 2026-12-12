@@ -1,5 +1,7 @@
+import Observation
 import OpenClawKit
 import SwiftUI
+import Synchronization
 import UIKit
 import XCTest
 @testable import OpenClaw
@@ -7,6 +9,29 @@ import XCTest
 
 @MainActor
 final class ChatReaderHistoryRetentionTests: XCTestCase {
+    func testOnlyReadersUsingPinnedHistoryRefreshOnRelease() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let first = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "First")], timestamp: 1)
+        let last = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Last")], timestamp: 2)
+        model.replaceMessages([first, last])
+        let scroll = ChatScrollFollowState()
+        let changes = Mutex(0)
+        func read() -> ChatReaderHistorySnapshot? {
+            withObservationTracking { scroll.pinnedHistory } onChange: { changes.withLock { $0 += 1 } }
+        }
+        XCTAssertNil(read())
+        scroll.pinHistory(from: model)
+        model.replaceMessages([last])
+        scroll.pinHistory(from: model)
+        XCTAssertEqual(read()?.messages.map(\.id), [first.id, last.id])
+        XCTAssertEqual(changes.withLock { $0 }, 0)
+        scroll.releaseHistory()
+        XCTAssertEqual(changes.withLock { $0 }, 1)
+        XCTAssertNil(scroll.pinnedHistory)
+    }
+
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [
