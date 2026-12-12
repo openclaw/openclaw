@@ -4496,6 +4496,21 @@ struct GatewayNodeSessionTests {
     }
 
     @Test
+    func `a snapshot subscriber learns about events lost while loading`() async {
+        let gateway = GatewayNodeSession()
+        let subscription = await gateway.makeServerEventSubscription(bufferingNewest: 1, signalsBufferGaps: true)
+        defer { subscription.cancel() }
+        for sequence in 1...3 {
+            await gateway._test_broadcastServerEvent(
+                EventFrame(type: "event", event: "sessions.changed", seq: sequence))
+        }
+        var iterator = subscription.events.makeAsyncIterator()
+        #expect(await iterator.next()?.event == "seqGap")
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed", seq: 4))
+        #expect(await iterator.next()?.seq == 4)
+    }
+
+    @Test
     func `server event overflow counts only admitted drops until cancellation`() async {
         let gateway = GatewayNodeSession()
         let subscription = await gateway.makeServerEventSubscription(

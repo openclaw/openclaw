@@ -111,7 +111,7 @@ public enum ChatSessionSidebarModel {
     }
 
     /// Mirrors `src/shared/session-activity-timestamp.ts`: metadata is only a legacy fallback.
-    static func activityTimestamp(for session: OpenClawChatSessionEntry) -> Double? {
+    public static func activityTimestamp(for session: OpenClawChatSessionEntry) -> Double? {
         func positive(_ value: Double?) -> Double? {
             value.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         }

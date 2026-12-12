@@ -129,6 +129,7 @@ public actor GatewayNodeSession {
         let continuation: AsyncStream<EventFrame>.Continuation
         /// Filters before buffering so unrelated traffic cannot evict awaited events.
         let matches: @Sendable (EventFrame) -> Bool
+        let signalsBufferGaps: Bool
         var droppedCount = 0
     }
 
@@ -854,8 +855,10 @@ public actor GatewayNodeSession {
         self.makeServerEventSubscription(bufferingNewest: bufferingNewest).events
     }
 
+    /// Snapshot consumers can opt into the same resync signal for local overflow as for wire gaps.
     public func makeServerEventSubscription(
         bufferingNewest: Int = 200,
+        signalsBufferGaps: Bool = false,
         matching: @escaping @Sendable (EventFrame) -> Bool = { _ in true }) -> GatewayServerEventSubscription
     {
         let id = UUID()
@@ -864,7 +867,8 @@ public actor GatewayNodeSession {
             bufferingPolicy: .bufferingNewest(bufferingNewest))
         self.serverEventSubscribers[id] = ServerEventSubscriber(
             continuation: continuation,
-            matches: matching)
+            matches: matching,
+            signalsBufferGaps: signalsBufferGaps)
         continuation.onTermination = { @Sendable _ in
             Task { await session.removeServerEventSubscriber(id) }
         }
@@ -1597,6 +1601,10 @@ extension GatewayNodeSession {
         for (id, subscriber) in self.serverEventSubscribers where subscriber.matches(evt) {
             switch subscriber.continuation.yield(evt) {
             case .dropped:
+                if subscriber.signalsBufferGaps {
+                    subscriber.continuation.yield(
+                        EventFrame(type: "event", event: "seqGap", payload: nil, seq: nil, stateversion: nil))
+                }
                 // Only overflow mutates diagnostics; ordinary delivery does no logging work.
                 if subscriber.droppedCount < Int.max {
                     self.serverEventSubscribers[id]?.droppedCount += 1

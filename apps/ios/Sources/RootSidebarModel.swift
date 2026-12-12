@@ -105,6 +105,7 @@ extension NodeAppModel {
         limit: Int,
         offset: Int = 0,
         search: String? = nil,
+        profileID: String? = nil,
         archived: Bool = false) async throws -> OpenClawChatSessionsListResponse
     {
         let base = OpenClawChatGatewayRequests.sessionsList(
@@ -112,10 +113,16 @@ extension NodeAppModel {
             search: search,
             archived: archived,
             agentID: agentID,
-            offset: offset)
+            offset: offset,
+            configuredAgentsOnly: profileID == nil ? nil : true)
         // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
         var params = base.params
         params["includeDerivedTitles"] = AnyCodable(true)
+        if let profileID {
+            params["profileRelation"] = AnyCodable(["profileId": profileID, "relationship": "owned"])
+            params["sortBy"] = AnyCodable("activity")
+            params["excludeSubagents"] = AnyCodable(true)
+        }
         if limit > 1 { params["ifRowsRevision"] = AnyCodable("") }
         func requestPage(_ params: [String: AnyCodable]) async throws -> OpenClawChatSessionsListResponse {
             try await self.operatorSession.request(
@@ -144,6 +151,44 @@ extension NodeAppModel {
             throw CancellationError()
         }
         return try response.get()
+    }
+
+    var connectedSidebarProfileID: String? {
+        self.connection.operator.connectedInfo?.profileID?.trimmedNonEmpty
+    }
+
+    /// A personal list must never fall back to (or overwrite) a single bot's offline cache.
+    func loadMyChatSessionRoster(search: String? = nil) async throws -> ChatSessionRosterSnapshot {
+        guard let profileID = self.connectedSidebarProfileID else { throw URLError(.userAuthenticationRequired) }
+        let authority = self.operatorAuthorityGeneration
+        guard let gatewayID = self.chatTranscriptCacheGatewayID,
+              let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID)
+        else { throw URLError(.notConnectedToInternet) }
+
+        func page(_ offset: Int) async throws -> OpenClawChatSessionsListResponse {
+            guard authority == self.operatorAuthorityGeneration else { throw CancellationError() }
+            let response = try await self.loadChatSessionRosterPage(
+                route: route,
+                agentID: nil,
+                // Search is substring-based. Allow newer prefix matches before the exact key.
+                limit: search == nil ? RootSidebarModel.sessionLimit : 8,
+                offset: offset,
+                search: search,
+                profileID: profileID)
+            guard authority == self.operatorAuthorityGeneration,
+                  GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID)
+            else { throw CancellationError() }
+            return response
+        }
+        if search != nil {
+            let result = try await page(0)
+            return .init(
+                sessions: result.sessions,
+                isCached: false,
+                totalCount: result.totalCount,
+                isComplete: result.hasMore != true)
+        }
+        return try await ChatSessionRosterSnapshot.collect(fetchPage: page)
     }
 
     func loadChatSessionRoster(
@@ -424,6 +469,68 @@ final class RootSidebarModel {
             query: query,
             sessionRoutingContract: sessionRoutingContract,
             placesFamilies: true)
+    }
+
+    /// Keep snoozed rows in this drawer's private model so its existing clock can wake them.
+    var activePersonalSessions: [OpenClawChatSessionEntry] {
+        let now = self.now
+        return self.sessions.filter {
+            SessionStatusScope.active.includes($0, at: now) && !ChatSessionSidebarModel.isHiddenInternalSession($0.key)
+        }
+    }
+
+    /// Returns false only when a scoped row lookup cannot reconcile the change.
+    func applyPersonalChange(_ change: OpenClawChatSessionsChangedEvent, appModel: NodeAppModel) async -> Bool {
+        guard let key = change.sessionKey?.trimmedNonEmpty else { return false }
+        if CommandCenterTab.isSubagentSessionKey(key) || ChatSessionSidebarModel.isHiddenInternalSession(key) {
+            return true
+        }
+        let index = self.sessions.firstIndex { $0.key == key }
+        if change.reason == "delete" || (change.session?.key == key && change.session?.isArchived == true) {
+            if let index { self.sessions.remove(at: index) }
+            return true
+        }
+
+        let member: OpenClawChatSessionEntry
+        if let index, let row = change.session, row.key == key, row.kind != nil, row.sessionId != nil,
+           row.sessionId == self.sessions[index].sessionId,
+           let projected = ChatSessionSidebarModel.applying(
+               sessionChange: change, to: [self.sessions[index]], activeAgentId: row.agentId)?.first,
+           projected.owner == self.sessions[index].owner, !projected.isArchived
+        {
+            if projected == self.sessions[index] { return true }
+            member = projected
+        } else {
+            // A readable event does not prove ownership. Check only the changed key against the
+            // same personal filter. Never insert a fuzzy match or keep a row pending reassignment.
+            if let index { self.sessions.remove(at: index) }
+            do {
+                let result = try await appModel.loadMyChatSessionRoster(search: key)
+                try Task.checkCancellation()
+                guard let match = result.sessions.first(where: { $0.key == key }) else {
+                    return result.isComplete && result.totalCount == result.sessions.count
+                }
+                guard !match.isArchived, self.sessions.count < ChatSessionRosterSnapshot.maximumSessionCount else {
+                    return false
+                }
+                member = match
+            } catch {
+                return false
+            }
+        }
+        let activity = ChatSessionSidebarModel.activityTimestamp(for: member) ?? 0
+        if let index = self.sessions.firstIndex(where: { $0.key == key }) {
+            if (ChatSessionSidebarModel.activityTimestamp(for: self.sessions[index]) ?? 0) == activity {
+                self.sessions[index] = member
+                return true
+            }
+            self.sessions.remove(at: index)
+        }
+        let position = self.sessions.firstIndex {
+            (ChatSessionSidebarModel.activityTimestamp(for: $0) ?? 0) < activity
+        }
+        self.sessions.insert(member, at: position ?? self.sessions.endIndex)
+        return true
     }
 
     func setSnoozeWakeUpdatesActive(_ active: Bool) {
