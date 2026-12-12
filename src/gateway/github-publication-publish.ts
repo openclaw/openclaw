@@ -286,7 +286,8 @@ export async function publishGitHubWorktree(params: {
   // (a retry, or a repeat request) there is nothing to commit.
   const headMessage = await git(["log", "-1", "--format=%B", headCommit]);
   const content = await prepareGitHubPublicationContent({
-    row,
+    // The default title names the branch this publication pushes, not the local checkout name.
+    row: { ...row, branch: target.branch },
     requesterProfileId: params.requesterProfileId,
     participantDisplayName: params.participantDisplayName,
     storePath: params.storePath,

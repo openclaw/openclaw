@@ -633,7 +633,10 @@ async function fetchCommits(
 }
 
 export async function writeBinding(
-  workspace: PreparationWorkspace,
+  workspace: {
+    owner: Pick<PreparationWorkspace["owner"], "agentId" | "sessionKey">;
+    storePath: string;
+  },
   binding: SessionGitHubPullRequestBinding,
 ) {
   const { owner, storePath } = workspace;

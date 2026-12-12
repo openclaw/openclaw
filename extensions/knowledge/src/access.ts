@@ -33,6 +33,8 @@ export type Principal = { agentId: string; scope: Partition };
  * writer); the store is chosen by membership, never by the caller. */
 export type VaultAccess = Principal & {
   assertCurrent: () => void;
+  signal?: AbortSignal;
+  onWorkerCheck?: () => void;
   activity?: import("./session-activity.js").ActivityOrigin;
 };
 type MemoryAudience = NonNullable<
