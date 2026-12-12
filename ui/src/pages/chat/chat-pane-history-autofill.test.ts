@@ -183,7 +183,7 @@ it("reveals the opening on a fill timeout and leaves the earlier page retryable"
     expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
     expect(pane.history.olderError?.message).toBeTruthy();
     request.mockResolvedValueOnce(page(1, 3, false));
-    expect(await pane.loadOlderMessages()).toBe(true);
+    expect(await pane.loadOlderMessages(false)).toBe(true);
     expect(request.mock.calls.map(([, p]) => p.limit)).toEqual([16, 1000]);
   } finally {
     vi.useRealTimers();
