@@ -440,11 +440,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
                 !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name),
           );
       }
-      if (!catalogChanged && pin(tools, false) === tools) {
-        return false;
+      if (catalogChanged || pin(tools, false) !== tools) {
+        await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
       }
-      await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
-      return true;
     },
     applyPromptToolPolicy: (allowedNames: ReadonlySet<string>) => {
       if (!current.toolSearch.catalogRegistered) {

@@ -220,6 +220,13 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     sessionPreparation.assertCurrent();
     return usageRanking;
   };
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+  const toolPolicyDigest = resolveSessionToolPolicyDigest(
+    attempt.config,
+    sessionAgentId,
+    readRunOperatorAuthority(attempt)?.participationCeiling,
+    attempt.toolBindings,
+  );
   const history = measureEmbeddedAgentPreparation(
     "attempt.history",
     () =>
@@ -246,7 +253,34 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
     const sessionPromptState = promptStateLease.state;
-    await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
+    const { sessionManager } = prepared;
+    await prepareUsageRanking(sessionManager, sessionPromptState);
+    if (usesSystemPromptSeries) {
+      beginSessionSystemPrompt(sessionPromptState);
+      await input.toolCatalog.installToolListingPin(
+        (tools, refresh) =>
+          prepareSessionPublicationToolListing({
+            state: sessionPromptState,
+            routeKey: promptRouteKey,
+            toolPolicy: toolPolicyDigest,
+            getEntries: () => sessionManager[sessionManagerReadTranscriptBranch](),
+            historyBoundaryCount: sessionManager.getBoundaryCount(),
+            tools,
+            refresh,
+          }),
+        () =>
+          forkPin
+            ? forkPin.tools
+            : readSessionPinnedTools({
+                state: sessionPromptState,
+                routeKey: promptRouteKey,
+                toolPolicy: toolPolicyDigest,
+                entries: sessionManager[sessionManagerReadTranscriptBranch](),
+                historyBoundaryCount: sessionManager.getBoundaryCount(),
+                requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+              }),
+      );
+    }
     return { prepared, sessionPromptState };
   });
   const [{ prepared: preparedSessionManager, sessionPromptState }, systemPrompt] =
@@ -259,8 +293,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     ] as const);
   const { isOpenAIResponsesApi, preparedUserTurnMessage, sessionManager, transcriptPolicy } =
     preparedSessionManager;
-  const { systemPromptReport } = systemPrompt;
-  let systemPromptText = systemPrompt.systemPromptText;
+  const { systemPromptReport, systemPromptText } = systemPrompt;
   // Retire old overrides before new carriers without checkpointing unadmitted notices.
   const retireSystemPromptUpdates = () =>
     sessionLock.withOwnedTranscriptWrite(() =>
@@ -271,49 +304,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         );
       }),
     );
-  if (usesSystemPromptSeries) {
-    beginSessionSystemPrompt(sessionPromptState);
-  }
-  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
-  const toolPolicyDigest = resolveSessionToolPolicyDigest(
-    attempt.config,
-    sessionAgentId,
-    readRunOperatorAuthority(attempt)?.participationCeiling,
-    attempt.toolBindings,
-  );
-  if (usesSystemPromptSeries) {
-    const changed = await input.toolCatalog.installToolListingPin(
-      (tools, refresh) =>
-        prepareSessionPublicationToolListing({
-          state: sessionPromptState,
-          routeKey: promptRouteKey,
-          toolPolicy: toolPolicyDigest,
-          getEntries: () => sessionManager[sessionManagerReadTranscriptBranch](),
-          historyBoundaryCount: sessionManager.getBoundaryCount(),
-          tools,
-          refresh,
-        }),
-      () =>
-        forkPin
-          ? forkPin.tools
-          : readSessionPinnedTools({
-              state: sessionPromptState,
-              routeKey: promptRouteKey,
-              toolPolicy: toolPolicyDigest,
-              entries: sessionManager[sessionManagerReadTranscriptBranch](),
-              historyBoundaryCount: sessionManager.getBoundaryCount(),
-              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-            }),
-    );
-    if (changed) {
-      const prepare = systemPrompt.prepareToolPrompt;
-      if (!prepare) {
-        throw new Error("Restoring a session tool listing requires prompt preparation support.");
-      }
-      const refresh = await prepare(effectiveTools);
-      systemPromptText = refresh(systemPromptText);
-    }
-  }
   const effectiveToolCount = effectiveTools.length;
   let freshSystemPrompt = systemPromptText;
   let projectedSystemPrompt: string | undefined;
