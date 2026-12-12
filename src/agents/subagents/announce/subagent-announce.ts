@@ -423,8 +423,13 @@ async function runSubagentAnnounceFlowBound(
       shouldDeleteChildSession = false;
       return "election_unresolved";
     }
-    continuationCoordinated = true;
-    params.onContinuationElectionResolved?.();
+    if (continuation.bracketElectionResolved) {
+      continuationCoordinated = true;
+      params.onContinuationElectionResolved?.();
+    } else if (params.hasPendingContinuationElection) {
+      shouldDeleteChildSession = false;
+      return "election_unresolved";
+    }
     if (
       continuation.originDelegateFlowStatus === "queued" ||
       continuation.originDelegateFlowStatus === "running" ||

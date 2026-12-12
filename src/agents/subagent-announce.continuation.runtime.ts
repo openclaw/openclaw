@@ -236,6 +236,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   isContinuationChainDelegate: boolean;
   ownerAgentId: string;
   originDelegateFlowStatus?: OriginDelegateFlowStatus;
+  bracketElectionResolved?: boolean;
   bracketElectionUnresolved?: boolean;
 }> {
   const ownerSession = createContinuationOwnerSessionLoader(
@@ -323,6 +324,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   let bracketReserved = false;
   let bracketDrainArmed = false;
   let originDelegateFlowStatus: OriginDelegateFlowStatus | undefined;
+  let bracketElectionResolved = false;
   let bracketElectionUnresolved = false;
   if (continuationResult.signal?.kind === "work") {
     findings = findingsWithoutSignal;
@@ -384,6 +386,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       originDelegateFlowStatus = election.record.status;
       bracketReserved = election.record.status === "succeeded";
       bracketDrainArmed = true;
+      bracketElectionResolved = true;
     } else if (election.kind === "quarantined") {
       let quarantine = election.record;
       if (!quarantine) {
@@ -407,6 +410,11 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
             `[continuation:bracket-election-quarantine-failed] run=${params.childRunId} session=${params.childSessionKey} bracketRecordId=${bracketRecordId} error=${String(error)}`,
           );
         }
+      }
+      if (quarantine) {
+        bracketElectionResolved = true;
+      } else {
+        bracketElectionUnresolved = true;
       }
       // A pending ambiguous row may be this bracket: hold the completion as for an elected one.
       originDelegateFlowStatus = (
@@ -453,6 +461,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
           ),
         );
       }
+      bracketElectionResolved = true;
     } else {
       const childChainHop = parseContinuationChainHop(params.task) ?? 0;
       const nextChainHop = childChainHop + 1;
@@ -468,6 +477,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
             ? `[subagent-chain-hop] Chain length ${nextChainHop} > ${config.maxChainLength}, rejecting hop from ${params.childSessionKey}`
             : `[subagent-chain-hop] Cost cap exceeded (${parentChainTokens} > ${config.costCapTokens}), rejecting hop from ${params.childSessionKey}`,
         );
+        bracketElectionResolved = true;
       } else if (
         await rejectOwnedCrossSessionTargeting({
           crossSessionTargeting: config.crossSessionTargeting,
@@ -486,6 +496,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
         })
       ) {
         // Policy rejection already emitted its visible outcome; no flow is admitted.
+        bracketElectionResolved = true;
       } else {
         const admitted = await enqueuePendingDelegate(params.childSessionKey, bracketIntent, {
           recordId: bracketRecordId,
@@ -525,6 +536,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
             bracketDrainArmed = true;
           }
         }
+        bracketElectionResolved = true;
       }
     }
   }
@@ -789,6 +801,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     isContinuationChainDelegate: isChain,
     ownerAgentId: childOwnerAgentId,
     ...(originDelegateFlowStatus ? { originDelegateFlowStatus } : {}),
+    ...(bracketElectionResolved ? { bracketElectionResolved: true } : {}),
     ...(bracketElectionUnresolved ? { bracketElectionUnresolved: true } : {}),
   };
 }
