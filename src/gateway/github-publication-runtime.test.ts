@@ -35,6 +35,26 @@ import {
 } from "./github-shared-publication.test-support.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
+async function recoveryCoordinator(
+  placements: ReturnType<typeof createWorkerSessionPlacementStore>,
+  processRequest: (id: string) => Promise<void>,
+) {
+  const { createGitHubPublicationCoordinatorMethods } =
+    await import("./github-publication-coordinator-methods.js");
+  return createGitHubPublicationCoordinatorMethods({
+    placements,
+    assertCurrent: vi.fn(),
+    requestForClaimV2: vi.fn(),
+    recordRequestingRun: vi.fn(),
+    signal: new AbortController().signal,
+    getCommittedRuntimeConfig: () => ({}),
+    processRow: async (row) => {
+      await processRequest(row.request_id);
+      return projectGitHubPublicationResult(row);
+    },
+  });
+}
+
 function createRecoveryRuntime(
   warn = vi.fn(),
   placements = withEngineStoreAdmission(() =>
@@ -193,24 +213,13 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     ]);
     const second = Promise.withResolvers<void>();
     const starts: string[] = [];
-    const { createGitHubPublicationCoordinatorMethods } =
-      await import("./github-publication-coordinator-methods.js");
-    const coordinator = createGitHubPublicationCoordinatorMethods({
-      placements,
-      assertCurrent: vi.fn(),
-      requestForClaimV2: vi.fn(),
-      recordRequestingRun: vi.fn(),
-      signal: new AbortController().signal,
-      getCommittedRuntimeConfig: () => ({}),
-      processRow: async (row) => {
-        starts.push(row.request_id);
-        if (row.request_id === "a1") {
-          await gate.promise;
-        } else if (row.request_id === "b1") {
-          await second.promise;
-        }
-        return projectGitHubPublicationResult(row);
-      },
+    const coordinator = await recoveryCoordinator(placements, async (id) => {
+      starts.push(id);
+      if (id === "a1") {
+        await gate.promise;
+      } else if (id === "b1") {
+        await second.promise;
+      }
     });
     const sweep = coordinator.resumeSessionRequests();
     try {
@@ -225,6 +234,57 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
       await sweep;
     }
     expect(starts).toEqual(["a1", "b1", "c1", "a2"]);
+  });
+
+  it("keeps ownership when an older sweep reaches a worktree already draining", async () => {
+    const placements = withEngineStoreAdmission(() =>
+      createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
+    );
+    const ids = ["a", "b", "c1", "d", "e", "c2"];
+    const rows = withEngineStoreAdmission(() =>
+      ids.map((id, i) =>
+        insertSharedWorktreeReceipt(id, { worktreeId: id.charAt(0), createdAtMs: 1000 + i }),
+      ),
+    );
+    vi.spyOn(publicationStore, "listSharedGitHubPublicationsAsync")
+      .mockResolvedValueOnce(rows.slice(0, 1))
+      .mockResolvedValueOnce(rows.slice(0, 3))
+      .mockResolvedValueOnce(rows.slice(1))
+      .mockResolvedValueOnce(rows.slice(3));
+    const gates = new Map(ids.map((id) => [id, Promise.withResolvers<void>()]));
+    const active = new Set<string>();
+    const starts: string[] = [];
+    const coordinator = await recoveryCoordinator(placements, async (id) => {
+      starts.push(id);
+      active.add(id);
+      await gates.get(id)?.promise;
+      active.delete(id);
+    });
+    const sweeps: Promise<void>[] = [];
+    const start = async (id: string) => {
+      sweeps.push(coordinator.resumeSessionRequests());
+      await vi.waitFor(() => expect(active.has(id)).toBe(true), { timeout: 5000 });
+    };
+    try {
+      await start("a");
+      await start("b");
+      gates.get("a")?.resolve();
+      await sweeps[0];
+      await start("c1");
+      gates.get("b")?.resolve();
+      await setImmediate();
+      gates.get("c1")?.resolve();
+      await sweeps[1];
+      await start("d");
+      expect([...active]).toEqual(["c2", "d"]);
+      expect(starts).toEqual(["a", "b", "c1", "c2", "d"]);
+    } finally {
+      for (const gate of gates.values()) {
+        gate.resolve();
+      }
+      await Promise.all(sweeps);
+    }
+    expect(starts).toEqual(["a", "b", "c1", "c2", "d", "e"]);
   });
 
   it("reads pending queues serially once during empty startup and still reads unreported results", async () => {

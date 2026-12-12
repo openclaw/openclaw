@@ -105,9 +105,9 @@ export function createGitHubPublicationCoordinatorMethods(params: {
 }) {
   const { processRow } = params;
   const recoveryLimit = 2;
-  const recovering = new Set<string>();
+  const recovering = new Map<string, Map<string, PublicationRow[]>>();
   const warned = new LruCache<string>(128);
-  let scanning = false;
+  let scanning: Set<string> | undefined;
   const requestForSession = async (
     input: GitHubPublicationSessionRequestV2,
   ): Promise<SessionGitHubPublicationResult> => {
@@ -280,8 +280,8 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       if (scanning || recovering.size >= recoveryLimit || paused()) {
         return;
       }
-      scanning = true;
-      const busy = new Set(recovering);
+      const busy = new Set(recovering.keys());
+      scanning = busy;
       const queues = new Map<string, PublicationRow[]>();
       try {
         const rows = await listSharedGitHubPublicationsAsync({
@@ -312,13 +312,19 @@ export function createGitHubPublicationCoordinatorMethods(params: {
           queues.set(row.worktree_id, queue);
         }
       } finally {
-        scanning = false;
+        scanning = undefined;
       }
       const failures: Error[] = [];
       const pending = queues.entries();
       const drain = async () => {
         for (const [worktree, queue] of pending) {
-          recovering.add(worktree);
+          // Claim only at dispatch. Invalidate competing snapshots even if this
+          // queue finishes before an older iterator reaches the same worktree.
+          scanning?.add(worktree);
+          for (const other of recovering.values()) {
+            other.delete(worktree);
+          }
+          recovering.set(worktree, queues);
           try {
             for (const row of queue) {
               if (paused()) {
