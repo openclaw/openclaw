@@ -53,13 +53,18 @@ When the user explicitly asks for a skill, search skills instead of plugins:
 openclaw skills search "postgres backups"
 ```
 
-Install when the user asks. Verify the selected skill first and report the result.
+Use the full reference from the selected search result (`installRef` in JSON).
+Different publishers can use the same slug. Verify the selection and report
+the result before installing. Install only when the user asks.
 
 ```bash
-openclaw skills verify my-skill
-openclaw skills install my-skill
-openclaw skills install my-skill --version 1.2.3
+openclaw skills verify @owner/my-skill
+openclaw skills install @owner/my-skill
 ```
+
+To pin a ClawHub release, specify the requested version on both commands
+(for example, `--version 1.2.3`).
+For a `skills-sh:` result, keep the reference as shown and omit `--version`.
 
 ## Discover and add Templates
 
@@ -97,7 +102,7 @@ or `CLAW.md` path, or a ClawHub Template reference (`@publisher/slug`). See
 ```bash
 openclaw skills list
 openclaw skills check
-openclaw skills update my-skill
+openclaw skills update @owner/my-skill
 openclaw skills update --all
 ```
 
