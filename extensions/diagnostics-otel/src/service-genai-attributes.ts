@@ -86,16 +86,31 @@ export function assignModelCallUsageAttrs(
   if (!usage) {
     return;
   }
+  const fiveMinutes = asNonNegativeFiniteNumber(usage.cacheWrite5m);
+  const oneHour = asNonNegativeFiniteNumber(usage.cacheWrite1h);
+  const ttlWrites =
+    fiveMinutes === undefined && oneHour === undefined
+      ? undefined
+      : (fiveMinutes ?? 0) + (oneHour ?? 0);
   let promptTokens = asNonNegativeFiniteNumber(usage.promptTokens);
   if (promptTokens === undefined) {
     const input = asNonNegativeFiniteNumber(usage.input);
     const cacheRead = asNonNegativeFiniteNumber(usage.cacheRead);
     const cacheWrite = asNonNegativeFiniteNumber(usage.cacheWrite);
     if (input !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
-      promptTokens = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+      promptTokens = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? ttlWrites ?? 0);
     }
   }
-  assignModelUsageAttrs(attrs, usage, promptTokens);
+  let totalTokens: number | undefined;
+  if (ttlWrites !== undefined) {
+    totalTokens = asNonNegativeFiniteNumber(usage.total);
+    if (totalTokens === undefined && ttlWrites > 0 && promptTokens !== undefined) {
+      const output =
+        asNonNegativeFiniteNumber(usage.output) ?? asNonNegativeFiniteNumber(usage.reasoningTokens);
+      totalTokens = promptTokens + (output ?? 0);
+    }
+  }
+  assignModelUsageAttrs(attrs, usage, promptTokens, totalTokens);
 }
 
 export function assignModelResponseUsageAttrs(
@@ -109,6 +124,7 @@ function assignModelUsageAttrs(
   attrs: Record<string, string | number | boolean>,
   usage: ModelCallLifecycleDiagnosticEvent["usage"],
   promptTokens: number | undefined,
+  totalTokens?: number,
 ): void {
   if (!usage) {
     return;
@@ -123,13 +139,11 @@ function assignModelUsageAttrs(
     ["openclaw.model_call.usage.reasoning_output_tokens", usage.reasoningTokens],
     ["openclaw.model_call.usage.prompt_tokens", promptTokens],
     ["openclaw.model_call.usage.total_tokens", usage.total],
+    ["gen_ai.usage.total_tokens", totalTokens],
     ["gen_ai.usage.input_tokens", promptTokens],
     ["gen_ai.usage.output_tokens", usage.output],
     ["gen_ai.usage.cache_read.input_tokens", usage.cacheRead],
     ["gen_ai.usage.cache_creation.input_tokens", usage.cacheWrite],
-    // Anthropic splits cache writes by TTL; the OTel GenAI conventions define no TTL attributes, so these keys extend the generic cache-write sub-namespace
-    // with the provider-reported breakdown. Consumers that recognize the dotted breakdown price each bucket at its own rate and reduce the combined key to
-    // its unattributed remainder; consumers that do not keep the breakdown as unpriced extras while the combined total prices exactly once.
     ["gen_ai.usage.cache_creation.5m_input_tokens", usage.cacheWrite5m],
     ["gen_ai.usage.cache_creation.1h_input_tokens", usage.cacheWrite1h],
   ] as const) {
