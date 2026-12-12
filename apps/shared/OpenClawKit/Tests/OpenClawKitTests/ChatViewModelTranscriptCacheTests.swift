@@ -32,16 +32,19 @@ private func historyPayload(
 private actor TestTranscriptCache: OpenClawChatTranscriptCache {
     private var transcripts: [String: [OpenClawChatMessage]]
     private var sessions: [OpenClawChatSessionEntry]
+    private let transcriptGate: OutboxTestGate?
     private let loadSessionsHook: (@Sendable () async -> Void)?
     private(set) var storedTranscripts: [[OpenClawChatMessage]] = []
 
     init(
         transcripts: [String: [OpenClawChatMessage]] = [:],
         sessions: [OpenClawChatSessionEntry] = [],
+        transcriptGate: OutboxTestGate? = nil,
         loadSessionsHook: (@Sendable () async -> Void)? = nil)
     {
         self.transcripts = transcripts
         self.sessions = sessions
+        self.transcriptGate = transcriptGate
         self.loadSessionsHook = loadSessionsHook
     }
 
@@ -56,7 +59,8 @@ private actor TestTranscriptCache: OpenClawChatTranscriptCache {
     }
 
     func loadTranscript(sessionKey: String) async -> [OpenClawChatMessage] {
-        self.transcripts[sessionKey] ?? []
+        await self.transcriptGate?.wait()
+        return self.transcripts[sessionKey] ?? []
     }
 
     func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
@@ -381,6 +385,42 @@ struct ChatViewModelTranscriptCacheTests {
         #expect(await MainActor.run { vm.sessionId == "sess-live" })
         #expect(await visibleTexts(vm) == ["cached question", "live answer", "newer turn"])
         #expect(await MainActor.run { !vm.isShowingCachedTranscript })
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `offline history arriving after the outbox preserves queued turns`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date().timeIntervalSince1970
+        let first = outboxCommand(id: "first", text: "Question", createdAt: now)
+        let second = outboxCommand(id: "second", text: "Next", createdAt: now + 1)
+        try #require(await store.enqueueCommand(first))
+        try #require(await store.enqueueCommand(second))
+        let gate = OutboxTestGate()
+        let cache = TestTranscriptCache(transcripts: [
+            "main": [
+                cacheMessage(role: "user", text: first.text, timestamp: 1000, idempotencyKey: "first:user"),
+                cacheMessage(role: "assistant", text: "Answer", timestamp: 2000),
+            ],
+        ], transcriptGate: gate)
+        let vm = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: false),
+            outbox: store,
+            transcriptCache: cache,
+            activeAgentID: nil,
+            sessionRoutingContract: nil)
+        defer { vm.detachTransport() }
+        vm.load()
+        try await waitForOutboxState { vm.hasRestoredOutboxMessages }
+        let pendingIDs = vm.messages.map(\.id)
+        await gate.release()
+        await vm.transcriptCacheReadTask?.value
+        await vm.bootstrapTask?.value
+        #expect(vm.isShowingCachedTranscript)
+        #expect(await visibleTexts(vm) == ["Question", "Answer", "Next"])
+        #expect(vm.messages.filter { $0.role == "user" }.map(\.id) == pendingIDs)
+        #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.queued, .queued])
+        #expect(await store.loadCommands().map(\.id) == [first.id, second.id])
     }
 
     @Test func `offline cold open keeps cached transcript browsable`() async throws {

@@ -297,7 +297,7 @@ extension OpenClawChatViewModel {
                 }
             }
         }
-        guard !transcriptAlreadyRead, messages.isEmpty, !hasAppliedLiveHistory else { return }
+        guard !transcriptAlreadyRead, self.canPaintCachedTranscript else { return }
         let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
         self.transcriptCacheReadTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard !Task.isCancelled else { return }
@@ -312,9 +312,21 @@ extension OpenClawChatViewModel {
         self.transcriptCacheReadTask = nil
     }
 
+    private var canPaintCachedTranscript: Bool {
+        !self.hasAppliedLiveHistory && self.messages.allSatisfy { self.outboxCommandIDsByMessageID[$0.id] != nil }
+    }
+
     func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
-        guard self.isCurrentSession(session), !self.hasAppliedLiveHistory, self.messages.isEmpty else { return }
-        self.replaceMessages(cached)
+        guard self.isCurrentSession(session), self.canPaintCachedTranscript else { return }
+        var restored = cached
+        for pending in self.messages {
+            if let key = pending.idempotencyKey, let index = cached.firstIndex(where: { $0.idempotencyKey == key }) {
+                restored[index] = Self.adoptingCanonicalMessage(cached[index], over: pending)
+            } else {
+                restored.append(pending)
+            }
+        }
+        self.replaceMessages(restored)
         self.isShowingCachedTranscript = true
     }
 
