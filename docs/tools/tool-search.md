@@ -323,6 +323,9 @@ automatically on its next turn. Its old names cannot be rebound to MCP operation
 whose identity was never recorded. Those calls report that the tool is unavailable;
 use Tool Search and the current exact catalog ID instead. Conversation history is
 unchanged and no reset is required. The first turn may miss the provider's prompt cache once.
+A route, tool policy, or requester change still builds a fresh listing. If a
+current MCP operation collides with an unverified saved name, use its exact
+catalog ID; the old tool descriptions and schemas are not carried forward.
 
 When the catalog contains deferred MCP tools, the system prompt's deferred-tool
 section ends with a directory of them. The `tool_search` definition never

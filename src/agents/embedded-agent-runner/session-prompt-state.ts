@@ -295,6 +295,16 @@ export function readSessionPinnedTools(
   return known?.tools;
 }
 
+export function readUnverifiedSessionToolNames(
+  params: Pick<ToolSurfaceInput, "entries" | "historyBoundaryCount" | "state">,
+): string[] | undefined {
+  const pin = readToolSurfaceCheckpoint(params.entries);
+  if (!pin || pin.historyId !== resolvePromptHistoryId(params)) {
+    return undefined;
+  }
+  return pin.tools.filter((tool) => tool.mcpIdentity === undefined).map((tool) => tool.name);
+}
+
 /** Discovery refreshes execution, not an established series' publication definition. */
 export function prepareSessionPublicationToolListing(
   params: Omit<ToolSurfaceInput, "entries"> & {
@@ -387,7 +397,11 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
  * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
  */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { sessionId?: string; requesterMcpListingKey?: string },
+  params: ToolSurfaceInput & {
+    sessionId?: string;
+    requesterMcpListingKey?: string;
+    legacyRefusalAliases?: ReadonlySet<string>;
+  },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
   // A turn without a requester has no new account observation. Keep declarations, not executors.
@@ -418,8 +432,18 @@ export function prepareSessionToolSurface(
   }
   if (!pinned || pinned.some((tool) => tool.mcpIdentity === undefined)) {
     const legacy = pinned;
-    const reserved = new Set(legacy?.map((tool) => tool.name));
+    const refusals = legacy
+      ? []
+      : Array.from(params.legacyRefusalAliases ?? [], (name): ToolDefinition => ({
+          name,
+          description:
+            "This saved tool name is no longer available. Use Tool Search to find the current tool.",
+          parameters: { type: "object", properties: {} },
+          mcpIdentity: null,
+        }));
+    const reserved = new Set((legacy ?? refusals).map((tool) => tool.name));
     pinned = [
+      ...refusals,
       ...(legacy?.map((definition) => {
         const current = built.get(definition.name);
         return definition.mcpIdentity !== undefined

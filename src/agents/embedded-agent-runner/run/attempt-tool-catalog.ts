@@ -66,10 +66,22 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
   let readToolPin: (() => readonly SessionToolDefinition[] | undefined) | undefined;
+  let readUnverifiedNames: (() => readonly string[] | undefined) | undefined;
+  let legacyRefusalAliases: ReadonlySet<string> | undefined;
   const restorePinPlacement = (tools: AnyAgentTool[]) => {
     const definitions = readToolPin?.();
     let names: Set<string> | undefined;
     let aliases: Set<string> | undefined;
+    const unverified = definitions ? undefined : readUnverifiedNames?.();
+    if (unverified?.length) {
+      const oldNames = new Set(unverified);
+      for (const tool of tools) {
+        if (oldNames.has(tool.name) && getPluginToolMeta(tool)?.mcp) {
+          (aliases ??= new Set()).add(tool.name);
+        }
+      }
+    }
+    legacyRefusalAliases = unverified?.length ? aliases : undefined;
     if (definitions) {
       names = new Set();
       let available: ReturnType<typeof indexSessionTools> | undefined;
@@ -414,9 +426,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     installToolListingPin: async (
       pin: NonNullable<typeof pinToolListing>,
       readPinnedTools?: () => readonly SessionToolDefinition[] | undefined,
+      readLegacyNames?: () => readonly string[] | undefined,
     ) => {
       pinToolListing = pin;
       readToolPin = readPinnedTools;
+      readUnverifiedNames = readLegacyNames;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       let catalogChanged = false;
       if (catalogRef?.current) {
@@ -452,6 +466,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
       }
     },
+    readLegacyRefusalAliases: () => legacyRefusalAliases,
     applyPromptToolPolicy: (allowedNames: ReadonlySet<string>) => {
       if (!current.toolSearch.catalogRegistered) {
         finalizeAgentToolAvailability(current.effectiveTools, {

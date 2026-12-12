@@ -297,6 +297,7 @@ function createFixture() {
     },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
+      readLegacyRefusalAliases: () => undefined,
       effectiveTools: [],
       toolSearchRunPlan: { replayAllowedToolNames: new Set(["read"]) },
     },

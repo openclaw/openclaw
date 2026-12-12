@@ -33,6 +33,7 @@ import {
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
   readSessionPinnedTools,
+  readUnverifiedSessionToolNames,
 } from "../session-prompt-state.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -232,9 +233,19 @@ async function plan(
   }
 }
 
-const mcpPinModes = ["default", "selectors", "suffix", "legacy"];
+const mcpPinModes = [
+  "default",
+  "selectors",
+  "suffix",
+  "legacy",
+  "legacy-route",
+  "legacy-policy",
+  "legacy-requester",
+];
 it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
+  const legacy = mode.startsWith("legacy");
+  const rebuilt = legacy && mode !== "legacy";
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
     buildBundleMcpToolsFromCatalog({
@@ -266,10 +277,14 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         : undefined,
   };
   let entries: SessionEntry[] = [];
+  let routeKey = "mcp-alias-pin";
+  let toolPolicy = "same-policy";
+  let requesterMcpListingKey = mode === "legacy-requester" ? "original-requester" : undefined;
   const pinInput = () => ({
     entries,
-    routeKey: "mcp-alias-pin",
-    toolPolicy: "same-policy",
+    routeKey,
+    toolPolicy,
+    requesterMcpListingKey,
     state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
   });
   const assertCalls = async (listed: AnyAgentTool[], live: Set<string>, available: boolean) => {
@@ -323,7 +338,7 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         await manager.appendCustomEntryAsync(type, data);
       });
       entries = manager.getBranch();
-      if (mode === "legacy") {
+      if (legacy) {
         const checkpoint = entries.findLast((entry) => entry.type === "custom");
         if (checkpoint?.type !== "custom") {
           throw new Error("Missing saved tool checkpoint");
@@ -331,7 +346,12 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         const data = checkpoint.data as { tools: Array<{ mcpIdentity?: string | null }> };
         await manager.appendCustomEntryAsync("openclaw.system-prompt", {
           ...data,
-          tools: data.tools.map(({ mcpIdentity: _identity, ...definition }) => definition),
+          tools: [
+            ...data.tools.map(({ mcpIdentity: _identity, ...definition }) => definition),
+            ...(rebuilt
+              ? [{ name: "old_scope_only", description: "Old scope", parameters: {} }]
+              : []),
+          ],
         });
         entries = manager.getBranch();
       }
@@ -342,6 +362,9 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
       }
     },
   });
+  routeKey = mode === "legacy-route" ? "changed-route" : routeKey;
+  toolPolicy = mode === "legacy-policy" ? "changed-policy" : toolPolicy;
+  requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
   for (const [tools, originalAvailable] of [
     [both, true],
     [buildMcp("weather-probe"), false],
@@ -357,13 +380,25 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
         await catalog.installToolListingPin(
           (listing) => listing,
           () => readSessionPinnedTools(pin),
+          () => readUnverifiedSessionToolNames(pin),
         );
+        const listed = prepareSessionToolSurface({
+          ...pin,
+          tools: catalog.effectiveTools,
+          legacyRefusalAliases: catalog.readLegacyRefusalAliases(),
+        });
+        if (rebuilt) {
+          expect(listed.map((definition) => definition.name)).not.toContain("old_scope_only");
+          expect(listed.find((definition) => definition.name === alias)?.description).toContain(
+            "saved tool name is no longer available",
+          );
+        }
         await assertCalls(
-          prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools }),
+          listed,
           catalog.toolSearchRunPlan.liveAllowedToolNames,
-          originalAvailable && mode !== "legacy",
+          originalAvailable && !legacy,
         );
-        if (mode === "legacy") {
+        if (legacy) {
           prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
           await persistSessionSystemPrompt(pin.state, async (type, data) => {
             await manager.appendCustomEntryAsync(type, data);

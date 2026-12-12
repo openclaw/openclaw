@@ -40,6 +40,7 @@ import {
   prepareSessionToolSurface,
   prepareSessionPublicationToolListing,
   readSessionPinnedTools,
+  readUnverifiedSessionToolNames,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
@@ -279,6 +280,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
                 historyBoundaryCount: sessionManager.getBoundaryCount(),
                 requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
               }),
+        forkPin
+          ? undefined
+          : () =>
+              readUnverifiedSessionToolNames({
+                state: sessionPromptState,
+                entries: sessionManager[sessionManagerReadTranscriptBranch](),
+                historyBoundaryCount: sessionManager.getBoundaryCount(),
+              }),
       );
     }
     return { prepared, sessionPromptState };
@@ -404,6 +413,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
           requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+          legacyRefusalAliases: input.toolCatalog.readLegacyRefusalAliases(),
           sessionId: attempt.sessionId,
         });
         if (sessionPromptState.pendingToolSurface !== pending) {
