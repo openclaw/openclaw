@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { assertGoalStartTarget } from "./goals-transitions.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -143,6 +144,10 @@ export function createSessionActorMemoryMessages(
     const relocating = promoted && input.custody?.relocation !== undefined;
     const acceptedMessage =
       usesCustody && facts ? parseSessionPendingInputMessage(facts.messageJson) : undefined;
+    const intent = acceptedMessage?.__openclaw?.chatSendIntent;
+    if (!promoted && intent) {
+      assertGoalStartTarget(entry.goal, intent.expectedCompletedGoal);
+    }
     const existing = findByKey(input);
     const byId = state.events.find(
       ({ event }) =>

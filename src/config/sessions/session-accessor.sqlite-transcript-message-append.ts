@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { assertGoalStartTarget } from "./goals-transitions.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -353,11 +354,15 @@ export function appendTranscriptMessageInTransaction<TMessage>(
   // Accepted input already owns its hook and normalization decision. A host-prepared
   // candidate must never replace those bytes during promotion or terminal replay.
   const storagePreparation = pending ? undefined : preparedMessage;
-  if (
-    pending &&
-    readSessionEntryRow(database, resolved.sessionKey)?.entry.sessionId !== resolved.sessionId
-  ) {
-    throw new Error("Pending input session changed before transcript promotion");
+  if (pending) {
+    const entry = readSessionEntryRow(database, resolved.sessionKey)?.entry;
+    if (!entry || entry.sessionId !== resolved.sessionId) {
+      throw new Error("Pending input session changed before transcript promotion");
+    }
+    const intent = pending.message.__openclaw?.chatSendIntent;
+    if (!pending.alreadyPromoted && intent) {
+      assertGoalStartTarget(entry.goal, intent.expectedCompletedGoal);
+    }
   }
   const serializeForStorage = (message: TMessage): TMessage =>
     storagePreparation?.persistedMessage ?? sanitizeTranscriptMessageForStorage(message);
