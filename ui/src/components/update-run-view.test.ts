@@ -257,7 +257,7 @@ it("follows run output on opening and updates, preserving scrollback until a new
   const disclosure = element.querySelector<HTMLDetailsElement>(".update-run-view__step-list")!;
   const list = find(".update-run-view__step-scroll")!;
   const streams = [list, find(".update-run-view__details")!];
-  expect(streams[1]!.textContent).toBe("No step details recorded yet.");
+  expect(streams[1]!.textContent).toBe("Still running. This step has not recorded any output.");
   const scrollTo = (expected: number, next: number) => {
     for (const stream of streams) {
       expect(stream.scrollTop).toBe(expected);
@@ -314,6 +314,56 @@ it.each([
   });
   expect(find('[data-oracle="version"]')?.getAttribute("data-state")).toBe(state);
   expect(text('[aria-label="Update report"]')).toContain("restart-revision-unavailable");
+});
+
+it("names a silent Git build and shows how long it has been running", () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const startedAtMs = 1_000_000 - 331_500;
+  const { element, output, summary } = mount({
+    target: { kind: "git", sha: "target" },
+    steps: [
+      makeStep("requested"),
+      { step: "staging", status: "in_progress", startedAtMs: startedAtMs - 45_000 },
+      makeStep("prepare:worktree"),
+      makeStep("prepare:install"),
+      { step: "prepare:build", status: "in_progress", startedAtMs },
+    ],
+  });
+  vi.advanceTimersByTime(1000);
+  flush();
+  expect(summary()).toContain("Building OpenClaw");
+  expect(output()).toBe("Running for 5m 32s. This step has not recorded any output.");
+  expect(element.querySelector('[data-step="prepare:build"]')?.getAttribute("aria-label")).toBe(
+    "Building OpenClaw: In progress",
+  );
+  expect(element.querySelector('[data-step="prepare:build"]')?.textContent).toContain(
+    "In progress · 5m 32s",
+  );
+  expect(element.querySelector('[data-step="prepare:worktree"]')?.textContent).toContain(
+    "Checking out the selected revision",
+  );
+  expect(element.querySelector('[data-step="staging"]')?.textContent).toContain(
+    "In progress · 6m 17s",
+  );
+});
+
+it("says the restart is only scheduled while the same Gateway connection still serves", () => {
+  const { element, text, update, setConnected } = mount({ phase: "staging" });
+  const restartLabel = () =>
+    element
+      .querySelector('.update-run-view__phases [data-step="restarting"]')
+      ?.getAttribute("aria-label");
+  update({ phase: "restarting", steps: [makeStep("restarting", "in_progress")] });
+  expect(text("h3")).toBe("Restart scheduled · the Gateway is still running");
+  expect(restartLabel()).toBe("Waiting to restart: In progress");
+  setConnected(false);
+  flush();
+  expect(text("h3")).toBe("Gateway restarting…");
+  // A reconnect may reach the new Gateway before it records verification.
+  setConnected(true);
+  flush();
+  expect(text("h3")).not.toContain("Restart scheduled");
+  expect(restartLabel()).toBe("Restarting: In progress");
 });
 
 it("keeps the view mounted across a restart and replaces progress with a visible success report", () => {

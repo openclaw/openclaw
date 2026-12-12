@@ -1,4 +1,4 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
@@ -10,6 +10,7 @@ import {
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { useStreamAutoFollow } from "../lib/reactive/stream-auto-follow.ts";
+import { createInterval } from "../lib/reactive/timers.ts";
 import "../styles/update-run-view.css";
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
@@ -23,8 +24,12 @@ const STEP_LABELS: Record<string, string> = {
   "git fetch target tag": "fetch",
   "global update": "update",
   "global update (omit optional)": "update",
+  fetch: "fetch",
+  worktree: "checkout",
+  pack: "download",
   install: "install",
   build: "build",
+  "build:iroh": "buildIroh",
   "ui:build": "buildUi",
   doctor: "doctor",
 };
@@ -34,11 +39,18 @@ function formatUpdateRunStepLabel(step: string): string {
   if (UPDATE_RUN_PHASES.some((phase) => phase === owner)) {
     return t(`updates.run.phase.${owner}`);
   }
-  const key = STEP_LABELS[owner];
+  // Release updates record their preparation work as `prepare:<step>`.
+  const key = STEP_LABELS[owner.replace(/^prepare:/u, "")];
   const label = key
     ? t(`updates.run.stepLabel.${key}`)
     : owner.replace(/[-_:]+/gu, " ").replace(/^./u, (letter) => letter.toUpperCase());
   return step.startsWith("warning:") ? t("updates.run.stepWarning", { step: label }) : label;
+}
+
+function formatSilentStep(startedAtMs: number | undefined, nowMs: number): string {
+  return startedAtMs !== undefined && nowMs >= startedAtMs
+    ? t("updates.run.runningNoOutputFor", { time: formatUpdateRunDuration(nowMs - startedAtMs) })
+    : t("updates.run.runningNoOutput");
 }
 
 const STEP_MARKS = {
@@ -99,13 +111,40 @@ function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number })
   );
 }
 
+// The Gateway schedules its restart only after these phases.
+const PRE_RESTART_PHASES = new Set<string>([
+  "requested",
+  "staging",
+  "validating",
+  "repairing",
+  "activating",
+]);
+
 export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
   serving?: UpdateRunServingIdentity;
-  /** A ticking clock shows elapsed time on running steps. */
-  nowMs?: number;
 }) {
+  const [nowMs, setNowMs] = createSignal(Date.now());
+  createInterval(
+    () => setNowMs(Date.now()),
+    () => (props.run?.status === "running" ? 1000 : undefined),
+  );
+  // The restarting phase begins when the restart is scheduled, while the old Gateway still
+  // serves. Only a connection that saw an earlier phase and never dropped proves it has not
+  // restarted yet; a fresh view or any disconnect keeps the neutral restart copy.
+  const sameGateway = createMemo<{ runId?: string; observed: boolean }>((previous) => {
+    const run = props.run;
+    if (!run || !props.connected) {
+      return { runId: run?.runId, observed: false };
+    }
+    const observed =
+      (run.status === "running" && PRE_RESTART_PHASES.has(run.phase)) ||
+      (previous?.runId === run.runId && previous.observed);
+    return { runId: run.runId, observed };
+  });
+  const waitingToRestart = () =>
+    sameGateway().observed && props.run?.status === "running" && props.run.phase === "restarting";
   let details: HTMLPreElement | undefined;
   let steps: HTMLOListElement | undefined;
   const identity = () => props.run?.runId;
@@ -137,7 +176,12 @@ export function UpdateRunView(props: {
           >
             <header class="update-run-view__heading">
               <h3 role="status" aria-live="polite">
-                <Show when={current().terminal} fallback={current().headline}>
+                <Show
+                  when={current().terminal}
+                  fallback={
+                    waitingToRestart() ? t("updates.run.restartScheduled") : current().headline
+                  }
+                >
                   <ReportHeadline headline={current().headline} />
                 </Show>
               </h3>
@@ -151,7 +195,17 @@ export function UpdateRunView(props: {
             <Show when={current().phases.length}>
               <ol class="update-run-view__phases" aria-label={t("updates.run.phases")}>
                 <For each={current().phases} keyed={false}>
-                  {(phase) => <RunStep step={phase()} label={phase().label} nowMs={props.nowMs} />}
+                  {(phase) => (
+                    <RunStep
+                      step={phase()}
+                      label={
+                        phase().step === "restarting" && waitingToRestart()
+                          ? t("updates.run.waitingToRestart")
+                          : phase().label
+                      }
+                      nowMs={nowMs()}
+                    />
+                  )}
                 </For>
               </ol>
             </Show>
@@ -169,7 +223,7 @@ export function UpdateRunView(props: {
                   onScroll={stepsFollow.handleScroll}
                 >
                   <For each={current().steps} keyed={false}>
-                    {(step) => <RunStep step={step()} nowMs={props.nowMs} />}
+                    {(step) => <RunStep step={step()} nowMs={nowMs()} />}
                   </For>
                 </ol>
               </details>
@@ -193,11 +247,11 @@ export function UpdateRunView(props: {
                 onScroll={logFollow.handleScroll}
               >
                 {current().details ||
-                  t(
-                    current().detailStep === "updater-runtime-retention"
-                      ? "updates.run.prepareUpdaterDetails"
-                      : "updates.run.noDetails",
-                  )}
+                  (current().detailStep === "updater-runtime-retention"
+                    ? t("updates.run.prepareUpdaterDetails")
+                    : current().detailRunning
+                      ? formatSilentStep(current().detailRunning?.startedAtMs, nowMs())
+                      : t("updates.run.noDetails"))}
               </pre>
             </details>
             <Show when={current().oracles.length}>
