@@ -8,6 +8,7 @@ import {
   hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
+import { resolveSecretSentinel } from "../secrets/sentinel.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -41,6 +42,8 @@ type Waiter = WaitOptions & {
 type Gate = {
   // Gate deadlines stay monotonic; status boundaries project them to epoch timestamps.
   keys: Set<string>;
+  // Names the providers whose env/config keys could own this gate.
+  providers: Set<string>;
   retryAt: number;
   nextAt: number;
   expiresAt: number;
@@ -267,6 +270,9 @@ function merge(gate: Gate, other: Gate) {
   gate.retryAt = Math.max(gate.retryAt, other.retryAt);
   gate.nextAt = Math.max(gate.nextAt, other.nextAt);
   gate.expiresAt = Math.max(gate.expiresAt, other.expiresAt);
+  for (const provider of other.providers) {
+    gate.providers.add(provider);
+  }
   for (const key of other.keys) {
     gate.keys.add(key);
     gates.set(key, gate);
@@ -315,8 +321,14 @@ function rateLimitKey(
   return organization
     ? `${scope}:org:${sha256Hex(organization)}`
     : credential
-      ? `${scope}:credential:${sha256Hex(credential.replace(/^Bearer\s+/i, ""))}`
+      ? `${scope}:credential:${sha256Hex(plainCredential(credential))}`
       : undefined;
+}
+
+/** Secret refs are admitted as process-local sentinels and sent as the stored value. */
+function plainCredential(credential: string) {
+  const value = credential.replace(/^Bearer\s+/i, "");
+  return resolveSecretSentinel(value) ?? value;
 }
 
 function requestIdentity(
@@ -381,6 +393,40 @@ function waitAtGate(gate: Gate, options: WaitOptions): Promise<void> {
       schedule(gate);
     }
   });
+}
+
+export function listProviderRateLimitGateProviders(): string[] {
+  return [...new Set(Array.from(gates.values(), (gate) => [...gate.providers]).flat())];
+}
+
+/**
+ * Operator recovery for the given credentials only: end their learned floors and let the limiter
+ * pace any queued sends. Shared limits, and gates another credential also holds, keep their deadline.
+ */
+export function clearProviderRateLimitGates(credentials: Iterable<string>): void {
+  const owned = new Set(Array.from(credentials, (value) => rateLimitKey("", undefined, value)));
+  for (const gate of new Set(gates.values())) {
+    const held = [...gate.keys].flatMap((key) => {
+      const at = key.indexOf(":credential:");
+      return at < 0 ? [] : [key.slice(at)];
+    });
+    if (gate.probe === "shared" || !held.length || !held.every((key) => owned.has(key))) {
+      continue;
+    }
+    if (!gate.queue.length) {
+      clearTimeout(gate.timer);
+      for (const key of gate.keys) {
+        gates.delete(key);
+      }
+      continue;
+    }
+    gate.retryAt = monotonicNow();
+    gate.expiresAt = gate.retryAt + 60_000;
+    for (const waiter of gate.queue.slice()) {
+      notify(waiter);
+    }
+    schedule(gate);
+  }
 }
 
 /** An internal HTTP replay can outlive admission and a peer can learn a new floor. */
@@ -492,11 +538,19 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
       }
     },
     // Observation can outlive consumption; never capture request options or its signal.
-    observe: key && !inherited ? observeProviderRateLimit.bind(undefined, scope, key) : undefined,
+    observe:
+      key && !inherited
+        ? observeProviderRateLimit.bind(undefined, scope, key, model.provider)
+        : undefined,
   };
 }
 
-function observeProviderRateLimit(scope: string, key: string, message: AssistantMessage): void {
+function observeProviderRateLimit(
+  scope: string,
+  key: string,
+  provider: string,
+  message: AssistantMessage,
+): void {
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
     return;
   }
@@ -525,11 +579,13 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
   const gate: Gate = existing ?? {
     keys: new Set([key]),
+    providers: new Set(),
     retryAt: 0,
     nextAt: 0,
     expiresAt: 0,
     queue: [],
   };
+  gate.providers.add(provider);
   gates.set(key, gate);
   const orgGate = orgKey ? gates.get(orgKey) : undefined;
   if (orgGate && orgGate !== gate) {
