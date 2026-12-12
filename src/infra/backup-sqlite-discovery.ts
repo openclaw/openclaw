@@ -186,7 +186,11 @@ export function createBackupSqliteDiscovery(params: {
       });
     reportRefresh("start");
     let cursor = "";
-    for (let rows = select.all(cursor); rows.length; rows = select.all(cursor)) {
+    while (true) {
+      const rows = select.all(cursor);
+      if (rows.length === 0) {
+        break;
+      }
       const paths = rows.map((row) => String(row.path));
       const hasHeader = await readHeaders(
         new Set(paths),
