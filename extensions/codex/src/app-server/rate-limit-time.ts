@@ -28,18 +28,25 @@ export function formatCalendarResetTime(resetsAtMs: number, nowMs: number): stri
 }
 
 export function formatRelativeDuration(durationMs: number): string {
-  const safeMs = Math.max(1_000, durationMs);
-  if (safeMs < ONE_MINUTE_MS) {
-    return `${Math.ceil(safeMs / 1000)} seconds`;
+  const safeMs = Math.max(ONE_SECOND_MS, durationMs);
+  // Round each unit directly from the original duration, so 60m05s reads
+  // "1 hour" rather than "2 hours" and 23h59m reads "1 day" rather than
+  // "24 hours". Rounding an already rounded smaller unit compounds the error:
+  // 1h29m30s would become 90 minutes and then "2 hours".
+  const seconds = Math.round(safeMs / ONE_SECOND_MS);
+  if (seconds < 60) {
+    return `${seconds} ${seconds === 1 ? "second" : "seconds"}`;
   }
-  const [unitMs, unit] =
-    safeMs < ONE_HOUR_MS
-      ? ([ONE_MINUTE_MS, "minute"] as const)
-      : safeMs < ONE_DAY_MS
-        ? ([ONE_HOUR_MS, "hour"] as const)
-        : ([ONE_DAY_MS, "day"] as const);
-  const count = Math.ceil(safeMs / unitMs);
-  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+  const minutes = Math.round(safeMs / ONE_MINUTE_MS);
+  if (minutes < 60) {
+    return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  }
+  const hours = Math.round(safeMs / ONE_HOUR_MS);
+  if (hours < 24) {
+    return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  }
+  const days = Math.round(safeMs / ONE_DAY_MS);
+  return `${days} ${days === 1 ? "day" : "days"}`;
 }
 
 export function formatResetDuration(resetsAtMs: number, nowMs: number): string {
