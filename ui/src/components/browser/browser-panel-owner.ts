@@ -202,6 +202,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!client) {
         return;
       }
+      if (host.sessionKey) {
+        control.probe(client, Boolean(panel.login));
+      }
       const invocation = operations.beginSnapshot(client);
       if (!errorFromAction) {
         panel.setState("errorText", null);
@@ -222,8 +225,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active || host.sessionKey) {
-          control.probe(client, Boolean(panel.login));
+        const loginTarget = panel.login?.tab.targetId;
+        if (loginTarget && !snapshot.tabs.some((tab) => tab.targetId === loginTarget)) {
+          control.probe(client, true);
+        } else if (active && !host.sessionKey) {
+          control.probe(client);
         }
         panel.setState(
           "tabs",
@@ -479,6 +485,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {
+        control.probe(actionClient);
         if (route) {
           // Listing can observe stopped or blocked tabs; focus and capture need a
           // running, accessible tab. A historical target cannot survive a browser restart.
@@ -506,8 +513,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!selectedTargetId) {
           return;
         }
-        // Following an agent's tab skips refreshAll; ask about takeover for this route here too.
-        control.probe(actionClient);
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
         }

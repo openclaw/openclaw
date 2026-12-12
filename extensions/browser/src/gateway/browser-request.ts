@@ -186,17 +186,6 @@ export async function handleBrowserGatewayRequest({
     }
     const requestedProfile = resolveRequestedBrowserProfile({ query, body });
     assertRequesterCurrent();
-    if (panelSessionKey && methodRaw === "GET" && path === "/control") {
-      const login = browserLoginForSession(panelSessionKey);
-      if (login?.closed) {
-        return login.sending
-          ? scopeParams.result
-          : { ...asNullableRecord(scopeParams.result), pendingCancellationId: login.id };
-      }
-      if (login) {
-        return { ...asNullableRecord(scopeParams.result), login: { id: login.id, tab: login.tab } };
-      }
-    }
     const listTabs = methodRaw === "GET" && path === "/tabs";
     const openTab = methodRaw === "POST" && path === "/tabs/open";
     const closeTab = methodRaw === "DELETE" && /^\/tabs\/[^/]+$/.test(path);
@@ -338,6 +327,16 @@ export async function handleBrowserGatewayRequest({
     return;
   }
   if (path === "/login") {
+    if (panelSessionKey && methodRaw === "GET") {
+      assertRequesterCurrent();
+      const login = browserLoginForSession(panelSessionKey);
+      if (login?.closed) {
+        respond(true, login.sending ? {} : { pendingCancellationId: login.id });
+      } else {
+        respond(true, login ? { login: { id: login.id, tab: login.tab } } : {});
+      }
+      return;
+    }
     const id = normalizeOptionalString(asNullableRecord(body)?.id);
     if (!panelSessionKey || !id || (methodRaw !== "POST" && methodRaw !== "DELETE")) {
       reject(ErrorCodes.INVALID_REQUEST, "Use the sign-in request in the Browser panel.");

@@ -265,8 +265,6 @@ export type BrowserOperatorControl = {
   available: boolean;
   controlled: boolean;
   byYou: boolean;
-  login?: BrowserLogin;
-  pendingCancellationId?: string;
 };
 
 /** Read, take or release operator control; while this connection holds it, other input waits. */
@@ -283,13 +281,17 @@ export async function requestBrowserOperatorControl(
   ) {
     throw new Error(t("browser.controlInvalidReply"));
   }
-  const login = asRecord(result.login);
+  return { available: result.available, controlled: result.controlled, byYou: result.byYou };
+}
+
+export async function readBrowserLogin(
+  client: BrowserRequestClient,
+): Promise<{ login?: BrowserLogin; pendingCancellationId?: string }> {
+  const result = asRecord(await browserRequest(client, { method: "GET", path: "/login" }));
+  const login = asRecord(result?.login);
   const tab = readBrowserTabTarget(login?.tab);
   return {
-    available: result.available,
-    controlled: result.controlled,
-    byYou: result.byYou,
-    ...(typeof result.pendingCancellationId === "string" && {
+    ...(typeof result?.pendingCancellationId === "string" && {
       pendingCancellationId: result.pendingCancellationId,
     }),
     ...(tab && typeof login?.id === "string" && { login: { id: login.id, tab } }),

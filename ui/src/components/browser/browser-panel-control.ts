@@ -2,11 +2,15 @@ import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import {
   finishBrowserLogin,
+  readBrowserLogin,
   requestBrowserOperatorControl,
   type BrowserRequestClient,
   type BrowserLogin,
 } from "./browser-client.ts";
-import type { BrowserPanelOperations } from "./browser-panel-operation-ownership.ts";
+import type {
+  BrowserPanelHost,
+  BrowserPanelOperations,
+} from "./browser-panel-operation-ownership.ts";
 import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
 import { browserRouteKey } from "./browser-target.ts";
 
@@ -17,6 +21,8 @@ const CONTROL_CHECK_INTERVAL_MS = 30_000;
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
   "controlling" | "controlAvailable" | "noticeText"
 > {
+  readonly host: Pick<BrowserPanelHost, "sessionKey" | "dashboardTarget">;
+  checkLogin(): void;
   showLogin(login?: BrowserLogin): Promise<void>;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
@@ -37,19 +43,29 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
       }
       const probe = { client, routeKey };
       probed = probe;
+      const current = () => probed === probe && host.operations.captureClient() === client;
       void requestBrowserOperatorControl(client, "read").then(
-        async (control) => {
-          const current = () => probed === probe && host.operations.captureClient() === client;
+        (control) => {
+          if (current()) {
+            host.setState("controlAvailable", control.available);
+          }
+        },
+        () => {},
+      );
+      if (!host.host.sessionKey || host.host.dashboardTarget) {
+        return;
+      }
+      void readBrowserLogin(client).then(
+        async ({ login, pendingCancellationId }) => {
           if (!current()) {
             return;
           }
-          host.setState("controlAvailable", control.available);
-          await host.showLogin(control.login);
-          if (!control.pendingCancellationId) {
+          await host.showLogin(login);
+          if (!pendingCancellationId || !current()) {
             return;
           }
           try {
-            await finishBrowserLogin(client, control.pendingCancellationId, true);
+            await finishBrowserLogin(client, pendingCancellationId, true);
             if (current() && host.noticeText === t("browser.loginNotifyFailed")) {
               host.setState("noticeText", null);
             }
@@ -61,7 +77,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
           }
         },
         () => {
-          // Without an answer Take control stays hidden; the next route or client asks again.
+          if (current()) {
+            probed = undefined;
+          }
         },
       );
     },
@@ -97,7 +115,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
               host.setState("controlling", false);
               host.setState("noticeText", t("browser.controlReleased"));
               if (host.operations.captureClient() === client) {
-                await host.showLogin(control.login);
+                host.checkLogin();
               }
             }
           } catch {
