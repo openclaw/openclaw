@@ -317,7 +317,7 @@ it("migrates the Claws preference through candidate Doctor with a rollback origi
     const receipt = JSON.parse(await readText(`${backupRoot}.receipt.json`));
     expect(receipt.status).toBe("migrated");
     expect(engineInspection).not.toHaveBeenCalled();
-    expect(receipt.deferredInspectionCheckIds).toContain("core/doctor/database-engine");
+    expect(receipt.deferredInspectionCheckIds).toEqual([]);
     expect(receipt.configFiles).toContainEqual(
       expect.objectContaining({ path: state.configPath, raw: original }),
     );

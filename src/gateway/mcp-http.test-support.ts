@@ -10,7 +10,7 @@ import {
 } from "./mcp-grant-store.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "./mcp-http.loopback-runtime.js";
-import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
 export type MockGatewayTool = Pick<AnyAgentTool, "name" | "label" | "description"> & {
@@ -220,15 +220,14 @@ export function buildMockMcpToolSchema(tools: MockGatewayTool[]) {
   return buildMcpToolSchema(tools as unknown as Parameters<typeof buildMcpToolSchema>[0]);
 }
 
-type McpToolCacheParams = Parameters<McpLoopbackToolCache["resolve"]>[0];
+type McpToolCacheParams = Parameters<typeof resolveMcpLoopbackScopedTools>[0];
 
 export function createMcpToolCacheResolver({
   cfg = {},
   ...baseContext
 }: Partial<McpToolCacheParams["context"] & Pick<McpToolCacheParams, "cfg">> = {}) {
-  const cache = new McpLoopbackToolCache();
   return (context: Partial<McpToolCacheParams["context"]> = {}) =>
-    cache.resolve({
+    resolveMcpLoopbackScopedTools({
       cfg,
       context: {
         sessionKey: "agent:main:direct:test",
