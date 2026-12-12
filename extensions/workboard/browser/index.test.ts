@@ -427,10 +427,14 @@ it("disambiguates a created board and its sibling before pinning through a stale
 
 it("skips unavailable reads and keeps refusals stopped across host updates and changes", async () => {
   fixture.connection.canRead = false;
+  fixture.connection.canWrite = false;
+  fixture.connection.canAdmin = false;
   await activate();
   mountAccessory(createGatewaySession());
   await change();
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(request).not.toHaveBeenCalled();
+  expect(fixture.registrations.has("navigation/workboard")).toBe(false);
 
   request.mockRejectedValue(
     new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Access denied" }),
@@ -444,17 +448,16 @@ it("skips unavailable reads and keeps refusals stopped across host updates and c
   for (let i = 0; i < 3; i++) {
     fixture.notify();
     await change();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(20_000);
   }
   expect(methods()).toEqual(reads);
 
   request.mockResolvedValue({ boards: [makeBoard("ops")], cards: [] });
-  fixture.connection.connected = false;
-  fixture.notify();
-  fixture.connection.connected = true;
+  fixture.connection.canWrite = true;
   fixture.notify();
   await tick();
   expect(methods()).toEqual([...reads, ...reads].toSorted());
+  expect(fixture.registrations.has("navigation/workboard")).toBe(true);
   expect(navigation("ops")).toBeDefined();
 });
 
@@ -488,6 +491,8 @@ it("avoids accessory polling, recovers failed reads, and retires pending reads",
 
   currentCard = { ...card, metadata: { archivedAt: 1 } };
   await change();
+  expect(container.textContent).toContain(card.title);
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(container.querySelector("a")).toBeNull();
 
   currentCard = card;

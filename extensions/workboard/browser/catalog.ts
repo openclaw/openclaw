@@ -7,17 +7,20 @@ import {
 import type { WorkboardCapability } from "./lib/workboard/capability.ts";
 import { normalizeWorkboardChange } from "./lib/workboard/change-payload.ts";
 import { normalizeCardsPayload } from "./lib/workboard/normalization.ts";
-import { getWorkboardState, invalidateWorkboardLoads } from "./lib/workboard/runtime.ts";
+import { WorkboardReadRetry } from "./lib/workboard/read-retry.ts";
+import {
+  getWorkboardState,
+  invalidateWorkboardLoads,
+  syncWorkboardReadAccess,
+} from "./lib/workboard/runtime.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardSummary } from "./lib/workboard/types.ts";
-
-const RETRY_MS = 2_000;
 
 export class WorkboardCatalog {
   private client: GatewayBrowserClient | null = null;
   private access: WorkboardReadAccess = null;
   private refused = false;
   private disposed = false;
-  private retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private readonly retry = new WorkboardReadRetry();
   private load: Promise<boolean> | null = null;
   private pending = false;
   private generation = 0;
@@ -33,9 +36,10 @@ export class WorkboardCatalog {
       return;
     }
     this.invalidate();
-    this.clearRetry();
+    this.retry.reset();
     this.refused = false;
     this.access = access;
+    syncWorkboardReadAccess(this.host, access);
     if (!access) {
       return;
     }
@@ -80,14 +84,14 @@ export class WorkboardCatalog {
 
   dispose(): void {
     this.disposed = true;
-    this.clearRetry();
+    this.retry.reset();
     this.invalidate();
     this.host.clearCatalog();
   }
 
   private ensureAndRecover(): void {
     const client = this.client;
-    if (this.disposed || this.refused || !client || !this.access) {
+    if (this.disposed || this.refused || this.retry.pending || !client || !this.access) {
       return;
     }
     const generation = this.generation;
@@ -96,15 +100,10 @@ export class WorkboardCatalog {
         return;
       }
       if (loaded || this.refused) {
-        this.clearRetry();
+        this.retry.reset();
         return;
       }
-      if (this.retryTimer === null) {
-        this.retryTimer = globalThis.setTimeout(() => {
-          this.retryTimer = null;
-          this.ensureAndRecover();
-        }, RETRY_MS);
-      }
+      this.retry.schedule(() => this.ensureAndRecover());
     });
   }
 
@@ -165,12 +164,5 @@ export class WorkboardCatalog {
     this.host.setBoardsReady(ready);
     this.host.notify(deletedBoardId);
     this.onBoards(boards);
-  }
-
-  private clearRetry(): void {
-    if (this.retryTimer !== null) {
-      globalThis.clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-    }
   }
 }

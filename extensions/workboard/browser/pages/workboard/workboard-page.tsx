@@ -30,6 +30,7 @@ import {
   invalidateWorkboardLoads,
   resetWorkboardConnectionState,
   stopWorkboardLiveRefresh,
+  syncWorkboardReadAccess,
 } from "../../lib/workboard/runtime.ts";
 import { createWorkboardSessionResolver } from "../../lib/workboard/session-resolution.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardMetadata } from "../../lib/workboard/types.ts";
@@ -83,6 +84,7 @@ export function createWorkboardPage(
       selectedBoard: (typeof state.boards)[number] | null | undefined;
       boardAutomation?: AutomationRead["state"];
       unavailableTarget: "board" | "card" | undefined;
+      cannotRead: boolean;
       pageError?: string;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
@@ -240,6 +242,7 @@ export function createWorkboardPage(
         );
         stop();
       }
+      syncWorkboardReadAccess(workboard, nextAccess);
       access = nextAccess;
       connected = Boolean(access);
       metadataGeneration += 1;
@@ -427,19 +430,21 @@ export function createWorkboardPage(
         state.agentFilter,
       );
       reconcileSelectionScope(workboardProps);
+      const cannotRead = host.connection.connected && !connected;
       setPresentation({
         workboardProps,
-        selectedBoard,
+        selectedBoard: cannotRead ? undefined : selectedBoard,
         boardAutomation: selectedBoard?.automationJobId
           ? automations.get(selectedBoard.automationJobId)?.state
           : undefined,
         unavailableTarget:
-          selectedBoard === undefined && workboard.boardsReady
+          cannotRead || (selectedBoard === undefined && workboard.boardsReady)
             ? "board"
             : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
               ? "card"
               : undefined,
         pageError,
+        cannotRead,
         boards: state.boards,
         boardDraft,
         revision: ++revision,
@@ -591,6 +596,7 @@ export function createWorkboardPage(
                   <WorkboardUnavailableTarget
                     kind={current().unavailableTarget!}
                     boardId={current().selectedBoard?.id}
+                    canBrowse={!current().cannotRead}
                     heading={<PageHeading />}
                     navigation={host.navigation}
                     onFocusTarget={onFocusTarget}

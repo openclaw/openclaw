@@ -42,7 +42,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
   const state = getWorkboardState(params.host);
   if (
     !params.client ||
-    (runtime.refusedClient === params.client && params.source !== "manual" && !params.more) ||
+    runtime.refusedClient === params.client ||
     workboardHasActiveWrites(state) ||
     (params.more && !state.nextCursor) ||
     (!params.force && !params.more && (state.loaded || state.loadAttempted))

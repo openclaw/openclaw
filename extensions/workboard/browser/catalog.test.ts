@@ -147,10 +147,31 @@ it("does not let host publications bypass backoff or rearm a refused retry", asy
   runtime.sync(client, "read");
   await vi.advanceTimersByTimeAsync(1_999);
   expect(request).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(60_000);
   runtime.sync(client, "read");
-  await vi.advanceTimersByTimeAsync(10_000);
+  change();
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("backs off up to 30 seconds before recovering the catalog", async () => {
+  vi.useFakeTimers();
+  request.mockRejectedValue(
+    new GatewayProtocolRequestError({ code: "UNAVAILABLE", message: "Temporarily unavailable" }),
+  );
+  runtime.sync(client, "read");
+  await vi.advanceTimersByTimeAsync(0);
+  for (const [index, delay] of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
+    change();
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(request).toHaveBeenCalledTimes(index + 1);
+    if (index === 5) {
+      request.mockResolvedValueOnce(catalog("ops"));
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(index + 2);
+  }
+  await expectBoard("ops");
 });
 
 it.each([false, true])("retries failed refresh (throw=%s)", async (reject) => {

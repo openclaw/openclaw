@@ -1,5 +1,6 @@
 import { normalizeWorkboardChange } from "./change-payload.ts";
 import { refreshWorkboard, shouldDeferWorkboardLiveRefresh } from "./loading.ts";
+import { WorkboardReadRetry } from "./read-retry.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
@@ -8,33 +9,15 @@ import {
   type WorkboardClientContext,
 } from "./runtime.ts";
 
-const WORKBOARD_LIVE_REFRESH_RETRY_MS = 1000;
-
 function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
-function clearRetry(host: WorkboardHost): void {
-  const runtime = getWorkboardRuntime(host);
-  if (runtime.liveRefreshRetryTimer) {
-    clearTimeout(runtime.liveRefreshRetryTimer);
-    delete runtime.liveRefreshRetryTimer;
-  }
-}
-
-function scheduleRetry(host: WorkboardHost): void {
-  const runtime = getWorkboardRuntime(host);
-  if (runtime.liveRefreshRetryTimer) {
-    return;
-  }
-  runtime.liveRefreshRetryTimer = setTimeout(() => {
-    delete runtime.liveRefreshRetryTimer;
-    void runPendingRefresh(host);
-  }, WORKBOARD_LIVE_REFRESH_RETRY_MS);
-}
-
 async function runPendingRefresh(host: WorkboardHost): Promise<void> {
   const runtime = getWorkboardRuntime(host);
+  if (runtime.liveRefreshRetry?.pending) {
+    return;
+  }
   if (runtime.liveRefreshPromise) {
     return await runtime.liveRefreshPromise;
   }
@@ -69,12 +52,16 @@ async function runPendingRefresh(host: WorkboardHost): Promise<void> {
       if (!refreshed) {
         if (refused()) {
           runtime.liveRefreshPending = false;
+          runtime.liveRefreshRetry?.reset();
           return;
         }
         runtime.liveRefreshPending = true;
-        scheduleRetry(host);
+        (runtime.liveRefreshRetry ??= new WorkboardReadRetry(1_000)).schedule(() => {
+          void runPendingRefresh(host);
+        });
         return;
       }
+      runtime.liveRefreshRetry?.reset();
     }
   })();
   runtime.liveRefreshPromise = promise;
@@ -87,7 +74,7 @@ async function runPendingRefresh(host: WorkboardHost): Promise<void> {
     const state = getWorkboardState(host);
     if (
       runtime.liveRefreshPending &&
-      !runtime.liveRefreshRetryTimer &&
+      !runtime.liveRefreshRetry?.pending &&
       runtime.liveRefreshEntry?.client &&
       !documentHidden() &&
       !runtime.liveRefreshEntry.shouldDefer?.() &&
@@ -115,7 +102,10 @@ export function configureWorkboardLiveRefresh(
     readRefused: params.readRefused,
     shouldDefer: params.shouldDefer,
   };
-  if (runtime.liveRefreshPending && !runtime.liveRefreshRetryTimer) {
+  if (requiresCanonicalReload) {
+    runtime.liveRefreshRetry?.reset();
+  }
+  if (runtime.liveRefreshPending) {
     void runPendingRefresh(params.host);
   }
   return requiresCanonicalReload;
@@ -136,14 +126,13 @@ export function handleWorkboardChanged(host: WorkboardHost, payload: unknown): b
   }
   runtime.liveLastChange = change;
   runtime.liveRefreshPending = true;
-  clearRetry(host);
   void runPendingRefresh(host);
   return true;
 }
 
 export function resumeWorkboardLiveRefresh(host: WorkboardHost): void {
   const runtime = getWorkboardRuntime(host);
-  if (runtime.liveRefreshPending && !runtime.liveRefreshRetryTimer) {
+  if (runtime.liveRefreshPending) {
     void runPendingRefresh(host);
   }
 }

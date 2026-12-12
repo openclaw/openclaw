@@ -28,7 +28,8 @@ export default defineControlUiPlugin({
       string,
       { board: NavigationBoard; order: number; signature: string; dispose: () => void }
     >();
-    const syncBoardNavigation = (boards: readonly NavigationBoard[]) => {
+    const syncBoardNavigation = (availableBoards: readonly NavigationBoard[]) => {
+      const boards = host.connection.canRead ? availableBoards : [];
       const nameCounts = new Map<string, number>();
       for (const board of boards) {
         const name = workboardBoardName(board);
@@ -108,7 +109,25 @@ export default defineControlUiPlugin({
       }
     };
     const catalog = new WorkboardCatalog(syncBoardNavigation, workboard);
-    const syncCatalog = () => catalog.sync(host, workboardReadAccess(host.connection));
+    let disposeNavigation: (() => void) | undefined;
+    const syncCatalog = () => {
+      const connection = host.connection;
+      const access = workboardReadAccess(connection);
+      if (connection.canRead) {
+        disposeNavigation ??= host.ui.registerNavigation({
+          id: "workboard",
+          label: "Workboard",
+          page: workboardPageTarget(),
+          icon: "workboard",
+          order: 10,
+        });
+      } else if (connection.connected) {
+        disposeNavigation?.();
+        disposeNavigation = undefined;
+        syncBoardNavigation([]);
+      }
+      catalog.sync(host, access);
+    };
     const registrations = [
       host.ui.registerPage({
         id: "workboard",
@@ -125,13 +144,6 @@ export default defineControlUiPlugin({
             catalog.refresh();
           });
         }),
-      }),
-      host.ui.registerNavigation({
-        id: "workboard",
-        label: "Workboard",
-        page: workboardPageTarget(),
-        icon: "workboard",
-        order: 10,
       }),
       host.ui.registerAccessory({
         id: "linked-card",
@@ -159,6 +171,7 @@ export default defineControlUiPlugin({
     ];
     syncCatalog();
     return () => {
+      disposeNavigation?.();
       for (const dispose of registrations.toReversed()) {
         dispose();
       }

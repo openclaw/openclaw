@@ -14,12 +14,14 @@ import { workboardCardBoardId } from "./lib/workboard/board-filter.ts";
 import { isActiveWorkboardCard } from "./lib/workboard/card-state.ts";
 import { normalizeWorkboardChange } from "./lib/workboard/change-payload.ts";
 import { normalizeCardsPayload } from "./lib/workboard/normalization.ts";
+import { WorkboardReadRetry } from "./lib/workboard/read-retry.ts";
 import { findWorkboardSessionCard } from "./lib/workboard/session-links.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardCard } from "./lib/workboard/types.ts";
 import { matchesAgentScope } from "./pages/workboard/agent-filter.ts";
 import { workboardPageTarget } from "./pages/workboard/page-target.ts";
 
 export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
+  let refusedAccess: WorkboardReadAccess = null;
   return (container, initialContext) => {
     let context = initialContext;
     let disposed = false;
@@ -27,19 +29,14 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
     const [revision, setRevision] = createSignal(0);
     const publish = () => setRevision((value) => value + 1);
     let access: WorkboardReadAccess = null;
-    let refusedKey: string | null = null;
     let sessionKey: string | null = null;
     let cards: WorkboardCard[] = [];
     let cardsRevision: ReturnType<typeof normalizeWorkboardChange> = null;
     let load: object | null = null;
     let pending = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    function clearRetry() {
-      clearTimeout(retry);
-      retry = undefined;
-    }
+    const retry = new WorkboardReadRetry();
     async function refresh() {
-      if (!sessionKey || sessionKey === refusedKey) {
+      if (!sessionKey || access === refusedAccess || retry.pending) {
         return;
       }
       if (load) {
@@ -83,7 +80,7 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
             epoch: receipt.epoch,
             revision: receipt.revision,
           });
-          clearRetry();
+          retry.reset();
           publish();
         } while (pending);
       } catch (error) {
@@ -91,13 +88,10 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
           return;
         }
         if (isWorkboardReadRefused(error, "workboard.cards.list")) {
-          refusedKey = key;
-          clearRetry();
-        } else if (retry === undefined) {
-          retry = setTimeout(() => {
-            retry = undefined;
-            void refresh();
-          }, 2_000);
+          refusedAccess = access;
+          retry.reset();
+        } else {
+          retry.schedule(() => void refresh());
         }
       } finally {
         if (load === token) {
@@ -113,8 +107,8 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
           : "";
       const next = key && key !== "global" && key !== "unknown" ? key : null;
       if (next !== sessionKey || nextAccess !== access) {
-        if (nextAccess !== access || (next && next !== refusedKey)) {
-          refusedKey = null;
+        if (nextAccess !== refusedAccess) {
+          refusedAccess = null;
         }
         access = nextAccess;
         sessionKey = next;
@@ -122,7 +116,7 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
         cardsRevision = null;
         load = null;
         pending = false;
-        clearRetry();
+        retry.reset();
         void refresh();
       }
       publish();
@@ -214,7 +208,7 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
         stopHost();
         load = null;
         sessionKey = null;
-        clearRetry();
+        retry.reset();
         stopEvents();
         disposeRoot();
       },

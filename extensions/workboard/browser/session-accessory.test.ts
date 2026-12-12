@@ -99,11 +99,16 @@ it("refreshes only the visible session and ignores stale lookups after navigatio
   mounted?.update?.({ ...context, presented: false });
   mounted?.update?.(context);
   fixture.emit("plugin.workboard.changed", {});
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(refused);
+  mounted?.update?.({ ...context, props: { sessionKey: "agent:main:other" } });
+  fixture.emit("plugin.workboard.changed", {});
+  await vi.advanceTimersByTimeAsync(0);
   expect(request).toHaveBeenCalledTimes(refused);
   const pending = createDeferred<unknown>();
   request.mockReturnValueOnce(pending.promise);
-  mounted?.update?.({ ...context, props: { sessionKey: "agent:main:other" } });
+  fixture.connection.canAdmin = !fixture.connection.canAdmin;
+  fixture.notify();
   expect(request).toHaveBeenLastCalledWith("workboard.cards.list", {
     sessionKey: "agent:main:other",
   });

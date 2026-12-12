@@ -1,7 +1,8 @@
 import type { WorkboardChange } from "@openclaw/workboard-contract";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient, WorkboardReadAccess } from "../../api/gateway.ts";
 import { WORKBOARD_DRAFT_DEFAULTS } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
+import type { WorkboardReadRetry } from "./read-retry.ts";
 import { WORKBOARD_STATUSES, type WorkboardRefreshSource, type WorkboardUiState } from "./types.ts";
 
 export type WorkboardHost = object;
@@ -26,13 +27,14 @@ type WorkboardRuntime = {
   outsideWindowCardId?: string;
   loadPromise?: Promise<boolean>;
   loadClient?: GatewayBrowserClient;
+  readAccess?: WorkboardReadAccess;
   refusedClient?: GatewayBrowserClient;
   loadError?: string;
   loadSource?: WorkboardRefreshSource;
   liveLastChange?: WorkboardChange;
   liveRefreshPending?: boolean;
   liveRefreshPromise?: Promise<void>;
-  liveRefreshRetryTimer?: ReturnType<typeof setTimeout>;
+  liveRefreshRetry?: WorkboardReadRetry;
   liveRefreshEntry?: WorkboardLiveRefreshEntry;
 };
 
@@ -71,13 +73,18 @@ export function invalidateWorkboardLoads(host: WorkboardHost) {
   delete runtime.loadClient;
 }
 
+export function syncWorkboardReadAccess(host: WorkboardHost, access: WorkboardReadAccess): void {
+  const runtime = getWorkboardRuntime(host);
+  if (runtime.readAccess !== access) {
+    runtime.readAccess = access;
+    delete runtime.refusedClient;
+  }
+}
+
 export function stopWorkboardLiveRefresh(host: WorkboardHost): void {
   const runtime = getWorkboardRuntime(host);
   const loadInFlight = Boolean(runtime.loadPromise);
-  if (runtime.liveRefreshRetryTimer) {
-    clearTimeout(runtime.liveRefreshRetryTimer);
-    delete runtime.liveRefreshRetryTimer;
-  }
+  runtime.liveRefreshRetry?.reset();
   delete runtime.liveRefreshEntry;
   delete runtime.liveRefreshPromise;
   delete runtime.liveLastChange;
@@ -89,7 +96,6 @@ export function stopWorkboardLiveRefresh(host: WorkboardHost): void {
 
 export function resetWorkboardConnectionState(host: WorkboardHost) {
   const runtime = getWorkboardRuntime(host);
-  delete runtime.refusedClient;
   const state = runtime.state;
   if (state) {
     // Detach stale loads so reconnecting can start fresh without letting the
