@@ -128,6 +128,31 @@ it.each([
   assert(pricing, "Expected a complete native schedule");
   expect(calculateUsageCost(usage, pricing).total).toBeCloseTo(expected, 12);
 });
+it("prices the whole prompt at the base rate through the upstream context limit", () => {
+  const rates = { input: 16, output: 60, cache_read: 0.8, cache_write: 20 };
+  const pricing = upstreamPricing({
+    input: 8,
+    output: 40,
+    cache_read: 0.4,
+    cache_write: 10,
+    tiers: [{ tier: { type: "context", size: 272_000 }, ...rates }],
+    context_over_200k: rates,
+  });
+  assert(pricing);
+  const usage = { input: 261_000, cacheRead: 4_000, cacheWrite: 7_000, output: 1_000 };
+  expect(calculateUsageCost(usage, pricing).total).toBeCloseTo(2.1996, 10);
+  expect(calculateUsageCost({ ...usage, input: 261_001 }, pricing).total).toBeCloseTo(4.379216, 10);
+});
+it("applies legacy context_over_200k only above 200k", () => {
+  const pricing = upstreamPricing({
+    input: 1,
+    output: 2,
+    context_over_200k: { input: 3, output: 4 },
+  });
+  assert(pricing);
+  expect(calculateUsageCost({ input: 200_000 }, pricing).total).toBe(0.2);
+  expect(calculateUsageCost({ input: 200_001 }, pricing).total).toBe(0.600003);
+});
 it.each([
   { context_over_200k: { input: 4 } },
   {
