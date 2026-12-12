@@ -78,24 +78,17 @@ it("dismisses only the exact viewed completion, preserving unread, other-profile
   }
 });
 
-it("reconciles late arrivals only while a receipt is unexpired, without a polling timer", async () => {
-  vi.useFakeTimers();
+it("leaves later arrivals untouched without retaining receipts or delivery listeners", async () => {
   const f = fixture();
   f.tracker.viewed(completion, () => true);
-  await Promise.resolve();
+  await vi.waitFor(() => expect(f.getNotifications).toHaveBeenCalledOnce());
   await Promise.resolve();
   const late = f.add();
   f.delivered();
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(late.close).toHaveBeenCalledOnce();
-  expect(vi.getTimerCount()).toBe(0);
-  vi.setSystemTime(Date.now() + 6 * 60_000);
-  late.close.mockClear();
-  f.delivered();
-  await Promise.resolve();
+  document.dispatchEvent(new Event("visibilitychange"));
   await Promise.resolve();
   expect(late.close).not.toHaveBeenCalled();
+  expect(f.getNotifications).toHaveBeenCalledOnce();
 });
 
 it("does not admit hidden or no-longer-presented replies", async () => {
@@ -112,7 +105,7 @@ it("does not admit hidden or no-longer-presented replies", async () => {
   expect(f.getNotifications).not.toHaveBeenCalled();
 });
 
-it("drops receipts when the profile changes during enumeration", async () => {
+it("does not dismiss when the profile changes during enumeration", async () => {
   const f = fixture();
   const alert = f.add();
   const pending = Promise.withResolvers<typeof f.notifications>();
@@ -130,33 +123,39 @@ it("drops receipts when the profile changes during enumeration", async () => {
   expect(alert.close).not.toHaveBeenCalled();
 });
 
-it("retains a seen receipt across a failed enumeration and retries on delivery", async () => {
+it("does not retry failed enumeration on delivery", async () => {
   const f = fixture();
   const alert = f.add();
   f.getNotifications.mockRejectedValueOnce(new Error("Unavailable"));
   f.tracker.viewed(completion, () => true);
   await vi.waitFor(() => expect(f.getNotifications).toHaveBeenCalledOnce());
   f.delivered();
-  await vi.waitFor(() => expect(alert.close).toHaveBeenCalledOnce());
+  await Promise.resolve();
+  expect(alert.close).not.toHaveBeenCalled();
+  expect(f.getNotifications).toHaveBeenCalledOnce();
 });
 
-it("bounds receipts and disposes delivery listeners", async () => {
-  const f = fixture();
-  for (let index = 0; index < 513; index++) {
-    f.tracker.viewed({ ...completion, runId: `run-${index}` }, () => true);
-  }
-  const oldest = f.add({ runId: "run-0" });
-  const newest = f.add({ runId: "run-512" });
-  f.delivered();
-  await vi.waitFor(() => expect(newest.close).toHaveBeenCalled());
-  expect(oldest.close).not.toHaveBeenCalled();
-  f.tracker.dispose();
-  newest.close.mockClear();
-  f.delivered();
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(newest.close).not.toHaveBeenCalled();
-});
+it.each(["disposed", "not presented"])(
+  "preserves alerts if %s during enumeration",
+  async (reason) => {
+    const f = fixture();
+    const alert = f.add();
+    const pending = Promise.withResolvers<typeof f.notifications>();
+    f.getNotifications.mockReturnValue(pending.promise);
+    let presented = true;
+    f.tracker.viewed(completion, () => presented);
+    await vi.waitFor(() => expect(f.getNotifications).toHaveBeenCalledOnce());
+    if (reason === "disposed") {
+      f.tracker.dispose();
+    } else {
+      presented = false;
+    }
+    pending.resolve(f.notifications);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(alert.close).not.toHaveBeenCalled();
+  },
+);
 
 it("matches full completion identity despite a truncated display tag", async () => {
   const f = fixture();

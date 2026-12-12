@@ -661,17 +661,7 @@ self.addEventListener("push", (event) => {
     },
   };
 
-  event.waitUntil(
-    (async () => {
-      await self.registration.showNotification(data.title || "OpenClaw", options);
-      if (data.completion) {
-        const clients = await self.clients.matchAll({ type: "window" });
-        for (const client of clients) {
-          client.postMessage({ type: "openclaw-completion-delivered" });
-        }
-      }
-    })(),
-  );
+  event.waitUntil(self.registration.showNotification(data.title || "OpenClaw", options));
 });
 
 self.addEventListener("notificationclick", (event) => {

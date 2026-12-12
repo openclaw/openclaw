@@ -1,6 +1,7 @@
 // Transport-neutral notification content. Producers turn Gateway events into
 // intents once; every destination renders and gates the same intent.
 import { createHash } from "node:crypto";
+import { normalizeSessionProjectionRunId } from "@openclaw/gateway-client/browser";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -260,9 +261,10 @@ export function resolveEventNotificationIntent(
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
     const messageId = run.completionMessageId ?? completionMessageId(value.message);
+    const completionRunId = normalizeSessionProjectionRunId(value.runId);
     const completion =
-      agentId && sessionKey && messageId && typeof value.runId === "string"
-        ? { agentId, sessionKey, runId: value.runId, messageId }
+      agentId && sessionKey && messageId && completionRunId
+        ? { agentId, sessionKey, runId: completionRunId, messageId }
         : undefined;
     const body = "An agent completed its response.";
     const reply = readChatMessageText(value.message);

@@ -106,8 +106,8 @@ and older alerts without matching message identity remain untouched.
 If matching metadata would exceed the push service’s payload limit, the Gateway sends
 the alert without it. That alert needs manual dismissal.
 
-An open page remembers up to 512 exact viewed replies for six minutes to dismiss late-arriving alerts.
-Closing all pages or changing the connection or profile clears those temporary acknowledgments.
+Only alerts already delivered when the browser checks are dismissed. A push that arrives afterward
+may need manual dismissal; the page does not retain read acknowledgments or retry on delivery.
 This does not synchronize dismissal across devices or change other notification categories.
 
 The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay. Subscription endpoints must be public HTTPS hosts: the Gateway refuses loopback, private-network and link-local endpoints at registration and again at delivery, including names that resolve to them. The `198.18.0.0/15` range used by fake-IP proxies stays allowed. When the Gateway reaches the internet through an HTTP proxy (`NODE_USE_ENV_PROXY` or its managed proxy), Web Push still goes through that proxy.

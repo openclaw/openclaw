@@ -519,7 +519,7 @@ describe("notification avatars", () => {
   });
 });
 
-it("retains completion identity and notifies pages after showing a delivered alert", async () => {
+it("retains completion identity without waking pages after delivery", async () => {
   const worker = createNotificationServiceWorker("https://control.example/", [
     "https://control.example/chat/a",
   ]);
@@ -537,7 +537,5 @@ it("retains completion identity and notifies pages after showing a delivered ale
     completion,
   });
   expect(shown.options.data).toMatchObject({ completion });
-  expect(worker.windowClients[0].postMessage).toHaveBeenCalledExactlyOnceWith({
-    type: "openclaw-completion-delivered",
-  });
+  expect(worker.windowClients[0].postMessage).not.toHaveBeenCalled();
 });
