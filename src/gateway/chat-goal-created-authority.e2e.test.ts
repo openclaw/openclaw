@@ -190,7 +190,6 @@ it(
           writeToolCall(response, "sessions_yield", {});
         } else if (scenario.parentCalls === 4) {
           expect(text).toContain(scenario.childResult);
-          expect(text).toContain("Active goal:");
           // Hold actual provider I/O after the committed child return. Role loss
           // must let this turn finish; explicit Stop must close the provider.
           response.once("close", () => {

@@ -1,5 +1,4 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { prepareGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import {
   buildGroupIntro,
   buildSourceConversationContext,
@@ -359,7 +358,6 @@ export async function prepareEmbeddedSessionState(params: {
       },
     };
   }
-  prepareGoalContinuationContext({ runId: params.runId, sessionKey, sessionEntry });
   return {
     sessionEntry,
     requestedThinkLevel,

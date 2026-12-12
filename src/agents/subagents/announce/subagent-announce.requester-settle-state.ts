@@ -1,4 +1,4 @@
-import { finishGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { resumeParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
@@ -59,8 +59,8 @@ export function createRequesterSettleBatchCompletion(params: {
         delivered: delivery?.delivered,
         finalAssistantVisibleText: delivery?.finalAssistantVisibleText,
       });
-      if (!params.pause) {
-        await finishGoalContinuationSettlement(batch, delivery?.delivered === true);
+      if (!params.pause && delivery?.delivered === true) {
+        await resumeParkedGoal(params.requesterSessionKey);
       }
     });
   };

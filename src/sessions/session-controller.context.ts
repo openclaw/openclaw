@@ -150,14 +150,13 @@ export function hasSessionControllerQueuedTurn(
   scope: string,
   identities: Iterable<string | undefined>,
   agentId?: string,
-  defer?: (input: SessionControllerInput) => boolean,
+  isTurn?: (input: SessionControllerInput) => boolean,
 ): boolean {
   return hasQueuedInput(
     scope,
     identities,
     agentId,
-    // An adopted completion can already be waiting as a task behind the active turn.
-    (input) => !defer?.(input) && (input.source !== undefined || input.task === undefined),
+    (input) => input.source !== undefined || input.task === undefined || isTurn?.(input) === true,
   );
 }
 export function isCompetingSessionControllerWorkActive(

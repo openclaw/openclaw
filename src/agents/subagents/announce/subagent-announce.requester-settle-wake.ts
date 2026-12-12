@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { withGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -631,25 +630,18 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
               dispatchPrepared = true;
             },
           });
-        return withGoalContinuationSettlement(
+        if (!isSourceSessionEffectsAllowed()) {
+          // The lifecycle owner yields on this type instead of settling the batch undelivered.
+          throw new SubagentCompletionSourceChangedError(
+            "Requester completion source changed before continuation admission.",
+          );
+        }
+        return subagentRuns.runWithCompletionBatchAuthority(
           settledBatch,
-          directIdempotencyKey,
-          () => !pauseNotice && isSourceSessionEffectsAllowed(),
-          () => {
-            if (!isSourceSessionEffectsAllowed()) {
-              // The lifecycle owner yields on this type instead of settling the batch undelivered.
-              throw new SubagentCompletionSourceChangedError(
-                "Requester completion source changed before continuation admission.",
-              );
-            }
-            return subagentRuns.runWithCompletionBatchAuthority(
-              settledBatch,
-              (authority, requesterCwd) =>
-                authority?.requesterOrigin || authority?.runtimePolicySessionKey
-                  ? authority.runWithRequester(() => deliver(requesterCwd))
-                  : deliver(requesterCwd),
-            );
-          },
+          (authority, requesterCwd) =>
+            authority?.requesterOrigin || authority?.runtimePolicySessionKey
+              ? authority.runWithRequester(() => deliver(requesterCwd))
+              : deliver(requesterCwd),
         );
       };
       try {
