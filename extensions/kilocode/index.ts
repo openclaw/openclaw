@@ -119,7 +119,12 @@ export default defineSingleProviderPluginEntry({
     ],
     refreshOAuth: async (credential) =>
       (await loadOAuth()).refreshKilocodeOAuthCredential(credential),
-    prepareRuntimeAuthV2: async (ctx) => (await loadOAuth()).prepareKilocodeRuntimeAuth(ctx),
+    prepareRuntimeAuthV2: async (ctx) => {
+      if (ctx.authMode !== "oauth") {
+        return undefined;
+      }
+      return (await loadOAuth()).prepareKilocodeRuntimeAuth(ctx);
+    },
     catalog: {
       discoveryMode: "strict",
       buildProvider: () => buildKilocodeProviderWithDiscovery({ discoveryMode: "strict" }),

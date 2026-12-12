@@ -339,6 +339,10 @@ export function normalizeProviderAuthChoices(
           : undefined,
       credentialOnly: entry.credentialOnly === true ? true : undefined,
       channelLogin: normalizeProviderChannelLogin(entry.channelLogin),
+      supportsRevoke: entry.supportsRevoke === true ? true : undefined,
+      disconnectLabel: normalizeOptionalString(entry.disconnectLabel),
+      accountManagementUrl: normalizeSetupPresentationHttpsUrl(entry.accountManagementUrl),
+      accountManagementLabel: normalizeOptionalString(entry.accountManagementLabel),
       onboardingScopes: onboardingScopes.length > 0 ? onboardingScopes : undefined,
     });
   });

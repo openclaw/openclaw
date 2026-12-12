@@ -98,6 +98,15 @@ function listLoadedAuthMethods(provider: string): readonly ProviderAuthMethod[] 
 
 function projectOAuthAccountActions(
   provider: string,
+  manifestPlugins?: readonly {
+    providerAuthChoices?: readonly {
+      provider: string;
+      supportsRevoke?: boolean;
+      disconnectLabel?: string;
+      accountManagementUrl?: string;
+      accountManagementLabel?: string;
+    }[];
+  }[],
 ): ModelAuthStatusProvider["oauthAccountActions"] {
   const methods = listLoadedAuthMethods(provider);
   // Disconnect and the manage link may come from different auth methods.
@@ -106,17 +115,33 @@ function projectOAuthAccountActions(
     (method) =>
       method.accountManagementUrl && URL.parse(method.accountManagementUrl)?.protocol === "https:",
   );
-  const disconnectLabel = revoking?.disconnectLabel?.trim();
-  const manageLabel = managing?.accountManagementLabel?.trim();
-  if (!revoking && !managing?.accountManagementUrl) {
+  const normalizedProvider = normalizeProviderId(provider);
+  const manifestChoices =
+    manifestPlugins?.flatMap((plugin) =>
+      (plugin.providerAuthChoices ?? []).filter(
+        (choice) => normalizeProviderId(choice.provider) === normalizedProvider,
+      ),
+    ) ?? [];
+  const manifestRevoking = manifestChoices.find((choice) => choice.supportsRevoke);
+  const manifestManaging = manifestChoices.find(
+    (choice) =>
+      choice.accountManagementUrl && URL.parse(choice.accountManagementUrl)?.protocol === "https:",
+  );
+  const hasDisconnect = Boolean(revoking || manifestRevoking);
+  const disconnectLabel = (revoking?.disconnectLabel ?? manifestRevoking?.disconnectLabel)?.trim();
+  const manageUrl = managing?.accountManagementUrl ?? manifestManaging?.accountManagementUrl;
+  const manageLabel = (
+    managing?.accountManagementLabel ?? manifestManaging?.accountManagementLabel
+  )?.trim();
+  if (!hasDisconnect && !manageUrl) {
     return undefined;
   }
   return {
-    ...(revoking ? { disconnect: disconnectLabel ? { label: disconnectLabel } : {} } : {}),
-    ...(managing?.accountManagementUrl
+    ...(hasDisconnect ? { disconnect: disconnectLabel ? { label: disconnectLabel } : {} } : {}),
+    ...(manageUrl
       ? {
           manage: {
-            url: managing.accountManagementUrl,
+            url: manageUrl,
             ...(manageLabel ? { label: manageLabel } : {}),
           },
         }
@@ -742,7 +767,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               : {}),
           ...(apiKey ? { apiKey } : {}),
           oauthAccountActions: hasRefreshableProfile
-            ? projectOAuthAccountActions(prov.provider)
+            ? projectOAuthAccountActions(
+                prov.provider,
+                preparedSnapshot.metadataSnapshot.manifestRegistry.plugins,
+              )
             : undefined,
           ...(!apiKey &&
           !prov.profiles.some((profile) => profile.type === "api_key") &&

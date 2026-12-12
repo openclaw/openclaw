@@ -18,7 +18,6 @@ import {
   generateOAuthState,
   generatePKCE,
   oauthErrorHtml,
-  oauthPendingHtml,
   throwIfOAuthLoginAborted,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
@@ -118,6 +117,20 @@ type LoopbackServer = {
 };
 
 class LoopbackUnavailableError extends Error {}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function pendingAuthorizationHtml(message: string): string {
+  const safe = escapeHtml(message);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Authorization received</title></head><body><main><h1>Authorization received</h1><p>${safe}</p></main></body></html>`;
+}
 
 function shouldUseDeviceCode(ctx: ProviderAuthContext): boolean {
   return ctx.isRemote || Boolean(ctx.prompter.deviceCode);
@@ -464,7 +477,9 @@ async function loginLoopback(
       signal: ctx.signal,
       deferResponse: true,
       renderSuccess: () => ({
-        body: oauthPendingHtml("Return to OpenClaw while it finishes connecting your account."),
+        body: pendingAuthorizationHtml(
+          "Return to OpenClaw while it finishes connecting your account.",
+        ),
         contentType: "text/html; charset=utf-8",
       }),
       renderError: (message) => ({
@@ -574,7 +589,7 @@ async function loginLoopback(
     }
     const login = await finishLogin(tokens, ctx, assertCurrent);
     await completeWith(
-      oauthPendingHtml("Return to OpenClaw to finish connecting your account."),
+      pendingAuthorizationHtml("Return to OpenClaw to finish connecting your account."),
       200,
     );
     completed = true;

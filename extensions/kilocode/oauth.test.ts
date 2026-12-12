@@ -272,6 +272,9 @@ describe("manifest", () => {
       credentialOnly: true,
       channelLogin: {},
       docsUrl: "https://kilo.ai/docs/gateway/oauth",
+      supportsRevoke: true,
+      disconnectLabel: "Disconnect Kilo Gateway sign-in",
+      accountManagementUrl: "https://uts.kiloapps.io/signin/apps",
     });
   });
 });
