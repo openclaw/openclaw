@@ -104,6 +104,17 @@ Only the final transcript is added to your draft. Tap Stop to finish listening,
 or Cancel while starting or transcribing to discard that attempt. Recognition
 errors leave your existing draft intact and explain how to retry.
 
+Dictation uses your phone's language. On Android 13 and later, if that exact
+regional variant is not installed for on-device recognition (for example
+English (UK) when only English (US) is installed), the app dictates with the
+installed variant of the same language and asks Android to download the missing
+one. If no variant of your language is installed yet, it asks Android to download
+it and says so before you speak: "downloading" only when Android reports the
+download as pending, otherwise that a download was requested or that the language
+is not installed. Android 12 cannot request downloads. If the recognizer never
+returns a final result after you stop, the composer keeps the interim transcript
+it already showed after 10 seconds, or reports that recognition did not finish.
+
 After picking or sharing photos and files, **Preparing attachments…** stays visible
 until they are ready. Send remains disabled during preparation. **Queuing message…**
 covers local send admission; the message's outbox status then shows delivery or
@@ -612,9 +623,10 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
   tap it to finish listening. While starting or transcribing, a Close icon cancels
   that attempt. Long-press the microphone to open **Voice options**,
   then choose **Record voice note** to create an attachment. The UI reports
-  unavailable recognition, missing permission,
-  busy/network failures, and no-speech outcomes instead of silently dropping
-  the attempt. If dictation is unavailable and a Gateway is selected,
+  unavailable recognition, a language that is downloading or not supported
+  on-device, missing permission, busy/network failures, no-speech outcomes and
+  recognition that did not finish, instead of silently dropping
+  the attempt. If dictation or its language is unavailable and a Gateway is selected,
   **Record voice note** offers a new recording while keeping the draft. It does
   not recover speech from the failed dictation attempt or send anything
   automatically.
