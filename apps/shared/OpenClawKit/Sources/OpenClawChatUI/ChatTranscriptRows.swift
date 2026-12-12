@@ -228,6 +228,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
 extension ChatTranscriptRow {
     static func mergeToolResults(in messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+        guard messages.contains(where: { $0.toolCallId != nil && $0.isToolResult }) else { return messages }
         var result: [OpenClawChatMessage] = []
         result.reserveCapacity(messages.count)
         var callIndexes: [String: Int] = [:]
@@ -235,11 +236,10 @@ extension ChatTranscriptRow {
         for message in messages {
             // Narration can separate calls from results, but an input or history
             // boundary ends their lookup scope even when a run ID is reused.
-            if Self(message)?.startsTurn == true || message.historyMarker != nil {
+            if !callIndexes.isEmpty, message.historyMarker != nil || Self(message)?.startsTurn == true {
                 callIndexes.removeAll(keepingCapacity: true)
             }
-            guard message.isToolResult,
-                  let toolCallId = message.toolCallId,
+            guard let toolCallId = message.toolCallId, message.isToolResult,
                   let index = callIndexes[toolCallId],
                   (message.workRunID != nil && message.workRunID == result[index].workRunID) ||
                   (index == result.count - 1 &&
@@ -255,11 +255,10 @@ extension ChatTranscriptRow {
                 continue
             }
 
-            var merged = result[index]
             let toolText = ChatMessageVisibleText.displayText(in: message, includeThinking: false)
             // Preserve empty results too: receiving a result owns the outcome,
             // independently of whether it contains display text.
-            merged.content.append(
+            result[index].content.append(
                 OpenClawChatMessageContent(
                     type: "tool_result",
                     text: toolText,
@@ -269,9 +268,9 @@ extension ChatTranscriptRow {
                     isError: message.isError))
 
             if let terminal = message.activity {
-                merged.activity = (merged.activity ?? []).filter { $0.toolCallId != toolCallId } + terminal
+                result[index].activity = (result[index].activity ?? [])
+                    .filter { $0.toolCallId != toolCallId } + terminal
             }
-            result[index] = merged
         }
 
         return result
