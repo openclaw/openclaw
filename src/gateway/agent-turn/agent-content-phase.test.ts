@@ -279,3 +279,45 @@ it.each([
   });
   expect(result).not.toMatchObject({ needsImageUnderstanding: true });
 });
+
+it("admits only byte-confirmed images into a device-folder session", async () => {
+  const fixture = await contentFixture("main", "main-vision");
+  const requestedSessionKey = "agent:main:dashboard:device-folder";
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: requestedSessionKey, env: fixture.testState.env },
+    {
+      sessionId: "device-folder",
+      updatedAt: 1,
+      deviceFolder: { deviceId: "device-1", path: "/srv/project" },
+    },
+  );
+  const prepare = (idempotencyKey: string, content: string) => {
+    const respond = vi.fn();
+    const result = prepareAgentContentPhase({
+      ...fixture,
+      respond,
+      normalizedAttachments: [
+        { type: "file", mimeType: "image/png", fileName: "shot.png", content },
+      ],
+      request: { message: "Inspect this", agentId: "main", idempotencyKey },
+      requestedSessionKey,
+      knownAgents: ["main"],
+    });
+    return { respond, result };
+  };
+
+  const accepted = prepare("device-folder-image", SYNTHETIC_PIXEL);
+  expect(await accepted.result).toMatchObject({
+    images: [expect.objectContaining({ mimeType: "image/png" })],
+    offloadedRefs: [],
+  });
+  expect(accepted.respond).not.toHaveBeenCalled();
+
+  const refused = prepare("device-folder-named-text", Buffer.from("notes").toString("base64"));
+  expect(await refused.result).toBeUndefined();
+  expect(refused.respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({ message: expect.stringContaining("accept only images") }),
+  );
+});

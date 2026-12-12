@@ -68,13 +68,10 @@ export async function prepareChatSendAttachments(params: {
     }
 
     if (normalizedAttachments.length > 0) {
-      // Refuse before parsing or persistence; device folders cannot receive staged files.
-      if (
+      const deviceFolder = Boolean(
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
-          ?.deviceFolder
-      ) {
-        throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
-      }
+          ?.deviceFolder,
+      );
       const prepareAttachmentsStartedAtMs = performance.now();
       await measureDiagnosticsTimelineSpan(
         "gateway.chat_send.prepare_attachments",
@@ -103,6 +100,9 @@ export async function prepareChatSendAttachments(params: {
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
             acceptNonImage: true,
+            ...(deviceFolder
+              ? { imagesForModelOnly: { refusal: DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } }
+              : {}),
             signal: activeRunAbort.controller.signal,
             assertCurrent: assertInputCurrent,
           });

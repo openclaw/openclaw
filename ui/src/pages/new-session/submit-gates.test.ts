@@ -170,6 +170,41 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
+  it("leaves device-folder attachment classification to the Gateway", async () => {
+    const { place, flow, gateway } = deviceFixture(
+      "runner",
+      {
+        id: "openclaw",
+        source: "agent",
+        cloudPlacementExecutionMode: "worker-turn",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    place.selectDevice("runner");
+    place.selectDeviceFolder("/srv/project");
+    expect(place.deviceFolder).toEqual({ deviceId: "runner", path: "/srv/project" });
+    const attachment = (fileName: string, mimeType: string) => ({
+      id: fileName,
+      fileName,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,aQ==`,
+    });
+
+    // Browser types come from file names; the Gateway reads the bytes and refuses non-images.
+    for (const attachments of [
+      [attachment("shot.png", "image/png")],
+      [attachment("shot", "")],
+      [attachment("shot", "application/octet-stream")],
+      [attachment("shot.txt", "text/plain")],
+      [attachment("shot.png", "image/png"), attachment("notes.txt", "text/plain")],
+    ]) {
+      flow.attachmentDraft.replace(attachments);
+      expect(flow.submitBlock()).toBeUndefined();
+    }
+  });
+
   it.each(["retry", "choose-workspace"] as const)(
     "retains a saved project after failed discovery until %s resolves the choice",
     async (recovery) => {

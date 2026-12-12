@@ -533,6 +533,82 @@ describe("parseMessageWithAttachments validation errors", () => {
       "see these\n[image attachment omitted: text-only attachment limit reached]",
     );
   });
+
+  it("accepts only byte-confirmed images for a model that reads them before saving anything", async () => {
+    const imagesForModelOnly = { refusal: "images only" };
+    const untyped = pngAttachment({ fileName: "shot", mimeType: "application/octet-stream" });
+    const mislabeled = pngAttachment({ fileName: "shot.txt", mimeType: "text/plain" });
+    const parsed = await parseMessageWithAttachments(
+      "see",
+      [pngAttachment(), untyped, mislabeled],
+      { imagesForModelOnly },
+    );
+    expect(parsed.images).toHaveLength(3);
+    expect(parsed.offloadedRefs).toEqual([]);
+    probeMediaFilesWithinBudgetMock.mockClear();
+
+    const text = Buffer.from("plain notes").toString("base64");
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
+    const png = Buffer.from(PNG_1x1, "base64");
+    const padded = Buffer.concat([png, Buffer.alloc(9001 + ((4 - ((png.length + 9001) % 3)) % 3))]);
+    const encoded = padded.toString("base64");
+    const offCanonical = pngAttachment({ content: `${encoded.slice(0, -3)}B==` });
+    for (const [attachments, options] of [
+      [[offCanonical], {}],
+      [[offloadSized, pdfAttachment()], {}],
+      [[pngAttachment({ content: text, mimeType: "application/octet-stream" })], {}],
+      [[pngAttachment({ fileName: "notes.txt", content: text, mimeType: "text/plain" })], {}],
+      [[pngAttachment(), pdfAttachment()], {}],
+      [[pngAttachment()], { supportsImages: false }],
+      [[{ type: "video", videoUploadId: "upload-1" }], { claimVideo: vi.fn() }],
+    ] as const) {
+      await expect(
+        parseMessageWithAttachments("see", [...attachments], { ...options, imagesForModelOnly }),
+      ).rejects.toThrow("images only");
+    }
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+    expect(probeMediaFilesWithinBudgetMock).not.toHaveBeenCalled();
+  });
+
+  it("claims and then deletes an uploaded video when a later attachment is invalid", async () => {
+    const video = savedMedia("clip.mp4", "video/mp4", 30);
+    const claimVideo = vi.fn(async () => video);
+    await expect(
+      parseMessageWithAttachments(
+        "see",
+        [{ type: "video", videoUploadId: "upload-1" }, pngAttachment({ content: "" })],
+        { claimVideo },
+      ),
+    ).rejects.toThrow();
+    expect(claimVideo).toHaveBeenCalledWith("upload-1");
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(video.id, "inbound");
+  });
+
+  it("saves nothing when a later attachment in the batch is invalid", async () => {
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
+    const oversized = pngAttachment({
+      content: Buffer.concat([
+        Buffer.from(PNG_1x1, "base64"),
+        Buffer.alloc(MAX_IMAGE_BYTES + 1),
+      ]).toString("base64"),
+    });
+    for (const options of [{}, { imagesForModelOnly: { refusal: "images only" } }]) {
+      for (const later of [pngAttachment({ content: "" }), oversized]) {
+        await expect(
+          parseMessageWithAttachments("see", [offloadSized, later], options),
+        ).rejects.toThrow();
+      }
+    }
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("attachment validation", () => {
@@ -566,7 +642,7 @@ describe("attachment validation", () => {
     expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 
-  it("cleans earlier offloads when cancelled capability resolution returns false", async () => {
+  it("saves nothing when capability resolution is cancelled", async () => {
     const controller = new AbortController();
     const reason = new Error("upload cancelled");
     await expect(
@@ -578,9 +654,16 @@ describe("attachment validation", () => {
         },
       }),
     ).rejects.toBe(reason);
-    expect(saveMediaBufferMock).toHaveBeenCalledOnce();
-    const saved = await saveMediaBufferMock.mock.results[0]?.value;
-    expect(deleteMediaBufferMock).toHaveBeenCalledWith(saved?.id, "inbound");
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes earlier offloads when a later save fails", async () => {
+    const first = savedMedia("first.pdf", "application/pdf", 8);
+    saveMediaBufferMock.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("disk full"));
+    await expect(
+      parseMessageWithAttachments("read these", [pdfAttachment(), pdfAttachment()]),
+    ).rejects.toThrow(/Failed to save intercepted media/);
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(first.id, "inbound");
   });
 
   it.each(["image", "request"] as const)(

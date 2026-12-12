@@ -2,7 +2,11 @@ import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentCommandOpts } from "../agents/command/types.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
-import { buildNodeEventContext, runtimeMocks } from "./server-node-events.test-support.js";
+import {
+  buildNodeEventContext,
+  buildSessionLookup,
+  runtimeMocks,
+} from "./server-node-events.test-support.js";
 
 // Load the event handler after the shared Gateway mocks have been registered.
 const { handleNodeEvent } = await import("./server-node-events.js");
@@ -31,7 +35,12 @@ beforeEach(() => {
   parseAttachments.mockImplementation(actual.parseMessageWithAttachments);
   persistImages.mockImplementation(actual.persistInboundImagesForTranscript);
 });
-afterEach(resetGatewayWorkAdmission);
+afterEach(() => {
+  resetGatewayWorkAdmission();
+  runtimeMocks.loadSessionEntry.mockImplementation((sessionKey: string) =>
+    buildSessionLookup(sessionKey),
+  );
+});
 
 describe("node document attachments", () => {
   it("hands the shared PDF bytes and durable reference to the agent", async () => {
@@ -115,4 +124,24 @@ describe("node document attachments", () => {
       expect(persistImages).not.toHaveBeenCalled();
     },
   );
+  it("admits only byte-confirmed images into a device-folder session", async () => {
+    runtimeMocks.loadSessionEntry.mockImplementation((sessionKey: string) =>
+      buildSessionLookup(sessionKey, { deviceFolder: { deviceId: "proof-node", path: "/work" } }),
+    );
+    const labeled = { type: "image", fileName: "shot.png", mimeType: "image/png" };
+    expect(
+      await request([{ ...labeled, content: Buffer.from("plain notes").toString("base64") }]),
+    ).toMatchObject({ handled: false, reason: "unsupported_attachment_type" });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(
+      await request([
+        {
+          ...labeled,
+          content:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+        },
+      ]),
+    ).toMatchObject({ handled: true });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
 });

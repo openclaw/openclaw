@@ -338,9 +338,6 @@ export function resolveNewSessionSubmitBlock(
         ),
     };
   }
-  if (place.deviceFolder && draft.attachmentDraft.attachments.some(uploadsFile)) {
-    return { gate: "folder", reason: t("newSession.deviceFolderAttachmentsUnsupported") };
-  }
   if (!agents?.agentsList) {
     return rosterBlock();
   }
