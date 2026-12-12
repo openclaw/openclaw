@@ -17,6 +17,7 @@ import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
+import { shouldIncludeCronInspectLink } from "../cron/inspect-links.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -563,14 +564,20 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobName: params.job.name,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
+          onTranscriptDiagnostic: (message) => {
+            params.logger.warn({ jobId: params.job.id }, message);
+          },
           payload,
-          inspectionUrl: resolveControlUiAutomationRunUrl(runtimeConfig, {
-            jobId: params.job.id,
-            runId:
-              params.runAtMs === undefined
-                ? undefined
-                : createCronExecutionId(params.job.id, params.runAtMs),
-          }),
+          inspectionUrl: shouldIncludeCronInspectLink(runtimeConfig, "error")
+            ? resolveControlUiAutomationRunUrl(runtimeConfig, {
+                jobId: params.job.id,
+                runId:
+                  params.runAtMs === undefined
+                    ? undefined
+                    : createCronExecutionId(params.job.id, params.runAtMs),
+              })
+            : undefined,
+          inspectionLinkKind: "error",
           abortSignal: abortController.signal,
           onDeliveryState,
         });

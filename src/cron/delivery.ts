@@ -22,6 +22,7 @@ import { buildOutboundSessionContext } from "../infra/outbound/session-context.j
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
+import { shouldIncludeCronInspectLink, type CronInspectLinkKind } from "./inspect-links.js";
 import {
   buildDirectCronDeliveryIdempotencyKey,
   readDirectCronDeliveryReceipt,
@@ -72,6 +73,8 @@ export async function sendCronAnnouncePayloadStrict(params: {
   jobName?: string;
   tts?: { auto?: TtsAutoMode };
   inspectionUrl?: string;
+  /** Whether the inspection link belongs to a successful completion or a failure alert. */
+  inspectionLinkKind?: CronInspectLinkKind;
   sessionGeneration?: ChatRef;
   transcriptRoute?: OutboundSessionRoute;
   onTranscriptDiagnostic?: (message: string) => void;
@@ -179,7 +182,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
       prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
       { id: params.jobId, name: params.jobName },
     ),
-    params.inspectionUrl,
+    shouldIncludeCronInspectLink(params.cfg, params.inspectionLinkKind ?? "completion")
+      ? params.inspectionUrl
+      : undefined,
     channelId,
   );
   if (payloads.length === 0) {
