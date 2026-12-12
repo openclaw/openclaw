@@ -138,7 +138,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         if (!current()) {
           return "retired";
         }
-        entry.retry.reset();
         const row = response.sessions.find((item) =>
           areUiSessionKeysEquivalent(item.key, sessionKey),
         );
@@ -179,6 +178,18 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           known.delete(known.keys().next().value!);
         }
         entry.resolved = entry.target.used === target.used;
+        if (sameInstance && row?.computing && entry.resolved) {
+          entry.retry.schedule(() => {
+            if (entries.get(key) === entry && demanded(key) && visible()) {
+              void load(key, entry);
+            }
+          });
+          if (!visible()) {
+            entry.retry.pause();
+          }
+        } else {
+          entry.retry.reset();
+        }
         return "ready";
       })
       .catch((error: unknown): SessionContextReportOutcome => {

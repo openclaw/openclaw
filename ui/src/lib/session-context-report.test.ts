@@ -383,6 +383,49 @@ it("keeps a priced session's total and breakdown while a drifting read is unfini
   expect(store.get(latest).report).toBeNull();
 });
 
+it("refreshes a still-computing total while demanded without another token change", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => vi.useRealTimers());
+  const row = (totalCost: number | null, computing: boolean) => ({
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: report,
+        computing,
+        usage:
+          totalCost === null
+            ? null
+            : {
+                totalCost,
+                missingCostEntries: 0,
+                input: 10,
+                output: 5,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+      },
+    ],
+  });
+  const { request, store } = setup();
+  request
+    .mockResolvedValueOnce(row(1.5, false))
+    .mockResolvedValueOnce(row(null, true))
+    .mockResolvedValueOnce(row(2.5, false));
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  await store.refresh(target);
+  expect(store.get(target).cost).toMatchObject({ usd: 1.5, partial: true });
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(store.get(target).cost).toMatchObject({ usd: 2.5, partial: false });
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
 it.each(["sessionId", "model", "provider"] as const)(
   "does not cache a report for a different %s as current usage",
   async (field) => {
