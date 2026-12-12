@@ -389,10 +389,27 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   }
 });
 
-it("precompresses deferred assets starting at 16 KiB only when the encoding saves bytes", async () => {
-  await expectEncodings("assets/small.js", "x".repeat(16 * 1024 - 1));
+it("limits deferred JavaScript sidecars while retaining the service worker, plugins, and chat locale preloads", async () => {
+  await expectEncodings("assets/deferred.js", "x".repeat(96 * 1024 - 1));
+  await expectEncodings("assets/deferred.js", "é".repeat(48 * 1024), ["br", "gz"]);
+  await expectEncodings("assets/locale-namespace-fr-activity-AbCd1234.js", "x".repeat(16 * 1024));
+  for (const file of [
+    "sw.js",
+    "assets/plugins/settings/entry.js",
+    "assets/fr-AbCd1234.js",
+    "assets/zh-CN-AbCd1234.js",
+    "assets/locale-namespace-fr-chat-AbCd1234.js",
+    "assets/locale-errors-fr-AbCd1234.js",
+    "assets/lazy-catalog-AbCd1234.js",
+  ]) {
+    await expectEncodings(file, "x".repeat(16 * 1024 - 1));
+    await expectEncodings(file, "x".repeat(16 * 1024), ["br", "gz"]);
+  }
+});
+
+it("precompresses deferred non-JavaScript assets at 16 KiB only when the encoding saves bytes", async () => {
   const boundary = "é".repeat(8 * 1024);
-  const variants = await expectEncodings("assets/boundary.js", boundary, ["br", "gz"]);
+  const variants = await expectEncodings("assets/boundary.wasm", boundary, ["br", "gz"]);
   for (const variant of variants) {
     expect(variant.source.byteLength).toBeLessThan(Buffer.byteLength(boundary));
   }

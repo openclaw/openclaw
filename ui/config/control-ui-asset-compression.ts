@@ -1,9 +1,22 @@
 import { brotliCompressSync, constants } from "node:zlib";
 import { gzip } from "libdeflate";
+import { isControlUiChatLocalePreloadAsset } from "./control-ui-locales.ts";
 
-// Deferred tiny chunks remain identity responses to bound installed sidecar count.
+// Bound installed sidecar bytes without changing the existing startup asset floor.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
-  return bytes >= 16 * 1024 || file.toLowerCase().endsWith(".css") || boot;
+  const asset = file.toLowerCase();
+  if (boot || asset.endsWith(".css")) {
+    return true;
+  }
+  if (
+    !asset.endsWith(".js") ||
+    asset === "sw.js" ||
+    asset.startsWith("assets/plugins/") ||
+    isControlUiChatLocalePreloadAsset(file)
+  ) {
+    return bytes >= 16 * 1024;
+  }
+  return bytes >= 96 * 1024;
 }
 
 /** Keep asset identities, but remove generated hashes from budget compression. */

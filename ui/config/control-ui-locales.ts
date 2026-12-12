@@ -49,6 +49,27 @@ const i18nAssetsDir = path.resolve(
   "../src/i18n/.i18n",
 );
 const locales = new Set(CONTROL_UI_LOCALE_ENTRIES.map(({ locale }) => locale));
+function chatLocalePreloadPrefixes(locale: string) {
+  return [
+    locale,
+    ...preloadedLocaleNamespaces.map((name) =>
+      name === "runtimeErrors" ? `locale-errors-${locale}` : `locale-namespace-${locale}-${name}`,
+    ),
+  ];
+}
+
+const chatLocalePreloadScriptPrefixes = [
+  "lazy-catalog",
+  ...Array.from(locales).flatMap(chatLocalePreloadPrefixes),
+];
+
+export function isControlUiChatLocalePreloadAsset(file: string): boolean {
+  return chatLocalePreloadScriptPrefixes.some((prefix) => {
+    const stem = `assets/${prefix}-`;
+    return file.startsWith(stem) && /^[\w-]{8}\.js$/u.test(file.slice(stem.length));
+  });
+}
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sourceCatalogPath = path.join(repoRoot, "scripts/lib/control-ui-i18n-catalog.ts");
 
@@ -183,14 +204,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
         const files = Object.values(context.bundle ?? {}).map((output) => output.fileName);
         const hashes: Record<string, string> = {};
         for (const locale of locales) {
-          const prefixes = [
-            locale,
-            ...namespaces.map((name) =>
-              name === "runtimeErrors"
-                ? `locale-errors-${locale}`
-                : `locale-namespace-${locale}-${name}`,
-            ),
-          ];
+          const prefixes = chatLocalePreloadPrefixes(locale);
           const row = prefixes.map((prefix) =>
             files
               .find((file) => file.startsWith(`assets/${prefix}-`) && file.endsWith(".js"))
