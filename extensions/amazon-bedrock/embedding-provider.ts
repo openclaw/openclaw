@@ -1,4 +1,3 @@
-import type { AwsCredentialIdentityProvider } from "@smithy/types";
 import {
   resolveBedrockEmbeddingSpec,
   stripInferenceProfilePrefix,
@@ -94,17 +93,9 @@ export async function createBedrockEmbeddingProvider(
     family,
   });
 
-  let credentialProvider: AwsCredentialIdentityProvider | undefined;
-  const credentialDefaultProvider: typeof bedrockCredentialDefaultProvider = (init) => {
-    const shared = (credentialProvider ??= bedrockCredentialDefaultProvider(init));
-    // SDK force-refresh calls share an in-flight resolution, but reread rotated
-    // profiles on the next request even when the previous role is not expired.
-    return (credentialOptions) => shared({ ...credentialOptions, forceRefresh: true });
-  };
-
   const invoke = async (body: string, signal?: AbortSignal): Promise<Uint8Array | undefined> => {
     const sdk = new BedrockRuntimeClient({
-      credentialDefaultProvider,
+      credentialDefaultProvider: bedrockCredentialDefaultProvider,
       region: client.region,
       endpoint: client.endpoint,
       useFipsEndpoint: client.useFipsEndpoint,
@@ -283,6 +274,17 @@ export async function hasAwsCredentials(
   }
   if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
     return true;
+  }
+  if (loadCredentialProvider === loadDefaultCredentialProvider) {
+    try {
+      const init = env.AWS_PROFILE?.trim() ? { profile: env.AWS_PROFILE.trim() } : {};
+      const credentials = await bedrockCredentialDefaultProvider(init)();
+      return (
+        typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0
+      );
+    } catch {
+      return false;
+    }
   }
   const defaultProvider = await loadCredentialProvider();
   if (!defaultProvider) {

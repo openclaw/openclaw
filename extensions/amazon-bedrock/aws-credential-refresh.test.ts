@@ -8,7 +8,8 @@ import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/te
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bedrockModel, streamEvents, stopEvent, userContext } from "./bedrock.test-support.js";
 import { loadBedrockControlPlaneSdk } from "./control-plane.js";
-import { createBedrockEmbeddingProvider } from "./embedding-provider.js";
+import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-provider.js";
+import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -242,4 +243,234 @@ describe("Bedrock credential resolution cancellation", () => {
       expect(onPayload).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
     },
   );
+});
+
+describe("Bedrock IMDSv2 retry, cross-surface sharing, and profile isolation", () => {
+  it("retries transient IMDSv2 token failure and shares credentials across probe, embedding, chat, and discovery", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-imds-retry-");
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    let tokenAttempts = 0;
+    let tokenlessRejections = 0;
+    let credentialFetches = 0;
+    const now = Date.now();
+    const server: RequestListener = (req, res) => {
+      if (req.url === "/latest/api/token" && req.method === "PUT") {
+        tokenAttempts += 1;
+        if (tokenAttempts === 1) {
+          res.statusCode = 503;
+          res.end("Service Unavailable");
+          return;
+        }
+        res.end("imds-v2-token");
+        return;
+      }
+      if (req.headers["x-aws-ec2-metadata-token"] !== "imds-v2-token") {
+        tokenlessRejections += 1;
+        res.statusCode = 401;
+        res.end("Unauthorized");
+        return;
+      }
+      if (req.url === "/latest/meta-data/iam/security-credentials/") {
+        res.end("ec2-bedrock-role");
+        return;
+      }
+      credentialFetches += 1;
+      res.end(
+        JSON.stringify({
+          Code: "Success",
+          AccessKeyId: "ASIA_IMDS_SHARED",
+          SecretAccessKey: "synthetic-secret",
+          Token: "synthetic-session",
+          Expiration: new Date(now + 3_600_000).toISOString(),
+        }),
+      );
+    };
+
+    await withAwsServer(server, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      expect(await hasAwsCredentials()).toBe(true);
+      expect(tokenAttempts).toBe(2);
+      expect(tokenlessRejections).toBeGreaterThanOrEqual(1);
+      expect(credentialFetches).toBe(1);
+
+      const resolved: string[] = [];
+      const pending: Promise<void>[] = [];
+      const capture = async (client: BedrockClient | BedrockRuntimeClient) => {
+        resolved.push((await client.config.credentials()).accessKeyId);
+      };
+      vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(function (
+        this: BedrockRuntimeClient,
+        command: unknown,
+      ) {
+        pending.push(capture(this));
+        const name = (command as { constructor?: { name?: string } } | null)?.constructor?.name;
+        if (name === "InvokeModelCommand") {
+          return { $metadata: {}, body: new TextEncoder().encode('{"embedding":[1,0]}') };
+        }
+        return { $metadata: {}, stream: streamEvents([stopEvent]) };
+      });
+      vi.spyOn(BedrockClient.prototype, "send").mockImplementation(function (this: BedrockClient) {
+        pending.push(capture(this));
+        return { $metadata: {}, modelSummaries: [] };
+      });
+
+      const created = await bedrockMemoryEmbeddingProviderAdapter.create({
+        config: {},
+        model: "",
+        provider: "bedrock",
+        fallback: "none",
+      });
+      expect(created.provider).not.toBeNull();
+      expect(await created.provider?.embed("memory")).toEqual([1, 0]);
+      const streamResult = await streamSimpleBedrock(model, userContext()).result();
+      expect(streamResult.stopReason).toBe("stop");
+      const controlPlane = await loadBedrockControlPlaneSdk();
+      const cpClient = controlPlane.createClient("us-east-1");
+      try {
+        await cpClient.send(controlPlane.createListFoundationModelsCommand());
+      } finally {
+        cpClient.destroy();
+      }
+      await Promise.all(pending);
+
+      expect(resolved).toEqual(["ASIA_IMDS_SHARED", "ASIA_IMDS_SHARED", "ASIA_IMDS_SHARED"]);
+      expect(credentialFetches).toBe(1);
+    });
+  });
+
+  it("falls back to still-valid cached IMDS credentials during a pre-expiry outage and refreshes after expiry", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-imds-fallback-");
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow);
+    let outage = false;
+    let generation = "A";
+    const server: RequestListener = (req, res) => {
+      if (outage) {
+        res.statusCode = 503;
+        res.end("Service Unavailable");
+        return;
+      }
+      if (req.url === "/latest/api/token") {
+        res.end("tok");
+        return;
+      }
+      if (req.url === "/latest/meta-data/iam/security-credentials/") {
+        res.end("role");
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          Code: "Success",
+          AccessKeyId: `ASIA_${generation}`,
+          SecretAccessKey: "synthetic-secret",
+          Token: "synthetic-session",
+          Expiration: new Date(baseNow + (generation === "A" ? 600_000 : 7_200_000)).toISOString(),
+        }),
+      );
+    };
+
+    await withAwsServer(server, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      const { resolved, settled } = captureEmbeddingCredentials();
+      const { provider } = await createBedrockEmbeddingProvider({ config: {}, model: "" });
+      await provider.embed("initial");
+      await settled();
+
+      outage = true;
+      nowSpy.mockReturnValue(baseNow + 420_000);
+      await provider.embed("pre-expiry-outage");
+      await settled();
+
+      outage = false;
+      generation = "B";
+      nowSpy.mockReturnValue(baseNow + 660_000);
+      await provider.embed("post-expiry-refresh");
+      await settled();
+
+      expect(resolved).toEqual(["ASIA_A", "ASIA_A", "ASIA_B"]);
+    });
+  });
+
+  it("does not retry when EC2 metadata access is explicitly disabled", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-imds-disabled-");
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+    const start = Date.now();
+    expect(await hasAwsCredentials()).toBe(false);
+    expect(Date.now() - start).toBeLessThan(120);
+  });
+
+  it("does not retry or cache IMDS fallback when a quoted credential_process profile fails and recovers", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-quoted-process-");
+    const dir = path.dirname(configFile);
+    const modeFile = path.join(dir, "mode.txt");
+    const countFile = path.join(dir, "count.txt");
+    const helperScript = path.join(dir, "cred-helper.mjs");
+    await writeFile(modeFile, "fail");
+    await writeFile(countFile, "");
+    await writeFile(
+      helperScript,
+      [
+        'import { appendFileSync, readFileSync } from "node:fs";',
+        `appendFileSync(${JSON.stringify(countFile)}, "1\\n");`,
+        `const mode = readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();`,
+        'if (mode === "fail") { process.stdout.write("not-json"); process.exit(0); }',
+        'process.stdout.write(JSON.stringify({ Version: 1, AccessKeyId: "ASIA_PROCESS_RECOVERED", SecretAccessKey: "synthetic-secret", SessionToken: "synthetic-session" }));',
+      ].join("\n"),
+    );
+    await writeFile(
+      configFile,
+      `[profile "dynamic"] # trailing comment\ncredential_process = ${JSON.stringify(process.execPath)} ${JSON.stringify(helperScript)}\n`,
+    );
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_PROFILE", "dynamic");
+    vi.stubEnv("AWS_REGION", "us-east-1");
+
+    let imdsAvailable = false;
+    const server: RequestListener = (req, res) => {
+      if (!imdsAvailable) {
+        res.statusCode = 503;
+        res.end("Service Unavailable");
+        return;
+      }
+      if (req.url === "/latest/api/token") {
+        res.end("tok");
+        return;
+      }
+      if (req.url === "/latest/meta-data/iam/security-credentials/") {
+        res.end("role");
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          Code: "Success",
+          AccessKeyId: "ASIA_IMDS_FALLBACK",
+          SecretAccessKey: "synthetic-secret",
+          Token: "synthetic-session",
+          Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+      );
+    };
+
+    await withAwsServer(server, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      expect(await hasAwsCredentials()).toBe(false);
+      const { readFile } = await import("node:fs/promises");
+      const callsWhileDown = (await readFile(countFile, "utf8")).trim().split("\n").filter(Boolean);
+      expect(callsWhileDown.length).toBeLessThanOrEqual(2);
+
+      imdsAvailable = true;
+      const { resolved, settled } = captureEmbeddingCredentials();
+      const { provider } = await createBedrockEmbeddingProvider({ config: {}, model: "" });
+      await provider.embed("during-process-outage");
+      await settled();
+
+      await writeFile(modeFile, "ok");
+      await provider.embed("after-process-recovery");
+      await settled();
+
+      expect(resolved).toEqual(["ASIA_IMDS_FALLBACK", "ASIA_PROCESS_RECOVERED"]);
+    });
+  });
 });
