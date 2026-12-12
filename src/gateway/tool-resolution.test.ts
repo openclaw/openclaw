@@ -45,9 +45,7 @@ import {
 import { registerGatewayToolFinalEffectTests } from "./tool-resolution.effects.test-support.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
-async function resolveTools(
-  overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]> = {},
-) {
+async function resolveTools(overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]>) {
   return await resolveGatewayScopedTools({
     cfg: {},
     sessionKey: "agent:main:main",
