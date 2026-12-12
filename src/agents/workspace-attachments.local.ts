@@ -21,6 +21,14 @@ export type LocalAttachmentExecutionContext = {
 // Classification inspects signatures and a bounded text sample, never the full document.
 const ATTACHMENT_HEADER_BYTES = 8192;
 
+function countCodePoints(text: string): number {
+  let count = 0;
+  for (const _ of text) {
+    count++;
+  }
+  return count;
+}
+
 /** Resolve current managed documents for an eligible local host execution only. */
 export async function prepareLocalWorkspaceAttachments(params: {
   media: readonly MediaFact[];
@@ -92,7 +100,7 @@ export async function prepareLocalWorkspaceAttachments(params: {
         path: opened.realPath,
         ...(fact.fileName ? { name: fact.fileName } : {}),
       };
-      metadataChars += JSON.stringify(file).length + 1;
+      metadataChars += countCodePoints(JSON.stringify(file)) + 1;
       if (metadataChars > maxChars) {
         break;
       }
@@ -110,7 +118,7 @@ export async function prepareLocalWorkspaceAttachments(params: {
         JSON.stringify(files).replaceAll("$", "\\u0024").replaceAll("@", "\\u0040"),
       ].join("\n")
     : undefined;
-  if (metadataChars > maxChars || (note && note.length > maxChars)) {
+  if (metadataChars > maxChars || (note && countCodePoints(note) > maxChars)) {
     // Optional path metadata must not prevent the admitted request from running.
     return undefined;
   }
