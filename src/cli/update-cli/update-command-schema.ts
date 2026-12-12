@@ -26,7 +26,9 @@ import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
+import { resolveServingNpmFrontend } from "../../infra/update-npm-frontend.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
+import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
 import { resolveUpdateInstallSurface } from "../../infra/update-runner-install-surface.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
@@ -59,7 +61,7 @@ import {
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import type { RefuseUpdate } from "./update-command-result.js";
-import type { prepareUpdateCommand } from "./update-command-run.js";
+import type { ExternalSupervisorPreview, prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
 import type {
   ManagedServiceRootRedirect,
@@ -74,75 +76,78 @@ type UpdateDryRunFailure = {
   failureFacts?: readonly UpdateFailureFact[];
 };
 
-export async function previewExternalSupervisorUpdateCommand(params: {
-  prepared: Pick<
-    Awaited<ReturnType<typeof prepareUpdateCommand>>,
-    "discoveredRoot" | "installKind" | "requestedChannel" | "timeoutMs" | "nodeSecurityWarning"
-  >;
-  opts: UpdateCommandOptions;
-}): Promise<void> {
-  const { prepared, opts } = params;
-  const [currentVersion, surface] = await Promise.all([
-    readPackageVersion(prepared.discoveredRoot),
+export async function previewExternalSupervisorUpdateCommand(
+  prepared: ExternalSupervisorPreview["preview"],
+  opts: UpdateCommandOptions,
+): Promise<void> {
+  const { discoveredRoot: root, installKind, timeoutMs, nodeSecurityWarning } = prepared;
+  const frontend =
+    installKind === "package"
+      ? await resolveServingNpmFrontend(
+          root,
+          timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+          runCommandWithTimeout,
+        )
+      : undefined;
+  const [currentVersion, { mode }] = await Promise.all([
+    readPackageVersion(root),
     resolveUpdateInstallSurface({
-      root: prepared.discoveredRoot,
-      installKind: prepared.installKind,
-      timeoutMs: prepared.timeoutMs,
+      root: frontend ?? root,
+      installKind,
+      timeoutMs,
       runCommand: runCommandWithTimeout,
     }),
   ]);
-  const handoff = formatExternalSupervisorUpdateRequired();
   const targetVersionReason =
     "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.";
   const notes = [
-    handoff,
-    ...(prepared.nodeSecurityWarning ? [`SECURITY WARNING: ${prepared.nodeSecurityWarning}`] : []),
+    formatExternalSupervisorUpdateRequired(),
+    ...(nodeSecurityWarning ? [`SECURITY WARNING: ${nodeSecurityWarning}`] : []),
   ];
-  const preview = {
-    dryRun: true,
-    root: prepared.discoveredRoot,
-    installKind: prepared.installKind,
-    mode: surface.mode,
-    updateInstallKind: prepared.installKind,
-    switchToGit: false,
-    switchToPackage: false,
-    restart: false,
-    requestedChannel: prepared.requestedChannel,
-    currentVersion,
-    targetVersion: null,
-    targetVersionReason,
-    actions: [] as string[],
-    notes,
-  };
   if (opts.json) {
-    defaultRuntime.writeJson(preview);
+    defaultRuntime.writeJson({
+      dryRun: true,
+      root,
+      installKind,
+      mode,
+      updateInstallKind: installKind,
+      switchToGit: false,
+      switchToPackage: false,
+      restart: false,
+      requestedChannel: prepared.requestedChannel,
+      storedChannel: null,
+      effectiveChannel: null,
+      tag: null,
+      currentVersion,
+      targetVersion: null,
+      targetVersionReason,
+      actions: [] as string[],
+      notes,
+    });
     return;
   }
-  const lines = [
+  [
     theme.heading("Update dry-run"),
     theme.muted("No changes were applied."),
     "",
-    `  Root: ${theme.muted(preview.root)}`,
-    `  Install kind: ${theme.muted(preview.installKind)}`,
-    `  Mode: ${theme.muted(preview.mode)}`,
-    preview.currentVersion
-      ? `  Current version: ${theme.muted(preview.currentVersion)}`
-      : "  Current version: unknown",
-    `  Target version: unresolved (${preview.targetVersionReason})`,
+    `  Root: ${theme.muted(root)}`,
+    `  Install kind: ${theme.muted(installKind)}`,
+    `  Mode: ${theme.muted(mode)}`,
+    `  Current version: ${currentVersion ? theme.muted(currentVersion) : "unknown"}`,
+    `  Target version: unresolved (${targetVersionReason})`,
     "",
     theme.heading("Planned actions:"),
     `  - ${theme.muted("None (updates are managed by an external supervisor).")}`,
     "",
     theme.heading("Notes:"),
-    ...preview.notes.map((line) => `  - ${theme.muted(line)}`),
-  ];
-  for (const line of lines) {
-    defaultRuntime.log(line);
-  }
+    ...notes.map((line) => `  - ${theme.muted(line)}`),
+  ].forEach((line) => defaultRuntime.log(line));
   await printResult(
-    { status: "skipped", mode: preview.mode, reason: "dry-run", steps: [], durationMs: 0 },
+    { status: "skipped", mode, reason: "dry-run", steps: [], durationMs: 0 },
     opts,
-    { readHistory: false },
+    {
+      readHistory: false,
+    },
   );
 }
 

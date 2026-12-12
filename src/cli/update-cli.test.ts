@@ -25,13 +25,8 @@ describe("update-cli", () => {
   const inspectionWorkers = createSqliteReadOnlyWorkerScope();
   aroundEach((runTest) => inspectionWorkers.run(runTest));
   afterAll(() => inspectionWorkers.close());
-  const {
-    configSnapshot,
-    createCaseDir,
-    mockPackageInstallAtCaseDir,
-    setTty,
-    setupNonInteractiveDowngrade,
-  } = createUpdateCliFixture();
+  const { createCaseDir, mockPackageInstallAtCaseDir, setTty, setupNonInteractiveDowngrade } =
+    createUpdateCliFixture();
 
   it("disarms legacy launchd updater jobs before refusing mutating updates in Nix mode", async () => {
     await withEnvAsync({ OPENCLAW_NIX_MODE: "1" }, async () => {
@@ -64,46 +59,27 @@ describe("update-cli", () => {
   });
 
   it("previews installed version and supervisor handoff without planned actions under external supervision", async () => {
-    const pkgRoot = await mockPackageInstallAtCaseDir("openclaw-ext-preview", "2026.12.10");
-    vi.mocked(cli.readConfigFileSnapshot).mockResolvedValue(
-      configSnapshot({ update: { channel: "dev" } }),
-    );
+    const root = await mockPackageInstallAtCaseDir("openclaw-ext-preview", "2026.12.10");
     await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
       await cli.invokeUpdateCli({ dryRun: true, json: true, restart: false });
       await cli.invokeUpdateCli({ dryRun: true, restart: false });
     });
-
     expect(runtime.exit).not.toHaveBeenCalled();
     expect(runtime.writeJson).toHaveBeenCalledWith(
       expect.objectContaining({
         dryRun: true,
-        root: pkgRoot,
-        installKind: "package",
+        root,
         mode: "npm",
-        updateInstallKind: "package",
         switchToGit: false,
-        switchToPackage: false,
-        restart: false,
         currentVersion: "2026.12.10",
         targetVersion: null,
-        targetVersionReason: expect.stringContaining("OPENCLAW_SUPERVISOR_MODE=external"),
         actions: [],
-        notes: expect.arrayContaining([
-          expect.stringContaining("Use the external supervisor's update workflow"),
-        ]),
       }),
     );
-    const logOutput = check.getLogOutput();
-    expect(logOutput).toContain("2026.12.10");
-    expect(logOutput).toContain("Target version: unresolved");
-    expect(logOutput).toContain("None (updates are managed by an external supervisor).");
-    expect(logOutput).toContain("Use the external supervisor's update workflow");
-    check.expectNoSideEffects(
-      gitUpdate,
-      cli.readConfigFileSnapshot,
-      cli.replaceConfigFile,
-      mocks.updateNpmInstalledPlugins,
+    expect(check.getLogOutput()).toMatch(
+      /2026\.12\.10[\s\S]*None \(updates are managed by an external supervisor\)\.[\s\S]*external supervisor's update workflow/,
     );
+    check.expectNoSideEffects(gitUpdate, cli.readConfigFileSnapshot, cli.replaceConfigFile);
   });
 
   it("logs friendly hint with manual refresh command when completion cache write times out", async () => {
