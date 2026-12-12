@@ -135,6 +135,39 @@ function decodeLinkPart(part: string): string {
   }
 }
 
+/**
+ * Files reachable from SKILL.md by following relative links, including the links of each
+ * file reached. `files` carries the content the walk may follow.
+ */
+function reachableMarkdownFiles(
+  skillDir: string,
+  files: ReadonlyArray<readonly [string, string]>,
+): Set<string> {
+  const contents = new Map<string, { file: string; content: string }>();
+  for (const [file, content] of files) {
+    contents.set(path.resolve(skillDir, file), { file, content });
+  }
+  const reachable = new Set<string>();
+  const pending = [path.resolve(skillDir, SKILL_FILE)];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current === undefined || reachable.has(current)) {
+      continue;
+    }
+    const entry = contents.get(current);
+    if (entry === undefined) {
+      continue;
+    }
+    reachable.add(current);
+    for (const linked of linkTargets(skillDir, entry.file, entry.content)) {
+      if (contents.has(linked)) {
+        pending.push(linked);
+      }
+    }
+  }
+  return reachable;
+}
+
 /** GitHub-style anchors of a markdown file's headings; repeated headings get -1, -2, … */
 function headingAnchors(text: string): Set<string> {
   const anchors = new Set<string>();
@@ -215,8 +248,9 @@ function parseAudit(text: string): AuditFinding[] {
 
 /**
  * Builds the next skill from a plan and checks everything that needs no model: moved sections
- * are copied verbatim, every link resolves, every new reference is linked from SKILL.md, the
- * result is materially smaller, and each file passes the normal Workshop validation.
+ * are copied verbatim, every link resolves, every new reference is linked from SKILL.md,
+ * existing references stay reachable from it, the result is materially smaller, and each
+ * file passes the normal Workshop validation.
  */
 function buildCandidate(params: {
   config: OpenClawConfig;
@@ -329,6 +363,22 @@ function buildCandidate(params: {
   for (const file of references.keys()) {
     if (!fromSkill.has(path.resolve(params.skillDir, file))) {
       throw new SkillDietRejected(`SKILL.md does not link ${file}`);
+    }
+  }
+  // A diet may move a procedure, but it may not cut the only remaining path from SKILL.md
+  // to an existing support file: the file would stay on disk, unreachable in normal use.
+  const liveReachable = reachableMarkdownFiles(params.skillDir, [
+    [SKILL_FILE, params.liveSkillMd],
+    ...params.liveReferences,
+  ]);
+  const nextReachable = reachableMarkdownFiles(params.skillDir, [
+    ...files,
+    ...params.liveReferences,
+  ]);
+  for (const target of liveReachable) {
+    if (!nextReachable.has(target)) {
+      const file = path.relative(params.skillDir, target).split(path.sep).join("/");
+      throw new SkillDietRejected(`${file} is no longer reachable from SKILL.md`);
     }
   }
   for (const [file, content] of files) {
