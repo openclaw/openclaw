@@ -126,7 +126,8 @@ vi.mock("../../infra/restart.js", async () => ({
   scheduleGatewayRestart: scheduleGatewayRestartMock,
 }));
 
-vi.mock("../../infra/supervisor-markers.js", () => ({
+vi.mock("../../infra/supervisor-markers.js", async (original) => ({
+  ...(await original<typeof import("../../infra/supervisor-markers.js")>()),
   detectRespawnSupervisor: detectRespawnSupervisorMock,
 }));
 
