@@ -811,6 +811,7 @@ export async function refreshKilocodeOAuthCredential(
     }
     try {
       const tokens = parseTokenSet(result.record, credential.refresh);
+      const organization = { organizationId: storedOrganizationId(credential) };
       return {
         ...credential,
         access: tokens.access,
@@ -820,7 +821,7 @@ export async function refreshKilocodeOAuthCredential(
           ? { refreshExpiresAt: tokens.refreshExpiresAt }
           : {}),
         grantedScope: tokens.grantedScope,
-        ...{ organizationId: storedOrganizationId(credential) },
+        ...organization,
       };
     } catch (cause) {
       throw createOAuthRefreshError(
