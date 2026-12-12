@@ -455,7 +455,7 @@ const enPluginManagement = {
     toolBlockHint:
       "Turn off a tool to block it for all agents. Turning it on does not override other tool rules.",
     allowTool: "Allow {name}",
-    toolBlockedByRule: "Blocked by a global rule",
+    toolBlockedByRule: "Blocked by tools.deny",
     toolDetails: "Details",
     toolDetailsFor: "Details for {name}",
     detailToolInputs: "Inputs",
