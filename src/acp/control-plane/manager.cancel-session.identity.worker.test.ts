@@ -1,5 +1,5 @@
 import { createIdentityFromStatus } from "@openclaw/acp-core/runtime/session-identity";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -24,6 +24,7 @@ import {
   untilAborted,
 } from "./manager.cancellation-locator.test-support.js";
 import { stopAcpControllerTurns } from "./manager.controller-test-support.js";
+import { DEFAULT_DEPS } from "./manager.types.js";
 
 it.each(["owner", "lifecycle"] as const)(
   "preserves successor metadata after %s replacement during cancelled-turn identity reconciliation",
@@ -101,43 +102,45 @@ it.each(["trigger", "idle-cancel", "incognito-cancel", "idle-cancel-locator"] as
   (mode) =>
     withAcpCancellationFixture(
       async (f) => {
+        const replaced = mode === "idle-cancel-locator";
+        const opt = { env: f.state.env };
         const sid = { backendSessionId: "sid-stale" };
         const stale = createIdentityFromStatus({ status: sid, now: 1 });
         await replaceRuntime(f, { identity: stale });
         const close = vi.spyOn(f.runtime, "close");
-        if (mode !== "idle-cancel-locator") {
-          openOpenClawStateDatabase({ env: f.state.env }).db.exec(
+        const load = vi.spyOn(DEFAULT_DEPS, "loadSessionEntryAsync");
+        onTestFinished(() => load.mockRestore());
+        if (!replaced) {
+          openOpenClawStateDatabase(opt).db.exec(
             "CREATE TRIGGER block_acp_identity_update BEFORE UPDATE ON acp_sessions BEGIN SELECT RAISE(ABORT, 'acp identity persist unavailable'); END;",
           );
         }
         f.ensureSession
           .mockRejectedValueOnce(new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume"))
           .mockImplementationOnce(async () => {
-            if (mode === "idle-cancel-locator") {
+            if (replaced) {
               await replaceRuntime(f, { runtimeSessionName: "other-runtime", identity: stale });
+            } else {
+              load.mockRejectedValue(new Error("redundant binding read"));
             }
             return { ...runtimeHandle(f, "fresh-runtime"), backendSessionId: "acpx-sid-fresh" };
           });
         const run = () => (mode === "trigger" ? startTurn(f, mode) : cancelSession(f, mode));
-        const op =
-          mode === "idle-cancel-locator"
-            ? withOpenClawStateDatabaseReadSnapshot(run, { env: f.state.env })
-            : run();
+        const op = replaced ? withOpenClawStateDatabaseReadSnapshot(run, opt) : run();
         const msg = "OpenClaw couldn't save the conversation change";
-        if (mode === "idle-cancel-locator") {
+        if (replaced) {
           await expect(op).rejects.not.toMatchObject({ code: "ACP_SESSION_INIT_FAILED" });
-          expect(close).not.toHaveBeenCalled();
         } else {
           const message = mode === "trigger" ? `${msg} and did not send the message.` : `${msg}.`;
           await expect(op).rejects.toMatchObject({ code: "ACP_SESSION_INIT_FAILED", message });
-          const fresh = expect.objectContaining({ backendSessionId: "acpx-sid-fresh" });
-          expect(close.mock.calls).toEqual([[{ handle: fresh, reason: "ensure-meta-failed" }]]);
         }
+        const handle = expect.objectContaining({ backendSessionId: "acpx-sid-fresh" });
+        const closed = replaced ? [] : [[{ handle, reason: "ensure-meta-failed" }]];
+        expect(close.mock.calls).toEqual(closed);
         expect([f.runTurn.mock.calls, f.cancel.mock.calls]).toEqual([[], []]);
         expect(f.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
-        expect((await readAcpSessionEntryAsync(f.target))?.acp?.identity?.acpxSessionId).toBe(
-          "sid-stale",
-        );
+        const acp = (await readAcpSessionEntryAsync(f.target))?.acp;
+        expect(acp?.identity?.acpxSessionId).toBe("sid-stale");
       },
       mode === "incognito-cancel" ? { sessionKey: "agent:main:dashboard:incognito-persist" } : {},
     ),

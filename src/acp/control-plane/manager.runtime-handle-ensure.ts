@@ -319,17 +319,6 @@ export async function ensureManagerRuntimeHandle(
       "OpenClaw couldn't save the conversation change.",
       { ...(cause !== undefined ? { cause } : {}), detailCode: ACP_METADATA_PERSIST_FAILED },
     );
-  const assertPersistAuthority = async () => {
-    const locator = acpControl?.runtimeLocator ?? setupLocator;
-    await params.revalidateControl?.(locator);
-    assertCurrent();
-    params.assertMetadataCommitAllowed?.(locator);
-    if (expectedControlBinding || acpControl || params.readAcpControl?.()) {
-      await assertControlBindingCurrent();
-      assertCurrent();
-      params.assertMetadataCommitAllowed?.(locator);
-    }
-  };
   const missingPersisted = new Error("ACP metadata was not persisted.");
   let persistingIdentity = false;
   let acpControl: ReturnType<NonNullable<typeof params.readAcpControl>>;
@@ -406,7 +395,17 @@ export async function ensureManagerRuntimeHandle(
       });
     } else if (persistingIdentity && !publication.refusal && !isSupersededActorError(error)) {
       try {
-        await assertPersistAuthority();
+        const locator = acpControl?.runtimeLocator ?? setupLocator;
+        if (params.revalidateControl) {
+          const revalidation = params.revalidateControl(locator);
+          if (revalidation) {
+            await revalidation;
+          }
+        } else if (expectedControlBinding || acpControl || params.readAcpControl?.()) {
+          await assertControlBindingCurrent();
+        }
+        assertCurrent();
+        params.assertMetadataCommitAllowed?.(locator);
       } catch (authorityError) {
         if (!isCurrentActor()) {
           const { sessionKey } = params;
