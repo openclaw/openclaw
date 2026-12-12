@@ -145,6 +145,7 @@ it("does not attribute a reaction across a user outside the timestamp window", a
 
 it.each([
   ["confirmed", "settled", true, false, false],
+  ["result-run", "settled", true, false, false],
   ["media-only-followup", "settled", true, false, false],
   ["media-edited", "settled", true, false, true],
   ["recent-window", "settled", true, false, false],
@@ -167,6 +168,7 @@ it.each([
     await user("Please react to this message.", "old-request", 1000);
     await persistTurn(scope, {
       updateMode: "none",
+      runId: label === "result-run" ? "reaction-run" : undefined,
       messages: [
         {
           message: {

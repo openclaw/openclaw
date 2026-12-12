@@ -193,25 +193,29 @@ export function readRecentTranscriptConversationText(
       : undefined;
   // Reuse the transcript reader's physical-message ceiling. Missing candidates
   // retain their platform context instead of turning this into an unbounded scan.
-  const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
   const answers =
     options.includeTurnIdentity && !options.role ? new TranscriptAnswerMatcher() : undefined;
   let visibleMessages = 0;
-  const needsMore = () => {
-    const unresolved = answers?.pendingMirrorCount ?? 0;
-    return pending ? pending.size > 0 || unresolved > 0 : visibleMessages - unresolved < limit;
-  };
-  scan: for (let offset = 0; offset < maxMessages && needsMore(); offset += pageSize) {
+  const needsHistory = () =>
+    pending ? pending.size > 0 : visibleMessages - (answers?.pendingReplyCount ?? 0) < limit;
+  const needsMore = () => needsHistory() || Boolean(answers?.pendingReplyCount);
+  scan: for (let offset = 0; needsMore(); offset += pageSize) {
+    const bounded = pending !== undefined || !needsHistory();
+    if (bounded && (offset >= MAX_VISIBLE_MESSAGE_MAX_MESSAGES || remainingBytes <= 0)) {
+      break;
+    }
     const page = readPage({
-      maxMessages: Math.min(pageSize, maxMessages - offset),
-      maxBytes: pending ? remainingBytes : Number.MAX_SAFE_INTEGER,
+      maxMessages: bounded
+        ? Math.min(pageSize, MAX_VISIBLE_MESSAGE_MAX_MESSAGES - offset)
+        : pageSize,
+      maxBytes: bounded ? remainingBytes : Number.MAX_SAFE_INTEGER,
       offset,
     });
     // Never bridge a skipped message: an omitted user may separate this answer
     // from a candidate. The byte-limited reader can also return older sparse rows.
-    const events = pending
+    const events = bounded
       ? page.events.slice(page.events.length - page.newestContiguousEventCount)
       : page.events;
     for (const event of events.toReversed()) {
@@ -226,8 +230,8 @@ export function readRecentTranscriptConversationText(
       if (pending && tooOld) {
         break scan;
       }
-      const seekingMirrorOwner = pending?.size === 0;
-      if (seekingMirrorOwner && message?.role !== "user") {
+      const seekingReplyOwner = !needsHistory();
+      if (seekingReplyOwner && message?.role !== "user") {
         continue;
       }
       const inWindow =
@@ -237,6 +241,9 @@ export function readRecentTranscriptConversationText(
           timestamp < options.beforeTimestampMs);
       const extracted = inWindow ? extractRecentConversationText(event.event, options) : undefined;
       const entry = extracted?.entry;
+      if (inWindow && message?.role === "assistant") {
+        answers?.recordMessageToolCall(message);
+      }
       if (answers && message?.role === "user") {
         answers.consumeUser(entry, message.idempotencyKey);
       } else if (entry?.isCompletedAnswer) {
@@ -248,7 +255,7 @@ export function readRecentTranscriptConversationText(
       ) {
         answers?.recordMessageToolResult(message);
       }
-      if (extracted && !seekingMirrorOwner) {
+      if (extracted && !seekingReplyOwner) {
         recent.push(extracted);
         if (extracted.entry.text && !extracted.entry.isAnswered) {
           visibleMessages++;
@@ -263,17 +270,15 @@ export function readRecentTranscriptConversationText(
         break scan;
       }
     }
-    if (pending) {
-      remainingBytes -= page.serializedBytes;
-      if (remainingBytes <= 0 || page.newestContiguousEventCount < page.scannedMessages) {
-        break;
-      }
+    remainingBytes -= page.serializedBytes;
+    if (page.newestContiguousEventCount < page.scannedMessages) {
+      break;
     }
     if (offset + page.scannedMessages >= page.totalMessages) {
+      answers?.resolveUnclaimedReplies();
       break;
     }
   }
-  answers?.resolveUnclaimedMirrors();
   return recent
     .toReversed()
     .flatMap(({ deliveryOnly, entry }) => (!options.deliveryOnly || deliveryOnly ? [entry] : []));
