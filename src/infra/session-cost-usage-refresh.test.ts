@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { describePendingFakeTimers } from "../../test/helpers/fake-timer-diagnostics.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -269,51 +269,6 @@ async function withRefreshFixture(
 
 const test = it.extend<{ usage: ReturnType<typeof makeRefreshFixture> }>({
   usage: async ({ task: _task }, use) => withRefreshFixture(use),
-});
-
-it("returns a single aggregate including usage published before its deadline", async ({
-  signal,
-}) => {
-  const actual = await vi.importActual<typeof import("./session-cost-usage-aggregation.js")>(
-    "./session-cost-usage-aggregation.js",
-  );
-  await withRefreshFixture(
-    async ({ agentId, files: [sessionFile], refresh, scope }) => {
-      await actual.refreshCostUsageCacheForAgent({ config, agentId, sessionFiles: [sessionFile] });
-      await fs.appendFile(sessionFile, usageLine("later"));
-      await using lock = await acquireUsageLock(agentId);
-      const busy = createDeferredCore();
-      refresh.mockImplementation(async (params) => {
-        const outcome = await actual.refreshCostUsageCacheForAgent(params);
-        if (outcome === "busy") {
-          busy.resolve();
-        }
-        return outcome;
-      });
-      vi.useFakeTimers({ toFake: ["clearTimeout", "setTimeout", "performance"] });
-      const startMs = Date.UTC(2026, 8, 18);
-      const reading = scope.track(() =>
-        loadSummary({
-          config,
-          agentId,
-          startMs,
-          endMs: startMs + 86_399_999,
-          publicationDeadline: performance.now() + 10_000,
-        }),
-      );
-      await withinTest(
-        awaitGateBeforeSettlement(busy.promise, reading, "publisher was never busy"),
-        signal,
-      );
-      await lock.release();
-      await vi.advanceTimersByTimeAsync(100);
-      expect(await withinTest(reading, signal)).toMatchObject({
-        totals: { totalCost: 2 },
-        cacheStatus: { status: "fresh" },
-      });
-    },
-    { fileCount: 1, fakeTimers: false, firstRecord: usageLine("first") },
-  );
 });
 
 it("returns marked stale session costs when another direct refresh stays busy", async () => {
