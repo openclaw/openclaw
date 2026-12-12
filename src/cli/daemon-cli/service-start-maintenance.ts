@@ -5,6 +5,7 @@ import { createConfigReadError, isConfigReadFailure } from "../../config/io.inva
 import type { ConfigFileSnapshot } from "../../config/types.js";
 import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
 import {
+  StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "../../infra/gateway-state-owner-errors.js";
@@ -14,6 +15,8 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { formatCliCommand } from "../command-format.js";
 import { isJsonOutputModeActive } from "../json-output-mode.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
+
+type StartupReadAction = "start" | "repair" | "status";
 
 type StartupReadOptions = {
   json?: boolean;
@@ -27,11 +30,11 @@ type StartupMaintenance = InstanceType<
 
 function isStartupMaintenance(
   error: unknown,
-  action: "start" | "repair",
+  action: StartupReadAction,
 ): error is StartupMaintenance {
   return (
     error instanceof StateDatabaseOfflineMaintenanceError ||
-    (action === "start" && error instanceof StateDatabaseAdmissionPendingError)
+    (action !== "repair" && error instanceof StateDatabaseAdmissionPendingError)
   );
 }
 
@@ -84,7 +87,7 @@ function inspectStartupHolder(
 /** Retry a refused state read after the managed Gateway releases its startup maintenance. */
 export async function readServiceStartupState<T>(
   read: () => T | Promise<T>,
-  action: "start" | "repair",
+  action: StartupReadAction,
   snapshotOf?: (value: T) => ConfigFileSnapshot,
   options?: StartupReadOptions,
 ): Promise<T> {
@@ -134,7 +137,7 @@ export async function waitForServiceRepairState(): Promise<void> {
 
 async function waitForServiceStartupMaintenance<T extends object>(
   held: StartupMaintenance,
-  action: "start" | "repair",
+  action: StartupReadAction,
   retryRead?: () => Promise<T>,
   options?: StartupReadOptions,
 ): Promise<T | undefined> {
@@ -143,7 +146,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
   }
   const ordinaryStart = resolveGatewayStartupTiming();
   const timing =
-    action === "start"
+    action !== "repair"
       ? ordinaryStart
       : resolveGatewayStartupTiming(process.platform, {
           migrationLeaseMs: (await import("../../infra/startup-migration-checkpoint.js"))
@@ -157,8 +160,9 @@ async function waitForServiceStartupMaintenance<T extends object>(
     workSignal && options?.signal
       ? AbortSignal.any([workSignal, options.signal])
       : (options?.signal ?? workSignal);
+  const remainingMs = options?.remainingMs?.() ?? timing.deadlineMs;
   let deadline = createGatewayRestartDeadline({
-    timeoutMs: Math.min(timing.deadlineMs, options?.remainingMs?.() ?? Infinity),
+    timeoutMs: action === "status" ? remainingMs : Math.min(timing.deadlineMs, remainingMs),
     signal,
     timeoutError,
   });
@@ -194,7 +198,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
         try {
           assertStateDatabaseAccessAllowed(held.databasePath);
         } catch (error) {
-          if (action === "start" || !(error instanceof StateDatabaseAdmissionPendingError)) {
+          if (action !== "repair" || !(error instanceof StateDatabaseAdmissionPendingError)) {
             throw error;
           }
         }
@@ -223,6 +227,11 @@ async function waitForServiceStartupMaintenance<T extends object>(
       );
     }
   } catch (error) {
+    if (action === "status" && attributed && error === timeoutError) {
+      throw new StateDatabaseAccessError("The Gateway is still starting. Try again in a moment.", {
+        cause: error,
+      });
+    }
     if (action === "start" && attributed && error === timeoutError) {
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({

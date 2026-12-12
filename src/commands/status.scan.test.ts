@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createUnreachableGatewayProbe } from "./gateway-status/test-support.js";
@@ -138,6 +140,26 @@ function expectCall(mock: unknown, fields: object) {
 }
 
 describe("status scans", () => {
+  it.each([42, 43])("checks the deep status maintenance holder %i", async (pid) => {
+    const services = await import("../daemon/service.js");
+    const owners = await import("../infra/gateway-state-owner.js");
+    const service = createMockGatewayService({
+      readRuntime: async () => ({ status: "running", pid: 42 }),
+    });
+    vi.spyOn(services, "resolveGatewayService").mockReturnValue(service);
+    vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockReturnValue(undefined);
+    const held = new StateDatabaseOfflineMaintenanceError("state.sqlite", "busy", pid, true);
+    mocks.readConfigFileSnapshotWithPluginMetadata.mockRejectedValueOnce(held);
+    const scan = scanStatus({ ...createStatusGatewayProbeBudget(5000), deep: true });
+    if (pid !== 42) {
+      await expect(scan).rejects.toBe(held);
+      return;
+    }
+    await scan;
+    expect(mocks.readConfigFileSnapshotWithPluginMetadata).toHaveBeenCalledTimes(2);
+    expect(service.start).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
     "uses Gateway heartbeat when its runtime snapshot is available=%s",
     async (available) => {
