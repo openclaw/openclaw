@@ -11,7 +11,7 @@ import {
 import { sanitizeEnvVars } from "./sanitize-env-vars.js";
 import type { SandboxSshConfig } from "./types.js";
 
-export type SshSandboxSettings = Omit<SandboxSshConfig, "target" | "workspaceRoot"> & {
+export type SshSandboxSettings = Omit<SandboxSshConfig, "target" | "workspaceRoot" | "shell"> & {
   target: string;
 };
 

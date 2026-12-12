@@ -94,6 +94,7 @@ export type SandboxPruneConfig = Required<SchemaContract<NonNullable<AgentSandbo
 export type SandboxSshConfig = {
   target?: string;
   command: string;
+  shell: string;
   workspaceRoot: string;
   strictHostKeyChecking: boolean;
   updateHostKeys: boolean;
