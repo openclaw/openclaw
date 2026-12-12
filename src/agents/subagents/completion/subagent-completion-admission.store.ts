@@ -160,6 +160,10 @@ function childStatusId(shown: readonly SubagentRunRecord[]) {
   return buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
 }
 
+function matchesChildStatus(details: unknown, runId: string) {
+  return isRecord(details) && details.runId === runId;
+}
+
 async function childStatusTarget(first: SubagentRunRecord) {
   const requester = {
     agentId: first.requesterAgentId,
@@ -207,9 +211,6 @@ async function appendChildStatusToRequester(
   // this append fails and another child appends first, the retry repeats this entry. Accepted:
   // a rare repeated history line, never a lost result.
   const runId = childStatusId(shown);
-  // The status entry and its notice line dedupe on the same id, so they share one check.
-  const alreadyReported = (latest: { details?: unknown } | undefined) =>
-    isRecord(latest?.details) && latest.details.runId === runId;
   // Children are joined by "\n\n"; reserve those separators before sharing the budget.
   const budget = Math.min(
     MAX_CHILD_STATUS_CHARS,
@@ -222,7 +223,7 @@ async function appendChildStatusToRequester(
       kind: "custom",
       customTypes: [CHILD_STATUS_CUSTOM_TYPE],
       selectReport: (latest) =>
-        alreadyReported(latest)
+        matchesChildStatus(latest?.details, runId)
           ? undefined
           : {
               customType: CHILD_STATUS_CUSTOM_TYPE,
@@ -265,7 +266,7 @@ async function appendChildStatusToRequester(
       kind: "custom",
       customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
       selectReport: (latest) =>
-        alreadyReported(latest)
+        matchesChildStatus(latest?.details, runId)
           ? undefined
           : {
               customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
@@ -675,7 +676,10 @@ export async function restoreSavedChildStatuses(
     const saved = details.childRunIds.map((id: unknown) =>
       typeof id === "string" ? runs.get(id) : undefined,
     );
-    if (!saved.every((child) => child !== undefined) || childStatusId(saved) !== details.runId) {
+    if (
+      !saved.every((child) => child !== undefined) ||
+      !matchesChildStatus(details, childStatusId(saved))
+    ) {
       continue;
     }
     for (const subagent of children) {
