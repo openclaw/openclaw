@@ -5,6 +5,7 @@ import type { ObservationRoot } from "openclaw/plugin-sdk/file-access-runtime";
 import type { saveRemoteMedia as SaveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TelegramLocalGetFileDeadlineError } from "../request-timeouts.js";
 import { resolveMedia } from "./delivery.resolve-media.js";
 import {
   expectMediaFetchError,
@@ -195,7 +196,7 @@ describe("resolveMedia getFile timeout handling", () => {
   });
 
   it("does not retry a loopback local Bot API timeout wrapped by grammY", async () => {
-    const timeout = Object.assign(new Error("request timed out"), { code: "ETIMEDOUT" });
+    const timeout = new TelegramLocalGetFileDeadlineError("request timed out");
     const getFile = vi
       .fn()
       .mockRejectedValueOnce(new HttpError("Network request for 'getFile' failed!", timeout))
@@ -211,6 +212,22 @@ describe("resolveMedia getFile timeout handling", () => {
       },
     );
     expect(getFile).toHaveBeenCalledOnce();
+  });
+
+  it("retries an early local transport timeout", async () => {
+    const timeout = Object.assign(new Error("transport timed out"), { code: "ETIMEDOUT" });
+    const getFile = vi
+      .fn()
+      .mockRejectedValueOnce(new HttpError("Network request for 'getFile' failed!", timeout))
+      .mockResolvedValueOnce({ file_path: "videos/file.mp4" });
+    saveRemoteMedia.mockResolvedValueOnce({ path: "/tmp/file.mp4", contentType: "video/mp4" });
+    await expect(
+      resolveMediaWithDefaults(makeCtx("video", getFile), {
+        apiRoot: "http://127.0.0.1:8081",
+        trustedLocalFileRoots,
+      }),
+    ).resolves.toMatchObject({ path: "/tmp/file.mp4" });
+    expect(getFile).toHaveBeenCalledTimes(2);
   });
 
   it("keeps public Bot API timeout retries with trusted roots", async () => {

@@ -51,6 +51,7 @@ import {
   resolveTelegramInboundMediaUri,
   resolveTelegramPromptMediaPath,
 } from "./prompt-media-path.js";
+import { TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS } from "./request-timeouts.js";
 
 // The child file logger never reaches stdout, where container operators look.
 const mediaLog = createSubsystemLogger("telegram/media");
@@ -59,7 +60,8 @@ const HOUR_MS = 60 * 60_000;
 const SENDER_MEDIA_MAX_AGE_MS = 2 * 60_000;
 const SENDER_MEDIA_LIMIT = 4;
 const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
-const TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS = 4 * 150_000 + 30_000;
+const TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS =
+  4 * TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS + 30_000;
 
 function createMediaBatchBudget(timeoutMs: number): AbortSignal {
   const budget = new AbortController();

@@ -1,7 +1,10 @@
 // Telegram tests cover request timeouts plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
-import { resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
+import {
+  resolveTelegramRequestTimeoutMs,
+  TelegramLocalGetFileDeadlineError,
+} from "./request-timeouts.js";
 
 const MIB = 1024 * 1024;
 
@@ -68,6 +71,9 @@ describe("getFile transport deadline", () => {
       expect(settled).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await outcome;
+      if (localBotApi && replyAt === undefined) {
+        expect(settled.mock.calls[0]?.[0]).toBeInstanceOf(TelegramLocalGetFileDeadlineError);
+      }
       expect(settled).toHaveBeenCalledExactlyOnceWith(
         replyAt === settlesAt ? result : expect.objectContaining({ code: "ETIMEDOUT" }),
       );

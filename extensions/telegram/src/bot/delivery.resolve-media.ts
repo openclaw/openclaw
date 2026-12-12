@@ -17,6 +17,7 @@ import {
 } from "../fetch.js";
 import type { TelegramResolvedMedia } from "../message-cache-persistence.js";
 import { isRetryableTelegramApiError, readTelegramRetryAfterMs } from "../network-errors.js";
+import { TelegramLocalGetFileDeadlineError } from "../request-timeouts.js";
 import { cacheSticker, getCachedSticker } from "../sticker-cache.js";
 import { resolveTelegramPrimaryMedia } from "./helpers.js";
 import type { TelegramContext } from "./types.js";
@@ -62,19 +63,18 @@ function isFileTooBigError(err: unknown): boolean {
   );
 }
 
-function hasTelegramGetFileTimeout(err: unknown, seen = new Set<unknown>()): boolean {
+function hasTelegramLocalGetFileDeadline(err: unknown, seen = new Set<unknown>()): boolean {
   if (typeof err !== "object" || err === null || seen.has(err)) {
     return false;
   }
   seen.add(err);
   const record = err as {
-    code?: unknown;
     cause?: unknown;
     error?: unknown;
     reason?: unknown;
     errors?: unknown;
   };
-  if (typeof record.code === "string" && record.code.toUpperCase() === "ETIMEDOUT") {
+  if (err instanceof TelegramLocalGetFileDeadlineError) {
     return true;
   }
   return [
@@ -82,7 +82,7 @@ function hasTelegramGetFileTimeout(err: unknown, seen = new Set<unknown>()): boo
     record.cause,
     record.reason,
     ...(Array.isArray(record.errors) ? record.errors : []),
-  ].some((nested) => hasTelegramGetFileTimeout(nested, seen));
+  ].some((nested) => hasTelegramLocalGetFileDeadline(nested, seen));
 }
 
 function isRetryableGetFileError(err: unknown): boolean {
@@ -154,7 +154,7 @@ async function resolveTelegramFileWithRetry(
         return await requestFile();
       } catch (err) {
         if (
-          (localBotApi && hasTelegramGetFileTimeout(err)) ||
+          (localBotApi && hasTelegramLocalGetFileDeadline(err)) ||
           attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS ||
           !isRetryableGetFileError(err)
         ) {
