@@ -257,7 +257,6 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   const restored = (): ToolSurface | undefined => {
     const pin = readToolSurfaceCheckpoint(params.entries);
     return pin &&
-      pin.tools.every((tool) => tool.mcpIdentity !== undefined) &&
       sameSystemPromptRoute(pin.routeKey, params.routeKey) &&
       pin.historyId === historyId &&
       pin.toolPolicy === params.toolPolicy
@@ -417,10 +416,20 @@ export function prepareSessionToolSurface(
     reportedToolDefinitionDrift.set(params.sessionId, reported);
     pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
   }
-  if (!pinned) {
-    pinned = params.tools
-      .map(describeSessionToolDefinition)
-      .toSorted((a, b) => a.name.localeCompare(b.name));
+  if (!pinned || pinned.some((tool) => tool.mcpIdentity === undefined)) {
+    const legacy = pinned;
+    const reserved = new Set(legacy?.map((tool) => tool.name));
+    pinned = [
+      ...(legacy?.map((definition) => {
+        const current = built.get(definition.name);
+        return definition.mcpIdentity !== undefined
+          ? definition
+          : current
+            ? describeSessionToolDefinition(current)
+            : Object.assign({}, definition, { mcpIdentity: null });
+      }) ?? []),
+      ...params.tools.filter((tool) => !reserved.has(tool.name)).map(describeSessionToolDefinition),
+    ].toSorted((a, b) => a.name.localeCompare(b.name));
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,

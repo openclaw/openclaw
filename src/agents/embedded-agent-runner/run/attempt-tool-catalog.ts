@@ -73,9 +73,16 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     if (definitions) {
       names = new Set();
       let available: ReturnType<typeof indexSessionTools> | undefined;
+      let mcpNames: Set<string> | undefined;
       for (const { name, mcpIdentity } of definitions) {
         if (mcpIdentity == null) {
           names.add(name);
+          mcpNames ??= new Set(
+            tools.filter((tool) => getPluginToolMeta(tool)?.mcp).map((tool) => tool.name),
+          );
+          if (mcpNames.has(name)) {
+            (aliases ??= new Set()).add(name);
+          }
           continue;
         }
         available ??= indexSessionTools(tools);

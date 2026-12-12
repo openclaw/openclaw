@@ -483,14 +483,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       });
     const full = await open();
     assertPreparationCurrent();
-    let pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
-    if (
-      !params.cachePrewarm &&
-      !params.cachedReply &&
-      pin?.tools.some((tool) => tool.mcpIdentity === undefined)
-    ) {
-      pin = undefined;
-    }
+    const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
     let sessionManager = full;
     const contextTokens = resolveContextTokensForModel({
       cfg: config,

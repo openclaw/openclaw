@@ -232,7 +232,8 @@ async function plan(
   }
 }
 
-it.each(["default", "selectors", "suffix"])("keeps saved MCP calls stable: %s", async (mode) => {
+const mcpPinModes = ["default", "selectors", "suffix", "legacy"];
+it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
@@ -322,6 +323,18 @@ it.each(["default", "selectors", "suffix"])("keeps saved MCP calls stable: %s", 
         await manager.appendCustomEntryAsync(type, data);
       });
       entries = manager.getBranch();
+      if (mode === "legacy") {
+        const checkpoint = entries.findLast((entry) => entry.type === "custom");
+        if (checkpoint?.type !== "custom") {
+          throw new Error("Missing saved tool checkpoint");
+        }
+        const data = checkpoint.data as { tools: Array<{ mcpIdentity?: string | null }> };
+        await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+          ...data,
+          tools: data.tools.map(({ mcpIdentity: _identity, ...definition }) => definition),
+        });
+        entries = manager.getBranch();
+      }
       if (mode === "default") {
         tools.splice(0, tools.length, ...both);
         catalog.refreshTools(() => {});
@@ -348,8 +361,18 @@ it.each(["default", "selectors", "suffix"])("keeps saved MCP calls stable: %s", 
         await assertCalls(
           prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools }),
           catalog.toolSearchRunPlan.liveAllowedToolNames,
-          originalAvailable,
+          originalAvailable && mode !== "legacy",
         );
+        if (mode === "legacy") {
+          prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
+          await persistSessionSystemPrompt(pin.state, async (type, data) => {
+            await manager.appendCustomEntryAsync(type, data);
+          });
+          entries = manager.getBranch();
+          expect(
+            readSessionPinnedTools(pinInput())?.find((definition) => definition.name === alias),
+          ).toMatchObject({ mcpIdentity: null });
+        }
       },
     });
   }

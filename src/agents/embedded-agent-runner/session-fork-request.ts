@@ -236,7 +236,7 @@ export function listSessionForkTools(
   return [
     ...pin.tools.map(({ mcpIdentity, ...definition }) => {
       const tool = built.get(mcpIdentity ?? definition.name);
-      if (!tool || mcpIdentity !== sessionToolMcpIdentity(tool)) {
+      if (!tool || (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)) {
         return gateAgentToolExecution(
           {
             ...definition,

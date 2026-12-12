@@ -227,13 +227,15 @@ describe("settled fork cache identity and fastMode propagation", () => {
     return { capturedCall, sourceSessionId };
   }
 
-  it("rebuilds a legacy tool listing for an executing fork", async () => {
+  it("retains a legacy tool listing for an executing fork", async () => {
     const { capturedCall } = await runSettledForkFixture({
       label: "legacy-execution",
       boundaryCount: 0,
       tools: ["read"],
     });
-    expect(capturedCall?.sessionForkRequest?.pin).toBeUndefined();
+    expect(capturedCall?.sessionForkRequest?.pin?.tools).toContainEqual(
+      expect.objectContaining({ name: "history_tool" }),
+    );
     expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
   });
 
