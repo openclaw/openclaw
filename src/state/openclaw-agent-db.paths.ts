@@ -1,4 +1,5 @@
 import { realpathSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { probePathSuffixAliasesSync, resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
@@ -377,18 +378,75 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
     : path.join(identity.parentRealPath, ...unresolvedSegments);
 }
 
+export const AUTH_PROBE_TEMP_DIR_PREFIX = "openclaw-auth-probe-";
+
+export type AgentDatabasePersistenceScope = {
+  stateDir?: string;
+  tempRoots?: readonly string[];
+};
+
+function isPersistenceScope(
+  value: NodeJS.ProcessEnv | AgentDatabasePersistenceScope | undefined,
+): value is AgentDatabasePersistenceScope {
+  return (
+    typeof value === "object" && value !== null && ("stateDir" in value || "tempRoots" in value)
+  );
+}
+
+export function resolveAuthProbeTempRoots(env: NodeJS.ProcessEnv = process.env): string[] {
+  const roots = new Set<string>([path.resolve(os.tmpdir())]);
+  for (const key of ["TMPDIR", "TMP", "TEMP"] as const) {
+    const value = env[key]?.trim();
+    if (value) {
+      roots.add(path.resolve(value));
+    }
+  }
+  return [...roots];
+}
+
+function isDirectAuthProbeTempDatabasePath(candidate: string, tempRoot: string): boolean {
+  const parentDir = path.dirname(candidate);
+  return (
+    path.basename(parentDir).startsWith(AUTH_PROBE_TEMP_DIR_PREFIX) &&
+    path.dirname(parentDir) === tempRoot
+  );
+}
+
+export function isAuthProbeAgentDatabasePath(
+  pathname: string,
+  envOrRoots: NodeJS.ProcessEnv | readonly string[] = process.env,
+): boolean {
+  const lexicalCandidate = path.resolve(pathname);
+  const lexicalRoots = Array.isArray(envOrRoots)
+    ? envOrRoots.map((root) => path.resolve(root))
+    : resolveAuthProbeTempRoots(envOrRoots as NodeJS.ProcessEnv);
+  if (lexicalRoots.some((root) => isDirectAuthProbeTempDatabasePath(lexicalCandidate, root))) {
+    return true;
+  }
+  const candidate = canonicalPathForRegistryBoundary(pathname);
+  return lexicalRoots.some((root) =>
+    isDirectAuthProbeTempDatabasePath(candidate, canonicalPathForRegistryBoundary(root)),
+  );
+}
+
 /** Named import artifacts are offline archives, not durable runtime discovery state. */
 export function isPersistentOpenClawAgentDatabasePath(
   pathname: string,
-  env: NodeJS.ProcessEnv = process.env,
+  envOrScope: NodeJS.ProcessEnv | AgentDatabasePersistenceScope = process.env,
 ): boolean {
+  const scope = isPersistenceScope(envOrScope) ? envOrScope : undefined;
+  const env = scope ? process.env : (envOrScope as NodeJS.ProcessEnv);
+  if (isAuthProbeAgentDatabasePath(pathname, scope?.tempRoots ?? env)) {
+    return false;
+  }
+  const resolvedStateDir = scope?.stateDir ?? resolveStateDir(env);
   const lexicalCandidate = path.resolve(pathname);
-  const lexicalImportsDir = path.join(path.resolve(resolveStateDir(env)), "imports");
+  const lexicalImportsDir = path.join(path.resolve(resolvedStateDir), "imports");
   if (isPathInside(lexicalImportsDir, lexicalCandidate)) {
     return false;
   }
   const candidate = canonicalPathForRegistryBoundary(pathname);
-  const stateDir = canonicalPathForRegistryBoundary(resolveStateDir(env));
+  const stateDir = canonicalPathForRegistryBoundary(resolvedStateDir);
   const importsDir = canonicalPathForRegistryBoundary(path.join(stateDir, "imports"));
   return !isPathInside(importsDir, candidate);
 }

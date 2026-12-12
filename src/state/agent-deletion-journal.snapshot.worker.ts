@@ -1,3 +1,4 @@
+import path from "node:path";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
@@ -7,6 +8,10 @@ import type {
   AgentDeletionJournalPurpose,
 } from "./agent-deletion-journal.types.js";
 import { readRegisteredAgentDatabaseRows } from "./openclaw-agent-db-registry.read.js";
+import {
+  isPersistentOpenClawAgentDatabasePath,
+  type AgentDatabasePersistenceScope,
+} from "./openclaw-agent-db.paths.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
@@ -29,11 +34,16 @@ export function readAgentDatabaseDeletionWorkerSnapshot(
   database: EngineConnection,
   statePath: string,
   purpose: AgentDeletionJournalPurpose,
+  persistenceScope?: AgentDatabasePersistenceScope,
 ): AgentDatabaseDeletionWorkerSnapshot {
   return runSqliteReadSnapshotSync(
     database,
     () => {
       const deletedAgents: AgentDatabaseDeletionWorkerSnapshot["deletedAgents"] = [];
+      const scope: AgentDatabasePersistenceScope = {
+        stateDir: persistenceScope?.stateDir ?? path.dirname(statePath),
+        ...(persistenceScope?.tempRoots ? { tempRoots: persistenceScope.tempRoots } : {}),
+      };
       return {
         retainedDeletions: readRetainedAgentDeletionsFromDatabase(
           database,
@@ -41,7 +51,11 @@ export function readAgentDatabaseDeletionWorkerSnapshot(
           purpose,
           deletedAgents,
         ),
-        registeredAgentDatabases: readRegisteredAgentDatabaseRows(database, statePath, false),
+        registeredAgentDatabases: readRegisteredAgentDatabaseRows(
+          database,
+          statePath,
+          false,
+        ).filter((entry) => isPersistentOpenClawAgentDatabasePath(entry.path, scope)),
         deletedAgents,
       };
     },

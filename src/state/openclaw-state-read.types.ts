@@ -172,7 +172,14 @@ export type OpenClawStateReadCommand =
   | { type: "exec-approvals.read" }
   | SqliteWorkerCommand<SkillLibraryReadOnlyOperations>
   | { type: "agentDatabaseRegistry.read" }
-  | { type: "agentDatabaseDeletion.snapshot"; purpose: AgentDeletionJournalPurpose }
+  | {
+      type: "agentDatabaseDeletion.snapshot";
+      purpose: AgentDeletionJournalPurpose;
+      persistenceScope?: {
+        stateDir: string;
+        tempRoots: readonly string[];
+      };
+    }
   | { type: "agentDeletionJournal.status"; agentId: string }
   | { type: "agentDeletionJournal.retainedIds" }
   | { type: "sessionGroups.snapshot" }
