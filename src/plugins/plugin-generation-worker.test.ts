@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as nextTimer } from "node:timers/promises";
+import type { Transferable } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -668,7 +669,6 @@ it("finishes a capture after more than two minutes without retiring its worker",
   const cache = createPluginCache();
   const { promise: gate, resolve: releasePublication } = createDeferredCore();
   const { promise: started, resolve: publicationStarted } = createDeferredCore();
-  // Socket startup uses real timers; keep plugin preparation cold under the fake task clock.
   const transport = await captureRetainedNativeWorkerSource({
     runtimeGeneration: undefined,
   }).captureIndependentResource(
@@ -706,6 +706,59 @@ it("finishes a capture after more than two minutes without retiring its worker",
   } finally {
     vi.useRealTimers();
     releasePublication();
+    await retirePluginCache(cache);
+  }
+});
+
+it("bounds a capture whose worker never replies with a stage-naming error", async () => {
+  const root = fs.realpathSync(temp.make("plugin-generation-worker-capture-deadline-"));
+  const fixture = createFixture(path.join(root, "installed"), false);
+  const cache = createPluginCache();
+  const { promise: dispatched, resolve: captureDispatched } = createDeferredCore();
+  // oxlint-disable-next-line typescript/unbound-method -- The spy keeps the worker receiver.
+  const original = NativeWorker.prototype.postMessage;
+  const posts = vi.spyOn(NativeWorker.prototype, "postMessage").mockImplementation(function (
+    this: NativeWorker,
+    value: unknown,
+    transferList: Transferable[] = [],
+  ) {
+    if (
+      isRecord(value) &&
+      isRecord((value as { input?: unknown }).input) &&
+      (value as { input: { operation?: string } }).input.operation === "capture"
+    ) {
+      captureDispatched();
+      return;
+    }
+    return original.apply(this as never, [value, transferList]);
+  });
+  const transport = await captureRetainedNativeWorkerSource({
+    runtimeGeneration: undefined,
+  }).captureIndependentResource(
+    new URL(
+      `data:text/javascript,${encodeURIComponent(
+        "export function createNativeWorkerResource() { return { async close() {} }; }",
+      )}`,
+    ),
+  );
+  await transport.close();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    await withInstalledCapture(root, cache, async () => {
+      preparePluginNativeAdmissions(fixture.index, cache);
+      const outcome = prepare(fixture).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await dispatched;
+      for (let elapsed = 0; elapsed < 15 * 60_000 + 60_000; elapsed += 30_000) {
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(String(await outcome)).toMatch(/capture did not complete within 900\.0s/);
+    });
+  } finally {
+    vi.useRealTimers();
+    posts.mockRestore();
     await retirePluginCache(cache);
   }
 });
