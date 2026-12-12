@@ -579,7 +579,7 @@ extension OpenClawChatViewModel {
         id: String = UUID().uuidString,
         text: String,
         draftInput: String?,
-        draftRevision: UInt64,
+        draftRevision: UInt64?,
         draftComposerKey: String,
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,

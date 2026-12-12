@@ -173,7 +173,7 @@ extension OpenClawChatViewModel {
     /// An attachment send pins the session, so the positions stay this draft's.
     func composerDraftConsumption(
         key: String,
-        revision: UInt64,
+        revision: UInt64?,
         attachments: [OpenClawPendingAttachment]) async -> OpenClawChatComposerDraftConsumption?
     {
         guard self.composerDraftKey == key else { return nil }
@@ -232,25 +232,31 @@ extension OpenClawChatViewModel {
     /// The enqueue transaction already removed the attachments it consumed.
     func noteComposerDraftConsumed(_ consumption: OpenClawChatComposerDraftConsumption) {
         let key = consumption.draftKey
-        if self.composerDraftSync.unsavedDraftRevisions[key] == consumption.revision {
+        if let revision = consumption.revision {
+            self.retireQueuedDraftText(key: key, revision: revision)
+        }
+        guard self.composerDraftKey == key else { return }
+        let consumed = Set(consumption.attachmentPositions)
+        self.composerDraftAttachmentPositions = self.composerDraftAttachmentPositions
+            .filter { !consumed.contains($0.value) }
+    }
+
+    private func retireQueuedDraftText(key: String, revision: UInt64) {
+        if self.composerDraftSync.unsavedDraftRevisions[key] == revision {
             self.composerDraftSync.unsavedDraftRevisions[key] = nil
             self.draftsBySession[key] = nil
         }
         if self.composerDraftSync.loading?.key == key {
-            self.composerDraftSync.loading?.consumedThrough = consumption.revision
+            self.composerDraftSync.loading?.consumedThrough = revision
         }
         if self.composerDraftSync.replacesStoredDraftKey == key, self.visibleComposerKey == key,
-           self.composerRevisionsBySession[key] == consumption.revision, !self.isTransportDetached
+           self.composerRevisionsBySession[key] == revision, !self.isTransportDetached
         {
             self.input = ""
         }
-        guard self.composerDraftKey == key else { return }
-        if self.composerDraftSync.pendingText?.revision == consumption.revision {
+        if self.composerDraftKey == key, self.composerDraftSync.pendingText?.revision == revision {
             self.composerDraftSync.pendingText = nil
         }
-        let consumed = Set(consumption.attachmentPositions)
-        self.composerDraftAttachmentPositions = self.composerDraftAttachmentPositions
-            .filter { !consumed.contains($0.value) }
     }
 
     /// Edit and restore: moves an outbox row into the draft for `key`, inside

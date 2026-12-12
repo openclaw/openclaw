@@ -92,8 +92,8 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.input == "still unsent")
     }
 
-    @Test(arguments: [false, true])
-    func `returning while a draft is queued keeps only newer edits`(retype: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func `returning while a draft is queued keeps unsent changes`(retype: Bool, recalled: Bool) async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
@@ -104,7 +104,13 @@ struct ChatViewModelOptimisticSendTests {
         let write = OutboxTestGate()
         databases.composerDraftWrites.append { await write.wait() }
         vm.healthOK = true
-        vm.input = "queued once"
+        if recalled {
+            vm.recordSuccessfulInput("queued once", sessionKey: key)
+            vm.input = "working draft"
+            try #require(vm.recallPreviousInput(caretOnFirstLine: true))
+        } else {
+            vm.input = "queued once"
+        }
         let send = try #require(vm.send(queueMode: .followup))
         try await waitForOutboxState { vm.isSending }
         vm.switchSession(to: "agent:main:other")
@@ -118,7 +124,7 @@ struct ChatViewModelOptimisticSendTests {
         await vm.bootstrapTask?.value
         await settleComposerDraft(vm)
 
-        let expected = retype ? "queued once" : ""
+        let expected = retype ? "queued once" : recalled ? "working draft" : ""
         #expect(await store.loadCommands().map(\.text) == ["queued once"])
         #expect(vm.input == expected)
         #expect(await store.loadComposerDraft(key: key)?.text == expected)
