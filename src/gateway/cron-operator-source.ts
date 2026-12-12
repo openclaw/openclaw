@@ -5,8 +5,8 @@ import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence
 import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import {
+  cronJobControlInputsEqual,
   resolveCronOperatorExecutionRevision,
-  resolveCronScriptCopyEditRevision,
 } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -201,10 +201,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   ) {
     return params.capture;
   }
-  const controlOnly =
-    (params.job.requiresOperatorSource || params.job.name === params.nextJob.name) &&
-    resolveCronScriptCopyEditRevision(params.job, params.nextJob) ===
-      resolveCronOperatorExecutionRevision(params.job);
+  const controlOnly = cronJobControlInputsEqual(params.job, params.nextJob);
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
     !controlOnly &&

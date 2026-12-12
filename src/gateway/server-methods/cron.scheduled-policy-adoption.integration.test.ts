@@ -309,9 +309,13 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
   });
 });
 
-it.each(["empty", "different"] as const)(
-  "retains a sealed runtime envelope on resume with a %s current surface",
-  async (surface) => {
+it.each(
+  (["empty", "different"] as const).flatMap((surface) =>
+    (["resume", "reschedule", "metadata"] as const).map((control) => ({ surface, control })),
+  ),
+)(
+  "retains a sealed runtime envelope on $control with a $surface current surface",
+  async ({ surface, control }) => {
     const { service, context, makeJob } = createFixture();
     const author = await recoveryFixture(
       expectDefined(stateDir, "test state"),
@@ -331,6 +335,12 @@ it.each(["empty", "different"] as const)(
             ...runtimeAuthority,
             payload: { apps: [{ id: "mail" }] },
           };
+    const patch: CronJobPatch =
+      control === "resume"
+        ? { enabled: true }
+        : control === "reschedule"
+          ? { schedule: { kind: "every", everyMs: 7_200_000 } }
+          : { description: "Timing control metadata" };
     const job = await service.add(
       makeJob({
         enabled: false,
@@ -375,22 +385,21 @@ it.each(["empty", "different"] as const)(
             ),
           },
         };
-        const response = await callCron(
-          context,
-          "cron.update",
-          { id: job.id, patch: { enabled: true } },
-          { client },
-        );
-        const [ok, , error] = expectDefined(response.mock.calls[0], "resume response");
+        const response = await callCron(context, "cron.update", { id: job.id, patch }, { client });
+        const [ok, , error] = expectDefined(response.mock.calls[0], "control response");
         expect(ok, error?.message).toBe(true);
       },
       { origin: { kind: "local" } },
     );
-    expect(await service.readJob(job.id)).toMatchObject({
-      enabled: true,
-      runtimeAuthority,
-      operatorSource: job.operatorSource,
-    });
+    const saved = expectDefined(await service.readJob(job.id), "saved control");
+    expect(saved).toMatchObject({ ...patch, runtimeAuthority });
+    expect(saved.operatorSource?.source).toEqual(job.operatorSource?.source);
+    expect(saved.operatorSource?.executionRevision).toBe(
+      resolveCronOperatorExecutionRevision(saved),
+    );
+    if (control !== "resume") {
+      return;
+    }
     await service.update(job.id, { enabled: false });
     const captureRuntimeAuthority = vi.fn(() => replacement);
     await service.update(job.id, { enabled: true }, { captureRuntimeAuthority });

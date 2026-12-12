@@ -161,6 +161,14 @@ export function resolveCronScriptCopyEditRevision(
   });
 }
 
+export function cronJobControlInputsEqual(previous: CronStoredJob, next: CronStoredJob): boolean {
+  return (
+    (previous.requiresOperatorSource || previous.name === next.name) &&
+    resolveCronScriptCopyEditRevision(previous, next) ===
+      resolveCronOperatorExecutionRevision(previous)
+  );
+}
+
 /** Executable edits cannot borrow the previous creator's authenticated source. */
 export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;

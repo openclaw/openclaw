@@ -27,6 +27,7 @@ import {
 } from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
+  cronJobControlInputsEqual,
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
@@ -419,8 +420,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.requiresOperatorSource || keepExecutionSource
           ? undefined
           : resolveCronCreatorAuthorityCapture(creatorScope);
-      const runtimeAuthority = capture?.captureRuntimeAuthority();
-      capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
         toolOptions = {
           scheduledToolPolicy:
@@ -435,6 +434,17 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       const nextJob = await validateUpdate(currentJob);
+      if (
+        sealed &&
+        !currentJob.ownerTransferPending &&
+        currentJob.ownerProfileId === nextJob.ownerProfileId &&
+        !touchesToolRuntime &&
+        cronJobControlInputsEqual(currentJob, nextJob)
+      ) {
+        capture = undefined;
+      }
+      const runtimeAuthority = capture?.captureRuntimeAuthority();
+      capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if (transferredCreator || callerScope?.personalEditsOnly) {
         // Editing a schedule from a guest or private chat must not replace the authority
         // already running it. A creator changing a transferee’s executable still needs consent.
