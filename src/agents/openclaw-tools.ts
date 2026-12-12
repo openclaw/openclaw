@@ -276,6 +276,9 @@ function* createOpenClawToolsSteps(
   const optionalMediaTools =
     prepared.mediaTools ??
     resolveOptionalMediaToolFactoryPlan({
+      sandboxed: options?.sandboxed,
+      sandboxRoot: options?.sandboxRoot,
+      sandboxFsBridge: options?.sandboxFsBridge,
       config: availabilityConfig ?? resolvedConfig,
       workspaceDir,
       authStore: options?.authProfileStore,
@@ -378,20 +381,21 @@ function* createOpenClawToolsSteps(
     hostnameAllowlistRef: options?.webFetchHostnameAllowlistRef,
   });
   options?.recordToolPrepStage?.("openclaw-tools:web-fetch-tool");
+  const loopbackTurnCapabilityOptions = options?.loopbackTurnCapability
+    ? {
+        agentSessionKey: options.loopbackTurnCapability.sessionKey,
+        runSessionKey: options.runSessionKey ?? options.agentSessionKey,
+        messageActionTurnCapability: options.loopbackTurnCapability.token,
+      }
+    : undefined;
   let messageToolAvailable = false;
   const messageTool = options?.disableMessageTool
     ? null
     : ((yield {
         message: {
           ...options,
-          agentSessionKey:
-            options?.messageToolTurnCapability?.sessionKey ?? options?.agentSessionKey,
-          runSessionKey:
-            options?.runSessionKey ??
-            (options?.messageToolTurnCapability ? options.agentSessionKey : undefined),
+          ...loopbackTurnCapabilityOptions,
           agentId: sessionAgentId,
-          messageActionTurnCapability:
-            options?.messageToolTurnCapability?.token ?? options?.messageActionTurnCapability,
           admitScheduledInvocation: options?.admitScheduledMessageInvocation,
           preparedMessageToolCatalog: options?.preparedModelRuntime?.messageToolCatalog,
           onAvailability: (available) => {
@@ -739,7 +743,7 @@ function* createOpenClawToolsSteps(
     tools.push(
       ...(yield {
         plugins: {
-          options: { ...options, activeProjectKeys },
+          options: { ...options, ...loopbackTurnCapabilityOptions, activeProjectKeys },
           resolvedConfig,
           existingToolNames: new Set([
             ...(options?.existingToolNames ?? []),
