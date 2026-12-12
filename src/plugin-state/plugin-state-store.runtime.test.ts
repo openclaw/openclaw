@@ -597,7 +597,7 @@ describe("plugin-state-store.runtime", () => {
     await blob.register("key", new Uint8Array([1]), "A");
     const observed = await keyed.observe!("key");
     const staged = setup("replacement-owner", "bundled", false);
-    for (const operation of [
+    const stagedWrites = [
       async () => {
         const candidate = staged.runtime.openKeyedStoreV2<string>({
           ...keyedOptions,
@@ -609,14 +609,21 @@ describe("plugin-state-store.runtime", () => {
         const candidate = staged.runtime.openBlobStore<string>({ ...blobOptions, maxEntries: 1 });
         await candidate.register("candidate", new Uint8Array([3]), "eviction");
       },
-    ]) {
-      await expect(
-        withPluginRegistryPreparationScope(staged.registry.registry, operation),
-      ).rejects.toThrow(/incompatible options/u);
-    }
+    ];
+    const stagedResults = await withPluginRegistryPreparationScope(staged.registry.registry, () =>
+      Promise.allSettled(stagedWrites.map((run) => run())),
+    );
     markPluginRegistryRetired(staged.registry.registry);
     expect(await keyed.lookup("key")).toBe("A");
     expect((await blob.lookup("key"))?.metadata).toBe("A");
+    for (const result of stagedResults) {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringMatching(/incompatible options/u),
+        }),
+      });
+    }
     markPluginRegistryRetired(previous.registry.registry);
     const next = setup("replacement-owner");
     const current = next.runtime.openKeyedStoreV2<string>(keyedOptions);
