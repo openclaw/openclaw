@@ -507,6 +507,7 @@ openclaw automations run <job-id> --wait --wait-timeout 10m
 openclaw automations run <job-id> --wait --wait-timeout 10m --poll-interval 2s
 openclaw automations runs <job-id> --limit 50
 openclaw automations runs <job-id> --limit 50 --json
+openclaw automations runs --name "Morning brief" --status error --limit 3
 openclaw automations runs <job-id> --run-id <run-id>
 openclaw automations runs <job-id> --status error --query timeout
 openclaw automations runs <job-id> --delivery-status not-delivered
@@ -515,6 +516,11 @@ openclaw automations runs <job-id> --sort asc --offset 200 --limit 50
 
 `automations runs` is the preferred spelling. `cron runs` and the leaf-local
 `--id <job-id>` form remain supported compatibility aliases.
+
+Use `--name` to select a visible automation by its exact job name, ignoring
+case. This includes disabled jobs. If several jobs share the name, retry with
+one of the listed IDs. For a deleted job, use its ID to query retained history.
+Do not combine `--name` with a positional ID, `--id`, or `--all`.
 
 Run-history filters are applied by the Gateway before paging. Use `--status`
 with `all`, `ok`, `error`, or `skipped`; use `--delivery-status` with

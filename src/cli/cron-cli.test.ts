@@ -59,7 +59,7 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 }));
 
 function resetGatewayMock() {
-  callGatewayFromCli.mockClear().mockImplementation(defaultGatewayMock);
+  callGatewayFromCli.mockReset().mockImplementation(defaultGatewayMock);
   for (const mock of Object.values(defaultRuntime)) {
     mock.mockClear();
   }
@@ -348,9 +348,59 @@ it("composes run-history IDs, Gateway options, filters, and JSON output", async 
     ...flags({ "--id": "job-1", "--limit": "5", "--run-id": "run-1", "--json": true }),
   ]);
   const call = callGatewayFromCli.mock.calls.find(([method]) => method === "cron.runs");
+  expect(callGatewayFromCli).toHaveBeenCalledOnce();
   expect(call?.[1]).toMatchObject({ port: "65267" });
   expect(call?.[2]).toEqual({ id: "job-1", runId: "run-1", limit: 5 });
   expect(defaultRuntime.writeJson).toHaveBeenCalledOnce();
+});
+
+it("selects a disabled automation by exact name even when another ID matches", async () => {
+  resetGatewayMock();
+  callGatewayFromCli.mockResolvedValueOnce(
+    cronPage([
+      createCronJob("daily", "Daily digest"),
+      { ...createCronJob("job-2", "Daily"), enabled: false },
+    ]),
+  );
+
+  await parse([
+    "automations",
+    "runs",
+    ...flags({ "--name": "daily", "--status": "error", "--query": "timeout", "--limit": "3" }),
+  ]);
+
+  expect(callGatewayFromCli).toHaveBeenCalledTimes(2);
+  expect(rpcParams("cron.list")).toMatchObject({ includeDisabled: true, query: "daily" });
+  expect(rpcParams("cron.runs")).toEqual({
+    id: "job-2",
+    status: "error",
+    query: "timeout",
+    limit: 3,
+  });
+});
+
+it("reports duplicate names across pages without reading either history", async () => {
+  resetGatewayMock();
+  callGatewayFromCli
+    .mockResolvedValueOnce(cronPage([createCronJob("first-id", "Daily")], 0, 2))
+    .mockResolvedValueOnce(cronPage([createCronJob("second-id", "DAILY")], 1, 2));
+
+  await expect(parse(["cron", "runs", "--name", "daily"])).rejects.toMatchObject({ code: 1 });
+  expectRuntimeErrorContaining("first-id");
+  expectRuntimeErrorContaining("second-id");
+  expect(callGatewayFromCli.mock.calls.map(([method]) => method)).toEqual([
+    "cron.list",
+    "cron.list",
+  ]);
+});
+
+it("reports a missing automation name without falling back to an ID", async () => {
+  resetGatewayMock();
+  callGatewayFromCli.mockResolvedValueOnce(cronPage([createCronJob("daily", "Daily digest")]));
+
+  await expect(parse(["cron", "runs", "--name", "daily"])).rejects.toMatchObject({ code: 1 });
+  expectRuntimeErrorContaining("couldn’t find the automation");
+  expect(callGatewayFromCli).toHaveBeenCalledOnce();
 });
 
 it("lists jobs with normalized agent filter", async () => {
@@ -833,6 +883,10 @@ it.each([
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
+  [["cron", "runs", "--name", "   "], "--name must not be blank"],
+  [["cron", "runs", "--name", "daily", "job-1"], "--name cannot be combined"],
+  [["cron", "runs", "--name", "daily", "--id", "job-1"], "--name cannot be combined"],
+  [["cron", "runs", "--name", "daily", "--all"], "--name cannot be combined"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [
     ["cron", "runs", "job-1", "--id", "job-2"],
