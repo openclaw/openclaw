@@ -358,7 +358,15 @@ it("resolves audio section request bearer SecretRef for infer audio transcribe",
       const localRef: SecretInput = { source: "env", provider: "default", id: envKey };
       const cfg: OpenClawConfig = {
         agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
-        models: { providers: { deepgram: { apiKey: "literal-provider-key" } } },
+        models: {
+          providers: {
+            deepgram: {
+              baseUrl: "https://proxy.example/v1",
+              apiKey: "literal-provider-key",
+              models: [],
+            },
+          },
+        },
         tools: {
           media: {
             audio: { request: { auth: { mode: "authorization-bearer", token: localRef } } },
@@ -412,7 +420,15 @@ it("resolves video section request bearer SecretRef for infer video describe", a
     const localRef: SecretInput = { source: "env", provider: "default", id: envKey };
     const cfg: OpenClawConfig = {
       agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
-      models: { providers: { moonshot: { apiKey: "literal-provider-key" } } },
+      models: {
+        providers: {
+          moonshot: {
+            baseUrl: "https://proxy.example/v1",
+            apiKey: "literal-provider-key",
+            models: [],
+          },
+        },
+      },
       tools: {
         media: {
           video: { request: { auth: { mode: "authorization-bearer", token: localRef } } },
