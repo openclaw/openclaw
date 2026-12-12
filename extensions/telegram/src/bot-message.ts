@@ -89,7 +89,10 @@ export function resolveTelegramMessageTurnSettings(params: {
     ? TELEGRAM_RICH_TEXT_LIMIT
     : TELEGRAM_TEXT_CHUNK_LIMIT;
   return {
-    ackReactionScope: params.cfg.messages?.ackReactionScope ?? "group-mentions",
+    ackReactionScope:
+      params.telegramCfg.ackReactionScope ??
+      params.cfg.messages?.ackReactionScope ??
+      "group-mentions",
     allowFrom,
     dmPolicy: params.telegramCfg.dmPolicy ?? "pairing",
     dmHistoryLimit: resolveTelegramDmHistoryLimit({

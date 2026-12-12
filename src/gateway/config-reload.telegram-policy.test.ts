@@ -115,6 +115,7 @@ it.each([undefined, "support"])("retains the monitor for policy changes in %s", 
   const config = (next: boolean) =>
     telegram(
       {
+        ackReactionScope: next ? "all" : "direct",
         dmPolicy: next ? "disabled" : "allowlist",
         allowFrom: [next ? "43" : "42"],
         groupPolicy: next ? "disabled" : "allowlist",

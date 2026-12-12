@@ -92,6 +92,22 @@ describe("telegram config schema", () => {
     }
   });
 
+  it("accepts ackReactionScope on the channel and on accounts", () => {
+    expect(
+      TelegramConfigSchema.parse({
+        ackReactionScope: "direct",
+        accounts: { "bot-b": { ackReactionScope: "group-mentions" } },
+      }),
+    ).toMatchObject({
+      ackReactionScope: "direct",
+      accounts: { "bot-b": { ackReactionScope: "group-mentions" } },
+    });
+    expectTelegramConfigIssue(
+      { accounts: { "bot-b": { ackReactionScope: "mentions" } } },
+      "accounts.bot-b.ackReactionScope",
+    );
+  });
+
   it("normalizes custom commands", () => {
     const res = TelegramConfigSchema.safeParse({
       customCommands: [{ command: "/Backup", description: "  Git backup  " }],
