@@ -457,6 +457,7 @@ export function registerCliMcpPreparationTests({
       pluginId: "native-plugin",
       bundleMcp: true,
       bundleMcpMode: "codex-config-overrides",
+      nativeToolMode: "none",
       config: { command: "native-cli", args: ["--print"], input: "arg", sessionMode: "existing" },
     });
     const sessionKey = "agent:main:telegram:group:chat123";
@@ -593,7 +594,12 @@ export function registerCliMcpPreparationTests({
       const projectTools = (scope: McpProjectionParams) => ({
         agentId: "main",
         tools: ["exec", "process", "message"]
-          .filter((name) => !scope.context.toolsAllow || scope.context.toolsAllow.includes(name))
+          .filter(
+            (name) =>
+              !scope.context.toolsAllow ||
+              scope.context.toolsAllow.includes("*") ||
+              scope.context.toolsAllow.includes(name),
+          )
           .map((name) => ({ name })),
       });
       const { mint } = mockCliMcpPreparation({
@@ -619,8 +625,11 @@ export function registerCliMcpPreparationTests({
       });
       expect(context.hostOwnedTools).toEqual(managed ? ["exec", "process"] : undefined);
       expect(mint.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(
-        overrides.toolsAllow ?? (managed ? ["exec", "process", "message"] : undefined),
+        overrides.toolsAllow ?? ["exec", "process", "message"],
       );
+      if (!managed) {
+        expect(context.params.cliToolAvailability?.native).toEqual([]);
+      }
     },
   );
 
