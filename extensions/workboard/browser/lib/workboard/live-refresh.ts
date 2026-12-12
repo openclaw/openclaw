@@ -41,6 +41,12 @@ async function runPendingRefresh(host: WorkboardHost): Promise<void> {
   const promise = (async () => {
     while (runtime.liveRefreshPending) {
       const entry = runtime.liveRefreshEntry;
+      const refused = () =>
+        entry?.readRefused?.() ?? (entry?.client && entry.client === runtime.refusedClient);
+      if (refused()) {
+        runtime.liveRefreshPending = false;
+        return;
+      }
       const state = getWorkboardState(host);
       if (
         !entry?.client ||
@@ -61,6 +67,10 @@ async function runPendingRefresh(host: WorkboardHost): Promise<void> {
         return;
       }
       if (!refreshed) {
+        if (refused()) {
+          runtime.liveRefreshPending = false;
+          return;
+        }
         runtime.liveRefreshPending = true;
         scheduleRetry(host);
         return;
@@ -91,6 +101,7 @@ async function runPendingRefresh(host: WorkboardHost): Promise<void> {
 export function configureWorkboardLiveRefresh(
   params: WorkboardClientContext & {
     refresh?: () => Promise<boolean>;
+    readRefused?: () => boolean;
     shouldDefer?: () => boolean;
   },
 ): boolean {
@@ -101,6 +112,7 @@ export function configureWorkboardLiveRefresh(
   runtime.liveRefreshEntry = {
     client: params.client,
     refresh: params.refresh,
+    readRefused: params.readRefused,
     shouldDefer: params.shouldDefer,
   };
   if (runtime.liveRefreshPending && !runtime.liveRefreshRetryTimer) {

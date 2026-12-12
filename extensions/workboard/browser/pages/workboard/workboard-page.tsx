@@ -3,6 +3,7 @@ import { render } from "@solidjs/web";
 import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createSignal, Match, Show, Switch } from "solid-js";
+import { workboardReadAccess, type WorkboardReadAccess } from "../../api/gateway.ts";
 import { AgentPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { WorkboardBoardGlyph } from "../../components/workboard-board-glyph.tsx";
@@ -90,6 +91,7 @@ export function createWorkboardPage(
     const [presentation, setPresentation] = createSignal<PagePresentation>();
     let revision = 0;
     let queued = false;
+    let access: WorkboardReadAccess = null;
     let connected = false;
     let refreshActive = false;
     let metadataGeneration = 0;
@@ -227,21 +229,23 @@ export function createWorkboardPage(
       return load;
     };
     const synchronizeConnection = () => {
-      const nextConnected = host.connection.connected;
-      if (connected === nextConnected) {
+      const nextAccess = workboardReadAccess(host.connection);
+      if (access === nextAccess) {
         return;
       }
-      connected = nextConnected;
-      metadataGeneration += 1;
-      metadataLoad = null;
-      if (connected) {
-        void refreshMetadata();
-      } else {
+      if (access) {
         sessionsBoard.sync(
           state.boards.find((board) => board.id === state.boardFilter),
           false,
         );
         stop();
+      }
+      access = nextAccess;
+      connected = Boolean(access);
+      metadataGeneration += 1;
+      metadataLoad = null;
+      if (connected) {
+        void refreshMetadata();
       }
     };
     const update = () => {
@@ -296,6 +300,8 @@ export function createWorkboardPage(
               sessionsBoard.draggedKey ||
               (selectedBoard?.kind !== "sessions" && shouldDeferWorkboardLiveRefresh(state)),
             ),
+          readRefused:
+            selectedBoard?.kind === "sessions" ? () => sessionsBoard.readRefused : undefined,
           refresh:
             selectedBoard?.kind === "sessions"
               ? sessionsBoard.read

@@ -1,4 +1,5 @@
 import "./test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createWorkboardCard } from "./lib/workboard/test/index-helpers.ts";
@@ -91,9 +92,21 @@ it("refreshes only the visible session and ignores stale lookups after navigatio
     sessionKey,
     sinceRevision: { ...revision, sessionKey },
   });
+  request.mockRejectedValueOnce(new GatewayProtocolRequestError({ code: "FORBIDDEN" }));
+  fixture.emit("plugin.workboard.changed", {});
+  await vi.advanceTimersByTimeAsync(0);
+  const refused = request.mock.calls.length;
+  mounted?.update?.({ ...context, presented: false });
+  mounted?.update?.(context);
+  fixture.emit("plugin.workboard.changed", {});
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(request).toHaveBeenCalledTimes(refused);
   const pending = createDeferred<unknown>();
   request.mockReturnValueOnce(pending.promise);
   mounted?.update?.({ ...context, props: { sessionKey: "agent:main:other" } });
+  expect(request).toHaveBeenLastCalledWith("workboard.cards.list", {
+    sessionKey: "agent:main:other",
+  });
   mounted?.update?.({ ...context, presented: false });
   pending.resolve({ cards: [card] });
   await vi.advanceTimersByTimeAsync(0);

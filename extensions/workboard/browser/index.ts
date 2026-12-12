@@ -1,4 +1,5 @@
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
+import { workboardReadAccess } from "./api/gateway.ts";
 import { WorkboardCatalog } from "./catalog.ts";
 import { deleteWorkboardBoard } from "./delete-board.tsx";
 import { bindWorkboardHost } from "./host.ts";
@@ -22,7 +23,6 @@ export default defineControlUiPlugin({
   activate(host) {
     const unbind = bindWorkboardHost(host, () => syncBoardNavigation(workboard.state.boards));
     const workboard = createWorkboardCapability();
-    const client = host;
     let pendingDeletion: Promise<void> | undefined;
     const navigation = new Map<
       string,
@@ -108,6 +108,7 @@ export default defineControlUiPlugin({
       }
     };
     const catalog = new WorkboardCatalog(syncBoardNavigation, workboard);
+    const syncCatalog = () => catalog.sync(host, workboardReadAccess(host.connection));
     const registrations = [
       host.ui.registerPage({
         id: "workboard",
@@ -151,12 +152,12 @@ export default defineControlUiPlugin({
         }),
       ),
       workboard.subscribe(host.ui.invalidate),
-      host.subscribe(() => catalog.sync(client, host.connection.connected)),
+      host.subscribe(syncCatalog),
       host.onEvent(WORKBOARD_CHANGED_EVENT, (payload) =>
         catalog.handleGatewayEvent(WORKBOARD_CHANGED_EVENT, payload),
       ),
     ];
-    catalog.sync(client, host.connection.connected);
+    syncCatalog();
     return () => {
       for (const dispose of registrations.toReversed()) {
         dispose();

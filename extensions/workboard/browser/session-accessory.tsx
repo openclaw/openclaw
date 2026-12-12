@@ -3,6 +3,11 @@ import { render } from "@solidjs/web";
 import type { ControlUiAccessory } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createMemo, createSignal, Show } from "solid-js";
+import {
+  isWorkboardReadRefused,
+  workboardReadAccess,
+  type WorkboardReadAccess,
+} from "./api/gateway.ts";
 import { icons } from "./components/icons.tsx";
 import { t } from "./i18n/index.ts";
 import { workboardCardBoardId } from "./lib/workboard/board-filter.ts";
@@ -21,6 +26,8 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
     const host = context.host;
     const [revision, setRevision] = createSignal(0);
     const publish = () => setRevision((value) => value + 1);
+    let access: WorkboardReadAccess = null;
+    let refusedKey: string | null = null;
     let sessionKey: string | null = null;
     let cards: WorkboardCard[] = [];
     let cardsRevision: ReturnType<typeof normalizeWorkboardChange> = null;
@@ -32,7 +39,7 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
       retry = undefined;
     }
     async function refresh() {
-      if (!sessionKey) {
+      if (!sessionKey || sessionKey === refusedKey) {
         return;
       }
       if (load) {
@@ -79,8 +86,14 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
           clearRetry();
           publish();
         } while (pending);
-      } catch {
-        if (load === token && retry === undefined) {
+      } catch (error) {
+        if (load !== token) {
+          return;
+        }
+        if (isWorkboardReadRefused(error, "workboard.cards.list")) {
+          refusedKey = key;
+          clearRetry();
+        } else if (retry === undefined) {
           retry = setTimeout(() => {
             retry = undefined;
             void refresh();
@@ -93,12 +106,17 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
       }
     }
     function sync() {
+      const nextAccess = workboardReadAccess(host.connection);
       const key =
-        context.presented && !context.signal.aborted && host.connection.connected
+        context.presented && !context.signal.aborted && nextAccess
           ? host.sessions.normalizeKey(context.props.sessionKey)
           : "";
       const next = key && key !== "global" && key !== "unknown" ? key : null;
-      if (next !== sessionKey) {
+      if (next !== sessionKey || nextAccess !== access) {
+        if (nextAccess !== access || (next && next !== refusedKey)) {
+          refusedKey = null;
+        }
+        access = nextAccess;
         sessionKey = next;
         cards = [];
         cardsRevision = null;

@@ -1,4 +1,5 @@
 import "./test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
@@ -422,6 +423,39 @@ it("disambiguates a created board and its sibling before pinning through a stale
   await change();
   expect(register).not.toHaveBeenCalled();
   expect(host.ui.pinNavigation).toHaveBeenCalledOnce();
+});
+
+it("skips unavailable reads and keeps refusals stopped across host updates and changes", async () => {
+  fixture.connection.canRead = false;
+  await activate();
+  mountAccessory(createGatewaySession());
+  await change();
+  expect(request).not.toHaveBeenCalled();
+
+  request.mockRejectedValue(
+    new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Access denied" }),
+  );
+  fixture.connection.canRead = true;
+  fixture.notify();
+  await tick();
+  const methods = () => request.mock.calls.map(([method]) => method).toSorted();
+  const reads = ["workboard.boards.list", "workboard.cards.list"];
+  expect(methods()).toEqual(reads);
+  for (let i = 0; i < 3; i++) {
+    fixture.notify();
+    await change();
+    await vi.advanceTimersByTimeAsync(10_000);
+  }
+  expect(methods()).toEqual(reads);
+
+  request.mockResolvedValue({ boards: [makeBoard("ops")], cards: [] });
+  fixture.connection.connected = false;
+  fixture.notify();
+  fixture.connection.connected = true;
+  fixture.notify();
+  await tick();
+  expect(methods()).toEqual([...reads, ...reads].toSorted());
+  expect(navigation("ops")).toBeDefined();
 });
 
 it("avoids accessory polling, recovers failed reads, and retires pending reads", async () => {

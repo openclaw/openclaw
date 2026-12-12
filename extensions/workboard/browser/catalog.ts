@@ -1,5 +1,9 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { GatewayBrowserClient } from "./api/gateway.ts";
+import {
+  isWorkboardReadRefused,
+  type GatewayBrowserClient,
+  type WorkboardReadAccess,
+} from "./api/gateway.ts";
 import type { WorkboardCapability } from "./lib/workboard/capability.ts";
 import { normalizeWorkboardChange } from "./lib/workboard/change-payload.ts";
 import { normalizeCardsPayload } from "./lib/workboard/normalization.ts";
@@ -10,7 +14,8 @@ const RETRY_MS = 2_000;
 
 export class WorkboardCatalog {
   private client: GatewayBrowserClient | null = null;
-  private connected = false;
+  private access: WorkboardReadAccess = null;
+  private refused = false;
   private disposed = false;
   private retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private load: Promise<boolean> | null = null;
@@ -23,17 +28,15 @@ export class WorkboardCatalog {
     private readonly host: WorkboardCapability,
   ) {}
 
-  sync(client: GatewayBrowserClient | null, connected: boolean): void {
-    if (this.disposed) {
+  sync(client: GatewayBrowserClient, access: WorkboardReadAccess): void {
+    if (this.disposed || (this.access === access && (!access || this.client === client))) {
       return;
     }
-    const reconnecting = connected && !this.connected && this.host.boardsReady;
-    if (this.connected !== connected || this.client !== client) {
-      this.invalidate();
-    }
-    this.connected = connected;
-    if (!connected || !client) {
-      this.clearRetry();
+    this.invalidate();
+    this.clearRetry();
+    this.refused = false;
+    this.access = access;
+    if (!access) {
       return;
     }
     if (this.client !== client) {
@@ -41,11 +44,11 @@ export class WorkboardCatalog {
       this.host.clearCatalog();
       this.publishCatalog([], false);
     }
-    this.ensureAndRecover(reconnecting);
+    this.ensureAndRecover();
   }
 
   handleGatewayEvent(event: string, payload?: unknown): void {
-    if (event !== WORKBOARD_CHANGED_EVENT || !this.connected || !this.client) {
+    if (event !== WORKBOARD_CHANGED_EVENT || !this.access || !this.client) {
       return;
     }
     const change = normalizeWorkboardChange(payload);
@@ -59,12 +62,12 @@ export class WorkboardCatalog {
       return;
     }
     this.lastChange = change;
-    this.ensureAndRecover(true);
+    this.ensureAndRecover();
   }
 
   refresh(): void {
     this.invalidate();
-    this.ensureAndRecover(true);
+    this.ensureAndRecover();
   }
 
   removeBoard(id: string): void {
@@ -72,7 +75,7 @@ export class WorkboardCatalog {
     const state = getWorkboardState(this.host);
     state.boards = state.boards.filter((board) => board.id !== id);
     this.publishCatalog(state.boards, this.host.boardsReady, id);
-    this.ensureAndRecover(true);
+    this.ensureAndRecover();
   }
 
   dispose(): void {
@@ -82,44 +85,41 @@ export class WorkboardCatalog {
     this.host.clearCatalog();
   }
 
-  private ensureAndRecover(force: boolean): void {
+  private ensureAndRecover(): void {
     const client = this.client;
-    if (this.disposed || !client || !this.connected) {
+    if (this.disposed || this.refused || !client || !this.access) {
       return;
     }
     const generation = this.generation;
-    void this.ensure(client, force).then((loaded) => {
+    void this.ensure(client).then((loaded) => {
       if (this.disposed || generation !== this.generation) {
         return;
       }
-      if (loaded) {
+      if (loaded || this.refused) {
         this.clearRetry();
-        return;
-      }
-      if (!force && this.host.boardsReady) {
         return;
       }
       if (this.retryTimer === null) {
         this.retryTimer = globalThis.setTimeout(() => {
           this.retryTimer = null;
-          this.ensureAndRecover(true);
+          this.ensureAndRecover();
         }, RETRY_MS);
       }
     });
   }
 
-  private async ensure(client: GatewayBrowserClient, force: boolean): Promise<boolean> {
+  private async ensure(client: GatewayBrowserClient): Promise<boolean> {
     if (this.load) {
-      this.pending ||= force;
+      this.pending = true;
       return this.load;
-    }
-    if (!force && this.host.boardsReady) {
-      return false;
     }
     const generation = this.generation;
     const load = Promise.resolve().then(async () => {
       try {
         do {
+          if (generation !== this.generation) {
+            return false;
+          }
           this.pending = false;
           const payload = await client.request("workboard.boards.list", {});
           if (
@@ -134,7 +134,10 @@ export class WorkboardCatalog {
           this.publishCatalog(boards, true);
         } while (this.pending);
         return true;
-      } catch {
+      } catch (error) {
+        if (generation === this.generation) {
+          this.refused = isWorkboardReadRefused(error, "workboard.boards.list");
+        }
         return false;
       } finally {
         if (this.load === load) {

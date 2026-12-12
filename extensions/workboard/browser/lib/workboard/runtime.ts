@@ -14,6 +14,7 @@ export type WorkboardClientContext = {
 type WorkboardLiveRefreshEntry = {
   client: GatewayBrowserClient | null;
   refresh?: () => Promise<boolean>;
+  readRefused?: () => boolean;
   shouldDefer?: () => boolean;
 };
 
@@ -25,6 +26,7 @@ type WorkboardRuntime = {
   outsideWindowCardId?: string;
   loadPromise?: Promise<boolean>;
   loadClient?: GatewayBrowserClient;
+  refusedClient?: GatewayBrowserClient;
   loadError?: string;
   loadSource?: WorkboardRefreshSource;
   liveLastChange?: WorkboardChange;
@@ -87,6 +89,7 @@ export function stopWorkboardLiveRefresh(host: WorkboardHost): void {
 
 export function resetWorkboardConnectionState(host: WorkboardHost) {
   const runtime = getWorkboardRuntime(host);
+  delete runtime.refusedClient;
   const state = runtime.state;
   if (state) {
     // Detach stale loads so reconnecting can start fresh without letting the
