@@ -103,6 +103,140 @@ async function prepareRecall(
 }
 
 describe("memory consolidation", () => {
+  it("states that added is invalid when an existing entry states the same fact", async () => {
+    const promoted = candidate("owner");
+    let seenPrompt = "";
+    const subagent = {
+      complete: vi.fn(async ({ extraSystemPrompt }: { extraSystemPrompt?: string }) => {
+        // The prompt is captured here but asserted after the awaited call:
+        // consolidateMemory catches errors thrown inside this callback, so an
+        // assertion here would be swallowed and the test would pass anyway.
+        seenPrompt = extraSystemPrompt ?? "";
+        return { text: "{}" };
+      }),
+    };
+    await consolidateMemory({
+      existingMemory: "# Memory\n",
+      candidates: [promoted],
+      ...consolidationDefaults,
+      subagent,
+    });
+    expect(subagent.complete).toHaveBeenCalled();
+    expect(seenPrompt).toContain('action "added" is invalid');
+    expect(seenPrompt).toContain('use action "merged"');
+  });
+
+  it("merges an existing entry that states the same fact instead of appending it twice", async () => {
+    const promoted = candidate("owner");
+    const existingEntry = "- User prefers green tea.";
+    let seenPrompt = "";
+    // A model that reads the instructions reports "merged" for an entry that
+    // already states the same fact, and "added" when the instructions do not
+    // say so.
+    const subagent = {
+      complete: vi.fn(
+        async ({ message, extraSystemPrompt }: { message: string; extraSystemPrompt?: string }) => {
+          const prompt = JSON.parse(message) as {
+            candidates: Array<{ candidateKey?: unknown; key?: unknown }>;
+          };
+          seenPrompt = extraSystemPrompt ?? "";
+          return {
+            text: JSON.stringify({
+              operations: prompt.candidates.map((entry) => ({
+                // The payload key is "candidateKey" since #206680 and "key"
+                // before it - accept either so this test holds for both.
+                candidateKey: entry.candidateKey ?? entry.key,
+                action: "merged",
+                priorEntries: [existingEntry],
+              })),
+            }),
+          };
+        },
+      ),
+    };
+    const plan = await consolidateMemory({
+      // Unrelated entries keep the replacement inside maxPriorEntryLossFraction (0.25).
+      existingMemory: `# Memory\n\n${existingEntry}\n- Two.\n- Three.\n- Four.\n`,
+      candidates: [promoted],
+      ...consolidationDefaults,
+      subagent,
+    });
+    expect(plan?.operations).toEqual([
+      expect.objectContaining({
+        candidateKey: promoted.key,
+        action: "merged",
+        priorEntries: [existingEntry],
+      }),
+    ]);
+    expect(subagent.complete).toHaveBeenCalled();
+    expect(seenPrompt).toContain('action "added" is invalid');
+    expect(seenPrompt).toContain('use action "merged"');
+  });
+
+  it("keeps superseded ahead of merged for an entry on the candidate's lineage", async () => {
+    const lineageKey = "memory:memory/2026-06-30.md:1:1:owner";
+    const promoted = candidate("owner", {
+      provenance: {
+        originClass: "owner",
+        sessionKind: "interactive",
+        observedAt: Date.parse("2026-07-01T10:00:00.000Z"),
+        supersedesKey: lineageKey,
+      },
+    });
+    const existingEntry = "- User prefers green tea.";
+    let seenPrompt = "";
+    let promptCandidates: { candidates: Array<{ candidateKey?: unknown; key?: unknown }> } = {
+      candidates: [],
+    };
+    const subagent = {
+      complete: vi.fn(
+        async ({ message, extraSystemPrompt }: { message: string; extraSystemPrompt?: string }) => {
+          promptCandidates = JSON.parse(message) as {
+            candidates: Array<{ candidateKey?: unknown; key?: unknown }>;
+          };
+          seenPrompt = extraSystemPrompt ?? "";
+          return {
+            text: JSON.stringify({
+              operations: promptCandidates.candidates.map((entry) => ({
+                candidateKey: entry.candidateKey ?? entry.key,
+                // A lineage entry has the same text but must be superseded,
+                // not merged - the prompt has to keep the two apart.
+                action: "superseded",
+                priorEntries: [existingEntry],
+              })),
+            }),
+          };
+        },
+      ),
+    };
+    const plan = await consolidateMemory({
+      existingMemory: [
+        "# Memory",
+        "",
+        `<!-- openclaw-memory-lineage:${lineageKey}-->`,
+        "<!-- openclaw-memory-promotion:origin=owner -->",
+        existingEntry,
+        "- Two.",
+        "- Three.",
+        "- Four.",
+        "",
+      ].join("\n"),
+      candidates: [promoted],
+      ...consolidationDefaults,
+      subagent,
+    });
+    expect(plan?.operations).toEqual([
+      expect.objectContaining({
+        candidateKey: promoted.key,
+        action: "superseded",
+        priorEntries: [existingEntry],
+      }),
+    ]);
+    expect(subagent.complete).toHaveBeenCalled();
+    // The prompt must scope "merged" away from the lineage case.
+    expect(seenPrompt).toContain("supersedesKey does not name that entry's lineage");
+  });
+
   it("retains the bounded default when no timeout is supplied", async () => {
     const promoted = candidate("owner");
     const output = decisionOutput(promoted);
