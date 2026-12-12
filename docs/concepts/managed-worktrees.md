@@ -509,6 +509,8 @@ The Gateway keeps one prepared checkout per active repository, destination root,
 
 Preparation logs include `templateDetails` with the backend, selection or failure reason, clone-byte estimate, and an error code when available. Reasons distinguish disabled acceleration, empty or profiled checkouts, native probing, ACL rejection, checkout policy, missing or stale templates, template creation, and disk admission.
 
+On Btrfs, a compatible source-only template can advance by updating only the changed files when the commit adds or modifies a small set of regular files. Larger changes, removals, and file type changes use Git's full checkout path.
+
 Git remote URLs and fetch or push refspecs do not affect template reuse.
 
 When a managed or sandbox refresh selects a cold rebuild, `refreshRejectReason`

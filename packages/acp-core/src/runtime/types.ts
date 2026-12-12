@@ -20,6 +20,7 @@ export type AcpRuntimeControl = "session/set_mode" | "session/set_config_option"
 
 /** Stable handle returned by ensureSession and passed back into all ACP runtime operations. */
 export type AcpRuntimeHandle = {
+  lastRequestId?: string | null;
   sessionKey: string;
   /** OpenClaw session-store owner; independent of the external harness. */
   agentId?: string;
@@ -141,6 +142,7 @@ export type AcpRuntimeConfigOptionResult = {
 };
 
 export type AcpRuntimeStatus = {
+  lastRequestId?: string;
   summary?: string;
   /** Backend-local record identifier, if exposed by adapter/runtime. */
   acpxRecordId?: string;
