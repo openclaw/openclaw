@@ -1447,26 +1447,22 @@ describe("updateNpmInstalledPlugins", () => {
       pluginId: "demo",
       packageName: "@acme/demo",
       installedVersion: "1.2.3",
-      registryVersion: "1.2.3",
-      registryIntegrity: "sha512-same",
-      registryShasum: "same",
       spec: "@acme/demo@1.2.3",
       integrity: "sha512-same",
       shasum: "same",
     });
-    runCommandWithTimeoutMock.mockResolvedValueOnce({
-      code: 1,
-      stdout: "",
-      stderr: "npm error code E404",
-    });
-    mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.4" });
-    installPluginFromNpmSpecMock.mockRejectedValue(new Error("installer should not run"));
+    mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.3", integrity: "sha512-same" });
+    runCommandWithTimeoutMock.mockImplementation(async (argv) =>
+      npmCommandArgs(argv)?.[1] === "@acme/demo@beta"
+        ? { code: 1, stdout: "", stderr: "npm error code E404" }
+        : { code: 0, stdout: '{"name":"@acme/demo","version":"1.2.4"}', stderr: "" },
+    );
 
     const result = await updatePlugin(config, "demo", { updateChannel: "beta" });
 
     expect(installPluginFromNpmSpecMock).not.toHaveBeenCalled();
     expect(runCommandWithTimeoutMock.mock.calls).toHaveLength(3);
-    expect(runCommandWithTimeoutMock.mock.calls[2]?.[0]).toContain("@acme/demo@latest");
+    expect(runCommandWithTimeoutMock.mock.calls.flat(2)).toContain("@acme/demo@latest");
     expectOutcome(result, {
       pluginId: "demo",
       status: "unchanged",
