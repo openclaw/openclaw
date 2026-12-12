@@ -92,7 +92,7 @@ listed here.
 | `refreshOAuth`                    | OAuth refresh override for custom refresh endpoints or refresh-failure policy                                  | Provider does not fit the shared OpenClaw refreshers                                                                                          |
 | `buildAuthDoctorHint`             | Repair hint appended when OAuth refresh fails                                                                  | Provider needs provider-owned auth repair guidance after refresh failure                                                                      |
 | `matchesContextOverflowError`     | Provider-owned context-window overflow matcher                                                                 | Provider has raw overflow errors generic heuristics would miss                                                                                |
-| `classifyFailoverReason`          | Provider-owned failover reason classification                                                                  | Provider can map raw API/transport errors to rate-limit/overload/etc                                                                          |
+| `classifyFailoverReason`          | Provider-owned failure classification and bounded retry schedules                                              | Provider can map raw errors to a reason and optional exact retry waits, without owning a retry loop                                           |
 | `isCacheTtlEligible`              | Prompt-cache policy for proxy/backhaul providers                                                               | Provider needs proxy-specific cache TTL gating                                                                                                |
 | `buildMissingAuthMessage`         | Replacement for the generic missing-auth recovery message                                                      | Provider needs a provider-specific missing-auth recovery hint                                                                                 |
 | `augmentModelCatalog`             | Synthetic/final catalog rows appended after discovery (deprecated, see below)                                  | Provider needs synthetic forward-compat rows in `models list` and pickers                                                                     |
@@ -111,6 +111,10 @@ listed here.
 | `sanitizeReplayHistory`           | Deprecated third-party compatibility hook                                                                      | Existing plugins migrating to the awaited hook and its V2 session-state contract                                                              |
 | `validateReplayTurns`             | Final replay-turn validation or reshaping before the embedded runner                                           | Provider transport needs stricter turn validation after generic sanitation                                                                    |
 | `onModelSelected`                 | Run provider-owned post-selection side effects                                                                 | Provider needs telemetry or provider-owned state when a model becomes active                                                                  |
+
+The classifier can return a reason string or `{ reason, retryDelaysMs }`. Core
+applies the optional schedule through its existing retry count and time budget.
+See [Provider runtime hooks](/plugins/sdk-provider-plugins/runtime-hooks).
 
 `reconcileLocalService` runs only for configured local services, including a
 healthy process reused from outside the current Gateway process. Keep it cheap,

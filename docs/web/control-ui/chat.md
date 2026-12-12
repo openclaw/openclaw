@@ -18,8 +18,11 @@ Session sharing distinguishes owners, members, and viewers. A read-only session 
 
 A goal belongs to a session. Saving an edited goal does not start a reply. Replacing
 its objective during a reply interrupts that reply, updates the objective, and
-resumes the goal. If you switch sessions while entering a goal, cancel the entry
-and select **Goal** again in the session you want to use.
+resumes the goal. Starting a new goal after the current goal is complete asks you
+to confirm the replacement. Confirming starts a fresh goal with new usage accounting;
+canceling keeps the completed goal and your draft. A completed goal remains read-only
+when editing its objective. If you switch sessions while entering a goal, cancel the
+entry and select **Goal** again in the session you want to use.
 
 If an answer cannot be sent, its draft stays saved so you can retry. If browser
 storage fails, keep the tab open or copy the draft before reloading. A goal update
@@ -43,15 +46,18 @@ banner still offers **Set up a model**.
 Click a session-menu submenu, such as **Assign to…**, to open it immediately.
 Hovering still uses a short delay so moving across the menu does not open every submenu.
 
-When the visible conversation does not fill the chat pane, including when the
-latest history page is empty or tool activity is hidden, earlier history loads
-automatically after the layout settles. Filling stops once the prefetch margin
-is filled, after three automatic pages per open, when history ends, or when a
-request fails. A first page that already fills the viewport does not start this
-automatic loading. Scroll upward or select **Show earlier** to load more or retry.
-Hidden panes, background tabs, and programmatic or maintenance scrolling do not
-trigger automatic loading. An incomplete history page does not show the new-chat welcome
-screen.
+After the layout settles, a short chat can load one older page automatically.
+This can happen when the opening page has no visible messages or restored
+messages don't fill the pane. A scrollable pane or a compact first page with visible
+messages waits for you to scroll up or select **Show earlier**. Hidden panes and
+background tabs don't fill automatically. An incomplete history page doesn't
+show the new-chat welcome screen.
+
+Scroll up or select **Show earlier** to load more. One action can take up to
+three paging steps to get past hidden or overlapping messages. If the browser
+saved only part of the history and needs to check where it ends, that check
+uses one step without adding a message. Repeat the action if older history
+remains. Programmatic scrolling doesn't count as reader input.
 
 Hidden history rows do not end pagination while older source rows remain. The
 Gateway continues from the consumed source boundary, including hidden rows, and
@@ -171,10 +177,11 @@ the agent speaking: it appears as ordinary assistant text at the end of that
 reply, with Markdown, and stays there after the agent resumes. Put answers in
 normal assistant text; the acknowledgment is meant as a brief waiting status.
 
-While a confirmed handoff waits on child sessions, its status reads **Wait for
-subagents**. This status belongs to the turn that actually handed off; it has no
-parent-idle elapsed clock. Child activity by itself does not create a waiting
-status on a completed parent turn.
+While a confirmed handoff waits on child sessions, chat shows **Waiting for
+subagents** and the parent keeps its sidebar activity ring, whether its children
+are visible sessions or hidden runs. The chat status belongs to the turn that
+handed off; it has no parent-idle elapsed clock. A busy child by itself does not
+make a completed parent turn a wait.
 
 When the parent resumes, the handoff records a **Resumed** rule with the duration
 of that completed handoff. Its duration stays the same after reload. Expanding
@@ -195,9 +202,11 @@ after reload.
 
 The parent’s own working indicator remains visible while the parent is actively
 working. There is no additional waiting-status line above the composer. Tool rows
-you opened stay open through the handoff. A `sessions_yield` waiting for an
-incoming message without an acknowledgment shows the centered status **Waiting
-for a message** until it resumes. Private continuation context stays hidden.
+you opened stay open through the handoff. A session that yielded to wait for a
+background command keeps its sidebar ring and shows **Waiting for a background
+command** in chat. A child task waiting for an incoming continuation instead
+shows **Waiting for a message** with a static sidebar pause indicator. Private
+continuation context stays hidden.
 Turns with only tool calls use the usual activity rows; entries with nothing
 displayable do not leave an empty assistant reply.
 
@@ -403,6 +412,15 @@ compaction command and appears only with the required permissions; it is
 disabled while a run is active. Latest input/output token counts appear in the
 same panel. Compaction preserves the composer draft.
 
+When the provider reports how long the session's prompt cache lives, the
+popover that the context ring opens shows a **Prompt cache** row in its Usage
+table: `warm for 2:30` counts down, `expired` follows once it runs out, and `—`
+stands in while a run is active. With more than five minutes left, as with
+hour-long caches, the row shows the clock time it expires (`warm until 2:31 PM`)
+and counts down only in the last five minutes. The row is absent when the lifetime is unknown, including after
+compaction or a model switch. Idle keep-warm pushes it forward with each
+prewarm. `/usage` reports the same countdown, or that the cache has expired.
+
 ## Math rendering
 
 The Control UI renders inline LaTeX written as `\(x^2\)`. Single-dollar
@@ -410,7 +428,8 @@ expressions like `$x^2$` and prices like `$5 or $10` follow ordinary Markdown.
 Use `$$...$$` or `\[...\]` for display equations. Wide display equations
 scroll horizontally inside the message instead of widening the page. Focus a
 display equation to scroll it with the keyboard. To copy an equation as LaTeX,
-select it with any surrounding text, then right-click and choose **Copy**.
+select it with any surrounding text, then press **Ctrl+C** (**Cmd+C** on macOS)
+or right-click and choose **Copy**.
 
 Chat Find scrolls a matching label into view. You can still search for TeX
 commands that aren’t shown literally.
@@ -435,15 +454,22 @@ Artifact images also receive bounded previews over the authenticated WebSocket
 when the Gateway is on another origin or its HTTP media route is unavailable.
 A failed preview never silently falls back to downloading original bytes.
 
-Tap an image to open the zoomable viewer. The existing preview stays visible
-while a sharper, screen-sized rendition loads. If that request fails, **Retry**
-loads it again without replacing the preview or opening another tab. Swiping to
-a gallery image loads that selection, not the rest of the gallery in advance.
+Tap an image to open the zoomable viewer. For images with bounded previews,
+the preview stays visible while the viewer loads a screen-sized rendition for
+the selected image. It doesn't load the rest of the gallery in advance.
+Reopening can reuse a cached rendition. A managed image can also reuse an
+already-cached original, without fetching it just to open the viewer.
+
+If the sharper rendition for the open image fails to load, select **Retry** to
+try sharpening that preview again. If moving to another gallery image fails,
+the viewer keeps the current image visible. Select the same direction again
+to retry.
 Hover over a managed image, or focus it with the keyboard, to reveal **Copy image**
 and **Download image** inside its lower-right corner. Devices without hover keep
 these controls visible. Selecting the image itself still opens the viewer.
-**Download image** fetches the original only when selected. A failed preview can
-still have an accessible original, so its action menu retains copy and download.
+Use **Download image** to save the original file, not the rendition. A failed
+preview can still have an accessible original, so its action menu retains copy
+and download.
 For an SVG attachment, the viewer saves the original SVG bytes and filename.
 The download remains a file; it does not open the SVG as an active document.
 When the Gateway confirms that the source is unavailable, the card omits these
@@ -527,8 +553,7 @@ Saving keeps your existing draft and does not send a message.
 **Ask in side chat** asks about the passage in Side chat. While the Home agent
 sidebar is open alongside another chat, that action becomes **Add to Home
 agent**. Choosing it attaches the passage to Home's work context and focuses
-the Home composer. Closing the sidebar or switching to **Ask OpenClaw**
-restores **Ask in side chat**. **New session**
+the Home composer. Closing the sidebar restores **Ask in side chat**. **New session**
 opens the new-session launcher with the passage attached as a
 comment; starting the session sends it as a quote ahead of your prompt,
 followed by a link to the session it came from. The launcher's comment preview can delete the passage but not edit it, and your
@@ -604,6 +629,8 @@ In Chat, New session, and the command palette composer, an exact model name, ID,
 On desktop, hover a model row to reveal its favorite star in the trailing column. On the selected row, the star replaces the check while hovered. Arrow-key navigation does not reveal stars. Favorites become available in the provider rail immediately, without closing the picker; model order within each provider stays stable until reopening. Removing the last favorite removes **Favorites** and returns to the selected model’s provider without changing the model. To reorder models in **Favorites**, drag a model row, or focus the row and press **Alt+Up Arrow** or **Alt+Down Arrow**. The new order is saved with your favorites for that agent.
 
 Drag provider icons to reorder the rail, or focus an icon and press **Alt+Arrow**. The order is saved in this browser and survives reloading. While the picker is open and search is not focused, **/** focuses search and **1–9** selects the corresponding available option. The number labels stay hidden; context-window values remain visible.
+
+Inside a provider, drag a model row or focus it and press **Alt+Up Arrow** or **Alt+Down Arrow**. Expand **All models** to move a model into the initial list. The order is saved in this browser for that provider, separately from **Favorites**. **Default** stays at the top, and reordering is unavailable while searching.
 
 While composing text with an input method in model search, Enter, Escape, and arrow keys stay with the input method. They do not select a model, clear the search, or move the highlighted model until composition finishes. Open tooltips also leave Escape to the input method.
 
@@ -900,7 +927,8 @@ Completed JSON objects and arrays in assistant messages and code fences share a
 source. **Copy** copies the source in either view, preserving duplicate keys,
 large numbers, and escape sequences. Raw keeps the usual long-code preview,
 reveal control, and word wrapping. Chat find matches both the original source
-and key/value pairs as shown in Tree, such as `"status": "ready"`.
+and key/value pairs as shown in Tree, such as `"status": "ready"`. If only the other
+view contains the match, Find switches to that view to show it.
 
 Unfinished streaming fences, invalid JSON, and JSON beyond the tree rendering
 budget stay readable as source. User-message fences remain plain code that wraps
@@ -910,6 +938,8 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 ## Chat behavior
 
 Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
+Search matches displayed session titles together with the words around them.
+The original session reference remains searchable too.
 If a match is inside a closed Markdown section, Find opens it to show the matching
 line. A match in the section heading alone leaves the section closed. If the
 first match is out of view inside a wide table, an unwrapped code block, or a JSON
@@ -1028,7 +1058,9 @@ appropriate access.
 
 Worktree creation waits up to 30 seconds for a title, then proceeds while naming
 finishes in the background. A late title still updates the session without
-renaming its existing Git branch. Concurrent naming requests share the same work;
+renaming its local Git branch. If the checkout kept its fallback name, the
+session's first publication uses the title for the pushed branch
+([managed worktrees](/concepts/managed-worktrees)). Concurrent naming requests share the same work;
 if that request fails, a waiting dashboard request retries once. Naming starts
 when the first reply begins; if it fails while that reply is still running, as on
 a model server that handles one request at a time, it retries once after the turn
@@ -1056,7 +1088,9 @@ Native Codex Code Mode calls show **run JavaScript** when no purpose is availabl
 
 Filesystem paths and credential-shaped values remain readable in tool activity and conversation text. Logs and diagnostic exports retain secret masking. Compact tool labels shorten macOS, Linux, and Windows home-directory prefixes to `~` while retaining the directory and filename.
 
-Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** exposes the safe failure diagnostic without starting another request.
+Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** explains recognized failures and offers recovery guidance when available, including after reload. Unrecognized failures show a generic notice instead of raw provider diagnostics. Opening **Details** does not start another request.
+
+If the provider gives a future reset time, select **Try at [time]** to retry once. Keep the chat open. The notice shows the time, then counts down in the last minute. **Cancel**, **Stop**, or `/stop` in the pane where you set the retry cancels the wait. Editing the draft, changing models, leaving the chat, disconnecting, or receiving newer input also cancels it. Returning to the chat or reconnecting does not restart the timer. When the time arrives, the chat sends the same continuation as **Try again**. After that, you can stop the reply from any client with permission to stop the session.
 
 Failed and timed-out turns also show the available failure reason in the sidebar's compact summary and run-error tooltip, including while a session refresh is still catching up. A run-error banner remains available when its durable thread notice has not loaded; once that notice is present, the duplicate banner is hidden.
 
@@ -1068,9 +1102,9 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">
-    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Reloading a regular chat while browsing earlier prompts restores your unsent draft, not the prompt on display. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit.
+    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Reloading a regular chat while browsing earlier prompts restores your unsent draft, not the prompt on display. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit. While disconnected, recall skips prompts whose complete text still needs to be fetched; those prompts become available again after reconnecting.
     - `chat.send` is **non-blocking**: it acknowledges admission with `{ runId, status: "started" }` and the response streams via `chat` events. An optional `messageSeq` identifies an already committed transcript position; it is omitted when input remains only in accepted custody. Trusted Control UI clients may also receive optional ACK timing metadata for local diagnostics.
-    - A submitted message stays pending until the Gateway acknowledges it or returns a duplicate response. While disconnected, it shows **Waiting for reconnect**, not a delivery-review state. After reconnecting with the same identity and recovery scope, attempted pending messages resend in queue order with their original submission keys, including the first message of a new session. A rejection shows **Not sent** with **Retry** and **Discard**. Discarding a pending copy does not undo or cancel accepted Gateway work. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+    - Quick sends skip the progress label. If the first delivery attempt takes time to start, the outgoing row shows **Waiting to send** with **Discard** to remove the local copy. While awaiting acceptance, the row shows **Sending…** in place of its timestamp until the Gateway acknowledges it or the matching input appears in history. A reconnected row waiting to replay also shows **Waiting to send**, without offering a manual retry: the earlier attempt may already have reached the Gateway. While disconnected, it shows **Waiting for reconnect**, not a delivery-review state. After reconnecting with the same identity and recovery scope, attempted pending messages resend in queue order with their original submission keys, including the first message of a new session. A rejection shows **Not sent** with **Retry** and **Discard**. Discarding a pending copy does not undo or cancel accepted Gateway work. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
     - Chat uploads accept images, videos, and other files. Images keep the native image path; other files are stored as managed media and shown in history as attachment links. Files appear in their final composer slots as soon as preparation starts, with a per-file progress fill and an in-place error icon if reading fails. Before sending, use **Remove attachment** at the corner of a staged attachment, including one still being prepared; the control supports touch and keyboard input in both Chat and New session.
     - Opening a Markdown attachment (`.md`, `.markdown`, or a Markdown MIME type) in the side panel shows formatted headings, lists, tables, and code blocks. HTML attachments open a sandboxed page with a **Source** switch; other text attachments stay literal. HTML attachment previews accept up to 2 MiB of UTF-8 content; other text previews keep the 256 KiB limit. All retain the original download link; Markdown does not execute embedded HTML or automatically load remote images.
     - Same-origin PDF attachments up to 16 MiB open in a native reader that fills the side panel. Background download-link renewal keeps the reader’s page and zoom when the document is unchanged. Unavailable or oversized previews offer the original download instead; external PDFs and Office documents remain download-only.
@@ -1079,8 +1113,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - `chat.history` responses are size-bounded for UI safety. When transcript entries are too large, Gateway may truncate long text fields, omit heavy metadata blocks, and replace oversized messages with a placeholder (`[chat.history omitted: message too large]`).
     - Long tool output uses 2,000-character text previews in history. Complete structured results keep their existing display limit so source cards and embedded views remain available. Choose **Show full output** to load the captured result on demand; copying or downloading from that view uses the full result. User and assistant text keep their separate display limits.
     - When a visible assistant message was truncated in `chat.history`, the Control UI automatically fetches the full display-normalized transcript entry through `chat.message.get` by `sessionKey`, active `agentId` when needed, and transcript `messageId`. The preview remains visible while the entry loads; recovered text replaces it inline.
-    - Image previews reserve their space while loading. New uploaded images retain their pixel dimensions in saved messages. Previews without dimensions use a temporary 3:2 placeholder, then adopt the decoded image’s aspect ratio without letterboxing; uploaded dimensions also update an already-visible preview. Single images retain that ratio when returning from Settings or reloading the conversation. Open an image to view its full size.
-    - Assistant/generated images are persisted as managed media references. New clients resolve their stable artifact ids through authenticated `artifacts.download` and receive short-lived, exact-resource media URLs, so reloads do not depend on raw base64 payloads or reusable credentials in image URLs. The chat uses bounded thumbnails for still images. When an opaque photo exceeds the preview byte limit, the Gateway tries stronger compression before reducing its dimensions. GIF attachments load their original bytes inline so they animate without opening the image viewer. Opening uses a screen-sized rendition; Download and Copy explicitly request the full image. These actions share the browser's bounded in-memory image cache, avoiding repeated downloads while a rendition remains cached.
+    - Image previews reserve their space while loading. New uploaded images retain their pixel dimensions in saved messages. Previews without dimensions use a temporary 3:2 placeholder, then adopt the decoded image’s aspect ratio without letterboxing; uploaded dimensions also update an already-visible preview. Single images retain that ratio when returning from Settings or reloading the conversation. Open an image to enlarge it.
+    - Assistant/generated images are persisted as managed media references. New clients resolve their stable artifact ids through authenticated `artifacts.download` and receive short-lived, exact-resource media URLs, so reloads do not depend on raw base64 payloads or reusable credentials in image URLs. The chat uses bounded thumbnails for still images. When an opaque photo exceeds the preview byte limit, the Gateway tries stronger compression before reducing its dimensions. GIF attachments load their original bytes inline so they animate without opening the image viewer. See [Image viewing](#image-viewing) for how display renditions and original-file actions differ.
     - The Gateway prepares `chat.history` for display, stripping inline directive tags (for example `[[reply_to_*]]` and `[[audio_as_voice]]`), plain-text tool-call XML payloads (`<tool_call>`, `<function_call>`, `<tool_calls>`, `<function_calls>`, and truncated blocks), and leaked ASCII/full-width model control tokens. Stored assistant history honors explicit visibility, phase, and delivery facts first. Otherwise, an answer consisting solely of `NO_REPLY` is hidden regardless of casing, including inside `<final>` tags with or without preceding inline reasoning. User text is never classified as silence. Heartbeat acknowledgments retain their separate display rules. The Control UI renders prepared history and live output without parsing silence tokens.
     - When a native tool call follows an unphased text group containing only an unfinished tool marker (such as `<` or `<tool_`), live chat and history hide that group. A marker fragment without a following native call remains a terminal literal. Prose and inline or fenced examples keep their existing rendering. Stored message text and tool arguments do not change.
     - During an active send and the final history refresh, the chat view keeps local optimistic user/assistant messages visible if `chat.history` briefly returns an older snapshot; the saved transcript replaces those local messages once the Gateway history catches up. Pending sends in shared sessions remain a single bubble while incremental history catches up, even when another participant's reply arrives first. Saved commentary also replaces its matching live item when incremental history arrives after completion, cancellation, or failure, keeping the progress text in its original place.
@@ -1090,7 +1124,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - Root sessions and ordinary Home-linked dashboard sessions can be pinned. Spawned and nested-child sessions retain their sidebar nesting and reject pin requests. Subagent runs also reject pin requests and do not appear in sidebar navigation.
     - The sidebar lists every loaded active session by agent section and pinned/channel/work/custom/Chats buckets with a single New session action that opens the draft dialog. Opening a visible row moves only the highlight. Sessions can be dropped onto Pinned to pin them, or onto a custom group or Chats to move them; custom groups are collapsible and drag-reorderable, group names and order sync through the gateway, and collapsed state stays in the browser. A new dashboard session asynchronously gets a concise generated title from its first non-command message; explicit names and authenticated sender identity remain separate, so account names are never used as generated titles. When New session creates a worktree without an explicit worktree name, OpenClaw also uses the session label or generated title for its branch name, falling back to a readable crustacean-themed name. Set `agents.defaults.utilityModel` (or `agents.entries.*.utilityModel`) to route this separate model call to a lower-cost model or `{ primary, fallbacks }` chain; if that distinct utility chain is exhausted, title generation retries once with the primary model. Expanding another agent section browses that agent's sessions without leaving the open chat.
     - Search the active transcript with **⌘F** on Mac or **Ctrl+F** on Windows/Linux; Mac **Ctrl+F** remains available for native text navigation. Search includes recovered full-message text and updates when an in-flight recovery finishes. Press **Escape** while search is focused to close it, clear the query, and return focus to the control that opened it. Clearing the search keeps recovered text available in the thread.
-    - Thread search in the command palette (⌘K on Mac, Ctrl+K on Windows/Linux, or the search button in the top-left control cluster) searches the authorized active-session scope across configured agents on the Gateway, filters internal child/cron/system rows before result limits, and lists the best visible matches next to navigation commands. The result limit does not restrict which sessions can match. Only actual indexing, unavailable transcript history, or search failures show status messages; more matches than the displayed limit is normal. On the **Sessions** page at `/sessions`, the quick filter searches visible session metadata on the Gateway before pagination, including names, agent identity, model/runtime labels, run status, and goal text and usage. The selected agent (or **All agents**) and **Active / Archived / All** filters still apply. **Limit** sets the server page size (50 by default); **Load more sessions** appends the next matching page. Table sorting, grouping, overview counts, and **Rows per page** operate on the loaded rows, not a globally sorted result. **Search transcripts** searches message content across the complete selected session scope on the Gateway, separately from the quick filter and roster page size. Available session titles stay with transcript matches even when their sessions are outside the filtered table. Opening a session link preserves its full UUID identity when session identifiers share a prefix, including after reloading links from Sessions and Worktrees.
+    - Thread search in the command palette (⌘K on Mac, Ctrl+K on Windows/Linux, or the search button in the top-left control cluster) searches the authorized active-session scope across configured agents on the Gateway, filters internal child/cron/system rows before result limits, and lists the best visible matches next to navigation commands. The result limit does not restrict which sessions can match. Only actual indexing, unavailable transcript history, or search failures show status messages; more matches than the displayed limit is normal. On the **Sessions** page at `/sessions`, the quick filter searches visible session metadata on the Gateway before pagination, including names, agent identity, model/runtime labels, run status, and goal text and usage. The selected agent (or **All agents**) and **Active / Archived / All** filters still apply. **Limit** sets the server page size (50 by default). Scroll to the end of the list to load more matching sessions automatically, or select **Load more**. Table sorting, grouping, overview counts, and **Rows per page** operate on the loaded rows, not a globally sorted result. **Search transcripts** searches message content across the complete selected session scope on the Gateway, separately from the quick filter and roster page size. Available session titles stay with transcript matches even when their sessions are outside the filtered table. Opening a session link preserves its full UUID identity when session identifiers share a prefix, including after reloading links from Sessions and Worktrees.
     - Each sidebar row keeps direct pin access plus a full context menu for unread state, rename, fork, grouping, archive, and delete. Cmd/Ctrl-click opens the session in a new browser tab. Multi-selected rows (Alt/Option-click, Shift-click for ranges) get a batch menu covering unread state, grouping, archive, and delete; batch Archive asks for confirmation when the selection contains active work, then reports per-session failures while archiving eligible rows, whereas batch Delete keeps its separate idle-or-already-archived eligibility. Archive stays disabled for agent main sessions (including `global` in global scope) and the `unknown` sentinel. For any other session, including one with active work, the Gateway stops and fully drains that session's work before archiving it. The selected archived session stays open with an archived notice and **Unarchive** action; deleting the selected session switches Chat back to that agent's main session. If you switch agents while a rename, archive, delete, or batch update is finishing, its completion preserves the newly selected agent's session list, pagination, and ongoing updates, including in Archived and All views.
     - Channel-linked sessions show their messaging service in the sidebar. Hover or keyboard-focus a session to see its linked conversation, chat type, and available contact or account details. Direct chats can show a phone number, email address, or Matrix handle; channel conversations retain their recorded names, and threads or Telegram topics are identified separately. The **In this session** people chip describes session contributors, not current external group membership. Main and dashboard sessions do not become channel-linked just because they last delivered a reply through a messaging service.
     - In the macOS app, the OpenClaw mark uses the otherwise-empty native titlebar strip next to the window controls instead of consuming a sidebar row.
@@ -1100,7 +1134,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - User-message bubbles carry transcript actions: a hover rewind button (confirm popover with a "Don't ask again" option) plus right-click **Rewind to here** and **Fork from here**. Rewind repoints the session to the state just before that message and returns its text to the composer for edit and resend (`sessions.rewind`, `operator.admin`). Files still loading for a draft that rewind replaces are discarded, so they cannot attach to the restored prompt. If you edit the composer or select another file while rewind is pending, your newer draft and attachments stay in place, even if that file is still loading. Fork creates a new session from the active-path prefix before the message, opens it, and seeds its composer with the same text (`sessions.fork`, `operator.write`). A local **Fork from here** on a Draft conversation keeps the copy in Draft. If Draft creation is disabled, the fork is refused without changing the original; you can continue working in the existing Draft conversation. Both actions disable with an explanatory tooltip while the agent is working, apply only to persisted user messages, and are rejected for sessions whose conversation is owned by an external agent harness. Rewind moves chat context only — files and other tool side effects are not reverted — and the pre-rewind transcript remains preserved in the append-only session store. When that store contains multiple transcript branches, open **Versions** from the session **⋯** menu in the active desktop chat header, or from **Details → Versions** on mobile. Each version shows a plain-text preview of its latest message, message count, and recency. A checkmark on the right identifies the current version. A note at the top of the list explains that rewinds or repairs preserve conversation copies. Long histories scroll inside the submenu, and navigating away closes it, including with browser Back. Selecting an inactive version switches the current session back to that preserved path (`sessions.branches.list`, `operator.read`; `sessions.branches.switch`, `operator.admin`). Generated images and files on preserved branches are kept with their messages, so they load again after you switch back. The branch menu refreshes as messages are saved, including replies after a rewind, without a page reload. Branch switching is also unavailable while the agent is working, and selecting the already-active branch is a typed no-op error at the RPC boundary. Open chats follow rewinds and branch switches from other tabs without losing their unsent drafts.
     - For GitHub sessions, **Details → Pull requests** lists pull requests associated with the session’s working branch instead of placing separate bars above the composer. Mentioning or linking a PR in conversation does not create a banner. The sidebar and session hovercard separately include recorded PR publications from the session and its accessible descendants; these task results do not change which branch the publishing controls target. Branch-based PR rows stop appearing when the checkout becomes detached or returns to the default branch; the publication flow separately retains its applicable recorded result. Compact rows show the PR title and status. Open a row’s actions menu for its repository and number, code changes, **Checks**, and **CI monitoring**. The section lists every returned PR, with live (open/draft) PRs first. **Checks** shows passed/failed/running/skipped totals and named checks, with failed and running work first. Expand a GitHub Actions job to inspect its ordered steps, statuses, and durations; skipped checks stay in a collapsed group. Check details load on demand rather than on every background summary refresh. CI details follow the commit shown on the row until the session PR snapshot refreshes. Job links open GitHub for full logs. Checks from other CI services remain visible without invented step details. Use **Back** to return from Checks or CI monitoring to the PR actions. The Gateway polls only sessions visible in a connected Control UI and pushes changed snapshots through `controlUi.sessionPullRequests.changed`; it uses the explicit Control UI GitHub credential or the shared process-environment fallback for this read-only preview. When the GitHub API rate limit is hit, rows keep the last known status and show a warning that the status may be out of date; dismissing a row hides it for that session in the current browser profile. On desktop, **Environment** keeps the branch and Worktree badge on the first line, with available diff counts and **Create PR** below. Its ellipsis menu shows eligible publishers under **Publish as**, with a checkmark on the selected account, plus **Hide**. When counters are unavailable, **Create PR** stays available without invented counts. A sole personal account still requires the explicit **Publish as @account** action in the menu. The menu preserves confirmation details, errors, and recovery for the original request; **Retry** opens those recovery controls rather than creating a new publication. **Review** opens the existing publication details when applicable. After publication succeeds, Environment returns to its branch row and the receipt and detected PR appear in **Pull requests**. Mobile keeps its separate publication page with its account selector and publication controls. Connection setup stays in Settings. The controller records read, publish, and confirmation activity separately. Publication only begins after an explicit request. Shared publication status reads the existing receipt instead of replaying Publish. Reconnect restores the latest applicable shared receipt, and a lost acknowledgement can be looked up by its original invocation key. Committed receipt changes refresh that scoped view through session events, without another polling loop. If GitHub cannot refresh a cached PR snapshot, the row marks that state unavailable instead of presenting it as current. Automatic PR refresh hints wait for five seconds of quiet per session; explicit refresh requests are sent immediately. The Gateway coalesces forced refreshes for each watched session within a ten-second window, with one trailing refresh, while switching sessions or hiding the tab updates the watched set immediately. Local Git facts are shared by checkout across sessions and clients; refresh revalidates the relevant refs and staged index instead of discarding unchanged facts. Unstaged-only diff counts update on the five-minute fallback. Recovery keeps an unfinished Git transaction pending without blocking settlement of publication receipts for independent workspaces. The Gateway-owned broker derives the repository and branch from session ownership, verifies the selected connection rather than using the preview credential, and returns the pull request URL or an actionable typed failure. Personal publication requires an idle, reconciled workspace and current write access to the session. Repository-only sessions publish an accepted Git-normalized checkpoint while their worker is idle or after Stop, without creating a Gateway checkout. Remote sessions sourced from a Gateway worktree still require **Stop cloud device…** first. It never follows another participant’s later turn or falls back to another account; unfinished personal publication needs same-owner confirmation after a Gateway restart. See [Publish with your account](/concepts/user-model#publish-with-your-account). The unpublished controls are hidden while an open or draft PR exists for that branch. For Gateway-source checkouts, they also stay hidden once the branch’s PR is merged and the pushed tip still matches the merged head. The branch row comes from local Git or the repository session’s recorded URL and branch, so it stays available while GitHub is rate limited and carries the same stale-status warning, since “no PR found” cannot be trusted until the limit resets.
     - Screen-reader announcements for **Pull requests** use separate count and per-PR CI summaries, outside the interactive rows. Unchanged CI polls and row reordering leave those summaries unchanged. Changes to a PR's CI state or check totals update its summary, including progress while checks are still pending and two PRs exchanging failing and passing states.
-    - The **CI monitoring** page provides **Auto-fix CI & address comments**, **Auto-merge when ready**, and **Auto-archive on merge or close**. Each opt-in creates a separate, durable agent automation for the PR whose monitoring page you opened, checked every five minutes while the Gateway runs. Additional PRs in the session are not included and do not block that PR’s auto-merge. They continue when the browser is closed and survive Gateway restarts. Auto-fix reads current GitHub feedback and failing checks before starting the session agent; unchanged resolved feedback stays quiet without a model turn. Successful agent completion or a new commit does not by itself mark unresolved feedback handled. After a successful turn leaves the same observation unhandled, Auto-fix reports a blocker instead of repeatedly spending model usage; new feedback, checks, or a new head are still observed. Read failures retain the previous observation for retry. Exact feedback and failing-check receipts persist independently of expiring run history once the settled payload has been observed. If that payload outcome expires or is unavailable before observation, Auto-fix pauses for manual review without replacing the original attempt. If its bounded recipe state fills up, Auto-fix pauses model work and reports that manual review is needed rather than replaying forgotten feedback or claiming it resolved. Repair, merge, and archive agent turns consume model usage. Repair and merge runs use the named session and normal repository workflow, verifying the selected PR’s checkout without disturbing unrelated work. A conversation reset does not change their PR target. Merge readiness includes required reviews and checks—not just the green CI total—and never grants an approval or bypass. Archive runs independently, verifies the PR is merged or closed, uses the archive API’s exact-session-ID guard, and defers if the session has other active work or PRs; normal archive behavior can clean up its managed worktree. Changing a toggle requires automation administration permission. Turning one off requests cancellation of its current run and prevents future runs, but does not undo effects already accepted by GitHub. Toggles update immediately while saving in the background, without adding status rows or reloading the panel. Other toggles remain usable while one saves. The monitoring page reports only errors and blockers, including scheduler pauses and run failures. After an uncertain save, use **Try again** to refresh the saved state before making another change.
+    - The **CI monitoring** page provides **Auto-fix CI & address comments**, **Auto-merge when ready**, and **Auto-archive on merge or close**. Each opt-in creates a separate, durable agent automation for the PR whose monitoring page you opened, checked every five minutes while the Gateway runs. Additional PRs in the session are not included and do not block that PR’s auto-merge. They continue when the browser is closed and survive Gateway restarts. Auto-fix checks the PR every five minutes. When the PR head has failing checks, or a reviewer, maintainer, bot, or the PR author leaves a new comment, review, or unresolved review-thread comment, it sends the session agent one plain message with the PR link and the failed check names or the new comments; the agent decides what to do. The same failing checks on the same head are reported once; a re-run that fails again is reported again. Nothing is sent while a publication is still in progress. If the agent turn fails, the same feedback is sent again on the next check. When the PR is merged or closed, Auto-fix removes itself. Repair, merge, and archive agent turns consume model usage. Repair and merge runs use the named session and normal repository workflow, verifying the selected PR’s checkout without disturbing unrelated work. A conversation reset does not change their PR target. Merge readiness includes required reviews and checks—not just the green CI total—and never grants an approval or bypass. Archive runs independently, verifies the PR is merged or closed, uses the archive API’s exact-session-ID guard, and defers if the session has other active work or PRs; normal archive behavior can clean up its managed worktree. Changing a toggle requires automation administration permission. Turning one off requests cancellation of its current run and prevents future runs, but does not undo effects already accepted by GitHub. Toggles update immediately while saving in the background, without adding status rows or reloading the panel. Other toggles remain usable while one saves. The monitoring page reports only errors and blockers, including scheduler pauses and run failures. After an uncertain save, use **Try again** to refresh the saved state before making another change.
     - The session diff panel shows what a session's checkout actually changed: **Changes** in **Details → Environment**, or **Code changes** in a pull request’s actions, opens a per-file viewer with normalized added/deleted/modified counts, collapsible files, wrapping and unified/split layouts with source syntax highlighting, file copy/open/editor actions, and "N unmodified lines" markers between hunks. In a narrow desktop Review panel, selecting a file in the tree keeps its full filename above the diff. The scope controls switch between all changes, uncommitted work, and individual commits while showing how far the branch is ahead of its merge base; committed branches also provide a copyable local sync command. For a local managed workspace with an accepted source base, all changes and branch history use that base, including after a base refresh when shared default-branch refs lag. Uncommitted work remains relative to HEAD, and an individual commit shows its actual changes against its first parent. Diffs are computed server-side through the `sessions.diff` Gateway method; binary and oversized files degrade to stats-only entries, and the button only appears when the connected Gateway advertises `sessions.diff`. Incomplete results show a warning even when no files could be displayed; only a complete empty result reports no changes. Review follows the session checkout once a new worktree is prepared and shows no changes before then. It keeps the current diff visible while refreshing. Cold checkouts keep the loading state visible while the Gateway computes one shared diff; reads that exceed two seconds return a pending response and the panel polls for the completed result. API clients can request this behavior with `poll: true` and retry responses marked `computing: true`; those responses do not indicate an empty diff. Poll callers share completed cold responses for up to one second. Once a versioned diff is cached, subsequent polls use the normal blocking freshness check, as do requests without `poll`.
     - Every Chat pane has a title bar. On desktop, click the session title to rename it. On mobile, the title opens Details; use the session actions to rename the conversation. The workspace control copies the checkout path or branch and can reveal local Gateway workspaces in the host file manager. Remote and exec-node sessions keep copy actions but hide reveal.
     - The **Files** tab in each Chat pane's unified side panel lists thread files, project files, and artifacts. Search at the top covers session files, artifacts, and the project tree. Searches are bounded and may be incomplete even when no matches appear; **Browse files** clears the search and returns to the file browser so you can open folders directly. Surrounding whitespace is ignored while spaces inside the query remain literal; filter chips show changed files, read files, or artifacts, and collapsible groups share one scroll region. **Show in files** from Review clears search and filters so the destination project directory is visible. For an active repository-only session it reads the node checkout. After Stop it exposes retained changed-file previews; unchanged upstream files, editing, and full diffs require the worker to run again. The stopped diff panel explains this limitation. Reopen it with ⇧⌘B or choose **Files** from the **Panels** launcher or its **+** menu.
@@ -1143,6 +1177,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
     The microphone stays active while the page is in the background. Closing or reloading the page, changing the conversation or draft, and microphone or connection failures can still end capture. Browsers and operating systems may suspend background capture, especially on mobile or when the device locks; OpenClaw does not keep the device awake or restart recording automatically.
 
+    If the connection drops or you close the browser while dictating in an existing chat, the Gateway can finish transcribing audio it already received. Reopen the same conversation in the same browser and account to recover the text into the composer. If the draft has changed, you can insert the recovered text without replacing your edits. Recovery never sends a message. The browser remembers the recording locally; if browser draft storage is unavailable or cleared, reopening cannot recover it. The Gateway can hold the finished text in memory for up to 30 minutes after transcription; it does not survive a Gateway restart. Cancelled and Incognito dictation are not restored this way.
+
   </Accordion>
   <Accordion title="Talk mode (browser realtime)">
     Talk mode uses a registered realtime voice provider. Configure OpenAI with `talk.realtime.provider: "openai"`. GA `gpt-realtime-*` browser WebRTC uses Platform auth in this order: `talk.realtime.providers.openai.apiKey`, an `openai` API-key profile, then `OPENAI_API_KEY`. The released GPT-Live browser and Gateway-relay WebRTC route tries a ChatGPT OAuth subscription profile first and falls back to Platform API-key access. Unlisted or private GPT-Live browser sessions and the direct Gateway-relay transport require Platform API-key access. Both keep the authenticated GPT-Live control path on the Gateway. GPT-Live has its own voice choices, shown by the model-aware Talk picker; GA Realtime voices do not apply. See [Talk mode](/nodes/talk) for setup and transport details. Configure Google with `talk.realtime.provider: "google"` plus `talk.realtime.providers.google.apiKey`. The browser never receives a standard provider API key or a ChatGPT OAuth token: Platform GA OpenAI receives an ephemeral Realtime client secret, native GPT-Live WebRTC receives a one-use Gateway reservation, and Google Live receives a one-use constrained Live API auth token for a browser WebSocket session. Gateway relay keeps provider credentials and vendor sockets server-side while browser audio moves through authenticated Gateway RPCs. Platform GA sessions use the Gateway's direct-tool prompt, while GPT-Live uses provider delegations. `talk.client.create` does not accept caller-provided instruction overrides.
@@ -1174,7 +1210,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - Reorder the queue from the handle on the left of a queued message: drag it, or focus it and press the up and down arrow keys. The position is stored with the message, so it survives a reload and decides delivery order, not just what the list looks like. Rows already handed to a run — sending, steering, running a command, awaiting settings, or awaiting acknowledgment — hold their place and split the queue: a message moves only among the rows between two of them, so it can never reach the Gateway ahead of work already handed over.
     - Edit a queued message with the pencil on its row, or by double-clicking the row. The row becomes its own textarea and stays in place while the main composer remains independent, including any separate draft and attachments. Saving the edit keeps your place in the conversation. It replaces the row in the same slot and preserves its attachments and delivery choice, even when the composer currently defaults to Steer or Interrupt; Cancel or Escape discards the row-local draft and restores the queued message. A normal composer send remains a separate queued item even while a row edit is open. The queue behind an edited row waits rather than delivering a message you are still rewriting, so that row splits the queue for reordering the same way an in-flight row does. Queued slash commands keep the discard-and-retype flow.
     - **Settings → Appearance → Chat → Follow-ups while the agent is working** can override that server default for the current browser. The page marks an override explicitly and offers **Reset to server default**. `Steer into the active run` sends follow-ups immediately, while `Queue until the run ends` holds them until the run finishes.
-    - Type `/stop` (or standalone abort phrases like `stop`, `stop action`, `stop run`, `stop openclaw`, `please stop`) to abort out-of-band. Typed `/stop` stops the selected session through `sessions.abort`: it aborts the active run and keeps queued follow-ups, which run next. The **Stop** button keeps its exact-run scope. While offline, typed `/stop` queues the same exact-run stop as the button.
+    - Type `/stop` to cancel a run. Plain text like `stop` or `please stop` is a normal message. Typed `/stop` stops the selected session through `sessions.abort`: it aborts the active run and keeps queued follow-ups, which run next. The **Stop** button keeps its exact-run scope. While offline, typed `/stop` queues the same exact-run stop as the button.
     - `chat.abort` supports `{ sessionKey }` (no `runId`) to abort authorized active runs for that session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies, and cancels the children of the runs it stops. Children that earlier, finished turns started keep running. The Control UI uses the broader `sessions.abort` path when it has no local run ID.
 
   </Accordion>
@@ -1202,7 +1238,9 @@ deny rules still apply. See [Tool access configuration](/gateway/config-tools).
 
 Select a card to open its listing inside the Control UI: plugins open in
 **Plugins**, and skills open in **Skills**. In a narrow chat, the information button
-opens the same listing as **Details**. On an official plugin card,
+opens the same listing as **Details**. Each line of a card stays on one line: a name,
+publisher, or status too long for the card ends in an ellipsis. Hover over a
+shortened name to read it in full. On an official plugin card,
 **Install** starts the installation in the conversation: the card shows
 **Installing**, then the result, and you stay in the chat. On community plugin
 and skill cards, **Install** opens the capability details; select **Install**
@@ -1234,16 +1272,12 @@ designation, and the Gateway checks installation status; the agent cannot assign
 those badges. A search with no official match or an unavailable catalog returns
 an explanation in chat.
 
-For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. An
-official plugin whose title names the app comes first: **Gmail for OpenClaw**
+For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. Only an
+official plugin whose title names the app is offered: **Gmail for OpenClaw**
 qualifies, but a mention of Gmail in another plugin's description does not.
-If no such title is found in the search results, ClawHub can identify a
-verified connector. The chat explains which plugin connects the app and shows
-its normal card. If the connector is already installed, the chat says so
-instead of offering to install it again. An incomplete connection lookup is
-reported separately from a search with no matches. The app lookup uses the name
-ClawHub resolves for an alias, such as **Google Calendar** for `gcal`. Its
-outcome appears alongside any message the agent sent with the search.
+If no such title is found in the search results, the chat says so, shows no
+card, and suggests searching by capability or naming the exact plugin package.
+That outcome appears alongside any message the agent sent with the search.
 
 Only `kind: "app"` selects title matching. A plugin search for a capability
 such as **email automation** still includes matches from descriptions, even if
@@ -1276,7 +1310,8 @@ each time it opens; the full-file view includes all lines. Press Escape to
 dismiss it.
 
 A paste longer than 1,000 characters into a draft that already has text appears
-as a file-sized card in the composer. The card is only a composer view: when you
+as a file-sized card in the composer. Like any paste, it replaces selected text,
+so a paste over the whole draft goes into the text field instead. The card is only a composer view: when you
 send, its exact text is appended to your message, as **Show in text field**
 would, so the model receives it as your own words with no file upload.
 
@@ -1494,14 +1529,22 @@ the diagram. Diagram source cannot run scripts or click handlers, load external
 images, or add custom CSS to the Control UI.
 
 Renderer loading or timeout errors instead suggest reloading the dashboard and
-checking proxy authentication. The renderer runs in an isolated frame, so its
-`assets/pele.min-*.js` and `assets/frame-*.js` requests do not send `SameSite=Lax`
-or `SameSite=Strict` cookies. Behind a cookie-authenticated reverse proxy, those
-static asset URLs must be reachable without those cookies, including under any
-configured `gateway.controlUi.basePath`. Check the browser Network panel for
-blocked requests or redirects to a login page. Keep authentication on the
+checking proxy authentication. The dashboard page fetches the renderer's
+`assets/pele.min-*.js` and `assets/frame-*.js` itself, with the same cookies and
+transport as its other assets, including over OpenClaw ID remote access. It then
+runs them inside an isolated frame that makes no network requests. The Gateway's
+Content-Security-Policy allows exactly these two scripts by hash. Check the
+browser Network panel for those two requests being blocked or redirected to a
+login page, including under any configured `gateway.controlUi.basePath`, and
+reload after correcting the access rules.
+
+A custom `gateway.controlUi.root` or development server whose `index.html` does
+not declare the renderer script hashes loads these scripts from the isolated
+frame instead. Those requests do not send `SameSite=Lax` or `SameSite=Strict`
+cookies, so behind a cookie-authenticated reverse proxy the two static asset
+URLs must be reachable without those cookies. Keep authentication on the
 dashboard and Gateway APIs; any proxy exception should cover only these static
-renderer assets. Reload after correcting the asset access rules.
+renderer assets.
 
 ## Hosted embeds
 
@@ -1735,14 +1778,11 @@ stable. Navigation and keyboard focus still reveal the selected marker.
 
 The chat transcript uses a centered readable frame aligned with the composer. Assistant and tool output stay left-aligned while your own messages stay right-aligned inside that frame. In multi-user sessions (for example a group chat relayed from a channel plugin), messages from other attributed participants render left-aligned with the author's avatar, name, and a stable per-identity color, so only the signed-in viewer's messages read as "mine". A reply can carry one "Replying to" line with the author's avatar and name, and no message excerpt. Assistant replies show it when they answer an older message, or when the conversation is shared: two or more people appear in the session participants or anywhere in the transcript, including messages hidden by search or not yet loaded. A reply in a one-to-one conversation that answers the prompt of its own turn shows no line. The line appears only once its origin and author are known, from a loaded message, a fetched original, or a reply snapshot that names its sender; until then, or when the author stays unknown, it is omitted rather than guessed. A reply to the current message resolves only through the run that prompt started, so legacy, mirrored, or ambiguous replies without that link show no line. When the original is confirmed deleted or inaccessible, the line shows "Original message unavailable" without an avatar or link, after the sender's name when the snapshot names it. A line whose row is reserved while the original is fetched never changes height: it fills in place, and a lookup that cannot reach the Gateway keeps the row reserved until a new connection retries. One exception is a shared conversation where the fetched original has no sender metadata and no reply snapshot names its sender: the author stays unknown, so the line ends hidden and its reserved row is released when the answer arrives. On desktop, the agent avatar stays at the top of attributed reply groups, with a short curved connector running from behind it to that line. On narrow screens, agent and participant avatars beside messages stay hidden to preserve content width; a small reply arrow introduces the line instead of the connector, while the author's avatar remains visible. Your own replies keep the line inside the bubble. Select the author to scroll to and briefly highlight the original. System entries such as local slash-command output render as centered notice rows without an avatar. A graceful restart appears as the ordinary resume input and resulting turn. It adds no restart-recovery banner or interrupted-input notice. Ordinary failed sends and cancelled delivery keep their explanations.
 
-Images and video previews in your own messages appear above any accompanying text, without a surrounding bubble background. Select **Play** on a video attachment to watch it in chat, or download the original from the attachment card. Compatible QuickTime recordings play from a streaming MP4 copy without re-encoding. Chat shows a preparation status only when the Gateway still needs time to make the video playable. If a preview cannot load, the attachment card remains available. Hovering media leaves that layout unchanged, and the text keeps its normal bubble color, including any per-identity tint. Assistant videos retain their inline player. Expand a video to sweep through assistant videos in the same turn with the previous/next buttons or Left/Right arrow keys. On touch screens, swipe the video picture or surrounding space left/right; the bottom native control strip remains available for seeking. When the video player itself has keyboard focus, its native playback shortcuts take precedence. Navigation stops the previous clip, and closing the viewer stops playback and returns focus to the original control. Videos from another turn or session are not included.
+Images and video previews in your own messages appear above any accompanying text, without a surrounding bubble background. Select **Play** on a video attachment to watch it in chat, or download the original from the attachment card. Compatible QuickTime recordings play from a streaming MP4 copy without re-encoding. Chat shows a preparation status only when the Gateway still needs time to make the video playable. If a preview cannot load, the attachment card remains available. Hovering media leaves that layout unchanged, and the text keeps its normal bubble color, including any per-identity tint. Assistant videos retain their inline player. Expand a video to sweep through assistant videos in the same turn with the previous/next buttons or Left/Right arrow keys. On touch screens, swipe the video picture or surrounding space left/right; the bottom native control strip remains available for seeking. When the video player itself has keyboard focus, its native playback shortcuts take precedence. Navigation stops the previous clip, and closing the viewer stops playback and returns focus to the original control. Videos from another turn or session are not included. Once the selected video is ready, **Open in new tab** opens its playable version; use the attachment card to download the original file.
 
 Images use a plain, lightly tinted shimmer while their availability or preview is loading. An image that needs explicit permission keeps a compact **Allow image** card until you choose to allow it; unavailable images retain their status and retry controls.
 
-Managed image previews retain enough detail for high-density displays. Open an image tile
-to inspect it immediately in the image viewer; the cached preview stays visible
-while the original loads and is replaced as soon as the original is ready.
-Reopening an image reuses the cached original. If loading fails, the preview remains visible.
+Open an image tile to inspect it in the [image viewer](#image-viewing).
 When the message contains
 multiple images, use **Previous image** / **Next image**, the left and right arrow
 keys, or a horizontal swipe to move through that message's images. Navigation

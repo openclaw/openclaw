@@ -4,6 +4,7 @@ import { parseConfigJson5 } from "../config/io.read-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { ExitError } from "../runtime.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
 import {
@@ -60,7 +61,12 @@ export async function upgradeStateOnGatewayStart(
     throw explainMachineFailure(error, resolveStateDir(env));
   }
   try {
-    const result = await lock?.run(() => upgradeStateDirectory({ env, log, deferRecoveryCleanup }));
+    // One upgrade's Doctor reads share pinned plugin source instead of recapturing it per phase.
+    const result = await lock?.run(() =>
+      withPluginGenerationSourceCustody(() =>
+        upgradeStateDirectory({ env, log, deferRecoveryCleanup }),
+      ),
+    );
     if (result?.status === "refused") {
       console.error(result.reason);
       throw new ExitError(78, result.reason);

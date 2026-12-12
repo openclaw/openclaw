@@ -27,9 +27,11 @@ const tableMarkdown = "| Name | Value |\n| --- | --- |\n| alpha | 1 |\n| café |
 const tableText = "Name\tValue\nalpha\t1\ncafé\t<ready>";
 const selectionParagraph = "Select just these words for the clipboard.";
 const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
+const linkedFractionSentence = String.raw`A linked fraction \(\frac{3}{4}\) stays intact.`;
 const assistantMarkdown = [
   selectionParagraph,
-  fractionSentence,
+  `[${linkedFractionSentence}](#copy-reference)`,
+  fractionSentence.replace("The probability", "[The probability](https://example.com/probability)"),
   `\`\`\`ts\n${code}\n\`\`\``,
   tableMarkdown + "\n| Half | \\[\\frac{1}{2}\\] |",
   "[Reference](https://example.com/copy-reference)",
@@ -200,6 +202,37 @@ suite.define(() => {
       await fraction.waitFor();
       await sentence.evaluate((element) => window.getSelection()?.selectAllChildren(element));
       await copy(fraction, "Copy", fractionSentence);
+      const linkedFraction = assistant.locator("a").filter({ hasText: "A linked fraction" });
+      await linkedFraction.locator(".katex").waitFor();
+      for (const [target, text, href] of [
+        [sentence, fractionSentence, "https://example.com/probability"],
+        [linkedFraction, linkedFractionSentence, new URL("#copy-reference", page.url()).href],
+      ] as const) {
+        await target.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+        await page.evaluate(() => navigator.clipboard.writeText("Before keyboard copy."));
+        await page.keyboard.press("ControlOrMeta+C");
+        await polledClipboard(page).toBe(text);
+        const richCopy = await page.evaluate(async () => {
+          const item = (await navigator.clipboard.read())[0]!;
+          const html = item.types.includes("text/html")
+            ? await (await item.getType("text/html")).text()
+            : "";
+          const content = new DOMParser().parseFromString(html, "text/html");
+          return { text: content.body.textContent, href: content.querySelector("a")?.href };
+        });
+        expect(richCopy).toEqual({ text, href });
+      }
+      await sentence.evaluate((element) => {
+        const label = document
+          .createTreeWalker(element.querySelector("a")!, NodeFilter.SHOW_TEXT)
+          .nextNode()!;
+        const end = element.lastChild!;
+        window.getSelection()?.setBaseAndExtent(end, end.textContent!.length, label, 4);
+      });
+      await page.evaluate(() => navigator.clipboard.writeText("Before link-start keyboard copy."));
+      await page.keyboard.press("ControlOrMeta+C");
+      await polledClipboard(page).toBe(fractionSentence.slice(4));
+      expect(await page.evaluate(() => window.getSelection()?.direction)).toBe("backward");
 
       const display = page.locator('.chat-bubble[data-entry-id="copy-display"]');
       await display.locator(".katex").waitFor();
@@ -236,6 +269,24 @@ suite.define(() => {
       await page.mouse.click(selectionPoint.x, selectionPoint.y, { button: "right" });
       await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
       await polledClipboard(page).toBe("these words");
+      await polledCount(menu).toBe(0);
+
+      const selectFrom = (to: string) =>
+        prose.evaluate((element, endText) => {
+          const text = [...element.childNodes].find((node) =>
+            node.textContent?.includes("these words"),
+          )!;
+          const start = text.textContent!.indexOf("these words");
+          const end = text.textContent!.indexOf(endText) + endText.length;
+          window.getSelection()?.setBaseAndExtent(text, start, text, end);
+          const bounds = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+          return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+        }, to);
+      const firstWord = await selectFrom("these");
+      await page.mouse.click(firstWord.x, firstWord.y, { button: "right" });
+      await selectFrom("the clipboard");
+      await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      await polledClipboard(page).toBe("these words for the clipboard");
       await polledCount(menu).toBe(0);
       await page.evaluate(() => window.getSelection()?.removeAllRanges());
 

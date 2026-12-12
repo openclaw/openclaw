@@ -7,11 +7,16 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { createDedicatedNodeLeaseAttestations } from "./dedicated-node-lease-attestations.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import {
   WorkerEnvironmentServiceError,
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { createWorkerReconcileTrace } from "./environment-operation.js";
+import {
+  NodeWorkerReconnectExpiredError,
+  withNodeWorkerReconnectWindow,
+} from "./node-worker-provisioning-reconnect.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
 import { createPreparedWorkerRefresh } from "./prepared-worker-refresh.js";
@@ -92,6 +97,71 @@ export function createWorkerProviderLifecycle(
   });
   const machineCatalog = createWorkerMachineCatalog(options);
 
+  const recoverDisconnectedNode = (environmentId: string, ownerEpoch: number) =>
+    options.withLock(environmentId, async () => {
+      const record = store.get(environmentId);
+      const wait = options.waitForRetainedNode;
+      if (
+        !record ||
+        record.ownerEpoch !== ownerEpoch ||
+        record.state !== "attached" ||
+        record.destroyRequestedAtMs !== null ||
+        !record.nodeDeviceId ||
+        !record.leaseId ||
+        record.providerId === DEVICE_WORKER_PROVIDER_ID ||
+        record.sharedHost !== false ||
+        record.retention ||
+        !wait
+      ) {
+        return undefined;
+      }
+      const { nodeDeviceId, leaseId } = record;
+      const provider = providerFor(record.providerId);
+      const assertCurrent = () => {
+        options.ownerSignal.throwIfAborted();
+        requireCurrentOwner(record);
+      };
+      let lost = false;
+      try {
+        await withNodeWorkerReconnectWindow({
+          signal: options.ownerSignal,
+          wait: (signal) => wait(nodeDeviceId, { signal, assertCurrent }),
+          onDisconnect: async (signal) => {
+            const observation = await dedicatedLeases.inspect(
+              record,
+              provider,
+              lifecycleLease(record, leaseId),
+              signal,
+            );
+            if (observation?.status === "unknown" || observation?.status === "destroyed") {
+              lost = true;
+              throw new Error(ORPHANED_LEASE_ERROR);
+            }
+          },
+        });
+        return "reconnected" as const;
+      } catch (error) {
+        assertCurrent();
+        if (!lost && !(error instanceof NodeWorkerReconnectExpiredError)) {
+          throw serviceError(
+            "provider_failure",
+            "Cloud worker reconnection could not be checked. Retry Stop cloud worker.",
+          );
+        }
+        await finishDestroy(
+          await store.requestDestroy({
+            environmentId,
+            state: record.state,
+            terminalState: "failed",
+            lastError: "Cloud worker did not reconnect before lease retirement",
+            assertCurrent,
+          }),
+          provider,
+        );
+        return "retired" as const;
+      }
+    });
+
   const expirePrepared = async (record: WorkerEnvironmentRecord) =>
     record.preparation?.consumedAtMs === null && record.preparation.expiresAtMs <= now()
       ? store.requestDestroy({
@@ -106,6 +176,8 @@ export function createWorkerProviderLifecycle(
     ...options,
     commitReady,
     failBootstrap,
+    inspectLease: (record, provider, leaseId, signal) =>
+      dedicatedLeases.inspect(record, provider, lifecycleLease(record, leaseId), signal),
   });
 
   const runtimeRefresher = createWorkerRuntimeRefresher({
@@ -788,6 +860,7 @@ export function createWorkerProviderLifecycle(
     }),
     destroy,
     reclaim,
+    recoverDisconnectedNode,
     identityResolverFor,
     ...machineCatalog,
     providerFor,

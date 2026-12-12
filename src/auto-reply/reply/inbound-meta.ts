@@ -2,7 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
+import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -15,7 +15,11 @@ import { formatAgentEnvelopeTimestamp } from "../envelope.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
-import { formatContextJsonBlock, selectInboundHistoryContext } from "./channel-prompt-context.js";
+import {
+  formatContextJson,
+  formatContextJsonBlock,
+  selectInboundHistoryContext,
+} from "./channel-prompt-context.js";
 import { resolvePromptHistoryLimit } from "./history-limit.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
@@ -121,6 +125,18 @@ export function refreshActiveGoalContext(
   return {
     ...context,
     text: refreshedText,
+    ...(context.participationAssessed
+      ? {
+          participationAssessed: {
+            ...context.participationAssessed,
+            text: refreshActiveGoalContextText(
+              context.participationAssessed.text,
+              injectedGoals,
+              activeGoalContext,
+            ),
+          },
+        }
+      : {}),
     ...(refreshedResumableText !== undefined
       ? { resumableText: refreshedResumableText || undefined }
       : {}),
@@ -558,6 +574,7 @@ export function buildInboundUserContext(
       ? {
           owner: pending.owner,
           key: pending.key,
+          retainQueuedRows: pending.retainQueuedRows,
           includesSender: pending.includesSender,
           own: [],
           carried: [],
@@ -574,16 +591,29 @@ export function buildInboundUserContext(
           }) ?? [],
         ),
       ];
-      const line = formatChatWindowMessage(
-        {
-          message_id: entry.messageId,
-          sender: entry.sender,
-          timestamp_ms: entry.timestamp,
-          body: entry.body,
-          media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
-        },
-        envelope,
-      );
+      const formatLine = (body: string) => {
+        const line = formatChatWindowMessage(
+          {
+            message_id: entry.messageId,
+            sender: entry.sender,
+            timestamp_ms: entry.timestamp,
+            body,
+            media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
+          },
+          envelope,
+        );
+        if (!line || !entry.structuredContext?.length) {
+          return line;
+        }
+        const context = entry.structuredContext.map(({ label, source, type, payload }) => ({
+          label,
+          source,
+          type,
+          payload,
+        }));
+        return line + " " + formatContextJson(context);
+      };
+      const line = formatLine(entry.body);
       if (
         line &&
         pendingGroupHistory &&
@@ -591,12 +621,20 @@ export function buildInboundUserContext(
         window &&
         index >= boundedHistory.length - window
       ) {
-        pendingGroupHistory.own.push({ line, senderIds: pending.senders.get(entry)! });
+        pendingGroupHistory.own.push({
+          line,
+          ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
+          senderIds: pending.senders.get(entry)!,
+        });
       }
       return line ? [line] : [];
     });
     if (historyLines.length > 0) {
-      blocks.push([markInboundContextLabel(historyLabel), ...historyLines].join("\n"));
+      const historyText = [markInboundContextLabel(historyLabel), ...historyLines].join("\n");
+      blocks.push(historyText);
+      if (pendingGroupHistory?.retainQueuedRows) {
+        pendingGroupHistory.ownBlock = historyText;
+      }
       hasHistory = true;
     }
   }

@@ -9,7 +9,6 @@ import {
   observeTranscriptOffset,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -47,7 +46,10 @@ it("publishes native scroll policy and row position in one Solid update", async 
           state: new TranscriptOffsetState(),
           getScrollElement: () => viewport,
           endAnchor: new TranscriptEndAnchor(() => {}),
-          prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
+          hasPrepend: () => false,
+          readerMoved: () => {},
+          releaseAnchor: () => {},
+          motionSettled: () => {},
           canFollowEnd: () => false,
           isProgrammaticScroll: () => false,
           cancelScroll: vi.fn(),

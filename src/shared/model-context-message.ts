@@ -19,11 +19,16 @@ const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, un
   ) {
     return record;
   }
+  const owned = isOwnedTranscriptPayload(record);
   const sanitized = { ...record };
   if (details?.[SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY] === true) {
-    sanitized.details = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+    const marker = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+    sanitized.details = owned ? Object.freeze(marker) : marker;
   } else {
     delete sanitized.details;
+  }
+  if (owned) {
+    markOwnedTranscriptPayload(Object.freeze(sanitized));
   }
   return sanitized;
 });
@@ -38,13 +43,7 @@ export function stripToolResultDetails(messages: unknown[]): unknown[] {
       return message;
     }
     const sanitized = stripDetails(record);
-    if (sanitized !== record) {
-      touched = true;
-      // The projection memo seals outputs of immutable sources before returning them.
-      if (isOwnedTranscriptPayload(record)) {
-        markOwnedTranscriptPayload(sanitized);
-      }
-    }
+    touched ||= sanitized !== record;
     return sanitized;
   });
   return touched ? out : messages;

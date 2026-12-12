@@ -559,9 +559,15 @@ export async function runRuntimeToolFixture(
 
   const requireSearchEvidence =
     !env.mock && searchEvidence.needsSearchEvidence(env, metadata.capabilityLayer);
-  const discoveryPrompt = requireSearchEvidence
-    ? `First discover openclaw.${toolName} with native tool_search using query "openclaw ${toolName}". `
-    : "";
+  const requireCodeModeSearchEvidence =
+    !env.mock &&
+    env.runtimeId === "openclaw" &&
+    asBoolean(config.requireCodeModeSearchDiscovery) === true;
+  const discoveryPrompt = requireCodeModeSearchEvidence
+    ? `First discover ${toolName} with catalog.search using query "${toolName}". If search finds no match, still exercise the tool through an available fallback and report the failed discovery. `
+    : requireSearchEvidence
+      ? `First discover openclaw.${toolName} with native tool_search using query "openclaw ${toolName}". `
+      : "";
   const happyPrompt =
     normalizeOptionalString(config.happyPrompt) ??
     `tool search qa check target=${toolName}. Call exactly that tool once and then summarize.`;
@@ -771,12 +777,11 @@ export async function runRuntimeToolFixture(
     );
   }
 
-  const discoveryDetails = requireSearchEvidence
-    ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, {
-        sessionKeys,
-        callIds: discoveryCallIds,
-        toolName,
-      })
-    : [];
+  const discoveryParams = { sessionKeys, callIds: discoveryCallIds, toolName };
+  const discoveryDetails = requireCodeModeSearchEvidence
+    ? await searchEvidence.requireCodeModeSearchDiscoveryDetails(env, discoveryParams)
+    : requireSearchEvidence
+      ? await searchEvidence.requireRuntimeToolSearchDiscoveryDetails(env, discoveryParams)
+      : [];
   return [...plannedArgsDetails, ...discoveryDetails].join("\n");
 }

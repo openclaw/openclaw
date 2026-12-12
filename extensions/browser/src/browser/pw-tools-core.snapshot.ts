@@ -17,6 +17,7 @@ import {
   type BrowserNavigationPolicyOptions,
   withBrowserNavigationPolicy,
 } from "./navigation-guard.js";
+import { withPageDocumentRead } from "./pw-document-policy.js";
 import { createDownloadCaptureForPage } from "./pw-download-capture.js";
 import type { RoleRefMap } from "./pw-role-snapshot.js";
 import { closeResolvedPageViaPlaywright } from "./pw-session-actions.js";
@@ -437,12 +438,10 @@ export async function closePageViaPlaywright(opts: InteractionTargetOptions): Pr
   });
 }
 
-export async function pdfViaPlaywright(opts: {
-  cdpUrl: string;
-  cdpPolicy: SsrFPolicy;
-  targetId?: string;
-}): Promise<{ buffer: Buffer }> {
+export async function pdfViaPlaywright(
+  opts: InteractionTargetOptions,
+): Promise<{ buffer: Buffer }> {
   const page = await getPageForTargetId(opts);
-  const buffer = await page.pdf({ printBackground: true });
+  const buffer = await withPageDocumentRead(page, opts, () => page.pdf({ printBackground: true }));
   return { buffer };
 }

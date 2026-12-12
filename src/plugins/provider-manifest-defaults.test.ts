@@ -2,7 +2,7 @@ import type { ModelCatalog } from "@openclaw/model-catalog-core/model-catalog-ty
 import { describe, expect, it, vi } from "vitest";
 import { overlayCatalogMetadata } from "../agents/model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
-import { resolveCatalogOwnedModelCompat } from "../agents/model-compat-catalog.js";
+import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
 import { createPreparedModelCatalogWorkerInput } from "../agents/prepared-model-catalog-worker.js";
 import { catalogAgentFacts } from "../agents/prepared-model-catalog-worker.shared.test-support.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";

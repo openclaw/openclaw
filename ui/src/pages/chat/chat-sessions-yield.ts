@@ -9,7 +9,6 @@ import {
   isToolResultContentType,
 } from "../../../../src/chat/tool-content.js";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
-import { t } from "../../i18n/index.ts";
 import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import {
   isStandaloneToolMessageForDisplay,
@@ -257,15 +256,6 @@ function scanSessionsYieldItems(
           timestamp: timestamp !== null && timestamp > 0 ? timestamp : null,
           ...(lastYield.runId ? { runId: lastYield.runId } : {}),
         };
-        // Without words of its own, a message wait is a runtime status.
-        if (!acknowledgment && asRecord(lastYield.args)?.waitFor === "message") {
-          boundary.push({
-            kind: "notice",
-            key: `yield-status:${item.key}:${lastYield.id}`,
-            text: t("chat.waitingForMessage"),
-            timestamp: timestamp ?? 0,
-          });
-        }
       }
       laterActivity = true;
     }
