@@ -6,6 +6,7 @@ import { listOrphanedSessionPendingInputTargets } from "../config/sessions/sessi
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
   createRestartResumeMarker,
+  hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -227,7 +228,10 @@ export function resolveStartupRestartMarker(
   const stale =
     Boolean(selected.resumeAfterRestart || orphanedRun || parked || selected.mainRestartRecovery) &&
     isRestartResumeEntryOutOfScope(selected);
-  const savedMarker = selected.resumeAfterRestart;
+  const admitted = selected.resumeAfterRestart?.admittedSource
+    ? selected.resumeAfterRestart
+    : undefined;
+  const savedMarker = admitted ? undefined : selected.resumeAfterRestart;
   if (
     stale ||
     (selected.status === "done" &&
@@ -242,9 +246,13 @@ export function resolveStartupRestartMarker(
       selected.startedAt >= window.startedAt &&
       selected.startedAt < window.endedAt,
   );
+  const crashed =
+    !retained && inCrashWindow && hasAdmittedRestartSource(admitted, orphanedRun)
+      ? admitted
+      : undefined;
   const operatorSource =
     inCrashWindow || parked
-      ? retained?.requesterOperatorSource
+      ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
       : ({ kind: "unavailable", reason: "no-source" } as const);
   const marker =
     savedMarker ??
@@ -257,7 +265,11 @@ export function resolveStartupRestartMarker(
       selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
       ? createRestartResumeMarker(
           orphanedRun
-            ? { sourceRunId: orphanedRun, ...(operatorSource && { operatorSource }) }
+            ? {
+                sourceRunId: orphanedRun,
+                ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
+                ...(operatorSource && { operatorSource }),
+              }
             : {},
         )
       : undefined);

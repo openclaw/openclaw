@@ -380,7 +380,12 @@ export async function deliverOutboundPayloadsCore(
         effectiveDeliveryKind && outcome.status !== "suppressed"
           ? { ...outcome, deliveryKind: effectiveDeliveryKind }
           : outcome;
-      if (mediaResults || textOnly || outcome.status === "failed") {
+      if (
+        mediaResults ||
+        textOnly ||
+        outcome.status === "failed" ||
+        (outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity")
+      ) {
         mediaResultsByOutcome.set(recordedOutcome, {
           placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
           media: mediaResults,
@@ -671,13 +676,14 @@ export async function deliverOutboundPayloadsCore(
         while (isChannelPartialDeliveryError(failure)) {
           failure = failure.cause;
         }
-        if (isRetryableDeliveryNotSentError(failure)) {
-          captionMissing = err.deliveryResult.content === "";
+        const permanent = resolveDeliveryNotSentRetryability(failure) === false;
+        if (permanent || isRetryableDeliveryNotSentError(failure)) {
+          captionMissing = !permanent && err.deliveryResult.content === "";
           const parts = err.deliveryResult.receipt?.parts;
           if (
             !mediaResults &&
             parts?.length &&
-            parts.length < payloadSummary.mediaUrls.length &&
+            parts.length <= payloadSummary.mediaUrls.length &&
             parts.every(
               (part, index) =>
                 part.kind === "media" &&
@@ -687,6 +693,9 @@ export async function deliverOutboundPayloadsCore(
           ) {
             const placement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
             mediaResults = parts.map(() => placement);
+            if (permanent && parts.length < payloadSummary.mediaUrls.length) {
+              mediaResults.push("rejected");
+            }
           }
         }
       }
