@@ -374,8 +374,6 @@ function* createMessageToolSteps(
         });
       }
       if (action === "send" && isNoReplyOnlyTextSendPayload(params)) {
-        // NO_REPLY is a private final-answer token; a send whose payload is
-        // exactly that token would leak it to the channel as a visible message.
         log.warn("refused send of the NO_REPLY control token");
         decisions.recordNoReplyControlTokenSuppressed();
         return jsonResult({

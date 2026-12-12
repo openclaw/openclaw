@@ -1,9 +1,9 @@
 /** Pre-send guard: the silent-reply control token is never channel content. */
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
-import { hasSanitizedSendPayloadContent } from "./message-tool-visible-content.js";
-
-/** Text fields a send may carry as its visible message body. */
-const CONTROL_TOKEN_TEXT_FIELDS = ["message", "text", "content", "caption", "SendMessage"] as const;
+import {
+  MESSAGE_BODY_TEXT_FIELDS,
+  hasSanitizedSendPayloadContent,
+} from "./message-tool-visible-content.js";
 
 /** Tool-result reason code for refused exact-`NO_REPLY` sends. */
 export const NO_REPLY_SEND_SUPPRESSION_REASON = "no_reply_control_token";
@@ -17,7 +17,7 @@ export const NO_REPLY_SEND_SUPPRESSION_REASON = "no_reply_control_token";
  */
 export function isNoReplyOnlyTextSendPayload(params: Record<string, unknown>): boolean {
   let sawControlTokenText = false;
-  for (const field of CONTROL_TOKEN_TEXT_FIELDS) {
+  for (const field of MESSAGE_BODY_TEXT_FIELDS) {
     const value = params[field];
     if (typeof value !== "string" || value.trim().length === 0) {
       continue;
@@ -32,7 +32,7 @@ export function isNoReplyOnlyTextSendPayload(params: Record<string, unknown>): b
     return false;
   }
   const textFreeParams = { ...params };
-  for (const field of CONTROL_TOKEN_TEXT_FIELDS) {
+  for (const field of MESSAGE_BODY_TEXT_FIELDS) {
     delete textFreeParams[field];
   }
   return !hasSanitizedSendPayloadContent(textFreeParams);
