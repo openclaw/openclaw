@@ -11,6 +11,7 @@ import {
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
+import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -55,21 +56,34 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { buildSessionEventContext } from "./session-event-context.js";
+import type { SessionEventExecution, SessionEventOptions } from "./session-event-contract.js";
 import {
   assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,
   captureSessionEventTargetForHost as captureTarget,
   enqueueSessionEventForHost as enqueueEvent,
 } from "./session-event-handoff.js";
-import { prepareSessionEventTargetForHost as prepareTarget } from "./session-event-target.js";
+import {
+  prepareSessionEventTargetForHost as prepareTarget,
+  readSessionEventTargetRequesterOrigin,
+} from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 // These cases stop before turn admission. Unexpected dispatch is a failure,
 // never a synthetic adoption/settlement supplied by the fixture.
 const dispatch = vi.hoisted(() =>
-  vi.fn(() => {
-    throw new Error("Unexpected reply dispatch for a retired event target");
-  }),
+  vi.fn(
+    (_params?: {
+      ctx?: { SenderIsOwner?: boolean };
+      replyOptions?: {
+        internalEventExecution?: SessionEventExecution;
+        sessionPrincipalTurn?: boolean;
+      };
+    }) => {
+      throw new Error("Unexpected reply dispatch for a retired event target");
+    },
+  ),
 );
 // mock-isolation: Reject unexpected reply execution; retired-target cases stop before admission.
 vi.mock("../dispatch.js", () => ({
@@ -967,4 +981,161 @@ it("retains one requester until pre-admission cancellation", async ({ signal, st
   });
   expect(retain).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
+});
+
+describe("session event requester origin", () => {
+  const makeOrigin = (overrides: Record<string, unknown> = {}) =>
+    captureRequesterOrigin({
+      sessionKey,
+      messageProvider: "telegram",
+      agentAccountId: "event-account",
+      conversationId: "-100001",
+      messageThreadId: 42,
+      senderId: "1002",
+      ...overrides,
+    })!;
+  const alice = makeOrigin();
+  const noConv = makeOrigin({ conversationId: undefined });
+  const bare = makeOrigin({ conversationId: undefined, senderId: undefined });
+  const topicOrigin = makeOrigin({ conversationId: "-100123", messageThreadId: 77 });
+  const topicRoute: DeliveryContext = {
+    channel: "telegram",
+    to: "telegram:-100123:direct-topic:77",
+    accountId: "event-account",
+  };
+  const dmRoute: DeliveryContext = {
+    channel: "discord",
+    to: "user:1002",
+    accountId: "event-account",
+  };
+  const discordDm = makeOrigin({
+    messageProvider: "discord",
+    chatType: "direct",
+    conversationId: "dm-999",
+    messageThreadId: undefined,
+  });
+
+  type OriginOpts = {
+    source?: SessionEventOptions["source"];
+    callerKey?: string;
+    origin?: RequesterOrigin;
+    runId?: string;
+    scheduled?: true;
+    inherited?: RequesterOrigin;
+    delivery?: DeliveryContext | null;
+    lazy?: true;
+    principalTurn?: boolean;
+  };
+
+  async function withCaller<T>(
+    { callerKey = sessionKey, origin = alice, runId, scheduled, inherited }: OriginOpts,
+    run: () => Promise<T> | T,
+  ): Promise<T> {
+    if (runId) {
+      claimAgentRunContext(runId, {
+        agentId: "main",
+        sessionKey: callerKey,
+        sessionEventScheduledOrigin: scheduled,
+        sessionEventRequesterOrigin: inherited,
+      });
+    }
+    try {
+      return await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: callerKey,
+          requesterOrigin: origin,
+          operationalRunInstance: runId ? createOperationalRunInstanceRef(runId) : undefined,
+        },
+        run,
+      );
+    } finally {
+      if (runId) {
+        clearAgentRunContext(runId);
+      }
+    }
+  }
+
+  const originCases: Array<[string, OriginOpts, RequesterOrigin | undefined]> = [
+    ["visible exec wake keeps origin", { source: "exec" }, alice],
+    ["lazy plugin wake keeps origin", { source: "plugin", lazy: true }, alice],
+    [
+      "chained wake inherits",
+      { runId: "w1", inherited: alice, origin: noConv, principalTurn: false },
+      alice,
+    ],
+    [
+      "chained bare drops",
+      { runId: "w2", inherited: alice, origin: bare, principalTurn: true },
+      undefined,
+    ],
+    ["direct-topic keeps", { delivery: topicRoute, origin: topicOrigin }, topicOrigin],
+    [
+      "bad topic drops",
+      { delivery: { ...topicRoute, threadId: 88 }, origin: topicOrigin },
+      undefined,
+    ],
+    ["direct-DM keeps", { delivery: dmRoute, origin: discordDm }, discordDm],
+    ["cross-session drops", { callerKey: "agent:main:other" }, undefined],
+    ["private wake drops", { delivery: null }, undefined],
+    ["mismatched peer drops", { delivery: { ...route, to: "1003" } }, undefined],
+    ["scheduled caller drops", { runId: "s1", scheduled: true }, undefined],
+    ["cron source drops", { source: "cron" }, undefined],
+  ];
+
+  it.for(originCases)(
+    "%s",
+    async ([_name, opts, expectedOrigin], { receiptState: { env, storePath }, signal }) => {
+      if (opts.delivery !== undefined) {
+        await replaceSessionEntry(
+          { ...eventScope, storePath },
+          {
+            sessionId: "original-session",
+            lifecycleRevision: "original-revision",
+            updatedAt: 2,
+            delivery: opts.delivery
+              ? normalizeSessionDeliveryState({ context: opts.delivery })
+              : undefined,
+            permissionMode: "full",
+          },
+        );
+      }
+      const enqueueOpts: SessionEventOptions = { ...eventScope, source: opts.source ?? "exec" };
+      const receipt = opts.lazy
+        ? await withCaller(opts, () => enqueueEvent("Wake event", enqueueOpts))
+        : enqueueEvent("Wake event", {
+            ...enqueueOpts,
+            expectedTarget: await withCaller(opts, () =>
+              captureTarget("main", sessionKey, { env }),
+            ),
+          });
+      await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
+        error: expect.stringContaining("Unexpected reply dispatch"),
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const call = dispatch.mock.calls[0]?.[0];
+      expect(call?.replyOptions?.internalEventExecution?.requesterOrigin).toEqual(expectedOrigin);
+      expect(call?.ctx?.SenderIsOwner).not.toBe(true);
+      if (opts.principalTurn !== undefined) {
+        expect(call?.replyOptions?.sessionPrincipalTurn).toBe(opts.principalTurn);
+      }
+    },
+  );
+
+  it("combines targets: keeps matching origin across default-account spellings and drops mismatch", async ({
+    state: { env },
+  }) => {
+    const capture = (origin: RequesterOrigin) =>
+      withCaller({ origin }, () => captureTarget("main", sessionKey, { env }));
+    const defaultAlice = makeOrigin({ agentAccountId: "default" });
+    const [a1, a2, bob] = await Promise.all([
+      capture(defaultAlice),
+      capture(makeOrigin({ agentAccountId: undefined, messageThreadId: "42" })),
+      capture(makeOrigin({ agentAccountId: "default", senderId: "1003" })),
+    ]);
+    const read = (pair: [typeof a1, typeof a1]) =>
+      readSessionEventTargetRequesterOrigin(combineSessionEventTargetsForHost(pair));
+    expect(read([a1, a2])).toEqual(defaultAlice);
+    expect(read([a1, bob])).toBeUndefined();
+  });
 });

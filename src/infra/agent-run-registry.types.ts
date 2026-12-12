@@ -28,6 +28,7 @@ export type AgentRunContext = {
   sessionEventDelivery?: false;
   /** Scheduling provenance retained by a completion, not a cron execution grant. */
   sessionEventScheduledOrigin?: true;
+  sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;

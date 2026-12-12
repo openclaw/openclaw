@@ -15,6 +15,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { claimAgentRunContext } from "../infra/agent-run-registry.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { internalSessionConversationId } from "../utils/message-channel-constants.js";
 import { readReplyOperationAcceptedUserReply } from "./reply-operation-accepted-reply.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import type { ReplyBackendHandle } from "./session-controller.contracts.js";
@@ -30,30 +31,74 @@ import { testing } from "./session-controller.test-support.js";
 afterEach(() => testing.resetSessionControllerForTest());
 
 type Case = {
-  sourceTool?: "subagent_announce" | "subagent_settle" | "sessions_send";
+  wake?: "exec" | "cron";
+  sourceTool?: "subagent_announce" | "sessions_send";
   sender?: string;
-  ingress?: "telegram" | "discord";
+  senderIsOwner?: boolean;
+  ingress?: "telegram" | "discord" | "webchat";
   collaborative?: true;
   toolsAllow?: string[];
+  scheduledToolPolicy?: true;
+  omitOrigin?: true;
+  incumbentOrigin?: true;
   hidden?: true;
   backend?: "embedded" | "cli";
   sameChat?: true;
+  runConversationId?: string;
   thread?: number;
+  ordinary?: true;
+};
+
+const webchatBob: Case = {
+  wake: "exec",
+  ingress: "webchat",
+  sender: "bob",
+  collaborative: true,
+  incumbentOrigin: true,
 };
 
 it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
   ["requester guides a public settle continuation", "accepted", {}],
   ["requester guides a public announce", "accepted", { sourceTool: "subagent_announce" }],
   ["requester guides a CLI settle continuation", "accepted", { backend: "cli" }],
+  [
+    "non-owner guides exec wake with toolsAllow",
+    "accepted",
+    { wake: "exec", senderIsOwner: false, toolsAllow: ["read", "exec", "message"] },
+  ],
+  ["requester guides a CLI exec wake", "accepted", { wake: "exec", backend: "cli" }],
+  [
+    "webchat wake keeps ordinary continuation",
+    "accepted",
+    { wake: "exec", ingress: "webchat", sameChat: true, ordinary: true },
+  ],
   ["group participant cannot guide it", "deferred", { sender: "bob", collaborative: true }],
   [
     "collaborator in the same chat cannot guide it",
     "deferred",
     { sender: "bob", collaborative: true, sameChat: true },
   ],
+  ["collaborator cannot guide requester-bound exec wake", "deferred", webchatBob],
+  [
+    "collaborator keeps base steering without wake custody",
+    "accepted",
+    { ...webchatBob, omitOrigin: true, ordinary: true },
+  ],
+  [
+    "exec wake with conflicting conversationId keeps followup",
+    "deferred",
+    { wake: "exec", runConversationId: "other-chat" },
+  ],
   ["requester on another surface keeps a followup", "deferred", { ingress: "discord" }],
   ["requester in another topic keeps a followup", "deferred", { thread: 99 }],
   ["tool-restricted completion keeps a followup", "deferred", { toolsAllow: ["message"] }],
+  [
+    "scheduled-policy exec wake keeps a followup",
+    "deferred",
+    { wake: "exec", scheduledToolPolicy: true },
+  ],
+  ["cron wake keeps a followup", "deferred", { wake: "cron" }],
+  ["exec wake without origin keeps a followup", "deferred", { wake: "exec", omitOrigin: true }],
   ["other inter-session input keeps a followup", "deferred", { sourceTool: "sessions_send" }],
   ["private completion keeps a followup", "rejected", { hidden: true }],
 ])("steers a requester completion turn: %s", async (name, outcome, c) => {
@@ -73,7 +118,22 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
     const address = { agentId: "main", sessionKey: key, storePath };
     await upsertSessionEntryCore({ agentId: "main", sessionKey: key }, entry);
-    const run = createQueueTestRun({ prompt: "child finished", originatingChannel: "telegram" });
+    const isWebchat = c.ingress === "webchat";
+    const provider = isWebchat ? "webchat" : "telegram";
+    const conversationId = isWebchat
+      ? internalSessionConversationId("webchat", key)
+      : "requester-chat";
+    const threadId = isWebchat ? undefined : 42;
+    const run = createQueueTestRun({ prompt: "child finished", originatingChannel: provider });
+    const aliceOrigin = {
+      sessionKey: key,
+      messageProvider: provider,
+      conversationId,
+      messageThreadId: threadId,
+      senderId: "alice",
+    };
+    const origin = c.omitOrigin ? undefined : aliceOrigin;
+    const isWake = Boolean(c.wake);
     Object.assign(run.run, {
       agentId: "main",
       agentDir: state.agentDir(),
@@ -85,19 +145,26 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       config: cfg,
       traceAuthorized: false,
       senderId: undefined,
+      messageProvider: provider,
       inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:subagent:child",
-        sourceTool: c.sourceTool ?? "subagent_settle",
+        kind: isWake ? "internal_system" : "inter_session",
+        ...(isWake ? {} : { sourceSessionKey: "agent:main:subagent:child" }),
+        sourceTool: c.wake ?? c.sourceTool ?? "subagent_settle",
       },
-      requesterOrigin: {
-        sessionKey: key,
-        messageProvider: "telegram",
-        conversationId: "requester-chat",
-        messageThreadId: 42,
-        senderId: "alice",
-      },
-      ...(c.sameChat ? { conversationId: "requester-chat", messageThreadId: 42 } : {}),
+      requesterOrigin: isWake && !c.sameChat && !c.incumbentOrigin ? undefined : aliceOrigin,
+      ...(isWake && origin
+        ? {
+            internalEventExecution: {
+              requesterOrigin: origin,
+              onStarted: () => {},
+              onTerminal: () => {},
+            },
+          }
+        : {}),
+      ...(c.scheduledToolPolicy ? { scheduledToolPolicy: { version: 1, mode: "trusted" } } : {}),
+      ...(isWake && threadId !== undefined ? { messageThreadId: threadId } : {}),
+      ...(c.sameChat ? { conversationId, messageThreadId: threadId } : {}),
+      ...(c.runConversationId ? { conversationId: c.runConversationId } : {}),
     });
     run.toolsAllow = c.toolsAllow;
     await withSessionTurn({ ...address, sessionId: entry.sessionId }, async (operation) => {
@@ -172,7 +239,7 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           ...run.run,
           messageProvider: ingress,
           senderId: c.sender ?? "alice",
-          conversationId: "requester-chat",
+          conversationId,
           traceAuthorized: true,
           inputProvenance: undefined,
           requesterOrigin: undefined,
@@ -184,11 +251,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           OriginatingChannel: ingress,
           SenderId: incoming.run.senderId,
           SessionKey: key,
-          ChatId: "requester-chat",
-          MessageThreadId: c.thread ?? 42,
+          ChatId: conversationId,
+          ...(isWebchat ? {} : { MessageThreadId: c.thread ?? 42 }),
         }),
         sessionEntry: entry,
-        senderIsOwner: true,
+        senderIsOwner: c.senderIsOwner ?? true,
         disableTools: false,
       });
       const {
@@ -222,17 +289,18 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           expect(delivered).not.toHaveBeenCalled();
           return;
         }
+        const expectedKind = c.ordinary ? undefined : "completion-requester";
         expect(joined).toMatchObject({
           kind: "prepared",
-          continuationKind: "completion-requester",
-          allowPendingUserInputAnswer: false,
+          continuationKind: expectedKind,
+          allowPendingUserInputAnswer: expectedKind ? false : undefined,
         });
         if (joined.kind !== "prepared") {
           return;
         }
         const attempt = await beginReplyMessageInjectionTarget(target, incoming.prompt, {
           isInboundUserMessage: true,
-          allowPendingUserInputAnswer: false,
+          allowPendingUserInputAnswer: joined.allowPendingUserInputAnswer,
           terminalReplyExpectation: "required",
           toolAuthorityFingerprint: joined.toolAuthorityFingerprint,
           toolAuthorityPreparation: bindPreparedToolAuthority(
