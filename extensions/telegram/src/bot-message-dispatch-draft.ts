@@ -517,22 +517,39 @@ export function isQueuedAnswerBlock(
   );
 }
 
-export function beginDraftQueuedFollowup(turn: Turn): void {
-  if (turn.finalHandoff === "progress-continuation") {
-    turn.answerLane.stream = turn.createAnswerStream();
+export function isDisposablePreview(turn: Turn, lane: DraftLaneState): boolean {
+  if (lane !== turn.answerLane || lane.finalized || turn.finalHandoff) {
+    return false;
   }
-  turn.finalHandoff = undefined;
-  for (const lane of [turn.answerLane, turn.reasoningLane]) {
-    if (!lane.stream) {
-      continue;
-    }
-    lane.stream.forceNewMessage();
-    resetLaneState(turn, lane);
-  }
+  const refusedFinal =
+    turn.previewLifecycle.finalFailed &&
+    (turn.finalDispatchClaimed || turn.finalDeliveryError != null);
+  return (
+    !refusedFinal && (turn.streamMode === "progress" || turn.activeAnswerDraftIsToolProgressOnly)
+  );
 }
 
-export async function cleanupDrafts(turn: Turn, superseded: boolean): Promise<void> {
-  await turn.previewLifecycle.cleanup({
-    failed: superseded || turn.dispatchError != null || turn.agentRunFailed,
-  });
+export async function beginDraftQueuedFollowup(turn: Turn): Promise<void> {
+  turn.sentFailureFallback = false;
+  turn.hadErrorReplyFailureOrSkip = false;
+  if (turn.finalHandoff === "progress-continuation") {
+    turn.answerLane.stream = turn.createAnswerStream();
+    turn.finalHandoff = undefined;
+  }
+  try {
+    for (const lane of [turn.answerLane, turn.reasoningLane]) {
+      if (!lane.stream) {
+        continue;
+      }
+      await lane.stream.waitForInFlight();
+      if (isDisposablePreview(turn, lane)) {
+        lane.stream.rotateToNewMessageDeferringDelete();
+      } else {
+        lane.stream.forceNewMessage();
+      }
+      resetLaneState(turn, lane);
+    }
+  } finally {
+    turn.finalHandoff = undefined;
+  }
 }

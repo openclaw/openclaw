@@ -3,30 +3,9 @@ import { vi } from "vitest";
 import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import type { TelegramDraftStream } from "./draft-stream.js";
 
-type TelegramDraftMessageSnapshot = NonNullable<
-  ReturnType<TelegramDraftStream["currentMessageSnapshot"]>
->;
-
 type TestDraftStream = {
-  update: ReturnType<typeof vi.fn<(text: string) => void>>;
-  updateLazy: ReturnType<typeof vi.fn<(resolveText: () => string | undefined) => void>>;
-  updatePreview: ReturnType<typeof vi.fn<(preview: TelegramDraftPreview) => void>>;
-  flush: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  waitForInFlight: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  messageId: ReturnType<typeof vi.fn<() => number | undefined>>;
-  lastDeliveredText: ReturnType<typeof vi.fn<() => string>>;
-  isStopped: ReturnType<typeof vi.fn<() => boolean>>;
-  currentMessageSnapshot: ReturnType<typeof vi.fn<() => TelegramDraftMessageSnapshot | undefined>>;
-  clear: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  stop: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  discard: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  forceNewMessage: ReturnType<typeof vi.fn<() => void>>;
-  rotateToNewMessageDeferringDelete: ReturnType<typeof vi.fn<() => void>>;
-  sendMayHaveLanded: ReturnType<typeof vi.fn<() => boolean>>;
-  remainingFinalContent: ReturnType<typeof vi.fn<() => TelegramDraftMessageSnapshot | undefined>>;
-  hasConsumedReplyTarget: ReturnType<typeof vi.fn<() => boolean>>;
-  setMessageId: (value: number | undefined) => void;
-};
+  [K in keyof TelegramDraftStream]: ReturnType<typeof vi.fn<TelegramDraftStream[K]>>;
+} & { setMessageId: (value: number | undefined) => void };
 
 export function createTestDraftStream(params?: { messageId?: number }): TestDraftStream {
   let messageId = params?.messageId;
@@ -62,6 +41,7 @@ export function createTestDraftStream(params?: { messageId?: number }): TestDraf
     discard: vi.fn().mockResolvedValue(undefined),
     forceNewMessage: vi.fn(),
     rotateToNewMessageDeferringDelete: vi.fn(),
+    retireSupersededPreviews: vi.fn(),
     sendMayHaveLanded: vi.fn().mockReturnValue(false),
     remainingFinalContent: vi.fn().mockReturnValue(undefined),
     hasConsumedReplyTarget: vi.fn().mockReturnValue(false),

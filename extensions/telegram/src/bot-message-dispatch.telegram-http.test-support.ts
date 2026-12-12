@@ -27,6 +27,7 @@ import { dispatchInboundMessage } from "openclaw/plugin-sdk/reply-runtime";
 import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { createBotApiMessageState } from "./bot-api-message-state.test-support.js";
 import type { TelegramMessageContext } from "./bot-message-context.js";
 import { dispatchTelegramMessage } from "./bot-message-dispatch.js";
 import { telegramPlugin } from "./channel.js";
@@ -60,16 +61,6 @@ type DispatchScenario = {
 
 const BOT_TOKEN = "123456:telegram-progress-http-fixture";
 const CHAT_ID = 123;
-const MESSAGE_METHODS = new Set([
-  "sendMessage",
-  "sendRichMessage",
-  "editMessageText",
-  "sendDocument",
-  "sendPhoto",
-  "sendAudio",
-  "sendVoice",
-  "sendVideo",
-]);
 function respondJson(response: ServerResponse, result: unknown = true) {
   response.end(JSON.stringify({ ok: true, result }));
 }
@@ -98,12 +89,11 @@ export function createTelegramDispatchHttpFixture() {
   let apiRoot: string;
   let state: OpenClawTestState;
   let bot: Bot;
-  let nextMessageId = 0;
+  const messageState = createBotApiMessageState();
   let inboundSequence = 0;
   const calls: RecordedBotApiCall[] = [];
   const endpoints: string[] = [];
-  const visibleMessages = new Map<number, string>();
-  const visibleMarkup = new Map<number, unknown>();
+  const { visibleMessages, visibleMarkup } = messageState;
   const acceptedCalls: RecordedBotApiCall[] = [];
   const botApiCalls = new EventTarget();
   const completedCalls = new WeakSet<RecordedBotApiCall>();
@@ -188,57 +178,7 @@ export function createTelegramDispatchHttpFixture() {
           return;
         }
         acceptedCalls.push(call);
-        const chatId = Number(fields.chat_id ?? CHAT_ID);
-        const chat =
-          chatId < 0
-            ? {
-                id: chatId,
-                type: "supergroup",
-                title: "Fixture group",
-                ...(fields.message_thread_id ? { is_forum: true } : {}),
-              }
-            : { id: chatId, type: "private", first_name: "Fixture" };
-        if (method === "getChat") {
-          respondJson(response, chat);
-          return;
-        }
-        if (MESSAGE_METHODS.has(method)) {
-          const messageId =
-            fields.message_id === undefined ? ++nextMessageId : Number(fields.message_id);
-          const caption = fields.caption;
-          if (caption !== undefined && typeof caption !== "string") {
-            throw new Error("Expected a string Telegram caption");
-          }
-          const text =
-            typeof fields.text === "string"
-              ? fields.text
-              : fields.rich_message
-                ? JSON.stringify(fields.rich_message)
-                : (caption ?? "");
-          visibleMessages.set(messageId, text);
-          if (fields.reply_markup !== undefined) {
-            visibleMarkup.set(messageId, fields.reply_markup);
-          }
-          respondJson(response, {
-            message_id: messageId,
-            date: 1_700_000_000,
-            chat,
-            text,
-            ...(caption === undefined ? {} : { caption }),
-            ...(fields.message_thread_id
-              ? { message_thread_id: Number(fields.message_thread_id) }
-              : {}),
-          });
-          return;
-        }
-        if (method === "editMessageReplyMarkup") {
-          visibleMarkup.set(Number(fields.message_id), fields.reply_markup);
-        }
-        if (method === "deleteMessage") {
-          visibleMessages.delete(Number(fields.message_id));
-          visibleMarkup.delete(Number(fields.message_id));
-        }
-        respondJson(response);
+        respondJson(response, messageState.accept(method, fields));
       };
       void respond().catch((error: unknown) =>
         response.destroy(error instanceof Error ? error : new Error(String(error))),
@@ -298,15 +238,13 @@ export function createTelegramDispatchHttpFixture() {
     calls.length = 0;
     endpoints.length = 0;
     acceptedCalls.length = 0;
-    visibleMessages.clear();
-    visibleMarkup.clear();
+    messageState.reset();
     respondToCall = undefined;
     resetPluginRuntimeStateForTest();
     setActivePluginRegistry(
       createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
     );
     rejectNextQuote = false;
-    nextMessageId = 0;
     resetPluginStateStoreForTests({ closeDatabase: false });
     setTelegramPluginStateRuntimeForTests();
   });
@@ -404,6 +342,23 @@ export function createTelegramDispatchHttpFixture() {
     } as unknown as TelegramMessageContext;
   }
 
+  function groupContext(id: number, title: string) {
+    const context = createContext();
+    const chat = { id, type: "supergroup" as const, title };
+    context.chatId = id;
+    context.isGroup = true;
+    context.msg.chat = context.primaryCtx.message.chat = chat;
+    context.route.sessionKey = `agent:default:telegram:group:${id}`;
+    Object.assign(context.ctxPayload, {
+      ChatType: "group",
+      From: `telegram:group:${id}`,
+      To: `telegram:${id}`,
+      SessionKey: context.route.sessionKey,
+      WasMentioned: true,
+    });
+    return context;
+  }
+
   async function emitToolStart(
     options: ReplyResolverOptions,
     payload: {
@@ -421,7 +376,7 @@ export function createTelegramDispatchHttpFixture() {
     emitEvents: (
       options: ReplyResolverOptions,
       channelOptions: ReplyResolverOptions,
-    ) => Promise<void>,
+    ) => Promise<unknown>,
     scenario?: DispatchScenario,
   ) {
     const caseSignal = lifetime.signal;
@@ -593,6 +548,7 @@ export function createTelegramDispatchHttpFixture() {
     visibleMarkup,
     acceptedCalls,
     createContext,
+    groupContext,
     emitToolStart,
     dispatchProgressTurn,
     waitForBotApiCall,

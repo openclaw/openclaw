@@ -62,22 +62,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
   ) {
     return emitToolStart(options, { name, toolCallId, phase, ...(args ? { args } : {}) });
   }
-  function groupContext(id: number, title: string) {
-    const context = http.createContext();
-    const chat = { id, type: "supergroup" as const, title };
-    context.chatId = id;
-    context.isGroup = true;
-    context.msg.chat = context.primaryCtx.message.chat = chat;
-    context.route.sessionKey = `agent:default:telegram:group:${id}`;
-    Object.assign(context.ctxPayload, {
-      ChatType: "group",
-      From: `telegram:group:${id}`,
-      To: `telegram:${id}`,
-      SessionKey: context.route.sessionKey,
-      WasMentioned: true,
-    });
-    return context;
-  }
+  const { groupContext } = http;
 
   it.each([
     ["partial", ""],

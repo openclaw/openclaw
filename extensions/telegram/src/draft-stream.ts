@@ -53,7 +53,7 @@ const MIN_PREVIEW_DWELL_MS = 4_000;
 
 export type TelegramDraftStream = ReturnType<typeof createTelegramDraftStream>;
 
-type TelegramDraftUpdate = string | { resolveText: () => string | undefined };
+type TelegramDraftUpdate = string | number;
 
 type RetainedTelegramDraftPage = {
   messageId: number;
@@ -150,6 +150,8 @@ export function createTelegramDraftStream(params: {
   let lastRequestedText = "";
   let attemptedText = "";
   let lastRequestedPreview: TelegramDraftPreview | undefined;
+  let pendingLazyText: (() => string | undefined) | undefined;
+  let resolvedLazyText: string | undefined;
   let pendingPlatformSendDispatch: (() => Promise<void>) | undefined;
   let pendingPlatformSendAuthorization: (() => void) | undefined;
   // Counts requested updates: callers may reuse one assertion, so an earlier
@@ -409,7 +411,14 @@ export function createTelegramDraftStream(params: {
 
   const sendOrEditStreamMessage = async (update: TelegramDraftUpdate): Promise<boolean> => {
     const isLazy = typeof update !== "string";
-    const text = isLazy ? update.resolveText() : update;
+    if (isLazy && update !== requestedUpdates) {
+      return true;
+    }
+    if (isLazy && pendingLazyText) {
+      resolvedLazyText = pendingLazyText();
+      pendingLazyText = undefined;
+    }
+    const text = isLazy ? resolvedLazyText : update;
     if (text === undefined) {
       // Sanitizer-empty newest values consume their pending slot without sending or mutating the
       // last delivered draft. Counting the consumed slot as a flush is intentional.
@@ -490,12 +499,18 @@ export function createTelegramDraftStream(params: {
   const {
     loop,
     update: updateDraft,
-    stopForClear,
+    stopForClear: stopPending,
   } = createFinalizableDraftStreamControlsForState({
     throttleMs,
     state: streamState,
     sendOrEditStreamMessage,
   });
+
+  const stopForClear = () => {
+    pendingLazyText = undefined;
+    resolvedLazyText = undefined;
+    return stopPending();
+  };
 
   const throwTerminalDeliveryError = () => {
     if (terminalDeliveryError !== undefined) {
@@ -515,7 +530,7 @@ export function createTelegramDraftStream(params: {
   };
 
   const requestDraftUpdate = (
-    update: TelegramDraftUpdate,
+    update: string | (() => string | undefined),
     preview?: TelegramDraftPreview,
     onPlatformSendDispatch?: () => Promise<void>,
     assertPlatformSendAuthorized?: () => void,
@@ -530,7 +545,9 @@ export function createTelegramDraftStream(params: {
     }
     pendingPlatformSendAuthorization = assertPlatformSendAuthorized;
     requestedUpdates += 1;
-    updateDraft(update);
+    pendingLazyText = typeof update === "string" ? undefined : update;
+    resolvedLazyText = undefined;
+    updateDraft(typeof update === "string" ? update : requestedUpdates);
   };
 
   const stop = async () => {
@@ -614,7 +631,9 @@ export function createTelegramDraftStream(params: {
       lastDeliveredText = "";
       loop.resetPending();
       lastRequestedPreview = undefined;
-      // The dropped pending update takes its send authority with it.
+      pendingLazyText = undefined;
+      resolvedLazyText = undefined;
+      pendingPlatformSendDispatch = undefined;
       pendingPlatformSendAuthorization = undefined;
       requestedUpdates += 1;
     }
@@ -667,13 +686,6 @@ export function createTelegramDraftStream(params: {
       scheduleDetachedDelete(messageId, visibleSinceMs, REPOSITION_DELETE_DELAY_MS);
     }
   };
-  const retireWhenReplaced = (messageId: number, visibleSinceMs: number | undefined) => {
-    supersededPreviews.push({ messageId, visibleSinceMs });
-    if (typeof streamMessageId === "number") {
-      retireSupersededPreviews();
-    }
-  };
-
   const clear = async () => {
     retireSupersededPreviews();
     const visibleSince = streamVisibleSinceMs;
@@ -702,7 +714,10 @@ export function createTelegramDraftStream(params: {
     // Rewind WITHOUT deleting; the old id is captured above.
     resetStreamToNewMessage("replace");
     if (typeof supersededMessageId === "number" && Number.isFinite(supersededMessageId)) {
-      retireWhenReplaced(supersededMessageId, supersededVisibleSince);
+      supersededPreviews.push({
+        messageId: supersededMessageId,
+        visibleSinceMs: supersededVisibleSince,
+      });
     }
   };
 
@@ -722,7 +737,7 @@ export function createTelegramDraftStream(params: {
       ),
     // An accepted lazy update replaces the pending one and carries no send
     // authority; stopped or final streams ignore it and keep the pending update's.
-    updateLazy: (resolveText: () => string | undefined) => requestDraftUpdate({ resolveText }),
+    updateLazy: (resolveText: () => string | undefined) => requestDraftUpdate(resolveText),
     updatePreview: (preview: TelegramDraftPreview, assertPlatformSendAuthorized?: () => void) => {
       const text = preview.text.trimEnd();
       if (!text) {
@@ -758,6 +773,7 @@ export function createTelegramDraftStream(params: {
     /** Reset internal state so the next update creates a new message instead of editing. */
     forceNewMessage: () => resetStreamToNewMessage("retain"),
     rotateToNewMessageDeferringDelete,
+    retireSupersededPreviews,
     /** True when a lost sendMessage response may have delivered exactly this text. */
     sendMayHaveLanded: (text: string) =>
       messageSendAttempted &&

@@ -23,8 +23,12 @@ import {
   deliverFallback,
   finalizePendingAnswerBlockDraft,
 } from "./bot-message-dispatch-delivery.js";
-import { cleanupDrafts, createDraftState } from "./bot-message-dispatch-draft.js";
-import { createProgressState, settleTelegramReplyNotice } from "./bot-message-dispatch-progress.js";
+import { createDraftState } from "./bot-message-dispatch-draft.js";
+import {
+  cleanupDrafts,
+  createProgressState,
+  settleTelegramReplyNotice,
+} from "./bot-message-dispatch-progress.js";
 import { createReplyState, shouldReportTelegramError } from "./bot-message-dispatch-reply.js";
 import {
   createFreshTelegramSessionEntryLoader,
@@ -131,38 +135,12 @@ async function prepareTelegramSticker(params: {
 export const dispatchTelegramMessage = async (
   dispatchParams: DispatchTelegramMessageParams,
 ): Promise<TelegramDispatchResult> => {
-  const {
-    context,
-    bot,
-    cfg,
-    runtime,
-    replyToMode,
-    telegramCfg,
-    retryDispatchErrors = false,
-    suppressFailureFallback = false,
-    turnAdoptionLifecycle,
-  } = dispatchParams;
+  const { context, cfg, replyToMode, telegramCfg, turnAdoptionLifecycle } = dispatchParams;
   const dispatchStartedAt = Date.now();
   const dispatchContext = await resolveDispatchTelegramContext({ context });
   const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({ cfg });
   const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
   const statusReactionController = isRoomEvent ? null : dispatchContext.statusReactionController;
-  const finalizeStatus = async (outcome: "done" | "error" | "cancelled") => {
-    if (!statusReactionController) {
-      return;
-    }
-    if (outcome === "done") {
-      await statusReactionController.setDone();
-    } else if (outcome === "error") {
-      await statusReactionController.setError();
-    }
-    await statusReactionController.restoreInitial();
-  };
-  const finalizeStatusInBackground = (outcome: "done" | "error" | "cancelled", label: string) => {
-    void finalizeStatus(outcome).catch((err: unknown) => {
-      logVerbose(`telegram: status reaction ${label} failed: ${String(err)}`);
-    });
-  };
   const richMessagesParams = {
     cfg,
     accountId: dispatchContext.route.accountId,
@@ -267,7 +245,6 @@ export const dispatchTelegramMessage = async (
   const draftState = createDraftState(turnConfig);
   const progressState = createProgressState(turnConfig, draftState, () => turn);
   const deliveryState = createDeliveryState({ ...turnConfig, lanes: draftState.lanes }, () => turn);
-  let restartResumeSaved = false;
   const turn: TelegramDispatchTurn = {
     ...turnConfig,
     ...draftState,
@@ -279,10 +256,10 @@ export const dispatchTelegramMessage = async (
     suppressSilentReplyFallback: false,
     hadErrorReplyFailureOrSkip: false,
     onRestartResumeSaved: async (signal) => {
-      if (restartResumeSaved) {
+      if (turn.restartResumeSaved) {
         return;
       }
-      restartResumeSaved = true;
+      turn.restartResumeSaved = true;
       if (
         isRoomEvent ||
         turn.isSuperseded() ||
@@ -316,6 +293,43 @@ export const dispatchTelegramMessage = async (
     },
   };
 
+  try {
+    return await dispatchPreparedTurn(turn);
+  } finally {
+    turn.dispatchSettled = true;
+    await cleanupDrafts(turn, turn.queuedFollowupOutcome);
+  }
+};
+
+async function dispatchPreparedTurn(turn: TelegramDispatchTurn): Promise<TelegramDispatchResult> {
+  const {
+    cfg,
+    context: dispatchContext,
+    loadFreshSessionEntry,
+    statusReactionController,
+    telegramCfg,
+  } = turn;
+  const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
+  const finalizeStatus = async (outcome: "done" | "error" | "cancelled") => {
+    if (!statusReactionController) {
+      return;
+    }
+    if (outcome === "done") {
+      await statusReactionController.setDone();
+    } else if (outcome === "error") {
+      await statusReactionController.setError();
+    }
+    await statusReactionController.restoreInitial();
+  };
+  const finalizeStatusInBackground = (outcome: "done" | "error" | "cancelled", label: string) => {
+    void finalizeStatus(outcome).catch((err: unknown) => {
+      logVerbose(`telegram: status reaction ${label} failed: ${String(err)}`);
+    });
+  };
+  const cancelTurn = () => {
+    finalizeStatusInBackground("cancelled", "cancelled finalize");
+    return { kind: "completed" } as const;
+  };
   let shouldLabelDmTopic = false;
   let topicNameScope: string | undefined;
   let topicNameBeforeLabel: string | undefined;
@@ -350,13 +364,10 @@ export const dispatchTelegramMessage = async (
   // Media hydration and other pre-dispatch work can outlive the durable
   // ingress watchdog. Never enter the reply pipeline after that owner has
   // already fenced this attempt; the canonical spool row will retry it.
-  if (isDispatchSuperseded()) {
-    finalizeStatusInBackground("cancelled", "cancelled finalize");
-    return { kind: "completed" };
+  if (turn.isSuperseded()) {
+    return cancelTurn();
   }
-  if (statusReactionController && !isRoomEvent) {
-    void statusReactionController.setThinking();
-  }
+  void statusReactionController?.setThinking();
   try {
     turnDispatched = await runTelegramDispatchTurn(turn);
   } catch (err) {
@@ -369,40 +380,29 @@ export const dispatchTelegramMessage = async (
       logVerbose(`telegram: final reply queued for recovery after flood refusal: ${String(err)}`);
     } else {
       turn.dispatchError = err;
-      runtime.error?.(danger(`telegram dispatch failed: ${String(err)}`));
+      turn.runtime.error?.(danger(`telegram dispatch failed: ${String(err)}`));
     }
-  } finally {
-    // Stop producers before draining drafts, finalizing accepted text, and cleaning previews.
-    turn.progressCompositor.cancel();
-    await turn.draftEventQueue;
-    try {
-      await finalizePendingAnswerBlockDraft(turn);
-    } catch (err) {
-      turn.dispatchError ??= err;
-      turn.previewLifecycle.observeFailure(
-        isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,
-      );
-      runtime.error?.(danger(`telegram terminal block delivery failed: ${String(err)}`));
-    }
-    await cleanupDrafts(turn, isDispatchSuperseded());
   }
-  const dispatchWasSuperseded = isDispatchSuperseded();
-  if (turnDispatched === false) {
-    // Core dropped the turn before dispatch (for example the bot-pair loop guard). Settle the
-    // thinking reaction and its stall timers instead of leaving them running.
-    finalizeStatusInBackground("cancelled", "skipped finalize");
-    return { kind: "completed" };
+  // Stop producers before draining drafts, finalizing accepted text, and cleaning previews.
+  turn.progressCompositor.cancel();
+  await turn.draftEventQueue;
+  try {
+    await finalizePendingAnswerBlockDraft(turn);
+  } catch (err) {
+    turn.dispatchError ??= err;
+    turn.previewLifecycle.observeFailure(
+      isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,
+    );
+    turn.runtime.error?.(danger(`telegram terminal block delivery failed: ${String(err)}`));
   }
-  if (dispatchWasSuperseded) {
-    if (statusReactionController) {
-      finalizeStatusInBackground("done", "finalize");
-    }
-    return { kind: "completed" };
+  let deliverySummary = turn.deliveryState.snapshot();
+  let sentFallback: boolean | undefined;
+  if (turnDispatched === false || turn.isSuperseded()) {
+    return cancelTurn();
   }
-
   const deliveryError = turn.dispatchError ?? turn.finalDeliveryError;
   if (
-    restartResumeSaved ||
+    turn.restartResumeSaved ||
     (deliveryError != null &&
       (await hasReplyRestartResume(
         deliveryError,
@@ -415,19 +415,22 @@ export const dispatchTelegramMessage = async (
     finalizeStatusInBackground("cancelled", "restart resume");
     return { kind: "completed" };
   }
-  let deliverySummary = turn.deliveryState.snapshot();
-  if (!turn.sendPolicyDenied && deliverySummary.failedNonSilent > 0) {
+  const allowFailureFallback = !turn.suppressFailureFallback || turn.agentRunFailed;
+  if (
+    !turn.sendPolicyDenied &&
+    deliverySummary.failedNonSilent > 0 &&
+    (turn.previewLifecycle.finalFailed || !allowFailureFallback)
+  ) {
     await settleTelegramReplyNotice(turn, false);
     deliverySummary = turn.deliveryState.snapshot();
   }
-  let sentFallback = false;
   const terminalFailure = turn.dispatchError || turn.agentRunFailed;
   const shouldSendFailureFallback =
     !isRoomEvent &&
     !turn.previewLifecycle.finalSuppressed &&
     !turn.sendPolicyDenied &&
     !turn.finalDispatchClaimed &&
-    (!suppressFailureFallback || turn.agentRunFailed) &&
+    allowFailureFallback &&
     !turn.previewLifecycle.finalDelivered &&
     (terminalFailure ||
       (turn.finalHandoff === undefined &&
@@ -447,7 +450,7 @@ export const dispatchTelegramMessage = async (
   }
 
   if (
-    !sentFallback &&
+    sentFallback === undefined &&
     !turn.previewLifecycle.finalSuppressed &&
     !turn.sendPolicyDenied &&
     !turn.dispatchError &&
@@ -467,6 +470,14 @@ export const dispatchTelegramMessage = async (
     });
   }
 
+  if (sentFallback) {
+    turn.sentFailureFallback = true;
+  } else if (sentFallback === false) {
+    turn.hadErrorReplyFailureOrSkip = true;
+  }
+  if (turn.isSuperseded()) {
+    return cancelTurn();
+  }
   const intentionalNoResponse =
     turn.previewLifecycle.finalSuppressed ||
     turn.sendPolicyDenied ||
@@ -497,7 +508,7 @@ export const dispatchTelegramMessage = async (
     finalizeStatusInBackground("error", "error finalize");
   }
   const shouldReturnRetryableDispatchFailure =
-    retryDispatchErrors &&
+    turn.retryDispatchErrors &&
     !turn.finalDispatchClaimed &&
     ((turn.dispatchError != null && !hasFinalResponse) ||
       (turn.dispatchError == null && deliveryFailureWithoutFinalResponse && !hasVisibleResponse));
@@ -554,7 +565,10 @@ export const dispatchTelegramMessage = async (
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
         }
-        await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+        if (turn.isSuperseded()) {
+          return;
+        }
+        await turn.bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
         // The Bot API returns only true; do not depend on a service-message echo
         // to retire the placeholder and prevent renaming on every later turn.
         await updateTopicName(
@@ -570,17 +584,15 @@ export const dispatchTelegramMessage = async (
     });
   };
   scheduleDmTopicLabel();
-  if (statusReactionController) {
-    finalizeStatusInBackground(
-      turn.agentRunFailed ||
-        turn.dispatchError != null ||
-        turn.previewLifecycle.finalFailed ||
-        (turn.previewLifecycle.finalDelivered && !turn.previewLifecycle.finalSucceeded) ||
-        sentFallback
-        ? "error"
-        : "done",
-      "finalize",
-    );
-  }
+  finalizeStatusInBackground(
+    turn.agentRunFailed ||
+      turn.dispatchError != null ||
+      turn.previewLifecycle.finalFailed ||
+      (turn.previewLifecycle.finalDelivered && !turn.previewLifecycle.finalSucceeded) ||
+      sentFallback
+      ? "error"
+      : "done",
+    "finalize",
+  );
   return { kind: "completed" };
-};
+}

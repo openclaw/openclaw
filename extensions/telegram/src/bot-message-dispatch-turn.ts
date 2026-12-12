@@ -16,7 +16,6 @@ import { resolveTelegramBotLoopProtection } from "./bot-loop-protection.js";
 import { sendPayload } from "./bot-message-dispatch-delivery.js";
 import {
   beginDraftQueuedFollowup,
-  cleanupDrafts,
   enqueueDraftEvent,
   dropQueuedAnswerBlockRotation,
   ingestDraftLaneSegments,
@@ -31,6 +30,7 @@ import {
 } from "./bot-message-dispatch-payload.js";
 import {
   canPushToolProgress,
+  cleanupDrafts,
   handleCompactionEnd,
   handleCompactionStart,
   handleItemEvent,
@@ -338,16 +338,27 @@ function createTelegramDispatchReplyOptions(
           })
       : () => false,
     onQueuedFollowupAdmitted: () => {
-      hasRepliedRef.value = false;
-      beginDraftQueuedFollowup(turn);
-      turn.previewLifecycle.reset();
-      turn.finalDispatchClaimed = false;
-      turn.progressCompositor.beginNewTurn({ force: true });
-    },
-    onQueuedFollowupSettled: async () => {
+      turn.queuedFollowupOutcome = undefined;
       turn.progressCompositor.cancel();
-      await turn.draftEventQueue;
-      await cleanupDrafts(turn, turn.isSuperseded());
+      return enqueueDraftEvent(
+        turn,
+        async () => {
+          hasRepliedRef.value = false;
+          await beginDraftQueuedFollowup(turn);
+          turn.previewLifecycle.reset();
+          turn.finalDispatchClaimed = false;
+          turn.progressCompositor.beginNewTurn({ force: true });
+        },
+        "delivery",
+      );
+    },
+    onQueuedFollowupSettled: (outcome) => {
+      if (turn.dispatchSettled) {
+        return cleanupDrafts(turn, outcome);
+      }
+      turn.queuedFollowupOutcome = outcome;
+      turn.progressCompositor.cancel();
+      return turn.draftEventQueue;
     },
     suppressDefaultToolProgressMessages:
       !turn.streamDeliveryEnabled || Boolean(turn.answerLane.stream),

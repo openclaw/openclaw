@@ -106,11 +106,16 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(edit).not.toHaveBeenCalled();
   });
 
-  it.each(["empty", "model error", "Telegram error"])(
+  it.each(["empty", "model error", "Telegram error", "superseded"])(
     "retries after %s even when the reply has already completed",
     async (failure) => {
       replyWith("Invoice details");
+      const abort = new AbortController();
       generateTopicLabel.mockImplementationOnce(async () => {
+        if (failure === "superseded") {
+          abort.abort();
+          return "Superseded label";
+        }
         if (failure === "model error") {
           throw new Error("model unavailable");
         }
@@ -127,21 +132,31 @@ describeTelegramDispatch("DM topic label recovery", () => {
         "default",
       );
       await updateTopicName(123, 777, { name: "New Thread" }, scope);
-      const context = () => topicContext("Review an invoice", "New Thread");
-      await dispatchWithContext({ context: context(), bot, streamMode: "off" });
+      const turn = {
+        context: topicContext("Review an invoice", "New Thread"),
+        bot,
+        streamMode: "off" as const,
+      };
+      await dispatchWithContext({
+        ...turn,
+        turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => {} },
+      });
       await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
       if (failure === "Telegram error") {
         await vi.waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
       }
       mockDefaultSessionEntry({ sessionId: "s1", systemSent: true });
-      await dispatchWithContext({ context: context(), bot, streamMode: "off" });
+      await dispatchWithContext(turn);
       await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(2));
       await vi.waitFor(async () =>
         expect(await getTopicName(123, 777, scope)).toBe("Invoice review"),
       );
-      const context2 = topicContext("Check the total", "Invoice review");
-      await dispatchWithContext({ context: context2, bot, streamMode: "off" });
+      await dispatchWithContext({
+        ...turn,
+        context: topicContext("Check the total", "Invoice review"),
+      });
       expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+      expect(edit).not.toHaveBeenCalledWith(123, 777, { name: "Superseded label" });
       expect(edit).toHaveBeenLastCalledWith(123, 777, { name: "Invoice review" });
     },
   );
