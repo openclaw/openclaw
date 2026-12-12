@@ -706,7 +706,7 @@ const reviewClaim = (offset: number) => ({
   kind: "claim",
 });
 const scheduledReply = () => [
-  { ...userText("Scheduled run of the Knowledge scribe"), timestamp: reviewAt },
+  { ...userText("Scheduled run of the Knowledge scribe"), timestamp: reviewAt + 10 },
   { ...statusLine("on", "Filed"), timestamp: reviewAt + 50 },
 ];
 
@@ -1004,7 +1004,12 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   const { render, ui, request, calls, invoke } = fixture({
     sessions: { review: { key: "s-review", displayName: "Review", sessionId: "sid" } },
     jobs: [job],
-    history: { "s-review": scheduledReply() },
+    history: {
+      "s-review": [
+        ...scheduledReply(),
+        { ...statusLine("failed", "Another run"), timestamp: nextReview },
+      ],
+    },
   });
   invoke.mockResolvedValue({
     items: [40, 60].map(reviewClaim),
@@ -1025,7 +1030,7 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   expect(failed.querySelector(".scribe-history")?.textContent).not.toContain(
     "No recent runs to show.",
   );
-  expect(statusText(failed)).toContain("1 claim saved");
+  expect(statusText(failed)).toContain("On · 1 claim saved");
   job.state.lastRunAtMs = nextReview;
   expect(statusText(await render())).not.toContain("claim saved");
   job.state.lastRunAtMs = reviewAt;
@@ -1037,7 +1042,7 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   expect(reopened.querySelector(".scribe-history")?.textContent).toContain(
     "9 filed · 2 pages created",
   );
-  expect(statusText(reopened)).toContain("1 claim saved");
+  expect(statusText(reopened)).toContain("On · 1 claim saved");
   expect(calls.some(([method]) => method === "cron.run")).toBe(false);
 });
 

@@ -472,9 +472,13 @@ export async function loadScribes(
           : undefined;
       const reply = job ? fallback : answer;
       const result = latest?.report ?? reply?.result;
-      if (settledAt !== undefined && (skipped || latest)) {
-        const sentAt = messageTime(messages[sentIndex]);
-        if (sentAt === undefined || settledAt >= sentAt) {
+      if (settledAt !== undefined && (skipped || latest || fallback?.result)) {
+        const sent = messages[sentIndex];
+        const sentAt = messageTime(sent);
+        const through = isRunMessage(messageText(sent))
+          ? (latest?.ts ?? fallback?.until)
+          : undefined;
+        if (sentAt === undefined || sentAt <= (through ?? settledAt)) {
           current = result;
         }
       }
