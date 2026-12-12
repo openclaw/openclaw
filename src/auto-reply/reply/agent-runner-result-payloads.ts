@@ -231,6 +231,7 @@ export async function prepareReplyAgentPayloads(state: {
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
   }
+  let dedupedText = false;
   const onDeliveredTerminalDuplicate = canCompleteFromMessagingToolDuplicate
     ? () => {
         if (completion.outcome !== "blocked") {
@@ -355,6 +356,9 @@ export async function prepareReplyAgentPayloads(state: {
       messagingToolSentTexts: runResult.messagingToolSentTexts,
       messagingToolSentMediaUrls: runResult.messagingToolSentMediaUrls,
       messagingToolSentTargets: runResult.messagingToolSentTargets,
+      onDedupedText: () => {
+        dedupedText = true;
+      },
       onDeliveredTerminalDuplicate,
       originatingChannel: sessionCtx.OriginatingChannel,
       originatingChatType: sessionCtx.ChatType,
@@ -739,6 +743,7 @@ export async function prepareReplyAgentPayloads(state: {
     activeSessionEntry,
     replyCompletion: completion,
     completedSourceReplyDelivery,
+    dedupedText,
     reminderNoteAppended: guardedReplyPayloads !== replyPayloads,
     guardedReplyPayloads,
     responseUsageLine,

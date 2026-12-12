@@ -282,6 +282,7 @@ type FilterMessagingToolReplyPayloadParams = Omit<
   payload: ReplyPayload;
   sentMediaUrls?: string[];
   sentTexts?: string[];
+  onDedupedText?: () => void;
   onDeliveredTerminalDuplicate?: () => void;
 };
 
@@ -324,17 +325,28 @@ export function filterMessagingToolReplyPayload(
       payloads: [params.payload],
       sentMediaUrls: normalizedSentMediaUrls,
     });
+    const hadText = payloads.some((payload) => Boolean(payload.text?.trim()));
     const remaining =
       sentTexts.length === 0
         ? payloads
-        : payloads.filter(
-            (payload) =>
-              !isMessagingToolReplyDuplicate(payload, sentTexts, decision.matchingRoute) ||
-              hasReplyPayloadContent(
-                { ...payload, text: undefined },
-                { extraContent: hasEnabledDeliveryOperation(payload) || payload.location != null },
-              ),
-          );
+        : payloads.flatMap((payload) => {
+            if (!isMessagingToolReplyDuplicate(payload, sentTexts, decision.matchingRoute)) {
+              return [payload];
+            }
+            const withoutText = { ...payload, text: undefined };
+            if (
+              hasEnabledDeliveryOperation(payload) ||
+              hasReplyPayloadContent({ ...withoutText, mediaUrl: undefined, mediaUrls: undefined })
+            ) {
+              return [payload];
+            }
+            return hasReplyPayloadContent(withoutText)
+              ? [copyReplyPayloadMetadata(payload, withoutText)]
+              : [];
+          });
+    if (hadText && !remaining.some((payload) => Boolean(payload.text?.trim()))) {
+      params.onDedupedText?.();
+    }
     if (
       params.onDeliveredTerminalDuplicate &&
       decision.matchingRoute &&

@@ -8,7 +8,6 @@ import { estimateAggregateUsageCostAsync, formatUsd } from "../../utils/usage-fo
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
-  markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import { resolveEffectiveResponseUsage } from "../thinking.js";
@@ -190,9 +189,9 @@ export const resolveResponseUsageLine = async (params: {
 export const appendUsageLine = (
   payloads: ReplyPayload[],
   line: string,
-  options?: { completedSourceReply?: boolean },
+  options?: { completedSourceReply?: boolean; dedupedText?: boolean },
 ): ReplyPayload[] => {
-  const sourceReplyIndex = options?.completedSourceReply
+  const index = options?.completedSourceReply
     ? payloads.findLastIndex((payload) => {
         const metadata = getReplyPayloadMetadata(payload);
         return (
@@ -201,20 +200,12 @@ export const appendUsageLine = (
           metadata?.deliverDespiteSourceReplySuppression === true
         );
       })
-    : -1;
-  if (options?.completedSourceReply && sourceReplyIndex === -1) {
-    // The source reply is already visible; keep private final text suppressed.
-    const footer = markReplyPayloadForSourceSuppressionDelivery({
-      text: line,
-      isStatusNotice: true,
-    });
-    setReplyPayloadMetadata(footer, { responseUsageLine: line });
-    return [...payloads, footer];
-  }
-  const index =
-    sourceReplyIndex >= 0 ? sourceReplyIndex : payloads.findLastIndex((payload) => payload?.text);
+    : payloads.findLastIndex((payload) => payload?.text);
   if (index === -1) {
-    return [...payloads, { text: line, isStatusNotice: true }];
+    // A footer can accompany a media-only reply, but must not replace a suppressed reply.
+    return payloads.length === 0 || options?.dedupedText || options?.completedSourceReply
+      ? payloads
+      : [...payloads, { text: line, isStatusNotice: true }];
   }
   const existing = expectDefined(payloads[index], "payloads entry at index");
   const existingText = existing.text ?? "";
