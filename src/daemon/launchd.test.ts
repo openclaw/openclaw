@@ -30,14 +30,15 @@ import * as currentService from "./launchd-current-service.js";
 import * as launchdExec from "./launchd-exec.js";
 import { stageLaunchAgent } from "./launchd-install.js";
 import {
-  capturePassThroughOutput,
+  captureOutput,
   createDefaultLaunchdEnv,
   createLaunchdEnvWithGatewayPort,
   defaultLaunchAgentFixture,
   launchAgentControlFixture,
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
-import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
+import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
@@ -90,14 +91,6 @@ function readPlistProgramArgumentStrings(plist: string): string[] {
   return Array.from((match?.[1] ?? "").matchAll(/<string>([\s\S]*?)<\/string>/gi)).map(
     (item) => item[1] ?? "",
   );
-}
-
-function captureOutput(encoding?: BufferEncoding) {
-  let output = "";
-  return {
-    stdout: capturePassThroughOutput((text) => (output += text), encoding),
-    text: () => output,
-  };
 }
 
 function mockPort(port: number, status: "free" | "busy", listeners: PortListener[] = []) {
@@ -185,6 +178,24 @@ describe("launchd bootstrap repair", () => {
     expect(state.files.get(PLIST)).not.toContain(secret);
     expect(state.fileModes.get(PLIST)).toBe(0o644);
     expect(state.files.get(ENV_FILE)).toContain(secret);
+  });
+
+  it("starts an unloaded demand-only job without opting it into login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    Object.assign(state, {
+      serviceLoaded: false,
+      serviceRunning: false,
+      bootstrapStartsService: false,
+    });
+    await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+    expect(state.serviceRunning).toBe(true);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
   });
 
   const repaired = { ok: true, status: "already-loaded" } as const;
@@ -305,6 +316,58 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
+  it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
+    const programArguments = ["/usr/bin/node", "/openclaw/dist/index.js", "gateway"];
+    setLegacyGatewayLaunchAgentPlist(
+      PLIST,
+      ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
+      programArguments,
+    );
+    Object.assign(state, {
+      bootstrapStartsService: false,
+      bootstrapCode: 5,
+      bootstrapError: "Bootstrap failed: 5: Input/output error",
+      bootstrapLoadsServiceOnFailure: true,
+      bootstrapTransient: true,
+    });
+
+    await installLaunchAgent({ ...defaultLaunchAgentFixture(ENV), programArguments });
+
+    expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(1);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      ProgramArguments: programArguments,
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+    expect(state.serviceRunning).toBe(true);
+  });
+
+  it.each(["replacement", "idle replacement", "same command", "wrong directory"] as const)(
+    "accepts a duplicate bootstrap only for the requested replacement (%s)",
+    async (scenario) => {
+      const programArguments = ["/usr/bin/node", "/new/dist/index.js", "gateway"];
+      setGatewayPlist(scenario === "same command" ? programArguments : PREVIOUS_ARGS);
+      const idle = scenario === "idle replacement";
+      Object.assign(state, {
+        serviceRunning: !idle,
+        bootstrapStartsService: !idle,
+        bootstrapCode: 5,
+        bootstrapError: idle ? BOOTSTRAP_EXISTS : "Bootstrap failed: 5: Input/output error",
+        bootstrapLoadsServiceOnFailure: true,
+        bootstrapTransient: true,
+      });
+      await installLaunchAgent({
+        ...defaultLaunchAgentFixture(ENV),
+        programArguments,
+        workingDirectory: scenario === "wrong directory" ? "/new" : undefined,
+      });
+      expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(
+        scenario === "replacement" || idle ? 1 : 2,
+      );
+      expect(state.serviceRunning).toBe(!idle);
+    },
+  );
+
   it("aborts before mutation with ambiguous supervision", async () => {
     const previous = setGatewayPlist(PREVIOUS_ARGS);
     state.printError = "launchctl print permission denied";
@@ -520,7 +583,7 @@ describe("launchd install", () => {
     },
   );
 
-  it.each(["matching", "staged"] as const)(
+  it.each(["matching", "staged", "staged demand-only"] as const)(
     "uses the %s command on the next restart",
     async (definition) => {
       const programArguments = ["/usr/bin/node", "/checkout/dist/index.js", "gateway"];
@@ -534,7 +597,7 @@ describe("launchd install", () => {
         ...programArguments.map((arg) => `\t${arg}`),
         "}",
       ].join("\n");
-      if (definition === "staged") {
+      if (definition !== "matching") {
         await stageLaunchAgent({
           ...args,
           programArguments: [
@@ -544,15 +607,21 @@ describe("launchd install", () => {
           ],
         });
       }
+      state.bootstrapStartsService = definition !== "staged demand-only";
       state.launchctlCalls.length = 0;
+      const onRestartAttempted = vi.fn(() => {
+        expect(launchctlCommandNames()).not.toContain("bootstrap");
+      });
 
-      await restartLaunchAgent(control({ preserveDefinition: true }));
+      await restartLaunchAgent(control({ preserveDefinition: true, onRestartAttempted }));
+      expect(onRestartAttempted).toHaveBeenCalledOnce();
+      expect(state.serviceRunning).toBe(true);
 
       const commands = launchctlCommandNames();
-      if (definition === "staged") {
+      if (definition !== "matching") {
         expect(commands).toContain("bootout");
         expect(commands).toContain("bootstrap");
-        expect(commands).not.toContain("kickstart");
+        expect(state.launchctlCalls).not.toContainEqual(["kickstart", "-k", SERVICE_ID]);
       } else {
         expect(commands).toContain("kickstart");
         expect(commands).not.toContain("bootout");
@@ -691,8 +760,11 @@ describe("launchd install", () => {
     state.serviceLoaded = false;
     state.serviceRunning = false;
     await stopLaunchAgent(control({ disable: true }));
+    expect(await isLaunchAgentOperatorDisabled(ENV)).toBe(true);
     expect(state.serviceLoaded).toBe(false);
     expect(state.printDisabledOutput).toContain('"ai.openclaw.gateway" => disabled');
+    await startLaunchAgent(control());
+    expect(await isLaunchAgentOperatorDisabled(ENV)).toBe(false);
   });
 
   it("audits persisted disable when bootout fails", async () => {
@@ -934,7 +1006,7 @@ describe("launchd install", () => {
           preserveAutoStart: true,
         }),
       ),
-    ).rejects.toThrow("is loaded; launchd can retry its KeepAlive job");
+    ).rejects.toThrow(`LaunchAgent ${SERVICE_ID} is loaded. Run openclaw gateway status --deep`);
 
     expect(state.serviceLoaded).toBe(true);
     expect(state.launchctlCalls.some(([command]) => command === "bootstrap")).toBe(true);
@@ -945,6 +1017,7 @@ describe("launchd install", () => {
   it.each([
     ["start", "stopped", "", true],
     ["start", "bootstrap-kickstart", "Could not find service", true],
+    ["restart", "demand-only", "Operation not permitted", true],
     ["restart", "loaded", "", true],
     ["restart", "stopped", "", true],
     ["restart", "stopped", "Input/output error", false],
@@ -955,10 +1028,10 @@ describe("launchd install", () => {
       state.launchctlCalls.length = 0;
       if (phase !== "loaded") {
         await stopLaunchAgent(control());
-        expect(state.serviceLoaded).toBe(false);
       }
       state.kickstartError = detail;
-      state.kickstartFailuresRemaining = phase === "bootstrap-kickstart" ? 2 : 1;
+      state.bootstrapStartsService = phase !== "demand-only";
+      state.kickstartFailuresRemaining = phase === "loaded" || phase === "stopped" ? 1 : 2;
       state.kickstartUnloadsService = phase === "bootstrap-kickstart";
       const activate = action === "start" ? startLaunchAgent : restartLaunchAgent;
       const result = activate(control({ preserveDefinition }));
@@ -969,7 +1042,9 @@ describe("launchd install", () => {
         expect(state.serviceRunning).toBe(true);
       } else {
         await expect(result).rejects.toThrow(
-          /launchctl kickstart failed:[\s\S]*LaunchAgent .* is loaded; launchd can retry/,
+          phase === "demand-only"
+            ? `LaunchAgent ${SERVICE_ID} is loaded, but OpenClaw couldn't start it. Fix the error above and retry the restart command.`
+            : `LaunchAgent ${SERVICE_ID} is loaded. Run openclaw gateway status --deep`,
         );
         await expect(result).rejects.toThrow(`launchctl kickstart failed: ${detail}`.trim());
       }

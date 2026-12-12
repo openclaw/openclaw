@@ -28,6 +28,10 @@ import {
 } from "./gateway-native-worker-recovery.js";
 import { resolveStateOwnerIdentity } from "./gateway-state-owner-directory.js";
 import { assertPersistedStateDatabaseAccessAllowed } from "./gateway-state-owner-record.js";
+import {
+  EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
+  isGatewayExternallySupervised,
+} from "./gateway-supervision.js";
 import { rewritePnpmVersionedOpenClawEntryPath } from "./openclaw-root.js";
 import type { GatewayRestartIntent } from "./restart-lifecycle.types.js";
 import { requestGatewayRestartWithSignalAdmission, triggerOpenClawRestart } from "./restart.js";
@@ -71,11 +75,11 @@ export type GatewayRestartDecision =
     };
 
 export function resolveGatewayRestartDecision(): GatewayRestartDecision {
-  if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
-    return { mode: "disabled", reason: "no-respawn" };
-  }
   if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
     return { mode: "supervised", supervisor: "launcher" };
+  }
+  if (isTruthyEnvValue(process.env.OPENCLAW_NO_RESPAWN)) {
+    return { mode: "disabled", reason: "no-respawn" };
   }
   const supervisor = detectGatewayRespawnSupervisor(process.env);
   if (supervisor) {
@@ -88,6 +92,25 @@ export function resolveGatewayRestartDecision(): GatewayRestartDecision {
         ? "container: use in-process restart to keep PID 1 alive"
         : "unmanaged: use in-process restart to keep custom supervisor PID tracking stable";
   return { mode: "disabled", reason: "unmanaged", detail };
+}
+
+export function resolveGatewayUpdateRefusal(): { reason: string; message: string } | undefined {
+  if (isGatewayExternallySupervised()) {
+    return {
+      reason: EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
+      message:
+        "Use the external supervisor's update workflow to stop, update, and restart the Gateway.",
+    };
+  }
+  const decision = resolveGatewayRestartDecision();
+  if (decision.mode === "disabled" && decision.reason === "no-respawn") {
+    return {
+      reason: "restart-unavailable",
+      message:
+        "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
+    };
+  }
+  return undefined;
 }
 
 const CHILD_RUNTIME_RESTART_REASON = "gateway.runtime-unavailable";

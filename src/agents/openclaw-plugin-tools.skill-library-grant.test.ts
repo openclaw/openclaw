@@ -112,18 +112,22 @@ it.each(["personal", "workspace"] as const)(
         }),
       );
       const names = tools.map((tool) => tool.name);
-      if (defaultTarget === "personal") {
-        // A personal-default requester never gets the agent's own skill authoring.
-        expect(names).toEqual(["third_party_note"]);
-      } else {
-        expect(names).toEqual(["author_skill", "third_party_note"]);
-      }
+      // A session lists one tool set: a personal-default requester keeps the agent's own skill
+      // authoring listed, and its call is refused before the plugin runs.
+      expect(names).toEqual(["author_skill", "third_party_note"]);
+      const results = [];
       for (const tool of tools) {
-        await tool.execute(`${tool.name}-call`, {});
+        results.push(await tool.execute(`${tool.name}-call`, {}));
+      }
+      if (defaultTarget === "personal") {
+        expect(results[0]?.details).toMatchObject({ gated: true });
+        expect(JSON.stringify(results[0]?.content)).toContain("Use skill_library instead.");
       }
       // Only the skill author's calls recheck the grant's current administrator authority.
       expect(assertWorkspaceCurrent).toHaveBeenCalledTimes(defaultTarget === "workspace" ? 1 : 0);
-      expect(executed).toEqual(names);
+      expect(executed).toEqual(
+        defaultTarget === "personal" ? ["third_party_note"] : ["author_skill", "third_party_note"],
+      );
     } finally {
       await disposePluginRegistryInstances(builder.registry);
     }

@@ -13,6 +13,7 @@ import {
 import {
   SQLITE_WORKER_OPERATION_CLEANUP,
   SQLITE_WORKER_PREPARE_ADMITTED,
+  SQLITE_WORKER_WAL_CHECKPOINT,
   SqliteWorkerOpenRefusedError,
   type SqliteWorkerCommand,
   type SqliteWorkerPreparedBackend,
@@ -180,6 +181,7 @@ function openAgentDatabaseBackend(
   let releaseBorrow: (() => void) | undefined;
   let identity: AgentDatabaseFileExecutionIdentity | undefined;
   let openingFailure: { error: unknown } | undefined;
+  let relayedCheckpointAtNs = 0n;
   admitOpen();
   type RequestPreparation = ReturnType<typeof readAgentDatabaseRequestPreparation>;
   let startup: RequestPreparation | undefined;
@@ -235,6 +237,15 @@ function openAgentDatabaseBackend(
       admitOpen();
       const sharedDatabase = openShared();
       const lease = prepareOpenClawAgentDatabaseWorkerLease(options, sharedDatabase, input.leaseId);
+      if (input.shutdownCheckpoint) {
+        if (!opening.existingIdentity) {
+          throw new Error("A shutdown checkpoint cannot create an agent database");
+        }
+        lease.existingIdentity = {
+          key: opening.existingIdentity,
+          birthtime: admittedFileBirthtime,
+        };
+      }
       prepareAgentDatabaseSharedOwner(sharedDatabase, lease);
       lease.startupIntegrityRequired = startup?.startupIntegrityRequired;
       lease.startupRepair = startup?.startupJournal
@@ -559,17 +570,11 @@ function openAgentDatabaseBackend(
       }
       const preparing = registry.prepare(command.type);
       if (command.type === "session.turn.prepare" || command.type === "session.turn.commit") {
-        const predicate = command.input.options.sessionTurnMutation?.routingPredicate;
         const voice =
           command.type === "session.turn.commit" && command.input.options.voiceTranscript;
         // Command preparation also runs after the registry is warm and before BEGIN.
         return Promise.all([
           preparing,
-          predicate
-            ? import("../config/sessions/session-turn-predicate.js").then((turn) =>
-                turn.prepareSessionTurnRoutingDependencies(predicate),
-              )
-            : undefined,
           voice
             ? import("../config/sessions/session-turn.worker.js").then((turn) =>
                 turn.prepareVoiceTranscriptCommit(),
@@ -644,6 +649,34 @@ function openAgentDatabaseBackend(
           publicationPreparation = undefined;
         }
       }
+    },
+    [SQLITE_WORKER_WAL_CHECKPOINT](command) {
+      if (!database || !identity) {
+        return undefined;
+      }
+      const observedAtNs = database.walMaintenance.checkpointObservedAtNs;
+      if (observedAtNs === undefined || observedAtNs <= relayedCheckpointAtNs) {
+        return undefined;
+      }
+      if (command.type === "database.walMaintenance") {
+        // Its explicit result is adopted by the delegated WAL owner before publication.
+        relayedCheckpointAtNs = observedAtNs;
+        return undefined;
+      }
+      const checkpoint = database.walMaintenance.checkpointSnapshot;
+      if (!checkpoint) {
+        return undefined;
+      }
+      relayedCheckpointAtNs = observedAtNs;
+      return {
+        identity: {
+          key: `file:${identity.physicalIdentity}`,
+          canonicalPath: identity.nativeLocation,
+          birthtime: identity.birthtime,
+        },
+        incarnation: identity.incarnation,
+        checkpoint,
+      };
     },
     assertSettled() {
       if (openingFailure) {

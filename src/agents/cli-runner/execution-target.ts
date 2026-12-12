@@ -22,7 +22,10 @@ export function attachCliReplyBackend(
   cancel: () => void,
   capabilities?: Pick<
     ReplyBackendHandle,
-    "messageInjectionV2" | "supportsTranscriptCommitWait" | "turnStatus"
+    | "messageInjectionV2"
+    | "supportsTranscriptCommitWait"
+    | "turnStatus"
+    | "supportsQueueMessageImages"
   >,
 ) {
   if (!params.replyOperation) {
@@ -33,6 +36,7 @@ export function attachCliReplyBackend(
     runId: params.runId,
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     terminalReplyExpectation: resolveReplyExpectation(params),
+    supportsUserReplyPromotion: true,
     // Admission compares these against the arriving message: a handle that
     // omits them rejects message-tool-only and gateway task-suggestion turns,
     // which then wait for the turn to end instead of joining it.
@@ -42,6 +46,10 @@ export function attachCliReplyBackend(
     ...capabilities,
     get turnStatus() {
       return capabilities?.turnStatus;
+    },
+    // The runtime registers its input sink after attach; read its image support at admission.
+    get supportsQueueMessageImages() {
+      return capabilities?.supportsQueueMessageImages;
     },
   };
   params.replyOperation.attachBackend(handle);

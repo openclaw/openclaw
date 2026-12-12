@@ -22,13 +22,17 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
 export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
-export { verifyMatchedPostgresBackup } from "./database-backup.operations.js";
+export {
+  inspectPostgresUpgrade,
+  verifyMatchedPostgresBackup,
+} from "./database-backup.operations.js";
 export { readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
@@ -170,10 +174,11 @@ export function capturePostgresBackup(
     );
   }
   const { assertCurrent, ...input } = params;
-  return runBackupTask<PostgresExportEnvelope>(
-    { operation: "capture", params: input },
-    assertCurrent,
-  );
+  const capture = () =>
+    runBackupTask<PostgresExportEnvelope>({ operation: "capture", params: input }, assertCurrent);
+  return input.profile === "user-backup" && !input.carrier
+    ? withSessionColdBackupCustody(capture)
+    : capture();
 }
 
 /** Preserve the exact store and validate its captured rows before a migration can rewrite them. */
@@ -320,6 +325,37 @@ export function fingerprintPostgresBackup(
 ) {
   return runBackupTask<string>(
     { operation: "fingerprint", params: { sourcePath, config, pluginOwners } },
+    () => {},
+  );
+}
+
+/** Call for the complete store inventory before allocating any protected copy. */
+export function preflightPostgresUpgrade(sourcePaths: string[], config: OpenClawConfig) {
+  return runBackupTask<void>(
+    { operation: "preflight-upgrade", params: { sourcePaths, config } },
+    () => {},
+  );
+}
+
+export function clonePostgresUpgrade(
+  sourcePath: string,
+  anchorPath: string,
+  config: OpenClawConfig,
+) {
+  return runBackupTask<{ namespace: string }>(
+    { operation: "clone-upgrade", params: { sourcePath, anchorPath, config } },
+    () => {},
+  );
+}
+
+/** Keep the preserved anchor when this operation refuses or server cleanup fails. */
+export function retirePostgresUpgrade(
+  anchorPath: string,
+  config: OpenClawConfig,
+  activeAnchors: string[],
+) {
+  return runBackupTask<void>(
+    { operation: "retire-upgrade", params: { anchorPath, config, activeAnchors } },
     () => {},
   );
 }

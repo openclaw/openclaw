@@ -91,6 +91,7 @@ describe("Codex warm subscription cleanup", () => {
           expectNoLifecycleRequests(fixture);
         } else if (scenario === "deadline") {
           expect(await outcome).toMatchObject({
+            code: "NATIVE_THREAD_BUSY",
             message: expect.stringContaining("still has background work"),
           });
           expectNoLifecycleRequests(fixture);
@@ -140,6 +141,7 @@ describe("Codex warm subscription cleanup", () => {
       expect(failure).toBeInstanceOf(AgentHarnessPreflightError);
       expect(failure).toMatchObject({
         scope: undefined,
+        code: "NATIVE_THREAD_BUSY",
         message: `Codex thread ${threadId} is claimed by active work; stop it first.`,
       });
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(bindingBefore);

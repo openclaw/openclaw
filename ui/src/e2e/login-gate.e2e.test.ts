@@ -148,9 +148,17 @@ suite.define(() => {
     await gateway.rejectDeferred("connect", mismatch);
     const failure = page.locator('.login-gate__failure[data-kind="protocol-mismatch"]');
     await failure.waitFor();
-    expect((await failure.textContent())?.toLowerCase()).toContain(
-      "this page and the gateway use different versions",
+    expect(await failure.locator(".login-gate__failure-title").textContent()).toBe(
+      "Incompatible versions",
     );
+    expect(await failure.locator(".login-gate__failure-summary").textContent()).toBe(
+      "Couldn’t connect because this page and the Gateway use incompatible versions. Choose Refresh page or reopen OpenClaw.",
+    );
+    expect(await failure.locator(".login-gate__failure-steps li").allTextContents()).toEqual([
+      "If you manage this Gateway, run openclaw dashboard on the computer running OpenClaw to reopen its Control UI.",
+      "If you use pnpm ui:dev, restart it from a checkout that matches the Gateway’s version, then reload the page.",
+      "If you manage the Gateway and haven’t restarted it since updating OpenClaw, restart it now.",
+    ]);
     const refresh = failure.locator(".login-gate__failure-refresh");
     expect(await refresh.isVisible()).toBe(true);
     await page.clock.runFor(120_000);
@@ -224,7 +232,17 @@ suite.define(() => {
       controlUiE2eBuiltModuleRequest("ui/src/lib/sessions/session-mutation-operations.runtime.ts"),
     );
     const sessionKey = "agent:main:offline-actions";
-    const gateway = await installMockGateway(page, { sessionKey });
+    const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessions: [
+        {
+          key: sessionKey,
+          kind: "direct",
+          label: "Offline review",
+          worktree: { id: "review", repoRoot: "/workspace/review", branch: "offline-review" },
+        },
+      ],
+    });
 
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "dashboard"), {
       waitUntil: "commit",
@@ -246,6 +264,8 @@ suite.define(() => {
     }
     const sideHeader = page.locator('[data-region-header="side"]');
     await sideHeader.waitFor();
+    const details = header.getByRole("button", { name: "Details", exact: true });
+    await details.waitFor();
     await gateway.setOnline(false);
 
     await expectReconnecting(page);
@@ -267,9 +287,7 @@ suite.define(() => {
     expect(await deleteSession.isEnabled()).toBe(true);
     await actions.click();
     await deleteSession.waitFor({ state: "hidden" });
-    expect(await header.getByRole("button", { name: "Details", exact: true }).isEnabled()).toBe(
-      true,
-    );
+    expect(await details.isEnabled()).toBe(true);
     const position = sideHeader.getByRole("button", { name: "Panel position", exact: true });
     expect(await position.isEnabled()).toBe(true);
     await position.click();

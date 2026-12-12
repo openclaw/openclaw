@@ -10,15 +10,16 @@ import {
 import { commandError, requireGit, runGit } from "../agents/worktrees/git.js";
 import { resolveRepositoryIdentity } from "../agents/worktrees/repository-paths.js";
 import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
+import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
-  prepareGitHubPublicationTaskRequester,
+  admitGitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import type { PublicationSessionRead } from "./github-publication-session.types.js";
 import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
-import { resolveRequesterProject } from "./project-access.js";
+import { projectRequesterForProfile, resolveRequesterProject } from "./project-access.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import { createGatewaySession } from "./session-create-service.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -62,7 +63,10 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
   };
   // One task owns each checkout's publication for this conversation, so later
   // publications from the checkout update the same branch and PR.
-  const hash = createHash("sha256").update(`${origin.sessionKey}\0${source}`).digest("hex");
+  const participant = requester.snapshot.participation?.ceiling.profileId;
+  const hash = createHash("sha256")
+    .update(`${origin.sessionKey}\0${source}${participant ? `\0${participant}` : ""}`)
+    .digest("hex");
   const label = `github-publication-${hash.slice(0, 32)}`;
   const incognito = parent.entry.incognito === true || isIncognitoSessionKey(parent.canonicalKey);
   // Accepted retries retain their original task, including renamed and older tasks.
@@ -78,6 +82,7 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
       entry.parentSessionKey !== origin.sessionKey ||
       entry.createdVia !== "spawn" ||
       entry.projectId !== parent.entry.projectId ||
+      (participant && sessionCreatorProfileId(entry.createdActor) !== participant) ||
       (receipt && entry.sessionId !== receipt.session_id) ||
       (entry.worktree?.canonicalWorkspaceDir !== source && entry.spawnedCwd !== source)
     ) {
@@ -113,6 +118,7 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
     const matches = children.filter(
       ({ entry }) =>
         entry.createdVia === "spawn" &&
+        (!participant || sessionCreatorProfileId(entry.createdActor) === participant) &&
         entry.label?.startsWith("github-publication-") &&
         (entry.worktree?.canonicalWorkspaceDir === source || entry.spawnedCwd === source),
     );
@@ -136,10 +142,16 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
   }
   const gitOptions = { signal: options.signal, beforeRun: assertPreparationCurrent };
   if (parent.entry.projectId) {
+    const { actor } = requester.snapshot;
     const project = await resolveRequesterProject(
       getConfig(),
       parent.entry.projectId,
-      { kind: "operator", scopes: requester.snapshot.scopes },
+      projectRequesterForProfile(
+        getConfig(),
+        requester.snapshot.scopes,
+        actor.kind === "operator" ? actor.profileId : undefined,
+        requester.snapshot.openclawIdPrincipal,
+      ),
       { fresh: true },
     );
     const [projectRoot, repository] = await Promise.all([
@@ -172,11 +184,9 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
   if (existing?.entry) {
     // Access to the conversation does not imply access to a task created by
     // another requester. Authorize its mutation before synchronizing the checkout.
-    const prepared = await prepareGitHubPublicationTaskRequester(
-      requester,
+    const prepared = await admitGitHubPublicationRequester(
       { agentId: parent.agentId, sessionKey: existing.canonicalKey },
-      origin,
-      getConfig,
+      { transfer: requester, origin, getCommittedRuntimeConfig: getConfig },
     );
     using _ = { [Symbol.dispose]: prepared.release };
     gitOptions.beforeRun = createWorkspaceFilesystemSource(filesystem, () => {

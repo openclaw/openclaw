@@ -1,5 +1,7 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
@@ -25,7 +27,6 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -37,8 +38,8 @@ import {
   readSessionEventTargetCommandOwner,
   readSessionEventTargetEnvironment,
   readSessionEventTargetOperatorAuthority,
-  readSessionEventTargetOwnerContinuation,
-  readSessionEventTargetRequesterOwner,
+  readSessionEventTargetRuntimePolicySessionKey,
+  readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
 } from "./session-event-target.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
@@ -48,7 +49,6 @@ export function prepareSessionEventInput(text: string, options: SessionEventOpti
   const operatorAuthority = options.expectedTarget
     ? readSessionEventTargetOperatorAuthority(options.expectedTarget)
     : undefined;
-  operatorAuthority?.assertCurrent();
   const cfg = getSessionEventRuntimeConfig();
   const agentId = normalizeAgentId(options.agentId);
   resolveConfiguredAgentId(cfg, agentId);
@@ -184,7 +184,9 @@ export function claimSessionEventOccurrenceInput(params: {
         ),
         // Refuse matching keyed plugin and tool-handoff retries; unkeyed and host occurrences stay distinct.
         {
+          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
           allowDuplicate:
+            (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
             !options.contextKey?.trim(),
         },
@@ -232,13 +234,19 @@ export function buildSessionEventContext(params: {
   text: string;
   options: Pick<
     SessionEventOptions,
-    "source" | "sourceTurnId" | "sourceRunId" | "completedToolCall" | "scheduledAutomation"
+    | "source"
+    | "sourceTurnId"
+    | "sourceRunId"
+    | "completedToolCall"
+    | "scheduledAutomation"
+    | "memoryImport"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
   deliveryContext?: DeliveryContext;
   target: SessionEventTarget;
   assertCurrent: SessionSourceAssertion;
+  automationCreator?: SessionCreatedActor;
 }): MsgContext {
   const { agentId, sessionKey, text, options, occurrenceId, deliveryContext, target } = params;
   const automation = options.scheduledAutomation;
@@ -251,9 +259,14 @@ export function buildSessionEventContext(params: {
   const ctx: MsgContext = {
     AgentId: agentId,
     SessionKey: sessionKey,
+    RuntimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(target),
     Body: text,
     BodyForAgent: text,
     InternalTurnSource: "event",
+    GatewayRunToolBindings:
+      options.source === "restart" && options.memoryImport
+        ? { knowledge_scribe: options.memoryImport }
+        : scheduledKnowledgeScribeBindings(automation?.job),
     BodyForCommands: "",
     CommandBody: "",
     RawBody: "",
@@ -286,77 +299,68 @@ export function buildSessionEventContext(params: {
       ? `${occurrenceId}:readmission-${params.readmissionAttempt}`
       : occurrenceId,
   };
-  if (automation && !target.sessionId) {
-    // The ordinary session writer owns creation; preserve the job's captured facts.
+  const creatorSandbox =
+    automation &&
+    resolveCreatorSandbox(params.cfg, {
+      actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
+      openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
+    });
+  // The ordinary session writer owns creation and the job's captured facts. An existing target
+  // still receives the owner's required sandbox, which session admission compares with its row.
+  if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
       via: "cron",
       actor: automation.job.createdActor ?? { type: "system" },
-      sandbox: resolveCreatorSandbox(params.cfg, {
-        actor: automation.job.createdActor,
-        openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
-      }),
-      skillLibrarySelections: automation.job.skillLibrarySelections,
+      sandbox: creatorSandbox,
+      ...(!target.sessionId
+        ? { skillLibrarySelections: automation.job.skillLibrarySelections }
+        : {}),
     };
   }
-  const operatorAuthority = automation?.automationAdmin
+  const operatorAuthority = automation
     ? automation.operatorAuthority
     : options.source === "plugin" ||
+        options.source === "exec" ||
         options.source === "tool_handoff" ||
         options.source === "restart" ||
         // A scheduler turn about a job (not its run) acts for the job's restored operator source.
-        (!automation && (options.source === "cron" || options.source === "cron_failure_repair"))
+        options.source === "cron" ||
+        options.source === "cron_failure_repair"
       ? readSessionEventTargetOperatorAuthority(target)
       : undefined;
-  const requesterOwner = readSessionEventTargetRequesterOwner(target);
+  const scheduled = readSessionEventTargetScheduledRequester(target);
   const requesterPrincipal =
-    requesterOwner?.requester.kind === "channel"
+    scheduled?.requester.kind === "channel"
       ? {
-          channelId: requesterOwner.requester.requester.channel,
-          accountId: normalizeAccountId(requesterOwner.requester.requester.accountId),
-          senderId: requesterOwner.requester.requester.senderId,
+          channelId: scheduled.requester.requester.channel,
+          accountId: normalizeAccountId(scheduled.requester.requester.accountId),
+          senderId: scheduled.requester.requester.senderId,
         }
       : undefined;
-  if (
-    operatorAuthority &&
-    (automation?.automationAdmin ||
-      (options.source === "restart"
-        ? operatorAuthority.scopes.includes("operator.admin")
-        : readSessionEventTargetOwnerContinuation(target) &&
-          operatorScopeSatisfied("operator.admin", operatorAuthority.scopes)))
-  ) {
-    // A tool handoff resumes the yielded turn: it continues that turn's own owner decision
-    // under the same live operator source, retaining internal provenance and the event
-    // text's existing command authorization. Non-owner and system turns never gain it.
+  if (operatorAuthority?.grant.owner) {
+    // The admitted grant is the turn's owner decision for every entry kind (restart, exec
+    // wake, tool handoff, scheduler turn); the internal event text stays unauthorized as a command.
     bindCommandOwnerAuthority(ctx, {
       operatorAuthority,
-      sourceAssertion: params.assertCurrent,
       isCurrent: () => {
         params.assertCurrent();
         return true;
       },
-      // Work that outlives this occurrence keeps only the live operator source.
+      // Work that outlives this occurrence keeps the operator source admitted at its start.
       successor: {
         operatorAuthority,
-        sourceAssertion: operatorAuthority.assertCurrent,
-        isCurrent: () => {
-          operatorAuthority.assertCurrent();
-          return true;
-        },
+        isCurrent: () => true,
       },
     });
-  } else if (requesterOwner?.owner) {
+  } else if (scheduled?.grant?.owner) {
     bindCommandOwnerAuthority(ctx, {
       channelPrincipal: requesterPrincipal,
-      recoveryReference: requesterOwner.recoveryReference,
-      sourceAssertion: params.assertCurrent,
       isCurrent: () => {
         params.assertCurrent();
         return true;
       },
       successor: {
         channelPrincipal: requesterPrincipal,
-        recoveryReference: requesterOwner.recoveryReference,
-        sourceAssertion: params.assertCurrent,
         isCurrent: () => {
           params.assertCurrent();
           return true;
@@ -376,7 +380,6 @@ export function buildSessionEventContext(params: {
       bindCommandOwnerAuthority(ctx, {
         channelPrincipal,
         recoveryReference: authority.recoveryReference,
-        sourceAssertion: params.assertCurrent,
         isCurrent: () => {
           params.assertCurrent();
           return true;
@@ -384,7 +387,6 @@ export function buildSessionEventContext(params: {
         successor: {
           channelPrincipal,
           recoveryReference: authority.recoveryReference,
-          sourceAssertion: params.assertCurrent,
           isCurrent: () => {
             params.assertCurrent();
             return true;

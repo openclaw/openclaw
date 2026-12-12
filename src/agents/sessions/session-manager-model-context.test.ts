@@ -603,12 +603,12 @@ it.each(["details", "text", "duplicate-object", "late-array-call"])(
 );
 
 it.each(["reset", "compaction"])(
-  "does not acquire checkpoints invalidated by %s",
+  "never acquires retired provider checkpoints around a %s",
   async (boundary) => {
     await withSessionState("checkpoint", async ({ scope }) => {
       const source = SessionManager.open(scope);
       const kept = source.appendMessage(makeUserMessage("visible", 1));
-      const marker = "synthetic-obsolete-checkpoint-";
+      const marker = "synthetic-retired-checkpoint-";
       const checkpoint = {
         v: 1 as const,
         type: "openai-responses-compaction",
@@ -630,17 +630,18 @@ it.each(["reset", "compaction"])(
       } else {
         source.appendCompaction("summary", kept, 100);
       }
-      const valid = { ...checkpoint, data: "valid-post-boundary-checkpoint" };
+      // A checkpoint after the boundary is retired too: provider compaction no longer replays.
       source.appendMessage(
         makeAgentAssistantMessage({
           content: [{ type: "text", text: "new answer" }],
           model: "gpt-5.6-luna",
-          providerReplay: valid,
+          providerReplay: { ...checkpoint, data: `${marker}after-boundary` },
         }),
       );
       const context = withoutPayload([marker], () => readModel(scope));
       expect(context).toEqual(source.buildSessionContext());
-      expect(context.messages.at(-1)).toMatchObject({ providerReplay: valid });
+      expect(context.messages.at(-1)).toMatchObject({ content: [{ text: "new answer" }] });
+      expect(context.messages.at(-1)).not.toHaveProperty("providerReplay");
     });
   },
 );
