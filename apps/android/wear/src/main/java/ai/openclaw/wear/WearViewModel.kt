@@ -1129,6 +1129,7 @@ internal class WearViewModel(
         cancelLoad()
       }
       if (current.activeAgentId != agentId || repository.status(phoneNodeId).activeAgentId != agentId) {
+        if (!isCurrentControlRoute(phoneNodeId, routeGeneration)) return@launchControlAction
         repository.selectAgent(agentId, phoneNodeId, current.proxyCapabilities)
       }
       if (!isCurrentControlRoute(phoneNodeId, routeGeneration)) return@launchControlAction

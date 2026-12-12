@@ -303,6 +303,30 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun reconnectingTheSamePhoneDiscardsAnAgentPickAwaitingStatus() =
+    withFlow { flow ->
+      val notification = "agent:main:notification"
+      flow.offListSessionKey = notification
+      flow.setPhoneAgent("other")
+      flow.vm.openNotificationSession(notification, "phone-a", "gateway-a")
+      flow.idle()
+      flow.setPhoneAgent("main")
+      val status = CompletableDeferred<Unit>()
+      flow.statusGate = status
+      flow.vm.selectAgent("other")
+      flow.idle()
+      assertTrue(flow.state.controlBusy)
+
+      flow.statusGate = null
+      flow.changeReachablePhone(null)
+      flow.changeReachablePhone("phone-a")
+      assertTrue(flow.state.connected)
+      status.complete(Unit)
+      flow.idle()
+      assertEquals("Stale AgentsSelect requests", 0, flow.rpcs.count { it == WearRpcMethod.AgentsSelect })
+    }
+
+  @Test
   fun notificationChatSurvivesReconnectUntilRefreshOrPhoneAgentChange() =
     withFlow { flow ->
       val originalKey = "agent:main:notification"
