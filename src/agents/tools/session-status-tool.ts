@@ -1,4 +1,5 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import type {
   ElevatedLevel,
   ReasoningLevel,
@@ -8,6 +9,7 @@ import type {
 import { resolveSessionStorePathCore, type SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
+import { isGatewayRpcUnavailableError } from "../../gateway/transport-error.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   buildAgentMainSessionKey,
@@ -730,12 +732,21 @@ ${JSON.stringify(routeDetails)}
           const activityRow =
             visibleSession ??
             (gatewayScoped
-              ? (
-                  await gatewayCall<{ session: GatewaySessionRow | null }>({
-                    method: "sessions.describe",
-                    params: { key: scopedResolved.key, agentId },
+              ? await gatewayCall<{ session: GatewaySessionRow | null }>({
+                  method: "sessions.describe",
+                  params: { key: scopedResolved.key, agentId },
+                })
+                  .then((result) => result.session)
+                  .catch((error: unknown) => {
+                    if (
+                      (error instanceof GatewayProtocolRequestTimeoutError &&
+                        error.method === "sessions.describe") ||
+                      isGatewayRpcUnavailableError(error)
+                    ) {
+                      return undefined;
+                    }
+                    throw error;
                   })
-                ).session
               : undefined);
           const activity = {
             ...(activityRow?.backgroundProcessCount !== undefined

@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-client/src/protocol-request.js";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { resolveSessionStoreEntryCore } from "../config/sessions/store-entry.js";
 import { mergeSessionEntry, type SessionEntry } from "../config/sessions/types.js";
 import { clearInternalHooks } from "../hooks/internal-hooks.js";
@@ -564,48 +565,37 @@ describe("session_status tool", () => {
     expect((idle.content[0] as { text: string }).text).not.toContain("Background commands:");
   });
 
-  it.each([false, true])(
-    "keeps optional activity errors separate from ended admission (%s)",
-    async (endAdmission) => {
+  it.each(["deadline", "transport", "authority", "abort", "generation"] as const)(
+    "keeps optional activity errors separate from refusals (%s)",
+    async (kind) => {
       resetSessionStore({ main: fixtureSession("s1") });
-      let ended = false;
-      const context = await import("./tools/gateway-caller-context.js");
-      const selection = vi.spyOn(context, "resolveGatewayToolOperatorSelection").mockReturnValue({
-        assertCurrent: () => {
-          if (ended) {
-            throw new Error("admitted authority ended");
-          }
-        },
-      });
-      agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) => {
-        if (opts.method !== "sessions.describe") {
-          return callGatewayMock(opts);
-        }
-        ended = endAdmission;
-        return Promise.reject(
-          endAdmission
-            ? new Error("admitted authority ended")
-            : new GatewayProtocolRequestTimeoutError({
-                method: "sessions.describe",
-                timeoutMs: 10_000,
-                requestSent: true,
-              }),
-        );
-      });
-      try {
-        const result = getSessionStatusTool("main", {
-          callGateway: agentToolGatewayCallMock,
-        }).execute("activity-unavailable", {});
-        if (endAdmission) {
-          await expect(result).rejects.toThrow("admitted authority ended");
-        } else {
-          const unavailable = await result;
-          expect(unavailable.details).toMatchObject({ ok: true });
-          expect(unavailable.details).not.toHaveProperty("backgroundProcessCount");
-          expect((unavailable.content[0] as { text: string }).text).toContain("Model:");
-        }
-      } finally {
-        selection.mockRestore();
+      const error = {
+        deadline: new GatewayProtocolRequestTimeoutError({
+          method: "sessions.describe",
+          timeoutMs: 10_000,
+          requestSent: true,
+        }),
+        transport: new Error("gateway timeout after 10000ms"),
+        authority: new Error("admitted authority ended"),
+        abort: new DOMException("request aborted", "AbortError"),
+        generation: new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          message: "session generation changed",
+        }),
+      }[kind];
+      agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) =>
+        opts.method === "sessions.describe" ? Promise.reject(error) : callGatewayMock(opts),
+      );
+      const result = getSessionStatusTool("main", {
+        callGateway: agentToolGatewayCallMock,
+      }).execute("activity-unavailable", {});
+      if (kind === "deadline" || kind === "transport") {
+        const unavailable = await result;
+        expect(unavailable.details).toMatchObject({ ok: true });
+        expect(unavailable.details).not.toHaveProperty("backgroundProcessCount");
+        expect((unavailable.content[0] as { text: string }).text).toContain("Model:");
+      } else {
+        await expect(result).rejects.toBe(error);
       }
     },
   );
