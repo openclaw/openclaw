@@ -88,8 +88,9 @@ by `__` for scoped ids (for example, `@author__tools.tgz`). Use `--out` to choos
 another path. Packing follows the package's runtime entry selection, including
 `runtimeExtensions`, and bundles a declared setup entry separately. Source/runtime
 entry paths are rewritten to the compiled files included in the archive.
-See [Feature plugins](/plugins/feature-plugins) for activation approval, reload,
-view lifecycle, and recovery.
+Compare [package installation and agent activation](/cli/plugins/install#archives)
+or see [Approve an agent-built artifact](/plugins/feature-plugins#approve-an-agent-built-artifact)
+for the approval and reload steps.
 
 Validation refusals, such as a missing plugin manifest or an unsupported archive
 extension, print their specific reason and exit with status `1`.

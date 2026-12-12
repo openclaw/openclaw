@@ -34,6 +34,8 @@ the Gateway host. Marketplace requests also require a local connection because
 marketplace names can resolve to host-local registrations. The CLI resolves local
 paths before sending the request. The Control UI continues to offer official and ClawHub sources only.
 
+Before asking an agent to activate a local plugin, [check which archive to prepare](/cli/plugins/install#archives).
+
 Plugin dependencies installed by `templates add` retain the Template batch lease;
 live activation of that batch is separate from this single-plugin command.
 
@@ -265,7 +267,22 @@ After installing from git, use `openclaw plugins inspect <id> --runtime --json` 
 
 ### Archives
 
-Supported archives: `.zip`, `.tgz`, `.tar.gz`, `.tar`. Native OpenClaw plugin archives must contain a valid `openclaw.plugin.json` at the extracted plugin root; archives that only contain `package.json` are rejected before OpenClaw writes install records.
+Both installation and agent activation accept `.tgz` files. Choose the workflow
+before building the archive.
+
+| Workflow                   | Accepted input                                                                                                                   | Review                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `openclaw plugins install` | Local directory, `.zip`, `.tgz`, `.tar.gz`, `.tar`, or `npm-pack:<path.tgz>` for a package with dependencies                     | The operator reviews the source and grants any required capabilities under the install policy.        |
+| `plugin_activate_artifact` | Bundled `.tgz` or `.tar.gz` with one compiled backend entry under `dist/` and no package scripts or runtime package dependencies | The agent proposes activation. The operator approves the exact archive OpenClaw verifies and retains. |
+
+For [agent activation](/plugins/feature-plugins#approve-an-agent-built-artifact),
+run [`openclaw plugins pack --root . --json`](/cli/plugins/authoring#feature-scaffold-and-artifacts)
+in the built project. Use the receipt's `activation` request, which includes the
+absolute path and SHA-256 digest. An npm tarball that declares runtime
+dependencies fails activation even with a matching digest. If the plugin
+needs separate runtime files, use the reviewed package install flow.
+
+Native OpenClaw plugin archives must contain a valid `openclaw.plugin.json` at the extracted plugin root. OpenClaw rejects archives that only contain `package.json` before it writes install records.
 
 Use `npm-pack:<path.tgz>` when the file is an npm-pack tarball and you want
 the same per-plugin managed npm project path used by registry installs,
