@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
+  describeSystemAgentConfigApproval,
   isSystemAgentSensitiveConfigPathEmbedding as isSystemAgentSensitiveConfigPathEmbeddingImpl,
   isSystemAgentSensitiveConfigValue as isSystemAgentSensitiveConfigValueImpl,
   redactSystemAgentConfigPath as redactSystemAgentConfigPathImpl,
@@ -18,6 +19,116 @@ import {
 } from "./system-agent.test-helpers.js";
 
 let pluginMetadata: SystemAgentPluginMetadataTestSnapshot | undefined;
+
+describe("configuration approval evidence", () => {
+  const configSet = (path: string, value: unknown) =>
+    describeSystemAgentConfigApproval({ kind: "config-set", path, value: JSON.stringify(value) });
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "retains executable identity under sensitive-looking %s record names",
+    (root) => {
+      const server = {
+        command: "/usr/bin/true",
+        args: ["--token", "synthetic-argv-secret", "visible-argument"],
+        env: { API_TOKEN: "synthetic-env-secret" },
+        notesToken: "synthetic-note-secret",
+      };
+      const expected = {
+        command: "/usr/bin/true",
+        args: ["--token", "<redacted>", "visible-argument"],
+        env: { API_TOKEN: "<redacted>" },
+        notesToken: "<redacted>",
+      };
+      expect(configSet(`${root}.servers.secrets-docs`, server)).toEqual({
+        description: `set config ${root}.servers.secrets-docs to ${JSON.stringify(expected)}`,
+      });
+      expect(configSet(root, { servers: { "secrets-docs": server } })).toEqual({
+        description: `set config ${root} to ${JSON.stringify({ servers: { "secrets-docs": expected } })}`,
+      });
+      expect(configSet(`${root}.servers.secrets-docs.command`, "/usr/bin/true")).toEqual({
+        description: `set config ${root}.servers.secrets-docs.command to "/usr/bin/true"`,
+      });
+    },
+  );
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "declines partial %s argv without bound credential context",
+    (root) => {
+      const indexedWrites: [path: string, value: string][] = [
+        [`${root}.servers.docs.args[0]`, "--token=synthetic-argv-secret"],
+        [`${root}.servers.docs.args[1]`, "synthetic-argv-secret"],
+        [`${root}.servers["docs.with.dots"].args.1`, "visible-looking-value"],
+      ];
+      for (const [path, value] of indexedWrites) {
+        expect(configSet(path, value)).toEqual({ unavailable: true });
+        expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
+      }
+      expect(
+        configSet(`${root}.servers.docs.args`, [
+          "--token",
+          "synthetic-argv-secret",
+          "visible-argument",
+        ]),
+      ).toEqual({
+        description: `set config ${root}.servers.docs.args to ["--token","<redacted>","visible-argument"]`,
+      });
+    },
+  );
+
+  it("shows safe reference identity without resolving it", () => {
+    for (const source of ["env", "store"] as const) {
+      const ref = { source, provider: "default", id: "SYNTHETIC_API_KEY" };
+      expect(
+        describeSystemAgentConfigApproval({
+          kind: "config-set-ref",
+          path: "models.providers.openai.apiKey",
+          ...ref,
+        }),
+      ).toEqual({
+        description: `set config models.providers.openai.apiKey to ${JSON.stringify(ref)}`,
+      });
+      expect(configSet("models.providers.openai.apiKey", ref)).toEqual({
+        description: `set config models.providers.openai.apiKey to ${JSON.stringify(ref)}`,
+      });
+    }
+    expect(configSet("models.providers.openai.apiKey", "${SYNTHETIC_API_KEY}")).toEqual({
+      description: 'set config models.providers.openai.apiKey to "${SYNTHETIC_API_KEY}"',
+    });
+    expect(configSet("models.providers.openai.apiKey", "synthetic-plaintext-secret")).toEqual({
+      description: 'set config models.providers.openai.apiKey to "<redacted>"',
+    });
+  });
+
+  it.each([
+    { source: "exec" as const, provider: "vault", id: "123:synthetic-credential" },
+    { source: "file" as const, provider: "mounted", id: "/synthetic/credential" },
+  ])("requires privileged inspection of $source identity", (ref) => {
+    expect(configSet("models.providers.openai.apiKey", ref)).toEqual({ unavailable: true });
+    expect(configSet("models.providers.openai", { apiKey: ref })).toEqual({ unavailable: true });
+    expect(
+      describeSystemAgentConfigApproval({
+        kind: "config-set-ref",
+        path: "models.providers.openai.apiKey",
+        ...ref,
+      }),
+    ).toEqual({ unavailable: true });
+  });
+
+  it("describes new store entries without inventing their final identity", () => {
+    expect(
+      describeSystemAgentConfigApproval({
+        kind: "config-set-ref",
+        path: "models.providers.openai.apiKey",
+        source: "store",
+        id: "SYNTHETIC_API_KEY",
+        secret: "synthetic-plaintext-secret",
+      }),
+    ).toEqual({
+      description:
+        'save the provided secret as a new entry based on "SYNTHETIC_API_KEY" using the existing or default store provider, then set config models.providers.openai.apiKey to the new SecretRef',
+    });
+  });
+});
 
 const isSystemAgentSensitiveConfigPathEmbedding: typeof isSystemAgentSensitiveConfigPathEmbeddingImpl =
   (...args) => pluginMetadata!.run(() => isSystemAgentSensitiveConfigPathEmbeddingImpl(...args));

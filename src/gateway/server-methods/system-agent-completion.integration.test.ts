@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   awaitGateBeforeSettlement,
@@ -29,11 +29,21 @@ import {
 } from "../../system-agent/system-agent.test-helpers.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
-import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "../server-plugin-in-process-dispatch.test-support.js";
+import { systemAgentApprovalHandlers } from "./system-agent-approvals.js";
 import { systemAgentHandlers } from "./system-agent.js";
 
 // Exact config commands use the real tool, dispatch, human approval and persistent writer.
-it("returns an approved change after its requesting run ends before result delivery", async (test) => {
+it.for([
+  "long text",
+  "mixed config",
+  "node-host mixed config",
+  "indexed args",
+  "node-host indexed args",
+])("preserves approval and completion ownership for a %s change", async (scenario, test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
     const config: OpenClawConfig = {
       agents: {
@@ -44,6 +54,25 @@ it("returns an approved change after its requesting run ends before result deliv
       },
       tools: { profile: "full", allow: ["openclaw"], openclaw: { autoApproveChanges: false } },
     };
+    const indexed = scenario.endsWith("indexed args");
+    const nodeHost = scenario.startsWith("node-host");
+    const originalArgument = "synthetic-original-credential";
+    if (indexed) {
+      const mcp = {
+        servers: {
+          "secrets-docs": {
+            enabled: false,
+            command: "/usr/bin/true",
+            args: ["--token", originalArgument],
+          },
+        },
+      };
+      if (nodeHost) {
+        config.nodeHost = { mcp };
+      } else {
+        config.mcp = mcp;
+      }
+    }
     await fixture.writeConfig(config);
     setRuntimeConfigSnapshot(config);
     const sessionKey = "agent:main:approved-result";
@@ -143,21 +172,62 @@ it("returns an approved change after its requesting run ends before result deliv
               });
               const tool = tools.find((entry) => entry.name === "openclaw");
               assert(tool);
-              const value = "x".repeat(650) + "\u202E_COMPLETE_PROPOSAL_END";
+              const configPath =
+                scenario === "long text"
+                  ? "messages.responsePrefix"
+                  : `${nodeHost ? "nodeHost.mcp" : "mcp"}.servers.secrets-docs${indexed ? ".args[1]" : ""}`;
+              const value =
+                scenario === "long text"
+                  ? "x".repeat(650) + "\u202E_COMPLETE_PROPOSAL_END"
+                  : indexed
+                    ? "synthetic-argv-secret"
+                    : {
+                        enabled: false,
+                        command: "/usr/bin/true",
+                        args: ["--token", "synthetic-argv-secret", "COMPLETE_COMMAND_END"],
+                        env: { TOKEN: "synthetic-hidden-value" },
+                      };
+              const readValue = async () => {
+                const written = JSON.parse(await fs.readFile(fixture.configPath, "utf8"));
+                return scenario === "long text"
+                  ? written.messages?.responsePrefix
+                  : indexed
+                    ? (nodeHost ? written.nodeHost?.mcp : written.mcp)?.servers?.["secrets-docs"]
+                        ?.args?.[1]
+                    : (nodeHost ? written.nodeHost?.mcp : written.mcp)?.servers?.["secrets-docs"];
+              };
               const proposalHash = createHash("sha256")
                 .update(
                   JSON.stringify({
                     kind: "config-set",
-                    path: "messages.responsePrefix",
+                    path: configPath,
                     value: JSON.stringify(value),
                   }),
                 )
                 .digest("hex");
               const pending = tool.execute("approve-config-change", {
-                message: `config set messages.responsePrefix ${JSON.stringify(value)}`,
+                message: `config set ${configPath} ${JSON.stringify(value)}`,
                 sessionId: "approved-result",
               });
               try {
+                if (indexed) {
+                  const result = await withinTest(
+                    awaitGateBeforeSettlement(
+                      pending,
+                      requested.promise,
+                      "indexed argv must be declined before an approval is published",
+                    ),
+                    test.signal,
+                  );
+                  expect(result.details).toMatchObject({
+                    reply: expect.stringContaining("openclaw config set locally"),
+                  });
+                  expect(JSON.stringify(result)).not.toContain("synthetic-argv-secret");
+                  expect(await manager.listPendingRecords()).toEqual([]);
+                  expect(applied).toBe(false);
+                  expect(await readValue()).toBe(originalArgument);
+                  return;
+                }
                 await withinTest(
                   awaitGateBeforeSettlement(
                     requested.promise,
@@ -168,32 +238,60 @@ it("returns an approved change after its requesting run ends before result deliv
                 );
                 const [record] = await manager.listPendingRecords();
                 assert(record);
-                expect(record.request.description).toContain(JSON.stringify(value));
+                if (scenario === "long text") {
+                  expect(record.request.description).toContain(JSON.stringify(value));
+                } else {
+                  expect(record.request.description).not.toContain("COMPLETE_COMMAND_END");
+                }
+                expect(record.request.description).not.toContain("synthetic-argv-secret");
                 expect(record.request.proposalHash).toBe(proposalHash);
+                const respond = vi.fn();
+                await systemAgentApprovalHandlers["openclaw.approval.list"]!({
+                  req: { type: "req", id: "review", method: "openclaw.approval.list" },
+                  params: {},
+                  respond,
+                  client: createOperatorClient({
+                    profileId: GATEWAY_OWNER_PROFILE_ID,
+                    scopes: ["operator.admin"],
+                  }),
+                  context,
+                  isWebchatConnect: () => false,
+                });
+                const evidence = respond.mock.calls[0]?.[1] as Array<{
+                  id: string;
+                  request: SystemAgentApprovalRequestPayload;
+                }>;
+                expect(evidence[0]?.id).toBe(record.id);
+                expect(evidence[0]?.request.proposalHash).toBe(proposalHash);
+                expect(evidence[0]?.request.description).toContain(
+                  scenario === "long text" ? "COMPLETE_PROPOSAL_END" : "COMPLETE_COMMAND_END",
+                );
+                expect(evidence[0]?.request.description).not.toContain("synthetic-hidden-value");
+                expect(evidence[0]?.request.description).not.toContain("synthetic-argv-secret");
                 const presentation = prepareExecApprovalPresentation(
                   "system-agent",
                   record.request,
                   record.request.allowedDecisions,
                 );
-                expect(presentation).toMatchObject({
-                  kind: "system-agent",
-                  proposalHash,
-                  description: expect.stringMatching(/… \[truncated; review full request\]$/u),
-                });
-                expect(
-                  JSON.parse(await fs.readFile(fixture.configPath, "utf8")).messages
-                    ?.responsePrefix,
-                ).toBeUndefined();
+                if (scenario === "long text") {
+                  expect(presentation).toMatchObject({
+                    kind: "system-agent",
+                    proposalHash,
+                    description: expect.stringMatching(/… \[truncated; review full request\]$/u),
+                  });
+                }
+                expect(await readValue()).toBeUndefined();
                 await manager.resolve(record.id, "allow-once", "human-operator");
                 const result = await pending;
                 expect(applied).toBe(true);
-                expect(
-                  JSON.parse(await fs.readFile(fixture.configPath, "utf8")).messages.responsePrefix,
-                ).toBe(value);
+                expect(await readValue()).toEqual(value);
                 expect(result.details).toMatchObject({
                   reply: expect.stringContaining("done: config.set"),
                 });
               } finally {
+                for (const record of await manager.listPendingRecords()) {
+                  await manager.resolve(record.id, "deny", "test-cleanup");
+                }
                 await manager.drain();
                 await Promise.allSettled([pending]);
               }

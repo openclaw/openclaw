@@ -17,6 +17,7 @@ import {
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
+import { describeSystemAgentConfigApproval } from "../../system-agent/config-redaction.js";
 import {
   DelegatedChangeApprovalRequiredError,
   describeDelegatedChangePolicyApproval,
@@ -319,6 +320,17 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       }
       if (!manager) {
         throw new Error("OpenClaw approval registry unavailable");
+      }
+      const configReview = describeSystemAgentConfigApproval(proposal.operation);
+      if (configReview && "unavailable" in configReview) {
+        const reply = await applyDecision("deny");
+        if (!reply) {
+          throw new Error("OpenClaw change is no longer pending. Retry the request.");
+        }
+        const guidance =
+          "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config set locally. For a SecretRef, use --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+        params.session.engine.noteAssistantMessage(guidance);
+        return { kind: "completed", reply: { ...reply, text: guidance } };
       }
       const operationDescription =
         proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation);
