@@ -199,35 +199,33 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
     vi.unstubAllEnvs();
   });
 
-  it.each([{ configured: "https://registry.example/", registry: "https://registry.example" }])(
-    "preserves publisher and registry identity from $registry",
-    async ({ configured, registry }) => {
-      vi.stubEnv("OPENCLAW_CLAWHUB_URL", configured);
-      vi.stubEnv("CLAWHUB_URL", undefined);
-      const { ok, response } = await callSkillsHandler("skills.search", { query: SLUG, limit: 10 });
+  it("preserves publisher and registry identity from https://registry.example", async () => {
+    const registry = "https://registry.example";
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://registry.example/");
+    vi.stubEnv("CLAWHUB_URL", undefined);
+    const { ok, response } = await callSkillsHandler("skills.search", { query: SLUG, limit: 10 });
 
-      expect(ok).toBe(true);
-      const results = (
-        response as {
-          results: { registry: string; installRef?: string; installOnly?: true }[];
-        }
-      ).results;
-      expect(requestedUrls).toHaveLength(1);
-      expect(
-        new URL(expectDefined(requestedUrls[0], "search request")).searchParams.get("limit"),
-      ).toBe("10");
-      expect(resolveClawHubCatalogIconUrl(SEARCH_ICON_URL)).toBe(SEARCH_ICON_URL);
-      expect(new URL(expectDefined(requestedUrls[0], "search request")).origin).toBe(registry);
-      expect(results.map((r) => r.registry)).toEqual([registry, registry, registry]);
-      expect(results.map((r) => r.installRef)).toEqual([
-        `@gzlicanyi/${SLUG}`,
-        `@wangchenyu8/${SLUG}`,
-        `skills-sh:acme/tools/${SLUG}`,
-      ]);
-      // Only the external row is install-only; the registry rows keep the review flow.
-      expect(results.map((r) => r.installOnly)).toEqual([undefined, undefined, true]);
-    },
-  );
+    expect(ok).toBe(true);
+    const results = (
+      response as {
+        results: { registry: string; installRef?: string; installOnly?: true }[];
+      }
+    ).results;
+    expect(requestedUrls).toHaveLength(1);
+    expect(
+      new URL(expectDefined(requestedUrls[0], "search request")).searchParams.get("limit"),
+    ).toBe("10");
+    expect(resolveClawHubCatalogIconUrl(SEARCH_ICON_URL)).toBe(SEARCH_ICON_URL);
+    expect(new URL(expectDefined(requestedUrls[0], "search request")).origin).toBe(registry);
+    expect(results.map((r) => r.registry)).toEqual([registry, registry, registry]);
+    expect(results.map((r) => r.installRef)).toEqual([
+      `@gzlicanyi/${SLUG}`,
+      `@wangchenyu8/${SLUG}`,
+      `skills-sh:acme/tools/${SLUG}`,
+    ]);
+    // Only the external row is install-only; the registry rows keep the review flow.
+    expect(results.map((r) => r.installOnly)).toEqual([undefined, undefined, true]);
+  });
 
   it("browses a category by cursor and searches within the same registry category", async () => {
     const category = {
