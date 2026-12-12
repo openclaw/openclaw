@@ -1,0 +1,7 @@
+# Duplicate consult calls from Gemini Live (#206188, #212397; #211070 was closed in favor of #212397).
+# The 221 lines above the standard allowance (+621 net test lines against main) drive the real
+# Google bridge against a scripted Live session with fake timers and check which call id gets
+# which result with which scheduling: a repeat joined while the consult works, a repeat of a
+# just-answered consult replayed silently within 3 s, and the cases that must run separately
+# (voice activity, user turn, interruption, cancellation, reconnect, failed answer, reset).
+221
