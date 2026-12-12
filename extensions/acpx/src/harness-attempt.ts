@@ -892,6 +892,7 @@ export async function runAcpHarnessAttempt(params: {
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
+      !cancelled &&
       (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
       toolMetas.some((tool) => tool.isError) &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool

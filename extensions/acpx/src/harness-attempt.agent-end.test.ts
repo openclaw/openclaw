@@ -485,7 +485,7 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
   expect(toolsMock.close).toHaveBeenCalledTimes(1);
 });
 
-function failedToolStream(final?: string) {
+function failedToolStream(final?: string, terminalStatus = "completed") {
   streamMock.consume.mockImplementation(
     async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
       await params.onOutputEvent({
@@ -497,10 +497,17 @@ function failedToolStream(final?: string) {
       if (final) {
         await params.onOutputEvent({ type: "text_delta", stream: "output", text: final });
       }
-      return { sawOutput: true, terminalStatus: "completed" };
+      return { sawOutput: true, terminalStatus };
     },
   );
 }
+
+it("does not blame a failed tool for a turn the agent cancelled", async () => {
+  failedToolStream(undefined, "cancelled");
+  const result = await runToolsTurn();
+  expect(result.terminal).toMatchObject({ kind: "aborted" });
+  expect(result.assistantTexts).toEqual([]);
+});
 
 it.each([undefined, "NO_REPLY"])(
   "still explains a failed tool when the only send was a progress post (final %s)",
