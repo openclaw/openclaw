@@ -928,18 +928,19 @@ extension OpenClawChatViewModel {
     }
 
     func applyStreamingAssistantDisplay(_ text: String?) {
-        guard self.displayedStreamingAssistantTextUntracked != text else { return }
-        // Compare both projections against current history: a durable row may have suppressed
-        // the previous live words since the last stream update.
-        var transcript: [OpenClawChatMessage]?
-        let previousShape = self.streamingTextShape(
-            self.displayedStreamingAssistantTextUntracked, transcript: &transcript)
+        let previous = self.displayedStreamingAssistantTextUntracked
+        guard previous != text else { return }
         // Keep the bubble's last words on a clear: emptied in its own observation scope, the bubble
         // laid out at zero a pass before the transcript swapped in the final row, which collapsed
         // the transcript and clamped the scroll offset to the top. The next run's words replace them.
         if let text { self.displayedStreamingAssistantText = text }
         self.displayedStreamingAssistantTextUntracked = text
-        guard self.streamingTextShape(text, transcript: &transcript) != previousShape else { return }
+        if let previous, let text {
+            var transcript: [OpenClawChatMessage]?
+            guard self.streamingTextShape(previous, transcript: &transcript) !=
+                self.streamingTextShape(text, transcript: &transcript)
+            else { return }
+        }
         self.liveTextShape &+= 1
         self.markTimelineChanged()
     }

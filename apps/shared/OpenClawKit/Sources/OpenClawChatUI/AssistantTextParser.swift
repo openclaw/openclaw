@@ -58,6 +58,16 @@ enum AssistantTextParser {
         return segments.filter { $0.kind == .response }
     }
 
+    static func streamingKind(in text: String) -> AssistantTextSegment.Kind? {
+        if let first = text.unicodeScalars.first, first != "<", first != "≮",
+           !CharacterSet.whitespacesAndNewlines.contains(first)
+        {
+            return .response
+        }
+        let segments = self.segments(from: text)
+        return segments.contains { $0.kind == .response } ? .response : segments.first?.kind
+    }
+
     static func visibleSegments(from raw: String) -> [AssistantTextSegment] {
         self.segments(from: raw, includeThinking: false)
     }

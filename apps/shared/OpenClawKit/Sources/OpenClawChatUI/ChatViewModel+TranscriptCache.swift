@@ -124,10 +124,8 @@ extension OpenClawChatViewModel {
         return self.displayedStreamingAssistantTextUntracked != nil
     }
 
-    func streamingTextShape(_ text: String?, transcript: inout [OpenClawChatMessage]?) -> [Bool] {
-        let live = self.liveText(text, transcript: &transcript)
-        let segments = live.map { AssistantTextParser.segments(from: $0) } ?? []
-        return [text != nil, !segments.isEmpty, segments.contains { $0.kind == .response }]
+    func streamingTextShape(_ text: String, transcript: inout [OpenClawChatMessage]?) -> AssistantTextSegment.Kind? {
+        self.liveText(text, transcript: &transcript).flatMap(AssistantTextParser.streamingKind)
     }
 
     func liveText(_ streaming: String?) -> String? {
