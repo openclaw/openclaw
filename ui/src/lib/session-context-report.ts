@@ -144,6 +144,10 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         );
         const sameInstance = !target.sessionId || row?.sessionId === target.sessionId;
         const usage = sameInstance ? row?.usage : undefined;
+        const pendingCost =
+          !usage && sameInstance && row?.computing && entry.snapshot.cost
+            ? { ...entry.snapshot.cost, partial: true }
+            : null;
         const report = row?.contextWeight;
         const matches =
           report &&
@@ -163,7 +167,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
                 input: usage.input,
                 output: usage.output,
               }
-            : null,
+            : pendingCost,
           loading: false,
           failed: false,
           offline: false,

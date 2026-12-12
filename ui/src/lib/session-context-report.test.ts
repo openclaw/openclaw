@@ -319,6 +319,45 @@ it("shows a read that lands after the token count moved, then refreshes the tota
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("keeps a priced session's total while a drifting read reports it still computing", async () => {
+  const priced = (totalCost: number | null, computing = false) => ({
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: report,
+        computing,
+        usage:
+          totalCost === null ? null : { totalCost, missingCostEntries: 0, input: 10, output: 5 },
+      },
+    ],
+  });
+  const pending = createDeferredCore<ReturnType<typeof priced>>();
+  const next = createDeferredCore<ReturnType<typeof priced>>();
+  const { request, store } = setup();
+  request
+    .mockResolvedValueOnce(priced(1.5))
+    .mockReturnValueOnce(pending.promise)
+    .mockReturnValueOnce(next.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  const moved = { ...target, used: target.used + 4000 };
+  store.watch(owner, moved);
+  const latest = { ...target, used: target.used + 8000 };
+  store.watch(owner, latest);
+  const read = store.refresh(latest);
+  pending.resolve(priced(null, true));
+  await read;
+  expect(store.get(latest)).toMatchObject({ cost: { usd: 1.5, partial: true }, loading: true });
+  const refresh = store.refresh(latest);
+  next.resolve(priced(2.5));
+  await refresh;
+  expect(store.get(latest)).toMatchObject({ cost: { usd: 2.5, partial: false }, loading: false });
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
 it.each(["sessionId", "model", "provider"] as const)(
   "does not cache a report for a different %s as current usage",
   async (field) => {
