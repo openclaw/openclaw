@@ -161,17 +161,33 @@ function onHttpClientRequestCreated(message: unknown) {
   const outcome: ImdsRequestOutcome = { path: request.path };
   observation.outcomes.push(outcome);
   trackedImdsRequests.set(request, outcome);
+  const settleTruncatedResponse = (cause: unknown) => {
+    if (outcome.aborted || outcome.completed) {
+      return;
+    }
+    outcome.aborted = true;
+    recordOutcomeError(outcome, cause);
+    const error = cause instanceof Error ? cause : new Error("IMDS response was cut short");
+    if (!request.destroyed) {
+      // Destroying the request settles the pinned Smithy provider through its request error.
+      request.destroy(error);
+      return;
+    }
+    // Node reports a body cut short on the response after the request closed, so the SDK
+    // request listener never fires; surface the same failure on the request ourselves.
+    if (request.listenerCount("error") > 0) {
+      request.emit("error", error);
+    }
+  };
   request.once("response", (response) => {
     outcome.statusCode = response.statusCode;
     response.once("end", () => {
       outcome.completed = true;
     });
     response.once("aborted", () => {
-      outcome.aborted = true;
+      settleTruncatedResponse(new Error("IMDS response was cut short"));
     });
-    response.once("error", (error) => {
-      recordOutcomeError(outcome, error);
-    });
+    response.once("error", settleTruncatedResponse);
   });
   request.once("timeout", () => {
     outcome.timedOut = true;
@@ -179,10 +195,12 @@ function onHttpClientRequestCreated(message: unknown) {
   const { signal } = observation;
   if (signal) {
     if (signal.aborted) {
+      outcome.aborted = true;
       request.destroy(createAbortError(signal));
       return;
     }
     const onAbort = () => {
+      outcome.aborted = true;
       request.destroy(createAbortError(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -369,7 +387,25 @@ type ActiveCredentialResolution = {
   promise: Promise<AwsCredentials>;
   controller: AbortController;
   activeWaiters: number;
+  canceled: boolean;
 };
+
+function waitForResolutionToSettle(promise: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError(signal!));
+    };
+    const settle = () => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    promise.then(settle, settle);
+  });
+}
 
 export function createSharedBedrockCredentialProvider(
   init: DefaultProviderInit,
@@ -388,6 +424,16 @@ export function createSharedBedrockCredentialProvider(
         : (callerSignal ?? baseSignal);
     if (signal?.aborted) {
       throw createAbortError(signal);
+    }
+    for (;;) {
+      // Keep SDK and wrapper lookup lifetimes aligned: the SDK's force-refresh lock only
+      // clears once the canceled lookup settles, so a new attempt waits for that settle
+      // instead of joining the doomed lookup and inheriting its failure.
+      const pending = active;
+      if (!pending?.canceled) {
+        break;
+      }
+      await waitForResolutionToSettle(pending.promise, signal);
     }
     if (!active) {
       const controller = new AbortController();
@@ -422,6 +468,7 @@ export function createSharedBedrockCredentialProvider(
         promise,
         controller,
         activeWaiters: 0,
+        canceled: false,
       };
       active = resolution;
       const clearActive = () => {
@@ -440,13 +487,9 @@ export function createSharedBedrockCredentialProvider(
       }
       released = true;
       resolution.activeWaiters -= 1;
-      if (resolution.activeWaiters === 0) {
-        if (active === resolution) {
-          active = undefined;
-        }
-        if (abortReason !== undefined) {
-          resolution.controller.abort(abortReason);
-        }
+      if (resolution.activeWaiters === 0 && abortReason !== undefined) {
+        resolution.canceled = true;
+        resolution.controller.abort(abortReason);
       }
     };
     if (!signal) {

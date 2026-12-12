@@ -969,6 +969,143 @@ it("stops embedding metadata retries when the only caller cancels during backoff
   });
 });
 
+it("recovers when an IMDS role response is cut short after HTTP 200", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-truncated-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  let tokenRequests = 0;
+  let roleRequests = 0;
+  let truncateRole = false;
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      tokenRequests += 1;
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      if (truncateRole && roleRequests === 2) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"Code":"Suc');
+        setImmediate(() => res.socket?.destroy());
+        return;
+      }
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_SIGNED",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withHttp2Bedrock(async (url, signed) => {
+      const created = await bedrockMemoryEmbeddingProviderAdapter.create({
+        config: {},
+        agentDir: "/tmp/bedrock-proof-agent",
+        model: "amazon.titan-embed-text-v1",
+        remote: { baseUrl: url },
+      });
+      if (!created.provider) {
+        throw new Error("bedrock memory embedding adapter did not create a provider");
+      }
+      truncateRole = true;
+      const vectors = await Promise.race([
+        created.provider.embedBatch(["hello"]),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(
+            () =>
+              reject(new Error("credential resolution did not settle after the truncated body")),
+            2_000,
+          );
+        }),
+      ]);
+      expect(vectors).toHaveLength(1);
+      expect(vectors[0]).toHaveLength(3);
+      expect(signed).toHaveLength(1);
+      expect(signed[0]?.url).toContain("/invoke");
+      expect(tokenRequests).toBeGreaterThanOrEqual(3);
+      expect(roleRequests).toBeGreaterThanOrEqual(3);
+    });
+  });
+});
+
+it("keeps a queued embedding batch off the canceled SDK credential lookup", async () => {
+  const { credentialsFile, configFile } = await awsFiles("bedrock-credential-embed-queued-");
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  const firstController = new AbortController();
+  let roleRequests = 0;
+  let hangRole = false;
+  let releaseRole: (() => void) | undefined;
+  const roleStarted = new Promise<void>((resolve) => {
+    releaseRole = resolve;
+  });
+  const imds: RequestListener = (req, res) => {
+    if (req.url === "/latest/api/token") {
+      res.end("synthetic-token");
+      return;
+    }
+    if (req.url === "/latest/meta-data/iam/security-credentials/") {
+      roleRequests += 1;
+      if (hangRole && roleRequests === 2) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"Code":');
+        releaseRole?.();
+        return;
+      }
+      res.end("synthetic-role");
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        Code: "Success",
+        AccessKeyId: "TEST_SIGNED",
+        SecretAccessKey: "synthetic-secret",
+        Token: "synthetic-session",
+        Expiration: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    );
+  };
+  await withAwsServer(imds, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+    await withHttp2Bedrock(async (url, signed) => {
+      const created = await bedrockMemoryEmbeddingProviderAdapter.create({
+        config: {},
+        agentDir: "/tmp/bedrock-proof-agent",
+        model: "amazon.titan-embed-text-v1",
+        remote: { baseUrl: url },
+      });
+      if (!created.provider) {
+        throw new Error("bedrock memory embedding adapter did not create a provider");
+      }
+      hangRole = true;
+      const first = created.provider.embedBatch(["first"], { signal: firstController.signal });
+      await roleStarted;
+      firstController.abort(new Error("first batch canceled"));
+      // Queued work starts as soon as the canceled batch rejects, while the SDK lookup is
+      // still settling the aborted request.
+      const second = created.provider.embedBatch(["second"]);
+      await expect(first).rejects.toThrow("first batch canceled");
+      const vectors = await Promise.race([
+        second,
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("queued batch reused the canceled lookup")), 2_000);
+        }),
+      ]);
+      expect(vectors).toHaveLength(1);
+      expect(vectors[0]).toHaveLength(3);
+      expect(signed).toHaveLength(1);
+      expect(signed[0]?.url).toContain("/invoke");
+      expect(roleRequests).toBeGreaterThanOrEqual(3);
+    });
+  });
+});
+
 it("keeps shared embedding credential recovery alive for another concurrent caller after one cancels", async () => {
   const { credentialsFile, configFile } = await awsFiles("bedrock-credential-embed-shared-");
   useAwsFiles(credentialsFile, configFile);
