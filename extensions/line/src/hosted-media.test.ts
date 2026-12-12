@@ -149,6 +149,8 @@ it.each([
       void handleHostedLineMediaRequest(req, res);
     },
     async (origin) => {
+      const fetchHostedMedia = (url: URL | string, method = "GET") =>
+        nativeFetch(url, { method, headers: { Connection: "close" } });
       for (const { messages } of requests) {
         expect(messages).toHaveLength(1);
         const message = messages[0]!;
@@ -157,7 +159,7 @@ it.each([
           expect(message.previewImageUrl).toBe(message.originalContentUrl);
         }
         const preview = new URL(message.previewImageUrl);
-        const previewResponse = await nativeFetch(origin + preview.pathname + preview.search);
+        const previewResponse = await fetchHostedMedia(origin + preview.pathname + preview.search);
         expect(previewResponse.status).toBe(200);
         expect(previewResponse.headers.get("content-type")).toMatch(/^image\/(jpeg|png)$/);
         const previewBytes = Buffer.from(await previewResponse.arrayBuffer());
@@ -166,15 +168,15 @@ it.each([
         const hosted = new URL(message.originalContentUrl);
         expect(hosted.origin).toBe("https://example.com");
         const url = new URL(origin + hosted.pathname + hosted.search);
-        expect((await nativeFetch(url, { method: "HEAD" })).status).toBe(200);
+        expect((await fetchHostedMedia(url, "HEAD")).status).toBe(200);
         for (let read = 0; read < 2; read++) {
-          const response = await nativeFetch(url);
+          const response = await fetchHostedMedia(url);
           expect(response.status).toBe(200);
           expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
         }
         const denied = new URL(url);
         denied.search = "?token=wrong";
-        expect((await nativeFetch(denied)).status).toBe(404);
+        expect((await fetchHostedMedia(denied)).status).toBe(404);
       }
       const discovery = lineMessageActions.describeMessageTool({ cfg });
       const contribution = Array.isArray(discovery?.schema)
@@ -199,7 +201,7 @@ it.each([
         originalContentUrl: "https://example.com/video.mp4",
       });
       const preview = new URL(video.previewImageUrl);
-      const response = await nativeFetch(new URL(origin + preview.pathname + preview.search));
+      const response = await fetchHostedMedia(new URL(origin + preview.pathname + preview.search));
       expect(response.status).toBe(200);
       const previewBytes = Buffer.from(await response.arrayBuffer());
       expect(previewBytes.length).toBeGreaterThan(0);
@@ -209,9 +211,9 @@ it.each([
       }
       const hosted = new URL(requests[0]!.messages[0]!.originalContentUrl);
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000 + 1);
-      expect((await nativeFetch(new URL(origin + hosted.pathname + hosted.search))).status).toBe(
-        404,
-      );
+      expect(
+        (await fetchHostedMedia(new URL(origin + hosted.pathname + hosted.search))).status,
+      ).toBe(404);
     },
   );
   const outside = path.join(root, "outside.png");
