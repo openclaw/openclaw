@@ -126,6 +126,10 @@ const refusalCauses = {
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   },
+  "automation-requester-source-required": {
+    why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
+    nextStep: "Open it on the Automations page and enable it again while signed in.",
+  },
   "automation-edit-sign-in": {
     why: "This chat can’t confirm the sign-in used to run it.",
     nextStep:

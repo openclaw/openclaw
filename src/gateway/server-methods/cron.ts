@@ -26,6 +26,7 @@ import {
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
+import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -337,8 +338,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         adoptPersonalOwner,
-        // A verified personal edit seals the policy it will save. Other callers still need
-        // the ownership checks below before the store may apply their requested policy.
         toolOptions: personalEdit ? toolOptions : undefined,
       });
       if (
@@ -384,6 +383,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
       if (refusal) {
         throw new TypeError(refusal);
+      }
+      if (!personalEdit && toolOptions) {
+        applyJobPatch(nextJob, definitionPatch, {
+          ...toolOptions,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+          cronConfig: cfg.cron,
+        });
       }
       return nextJob;
     };
@@ -463,16 +469,11 @@ export const cronHandlers: GatewayRequestHandlers = {
             resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||
             (!sealed &&
-              client?.internal?.authenticatedOperator === true &&
-              (nextJob.payload.kind === "script" || nextJob.trigger !== undefined) &&
               (patch.enabled === true ||
-                resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+                (nextJob.payload.kind === "script" || nextJob.trigger !== undefined
+                  ? resolveCronScriptCopyEditRevision(currentJob, nextJob)
+                  : operatorSourceExecutionRevision) !==
                   resolveCronOperatorExecutionRevision(currentJob))) ||
-            // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-            // The capture owner still validates the live direct-device authority.
-            (!sealed &&
-              patch.enabled === true &&
-              client?.internal?.authenticatedControlUi === true) ||
             (sourceBound &&
               (requiresStreamExec ||
                 patch.enabled === true ||
@@ -535,6 +536,13 @@ export const cronHandlers: GatewayRequestHandlers = {
             context,
           });
         }
+        if (
+          (operatorCapture.operatorSource || creatorScope) &&
+          operatorCapture.sourceConversation
+        ) {
+          nextJob.sourceConversation = operatorCapture.sourceConversation;
+          operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
+        }
       }
       assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
         { client, context, signal },
@@ -573,6 +581,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSourceCaptured || rescheduled
         ? { operatorSource, operatorSourceExecutionRevision }
+        : {}),
+      ...((operatorSource || creatorScope) && operatorCapture?.sourceConversation
+        ? { sourceConversation: operatorCapture.sourceConversation }
         : {}),
       // Only a source captured by this request reauthorizes a transferred job.
       ...(operatorSourceCaptured ? { operatorSourceCaptured: true } : {}),

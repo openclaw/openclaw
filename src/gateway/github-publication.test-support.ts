@@ -46,7 +46,6 @@ import {
 const mocks = vi.hoisted(() => ({
   matchesIdentity: vi.fn(),
   prepareIdentity: vi.fn(),
-  prepareRepositoryIntegration: vi.fn(),
   runCommand: vi.fn(),
   findWorktree: vi.fn(),
   readWorktree: vi.fn(),
@@ -245,7 +244,6 @@ export function createTestGitHubPublicationRuntime({
   ...params
 }: PublicationFixtureOptions<Parameters<typeof createRuntime>[0]>) {
   const runtime = createRuntime({
-    prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
     ...params,
     getCommittedRuntimeConfig,
   });
@@ -263,7 +261,6 @@ export function createTestGitHubPublicationCoordinator(
 ) {
   return withSystemRequesterFixture(
     createCoordinator({
-      prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
       ...params,
       getCommittedRuntimeConfig,
     }),
