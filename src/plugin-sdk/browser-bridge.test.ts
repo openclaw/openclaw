@@ -113,4 +113,21 @@ describe("browser bridge facade", () => {
       await expect(invoke()).rejects.toBe(failure);
     });
   }
+
+  it("stops an already-started bridge server even after plugin activation is no longer active", async () => {
+    const surface = createSurface();
+    loaders.async.mockResolvedValueOnce(surface);
+    const facade = await import("./browser-bridge.js");
+    const started = await facade.startBrowserBridgeServer(params);
+
+    loaders.async.mockRejectedValue(new Error("plugin runtime is not active"));
+    const transientFailure = new Error("transient close failure");
+    surface.stopBrowserBridgeServer.mockRejectedValueOnce(transientFailure);
+    await expect(facade.stopBrowserBridgeServer(started.server)).rejects.toBe(transientFailure);
+
+    await expect(facade.stopBrowserBridgeServer(started.server)).resolves.toBeUndefined();
+    expect(surface.stopBrowserBridgeServer).toHaveBeenCalledTimes(2);
+    expect(surface.stopBrowserBridgeServer).toHaveBeenLastCalledWith(started.server);
+    expect(loaders.async).toHaveBeenCalledOnce();
+  });
 });

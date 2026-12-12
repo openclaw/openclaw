@@ -44,3 +44,25 @@ export async function stopCachedBrowserBridgesForContainer(
     await stopCachedBrowserBridge(match[0], match[1], assertCurrent);
   }
 }
+
+/** Stop and remove every cached sandbox browser bridge without touching backing containers. */
+export async function stopAllCachedBrowserBridges(): Promise<void> {
+  const snapshot = [...BROWSER_BRIDGES];
+  if (snapshot.length === 0) {
+    return;
+  }
+  const results = await Promise.allSettled(
+    snapshot.map(([sessionKey, cached]) => stopCachedBrowserBridge(sessionKey, cached)),
+  );
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "Failed to stop cached sandbox browser bridges", {
+      cause: failures[0],
+    });
+  }
+}
