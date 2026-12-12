@@ -98,9 +98,6 @@ export async function handleNodeNotificationEvent(
     header += ` package=${packageName}`;
   }
   header += ")";
-  // Title and text come from other apps (messages, mail, push previews), so they reach the
-  // model inside the external-content boundary. The wrapper id is random per call, so
-  // duplicate detection keys on the unwrapped line.
   const message = change === "posted" ? [title, text].filter(Boolean).join(" - ") : "";
   const summary = message
     ? `${header}:\n${wrapExternalContent(message, { source: "device_notification" })}`
