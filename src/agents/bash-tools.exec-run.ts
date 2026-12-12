@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
-import { isTurnHandoffAbort } from "../../packages/agent-core/src/turn-interruption.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -63,6 +62,7 @@ import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import {
   createExecToolExecutionTimeoutResolver,
   resolveExecLifetime,
@@ -684,14 +684,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (yielded || run.session.backgrounded) {
           return;
         }
+        const reason: unknown = signal?.reason;
         if (
-          signal?.reason instanceof ToolInterruptedByUser ||
-          (allowBackground && isTurnHandoffAbort(signal))
+          reason instanceof ToolInterruptedByUser ||
+          (allowBackground && isAcceptedTurnHandoff(reason))
         ) {
           onYieldNow();
           return;
         }
-        const reason: unknown = signal?.reason;
         if (run.session.durable && isAgentRunRestartAbortReason(reason)) {
           // The launch already has a saved owner. End the invocation even before it yields.
           backgrounded.reject(reason);
