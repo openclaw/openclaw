@@ -58,8 +58,8 @@ export function registerAccessRequestSpawnCases(
       adapter: "native" as const,
       queued: false,
     })),
-    // Unconfigured models with no saved choice: the default follows the advertised programs.
-    ...(["default-red", "default-standard"] as const).map((selection) => ({
+    // Without a saved choice, even a Red-only catalog must never select Red implicitly.
+    ...(["default-red-only", "default-standard"] as const).map((selection) => ({
       runtimeName: "OpenClaw" as const,
       selection,
       outcome: "allowed" as const,
@@ -101,13 +101,13 @@ export function registerAccessRequestSpawnCases(
   it.each<(typeof cases)[number]>(cases)(
     "$adapter queued=$queued $selection child Access at final $runtimeName submission: $outcome",
     async ({ runtimeName, selection, outcome, adapter, queued }) => {
+      const defaulted = selection === "default-red-only" || selection === "default-standard";
       const program =
-        selection === "standard" || selection === "default-standard"
+        selection === "standard" || defaulted
           ? "standard"
           : selection === "explicit"
             ? "daybreak_blue"
             : "daybreak_red";
-      const defaulted = selection === "default-red" || selection === "default-standard";
       const actualScope = await vi.importActual<typeof agentScope>("../../agent-scope.js");
       const resolver = vi
         .spyOn(agentScope, "resolveSessionAgentIds")
@@ -154,7 +154,7 @@ export function registerAccessRequestSpawnCases(
         api: "openai-chatgpt-responses" as const,
         baseUrl: "https://chatgpt.com/backend-api/codex",
         id:
-          selection === "default-red"
+          selection === "default-red-only"
             ? "gpt-6-cyber"
             : selection === "default-standard"
               ? "gpt-6.2-sol"
@@ -212,7 +212,7 @@ export function registerAccessRequestSpawnCases(
                 cyber:
                   outcome === "unavailable"
                     ? ["standard" as const]
-                    : selection === "default-red"
+                    : selection === "default-red-only"
                       ? ["daybreak_red" as const]
                       : selection === "default-standard"
                         ? ["standard" as const, "daybreak_blue" as const]
