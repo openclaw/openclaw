@@ -1,5 +1,6 @@
 import {
   createAgentHarnessAttemptDeadlineController,
+  isAgentRunResumableRestartAbortReason,
   type AgentHarnessAttemptTimeout,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -52,6 +53,8 @@ class CodexAttemptState {
   lifecycleTerminalEmitted = false;
   nativeHookRelayLastRenewedAt = 0;
   activeAppServerTurnRequests = 0;
+  // A stopping Gateway ends its own waits (a pending approval is declined) before it aborts runs.
+  turnRequestEndedAtGatewayStop = false;
   activeLocalProjections = 0;
   projectionClosed = false;
   pendingTerminalDynamicToolRelease?: {
@@ -61,6 +64,30 @@ class CodexAttemptState {
   };
   terminalDynamicToolReleaseCheckScheduled = false;
   currentTurnHadNonTerminalDynamicToolResult = false;
+}
+
+/**
+ * A Gateway stop leaves a resumable turn in an app-server it did not start running, as a
+ * crash does; the next Gateway's restart input waits for it. Open requests to it end, and
+ * so do commands the Gateway admits itself, so such a turn is interrupted as before. The
+ * stop ends its own waits before it aborts runs, so a request it ended still counts.
+ */
+export function keepsCodexTurnAtGatewayStop(turn: {
+  abortReason: unknown;
+  transport: string;
+  workerHostedCloud?: boolean;
+  requiresProcessAdmission?: boolean;
+  openTurnRequests: number;
+  turnRequestEndedAtGatewayStop?: boolean;
+}): boolean {
+  return (
+    isAgentRunResumableRestartAbortReason(turn.abortReason) &&
+    turn.transport !== "stdio" &&
+    !turn.workerHostedCloud &&
+    !turn.requiresProcessAdmission &&
+    turn.openTurnRequests === 0 &&
+    !turn.turnRequestEndedAtGatewayStop
+  );
 }
 
 export function createCodexAttemptTurnState(resources: StartedCodexAttemptResources) {
@@ -95,6 +122,22 @@ export function createCodexAttemptTurnState(resources: StartedCodexAttemptResour
     steeringQueueRef.current?.cancel();
     deadlines.beginSettlement(Date.now());
     resolveCompletion();
+  };
+  const keepResumableRemoteTurn = (interrupt: () => void) => () => {
+    if (
+      keepsCodexTurnAtGatewayStop({
+        abortReason: runAbortController.signal.reason,
+        transport: connection.appServer.start.transport,
+        workerHostedCloud: connection.workerHostedCloud,
+        requiresProcessAdmission: resources.nativeProcessAuthority?.requiresProcessAdmission,
+        openTurnRequests: state.activeAppServerTurnRequests,
+        turnRequestEndedAtGatewayStop: state.turnRequestEndedAtGatewayStop,
+      })
+    ) {
+      completeTurn();
+    } else {
+      interrupt();
+    }
   };
   const interruptTurn = async (
     turnId: string,
@@ -242,6 +285,7 @@ export function createCodexAttemptTurnState(resources: StartedCodexAttemptResour
     steeringQueueRef,
     completeTurn,
     interruptTurn,
+    keepResumableRemoteTurn,
     noteProgress,
     deadlines,
   };

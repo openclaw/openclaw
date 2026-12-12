@@ -535,7 +535,7 @@ export async function prepareGatewayLifecycle(params: {
       {
         resolveGatewayContext: runtime.resolvePluginGatewayContext,
         preparePluginRegistryClose: () => pluginRuntime.prepareClose(),
-        persistRunningSessionsForRestart: async (signal, collectNotice) => {
+        persistRunningSessionsForRestart: async (signal, collectNotice, onMarked) => {
           const cfg = runtimeState.configReloader.getCommittedRuntimeConfig?.();
           // Input admission stays closed until this instance's config owner is prepared.
           if (!cfg) {
@@ -544,6 +544,7 @@ export async function prepareGatewayLifecycle(params: {
           await shutdownRuntime.sessionRestartResume.persistRunningSessionsForRestart({
             cfg,
             signal,
+            onMarked,
             ...(optsValue?.restartExpectedMs != null ? { collectNotice } : {}),
           });
         },
