@@ -438,7 +438,7 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
-    @Test @MainActor func overlappingPresentationCatalogReadsShareOnlyThePendingRequest() async throws {
+    @Test @MainActor func `overlapping presentation catalog reads share only the pending request`() async throws {
         let entered = AsyncTestGate()
         let release = AsyncTestGate()
         try await self.withSessionTransport(modelCatalog: {
@@ -486,7 +486,7 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
-    @Test @MainActor func invalidatedOrDifferentSessionCatalogReadsDoNotJoin() async throws {
+    @Test @MainActor func `invalidated or different session catalog reads do not join`() async throws {
         for changesSession in [false, true] {
             let entered = AsyncTestGate()
             let release = AsyncTestGate()
@@ -517,7 +517,7 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
-    @Test @MainActor func pullRequestRevisitsReuseReadsUntilSummaryOrOwnerChanges() async throws {
+    @Test @MainActor func `pull request revisits reuse reads until summary or owner changes`() async throws {
         try await self.withSessionTransport { transport, recorder in
             let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
             func pull(_ number: Int, state: String = "open") -> ChatActivityPullRequest {
@@ -881,7 +881,7 @@ struct IOSGatewayChatTransportTests {
         #expect(tools.first?.sessionDenied == true)
     }
 
-    @Test func connectorLabelsDistinguishPolicyFromDiscovery() {
+    @Test func `connector labels distinguish policy from discovery`() {
         func label(
             _ id: String? = nil, server: String = "docs", listed: Bool = false,
             auth: String? = nil, allowed: Bool = true, loaded: Bool = true) -> String
@@ -1114,6 +1114,47 @@ struct IOSGatewayChatTransportTests {
             #expect(request.params["worktree"]?.value as? Bool == true)
             #expect(request.params["worktreeBaseRef"]?.value as? String == "origin/release")
         }
+    }
+
+    @Test func `draft project creation sends the selected project and checkout without a group or path`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            try await transport.createDraftProjectSession(
+                key: "agent:reviewer:ios-draft",
+                agentID: "reviewer",
+                projectID: "sample-studio",
+                worktree: true)
+
+            let requests = await recorder.all()
+            let request = try #require(requests.first)
+            #expect(requests.count == 1)
+            #expect(request.method == "sessions.create")
+            #expect(request.params["key"]?.value as? String == "agent:reviewer:ios-draft")
+            #expect(request.params["agentId"]?.value as? String == "reviewer")
+            #expect(request.params["projectId"]?.value as? String == "sample-studio")
+            #expect(request.params["worktree"]?.value as? Bool == true)
+            #expect(request.params["category"] == nil)
+            #expect(request.params["cwd"] == nil)
+        }
+    }
+
+    @Test @MainActor
+    func `unavailable project creation never sends the draft in the agent workspace`() async throws {
+        let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        try #require(model.startNewChatDraft())
+        await model.bootstrapTask?.value
+        model.selectNewChatDraftProject(
+            OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
+            for: model.sessionKey)
+        model.input = "Keep this in the selected project"
+
+        let send = try #require(model.send())
+        await send.value
+
+        #expect(model.isNewChatDraft)
+        #expect(model.input == "Keep this in the selected project")
+        #expect(model.errorText?.contains("Couldn’t start a chat in this project.") == true)
+        #expect(model.messages.allSatisfy { $0.role != "user" })
     }
 
     @Test func `verbosity patches preserve set and clear values`() async throws {

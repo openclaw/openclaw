@@ -357,13 +357,34 @@ ChatPRReaderTransport {
         return try JSONDecoder().decode(OpenClawChatCreateSessionResponse.self, from: res)
     }
 
+    func createDraftProjectSession(
+        key: String,
+        agentID: String?,
+        projectID: String,
+        worktree: Bool?) async throws
+    {
+        guard let route = await self.currentSessionMutationRoute() else {
+            throw OpenClawChatTransportSendError.notDispatched
+        }
+        let request = self.createSessionRequest(
+            key: key,
+            label: nil,
+            agentID: agentID,
+            parentSessionKey: nil,
+            worktree: worktree,
+            worktreeBaseRef: nil,
+            projectID: projectID)
+        _ = try await self.requestSessionMutation(request, ifCurrentRoute: route)
+    }
+
     private func createSessionRequest(
         key: String,
         label: String?,
         agentID: String?,
         parentSessionKey: String?,
         worktree: Bool?,
-        worktreeBaseRef: String?) -> OpenClawChatGatewayRequest
+        worktreeBaseRef: String?,
+        projectID: String? = nil) -> OpenClawChatGatewayRequest
     {
         let target = self.sessionTarget(for: key, overrideAgentID: agentID)
         let parentTarget = parentSessionKey.map { self.sessionTarget(for: $0) }
@@ -378,7 +399,8 @@ ChatPRReaderTransport {
             label: label,
             parentSessionKey: parentTarget?.sessionKey,
             worktree: worktree,
-            worktreeBaseRef: worktreeBaseRef)
+            worktreeBaseRef: worktreeBaseRef,
+            projectID: projectID)
     }
 
     func listSessions(

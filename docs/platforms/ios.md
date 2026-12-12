@@ -51,6 +51,16 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 
 Open **Automations** in the sidebar to schedule a task for the selected agent. When the agent has none yet, the list offers a few examples, such as a morning briefing or a weekly review; tapping one opens **New automation** already filled in, and examples that need a tool the agent lacks are hidden. Describe what the agent should do, choose when it runs and the chat to run in, then tap **Create**; the Gateway names the automation from its prompt. Open an existing automation from this list, the agent profile, chat details, or an automation link in a chat to edit it, pause it, run it now, see its run history, or delete it. **Open in Dashboard** opens advanced settings for options such as delivery and event triggers.
 
+## Start a chat in a project
+
+Open **New Chat**, then tap **Choose project** to search the projects available
+on your Gateway. Choose **Current checkout** to work in the existing project
+folder or **New worktree** for a separate workspace, when offered. **Agent
+workspace** starts a chat without choosing a project.
+
+OpenClaw uses the selection when you send the first message. Chat groups in
+the sidebar organize conversations without changing where the agent works.
+
 ## Appearance
 
 Open **Settings → Device → Appearance** and choose **System**, **Light**, or

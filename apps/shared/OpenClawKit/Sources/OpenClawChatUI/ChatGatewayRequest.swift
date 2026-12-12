@@ -289,10 +289,12 @@ public enum OpenClawChatGatewayRequests {
         worktree: Bool?,
         worktreeBaseRef: String? = nil,
         category: String? = nil,
-        cwd: String? = nil) -> OpenClawChatGatewayRequest
+        cwd: String? = nil,
+        projectID: String? = nil) -> OpenClawChatGatewayRequest
     {
         var params = ["key": AnyCodable(key)]
         self.add(cwd, to: &params, key: "cwd")
+        self.add(projectID, to: &params, key: "projectId")
         self.add(category, to: &params, key: "category")
         self.add(agentID, to: &params, key: "agentId")
         self.add(label, to: &params, key: "label", trim: false)

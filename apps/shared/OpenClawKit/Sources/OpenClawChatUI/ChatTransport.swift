@@ -893,6 +893,11 @@ public protocol OpenClawChatTransport: Sendable {
         parentSessionKey: String?,
         worktree: Bool?,
         worktreeBaseRef: String?) async throws -> OpenClawChatCreateSessionResponse
+    func createDraftProjectSession(
+        key: String,
+        agentID: String?,
+        projectID: String,
+        worktree: Bool?) async throws
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload
@@ -1301,6 +1306,15 @@ extension OpenClawChatTransport {
             label: label,
             parentSessionKey: parentSessionKey,
             worktree: worktree)
+    }
+
+    public func createDraftProjectSession(
+        key _: String,
+        agentID _: String?,
+        projectID _: String,
+        worktree _: Bool?) async throws
+    {
+        throw Self.unsupportedOperation("Project selection not supported by this transport")
     }
 
     public func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
