@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginSessionActionRegistration } from "../../plugins/host-hooks.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -8,6 +8,7 @@ import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { GatewayMethodRegistry } from "../methods/registry.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { pluginHostHookHandlers } from "./plugin-host-hooks.js";
@@ -60,9 +61,14 @@ function dispatchSessionAction(
 }
 
 describe("plugins.sessionAction during a plugin reload", () => {
+  let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
+  beforeEach(async () => {
+    state = await createOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true });
+  });
   afterEach(async () => {
     vi.restoreAllMocks();
     await clearActivePluginRegistry();
+    await state.cleanup();
   });
 
   it.each(["success", "application-error", "dispatch-error"] as const)(

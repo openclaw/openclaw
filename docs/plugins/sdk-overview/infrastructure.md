@@ -107,9 +107,13 @@ Session-action `client.allowsAgent(agentId)` and `client.isSharedGateway()`
 return the facts captured when that request was admitted. Their signatures are
 unchanged, but they no longer re-evaluate role policy or the user roster during
 an action. Permission changes affect a fresh request; committed access loss
-stops existing work through its recorded owner. Before an effect, use the
-action's existing `client.assertCurrent()` for request lifetime and Stop rather
-than deriving access again.
+latches Stop on the recorded owner. Plugin-owned effects must still honor that
+lifetime: carry the action's existing `client.assertCurrent` into the plugin's
+principal or storage owner, compose it with data and lifetime fences, and invoke
+it immediately before protected effects or disclosures. Do not derive role or
+roster access again. If an operation requires this protection and the host does
+not supply the assertion, refuse before the effect rather than substitute a
+no-op.
 
 Use `api.registerWorkAccessPolicy<Facts>({ version: 1, bindLifetime })` when a
 plugin owns resource permissions and must stop work after a committed access
