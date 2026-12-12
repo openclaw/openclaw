@@ -248,11 +248,11 @@ it("keeps an accepted notice with a once watcher's running occurrence after a sc
   try {
     now = slot;
     const edited = await cron.update(job.id, {
-      schedule: { kind: "at", at: new Date(slot + 300_000).toISOString() },
+      schedule: { kind: "cron", expr: "5 * * * *", tz: "UTC", staggerMs: 0 },
     });
-    expect(await occurrenceNotices({ ...edited, trigger: undefined }, slot, true, adapter)).toEqual([
-      "Bring the umbrella",
-    ]);
+    expect(await occurrenceNotices({ ...edited, trigger: undefined }, slot, true, adapter)).toEqual(
+      ["Bring the umbrella"],
+    );
   } finally {
     clearCronJobActive(job.id, marker);
     cron.stop();
