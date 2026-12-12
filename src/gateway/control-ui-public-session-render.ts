@@ -130,7 +130,8 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   }
   function probeFailed(){
     if(!pending)return;
-    if(link)link.style.visibility="visible";
+    if(link)link.hidden=true;
+    pending.dataset.entryFailed="";
     pending.querySelector(".entry-status h1").textContent=t("accessFailed");
     pending.querySelector(".entry-status p").textContent=t("accessRetry");
   }
@@ -339,17 +340,15 @@ const PUBLIC_SESSION_SHELL_STYLES = `[data-public-session]{--frame-radius:var(--
 [data-public-unavailable] .entry-state{position:absolute;top:38%;left:50%;width:min(460px,calc(100% - 48px));transform:translateX(-50%);text-align:center}
 [data-public-unavailable] .entry-state h1{position:relative;margin:0;color:var(--entry-wordmark);font-size:22px;font-weight:600;line-height:28px;letter-spacing:-.01em;text-wrap:balance}
 [data-public-unavailable] .entry-state .intro{max-width:none;margin:6px 0 0;color:var(--entry-muted);font-size:14px;line-height:21px;text-wrap:pretty}
-.entry-actions{display:flex;align-items:center;justify-content:center;gap:8px;min-height:32px;margin-top:20px}[data-entry-pending] .entry-actions{display:none}[data-entry-pending]:has(.login[style*="visible"]) .entry-actions{display:flex}.entry-actions [data-public-reload]{display:none}[data-entry-pending] [data-public-reload]{display:inline-flex}
+.entry-actions{display:flex;align-items:center;justify-content:center;gap:8px;min-height:32px;margin-top:20px}[data-entry-pending] .entry-actions{display:none}[data-entry-failed] .entry-actions{display:flex}.entry-actions [data-public-reload]{display:none}[data-entry-pending] [data-public-reload]{display:inline-flex}
 [data-public-unavailable] .button{height:32px;padding:0 14px;border:0;border-radius:12px;font:inherit;font-size:13px;font-weight:500}[data-public-unavailable] .button span[aria-hidden]{display:none}
-[data-entry-pending]:has(.login[style*="visible"]) .login{background:color-mix(in srgb,var(--app-active-ink) 11%,var(--app-content));color:var(--app-active-ink)}[data-entry-pending]:has(.login[style*="visible"]) .login:hover{background:color-mix(in srgb,var(--app-active-ink) 15%,var(--app-content));color:var(--app-active-ink)}
 @media(min-width:1081px){[data-public-unavailable] .topbar{position:absolute;top:10px;inset-inline-end:16px;z-index:1;height:auto;padding:0}[data-public-unavailable] .brand{display:none}}
 @media(max-width:900px){[data-public-unavailable] .topbar{height:56px;padding:0 12px}[data-public-unavailable] .entry-state{top:36%;left:24px;right:24px;width:auto;transform:none}[data-public-unavailable] .entry-state h1{font-size:20px;line-height:26px}}
 @media(max-width:900px),(pointer:coarse){[data-public-unavailable] .button{height:36px;padding:0 16px;border-radius:13px;font-size:14px}}
 ${openClawMascotStyles({
   // Keep the same mascot through the access check; settled, it looks down at the action.
-  busy: "[data-entry-pending] .mascot",
-  error:
-    '[data-public-unavailable]:is(:not([data-entry-pending]),:has(.login[style*="visible"])) .mascot',
+  busy: "[data-entry-pending]:not([data-entry-failed]) .mascot",
+  error: "[data-public-unavailable]:is(:not([data-entry-pending]),[data-entry-failed]) .mascot",
   phone: "@media(max-width:900px)",
 })}`;
 

@@ -143,25 +143,36 @@ describe("public reader operator handoff", () => {
     expect(frame!.style.height).toBe("8000px");
     expect(other!.style.height).toBe("500px");
   });
-  it.each(["network", "server"])("does not present %s failures as denied access", async (kind) => {
-    const probe = createDeferred<{ status: number }>();
-    const f = openReader({ probe: probe.promise });
-    if (kind === "server") {
-      probe.resolve({ status: 503 });
-    } else {
-      probe.reject(new Error(kind));
-    }
-    await probe.promise.catch(() => {});
-    await Promise.resolve();
-    expect(f.document.querySelector("main")!.hasAttribute("data-entry-pending")).toBe(true);
-    expect(f.document.querySelector(".entry-status")?.textContent).toContain(
-      "Could not check access",
-    );
-    expect(f.document.querySelector(".entry-status")?.textContent).toContain("reload or log in");
-    expect(f.document.title).not.toContain("unavailable");
-    expect(f.loginVisibility()).toBe("visible");
-    expect(f.replace).not.toHaveBeenCalled();
-  });
+  it.each(["network", "server"])(
+    "offers reload instead of login after %s failures",
+    async (kind) => {
+      const probe = createDeferred<{ status: number }>();
+      const f = openReader({ probe: probe.promise });
+      if (kind === "server") {
+        probe.resolve({ status: 503 });
+      } else {
+        probe.reject(new Error(kind));
+      }
+      await probe.promise.catch(() => {});
+      await Promise.resolve();
+      expect(f.document.querySelector("main")!.hasAttribute("data-entry-pending")).toBe(true);
+      expect(f.document.querySelector(".entry-status")?.textContent).toContain(
+        "Could not check access",
+      );
+      expect(f.document.querySelector(".entry-status")?.textContent).toContain(
+        "reload to try again",
+      );
+      expect(f.document.title).not.toContain("unavailable");
+      expect(f.loginVisibility()).toBe("hidden");
+      expect(f.window.getComputedStyle(f.document.querySelector(".entry-actions")!).display).toBe(
+        "flex",
+      );
+      expect(
+        f.window.getComputedStyle(f.document.querySelector("[data-public-reload]")!).display,
+      ).not.toBe("none");
+      expect(f.replace).not.toHaveBeenCalled();
+    },
+  );
 
   it("leaves a public transcript readable while the optional handoff is pending", () => {
     const probe = createDeferred<{ status: number }>();
