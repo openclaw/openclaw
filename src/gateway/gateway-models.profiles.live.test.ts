@@ -3706,6 +3706,7 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
+  channel?: "webchat";
   toolOnlyResultMarkers?: readonly [string, string];
   attachments?: Array<{
     mimeType: string;
@@ -3723,7 +3724,7 @@ async function requestGatewayAgentText(params: {
       message: params.message,
       thinking: params.thinkingLevel,
       // A chat turn can explicitly finish silently; an unrouted command owes a visible result.
-      channel: toolOnlyResultMarkers ? "webchat" : undefined,
+      channel: params.channel,
       deliver: false,
       timeout: Math.ceil(GATEWAY_LIVE_AGENT_RUN_TIMEOUT_MS / 1_000),
       attachments: params.attachments,
@@ -3760,7 +3761,14 @@ async function requestGatewayAgentText(params: {
       hasLiveToolResultMarkers(turn, toolOnlyResultMarkers),
       `${params.context}: expected a successful tool result with both file markers in this turn`,
     ).toBe(true);
-    return sessionAssistantEntriesForLiveProbe(turn, params.modelKey).at(-1)?.text ?? "";
+    const assistantEntries = sessionAssistantEntriesForLiveProbe(turn, params.modelKey);
+    expect(
+      assistantEntries.some(({ text }) =>
+        toolOnlyResultMarkers.some((marker) => text.includes(marker)),
+      ),
+      params.context + ": file markers must stay in the tool result, not assistant text",
+    ).toBe(false);
+    return assistantEntries.at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -5542,6 +5550,18 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
               ) {
                 phase = "tool-only";
                 logProgress(`${progressLabel}: tool-only regression`);
+                const toolOnlySession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: params.label + ":tool-only",
+                  modelIndex: index,
+                  modelKey,
+                  ...(strictUltraProof ? { thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT } : {}),
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(toolOnlySession.method, toolOnlySession.request),
+                  progressLabel + ": tool-only " + toolOnlySession.method,
+                );
                 const toolOnlyPath = path.join(
                   workspaceDir,
                   `.openclaw-live-tool-only-${index + 1}-${attempt + 1}.txt`,
@@ -5555,7 +5575,8 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 const runId2 = randomUUID();
                 const firstText = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
                   message:
@@ -5577,7 +5598,8 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 phase = "tool-only-followup";
                 const reply = await requestGatewayAgentText({
                   client,
-                  sessionKey,
+                  sessionKey: toolOnlySession.key,
+                  channel: "webchat",
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
                   message:
