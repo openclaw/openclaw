@@ -442,6 +442,7 @@ async function consultRealtimeVoiceAgentInternal(
     "Realtime voice agent consult interrupted by a session lifecycle change.",
   );
   const sessionWorkAdmission = await beginSessionEffect({
+    producer: "talk-consult",
     agentId,
     scope: storePath,
     identities: [params.sessionKey, initialSessionEntry?.sessionId],

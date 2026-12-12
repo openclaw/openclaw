@@ -246,7 +246,12 @@ export async function prepareGatewayClose(
       }),
     );
     // Start the join immediately, alongside the remaining shutdown hooks.
-    void shutdownStep("session-admissions", () => admissions.released, admissions.inspectPending);
+    void shutdownStep(
+      "session-admissions",
+      () => admissions.released,
+      admissions.inspectPending,
+      admissions.inspectDetails,
+    );
     return admissions.failure;
   };
 

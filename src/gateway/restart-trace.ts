@@ -8,8 +8,10 @@ const RESTART_TRACE_HANDOFF_LAST_AT_ENV = "OPENCLAW_GATEWAY_RESTART_TRACE_LAST_A
 const RESTART_TRACE_HANDOFF_MAX_AGE_MS = 10 * 60_000;
 const CLOSE_STEP_SLOW_MS = 1_000;
 const CLOSE_PENDING_REPORT_MS = 5_000;
+const CLOSE_PENDING_DETAILS_MS = 10_000;
 const MAX_PENDING_CLOSE_STEPS = 8;
 const MAX_PENDING_CLOSE_METRICS = 8;
+const PERIODIC_MAINTENANCE_STEP = "restart.close.periodic-maintenance";
 
 type RestartTraceMetricValue = boolean | number | string | null | undefined;
 type RestartTraceMetrics =
@@ -23,10 +25,12 @@ type GatewayRestartTraceHandoff = {
 let startedAt = 0;
 let lastAt = 0;
 let active = false;
+type CloseStepDetails = () => Readonly<Record<string, unknown>>;
 const pendingCloseSteps = new Set<{
   name: string;
   startedAt: number;
   metrics?: () => RestartTraceMetrics | undefined;
+  details?: CloseStepDetails;
 }>();
 let pendingCloseCount = 0;
 let pendingCloseTimer: ReturnType<typeof setInterval> | undefined;
@@ -138,8 +142,16 @@ export async function measureGatewayCloseStep<T>(
   name: string,
   run: () => Promise<T> | T,
   metrics?: RestartTraceMetrics | (() => RestartTraceMetrics | undefined),
+  details?: CloseStepDetails,
 ): Promise<T> {
-  return await measureGatewayTraceSpan(formatMetricValue(name) ?? "unnamed", run, metrics, true);
+  return await measureGatewayTraceSpan(
+    formatMetricValue(name) ?? "unnamed",
+    run,
+    metrics,
+    true,
+    false,
+    details,
+  );
 }
 
 /** A bounded snapshot for the process deadline; overlapping joins retain separate identities. */
@@ -176,12 +188,20 @@ export function formatGatewayPendingCloseSteps(): string {
   return entries.join(", ") || "none";
 }
 
+export function measureGatewayPeriodicMaintenanceChild<T>(
+  name: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  return measureGatewayRestartTrace(`${PERIODIC_MAINTENANCE_STEP}.${name}`, run, undefined, true);
+}
+
 async function measureGatewayTraceSpan<T>(
   name: string,
   run: () => Promise<T> | T,
   metrics: RestartTraceMetrics | (() => RestartTraceMetrics | undefined) | undefined,
   closeStep: boolean,
   trackPending = false,
+  details?: CloseStepDetails,
 ): Promise<T> {
   const trace = isGatewayRestartTraceActive();
   if (!trace && !closeStep && !trackPending) {
@@ -193,6 +213,7 @@ async function measureGatewayTraceSpan<T>(
       ? {
           name: formatMetricValue(name) ?? "unnamed",
           startedAt: before,
+          details,
           ...(typeof metrics === "function" ? { metrics } : {}),
         }
       : undefined;
@@ -206,6 +227,27 @@ async function measureGatewayTraceSpan<T>(
         restartTraceLog.info(
           `shutdown pending: count=${pendingCloseSteps.size} ${formatGatewayPendingCloseSteps()}`,
         );
+        const now = nowMs();
+        const prefix = `${PERIODIC_MAINTENANCE_STEP}.`;
+        const maintenance = [...pendingCloseSteps].filter((step) => step.name.startsWith(prefix));
+        if (maintenance.some((step) => now - step.startedAt >= CLOSE_PENDING_DETAILS_MS)) {
+          const children = maintenance.map((step) => step.name.slice(prefix.length));
+          restartTraceLog.info(
+            `shutdown pending details: ${PERIODIC_MAINTENANCE_STEP} ${JSON.stringify({ children })}`,
+          );
+        }
+        for (const step of pendingCloseSteps) {
+          if (!step.details || now - step.startedAt < CLOSE_PENDING_DETAILS_MS) {
+            continue;
+          }
+          try {
+            restartTraceLog.info(
+              `shutdown pending details: ${step.name} ${JSON.stringify(step.details())}`,
+            );
+          } catch {
+            restartTraceLog.info(`shutdown pending details unavailable: ${step.name}`);
+          }
+        }
       }, CLOSE_PENDING_REPORT_MS);
       pendingCloseTimer.unref();
     }

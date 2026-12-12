@@ -474,7 +474,32 @@ export type SessionEffectRef = {
   readonly released: Promise<void>;
   run: <T>(run: () => Promise<T>) => Promise<T>;
 };
+export type SessionEffectProducer =
+  | "agent-command"
+  | "agent-rpc"
+  | "agent-session-maintenance"
+  | "chat-inject"
+  | "chat-send"
+  | "cron-session"
+  | "embedded-session-bootstrap"
+  | "plugin-agent"
+  | "reply-turn"
+  | "session-create"
+  | "session-delivery-queue"
+  | "session-tool"
+  | "talk-consult"
+  | "terminal-open"
+  | "worker-placement";
+export type SessionEffectAwait =
+  | "reply-actor-release"
+  | "reply-database-release"
+  | "reply-session-handoff"
+  | "chat-terminal-persistence";
+
 export type Effect = {
+  producer?: SessionEffectProducer;
+  inspectCallbacks: () => { activeCallbacks: number; releaseRequested: boolean };
+  inspectAwaitedOperation?: () => SessionEffectAwait | undefined;
   admissionTransitions?: Map<
     object,
     (transition: SessionAdmissionTransition, isActive: SessionEffectRef["isActive"]) => void

@@ -142,6 +142,50 @@ export function captureGatewaySessionWorkAdmissionInterruption(
         }
       });
       return {
+        describePending: () => {
+          const groups = new Map<
+            string,
+            {
+              producer: NonNullable<Effect["producer"]> | "unknown";
+              operation: string;
+              activeCallbacks: number;
+              effects: number;
+              settling: boolean;
+              releaseRequested: boolean;
+            }
+          >();
+          for (const effect of effects) {
+            if (effect.phase === "released") {
+              continue;
+            }
+            const producer = effect.producer ?? "unknown";
+            const { activeCallbacks, releaseRequested } = effect.inspectCallbacks();
+            const settling = effect.isSettling?.() === true;
+            const replyPhase = effect.ref.operation?.phase;
+            const sourcePhase = effect.sourceInput?.phase;
+            const operation =
+              effect.inspectAwaitedOperation?.() ??
+              (replyPhase
+                ? `reply:${replyPhase}`
+                : sourcePhase
+                  ? `input:${sourcePhase}`
+                  : activeCallbacks > 0
+                    ? `callback:${effect.diagnostic?.phase ?? effect.phase}`
+                    : "owner-release");
+            const key = `${producer}/${operation}/${activeCallbacks}/${settling}/${releaseRequested}`;
+            const group = groups.get(key) ?? {
+              producer,
+              operation,
+              activeCallbacks,
+              effects: 0,
+              settling,
+              releaseRequested,
+            };
+            group.effects++;
+            groups.set(key, group);
+          }
+          return [...groups.values()];
+        },
         inspectPending: () => {
           const pending = effects.filter((effect) => effect.phase !== "released");
           const first = pending[0];

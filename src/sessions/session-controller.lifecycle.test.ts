@@ -8,6 +8,7 @@ import {
   controllerTarget,
 } from "./controller-core.test-support.js";
 import { withSessionTurn as rawTurn } from "./session-controller.admission.js";
+import { captureGatewaySessionWorkAdmissionInterruption } from "./session-controller.lifecycle-work.js";
 import {
   beginSessionEffect as rawEffect,
   bindSessionControllerTarget as bindTarget,
@@ -227,6 +228,43 @@ it("captures unbound Gateway work by its source owner, not the stack that wakes 
       expect(captureGatewayWork(gatewayB).isActive(query)).toBe(true);
     }),
   );
+});
+
+it("groups live restart effects by producer, awaited operation, and active callback count", async () => {
+  const resolver = () => undefined;
+  const makeEffect = (name: string) =>
+    beginEffect({
+      target: targetFixture(name),
+      resolveGatewayContext: resolver,
+      producer: "reply-turn",
+      inspectAwaitedOperation: () => "reply-database-release",
+      isSettling: () => true,
+    });
+  const first = await makeEffect("private-first");
+  const second = await makeEffect("private-second");
+  const active = await makeEffect("private-active");
+  const callback = pause();
+  const pending = track(active.run(callback.run));
+  await callback.started;
+  active.release();
+  const interrupted = captureGatewaySessionWorkAdmissionInterruption(resolver).interrupt(
+    new Error("Gateway restarting"),
+  );
+  const expected = {
+    producer: "reply-turn",
+    operation: "reply-database-release",
+    settling: true,
+  };
+  expect(interrupted.describePending()).toEqual([
+    { ...expected, effects: 2, activeCallbacks: 0, releaseRequested: false },
+    { ...expected, effects: 1, activeCallbacks: 1, releaseRequested: true },
+  ]);
+  first.release();
+  second.release();
+  callback.finish();
+  await pending;
+  await interrupted.released;
+  expect(interrupted.describePending()).toEqual([]);
 });
 
 it.each(["reset", "compaction"] as const)(
