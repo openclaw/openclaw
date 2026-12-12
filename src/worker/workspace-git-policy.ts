@@ -63,6 +63,27 @@ try {
   process.exitCode = result.status ?? 1;
 } finally { view.close(); }`;
 
+export const NODE_WORKSPACE_GIT_INSPECTION_COMMAND = "openclaw-internal-workspace-git-inspect";
+
+export function parseNodeWorkerGitInspectionCommand(
+  argv: readonly string[],
+): { root: string; baseCommit: string; operation: "head" | "staged" } | undefined {
+  if (argv[0] !== NODE_WORKSPACE_GIT_INSPECTION_COMMAND) {
+    return undefined;
+  }
+  const [, root, baseCommit, operation] = argv;
+  if (
+    argv.length !== 4 ||
+    !root ||
+    !baseCommit ||
+    !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(baseCommit) ||
+    (operation !== "head" && operation !== "staged")
+  ) {
+    throw new Error("INVALID_REQUEST: invalid workspace Git inspection");
+  }
+  return { root, baseCommit, operation };
+}
+
 export function workerGitInspectionArgv(
   root: string,
   baseCommit: string,
@@ -81,7 +102,8 @@ export function isWorkerGitInspectionCommand(argv: readonly string[]): boolean {
 }
 
 /** Refreshing an active checkout must never lend its mutable config the GitHub credential. */
-export const AUTHENTICATED_REF_REFRESH_JS = String.raw`const fs = require("node:fs");
+function authenticatedRefRefreshScript(privateGitDirectory: boolean): string {
+  return String.raw`const fs = require("node:fs");
 const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const { origin, token, baseCommit } = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -102,7 +124,11 @@ try {
   ])} : ${JSON.stringify(gitMaintenanceEnvironment())});
   const result = spawnSync("git", ["fetch", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head",
     "--no-recurse-submodules", "--", origin, "+refs/heads/main:refs/remotes/origin/main"],
-    { cwd: env.GIT_COMMON_DIR, env, stdio: ["ignore", "inherit", "inherit"] });
+    { ${privateGitDirectory ? "cwd: env.GIT_COMMON_DIR, " : ""}env, stdio: ["ignore", "inherit", "inherit"] });
   if (result.error) console.error((result.error.code ? result.error.code + ": " : "") + result.error.message);
   process.exitCode = result.status ?? 1;
 } finally { view.close(); }`;
+}
+
+export const AUTHENTICATED_REF_REFRESH_JS = authenticatedRefRefreshScript(false);
+export const AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS = authenticatedRefRefreshScript(true);

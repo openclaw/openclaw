@@ -36,8 +36,11 @@ import {
   runPreparedRepositoryBinding,
 } from "../worker/prepared-repository-binding.js";
 import {
+  AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS,
   AUTHENTICATED_REF_REFRESH_JS,
   isWorkerGitInspectionCommand,
+  parseNodeWorkerGitInspectionCommand,
+  workerGitInspectionArgv,
 } from "../worker/workspace-git-policy.js";
 import {
   withNodeWorkerFilesystemCommands,
@@ -293,14 +296,32 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
   quiescence: NodeWorkerWorkspaceQuiescence;
 }): Promise<NodeWorkerWorkspaceExecResult> {
   const { input, workspaceDir, homeDir, env, isolation, signal, timeoutMs } = params;
-  const trustedGitOperation =
-    (input.argv.length === 3 &&
-      input.argv[0] === "node" &&
-      input.argv[1] === "-e" &&
-      input.argv[2] === AUTHENTICATED_REF_REFRESH_JS) ||
-    isWorkerGitInspectionCommand(input.argv);
+  const trustedGitRefresh =
+    input.argv.length === 3 &&
+    input.argv[0] === "node" &&
+    input.argv[1] === "-e" &&
+    input.argv[2] === AUTHENTICATED_REF_REFRESH_JS;
+  const inspection = parseNodeWorkerGitInspectionCommand(input.argv);
+  if (
+    inspection &&
+    (inspection.root !== workspaceDir || input.process || input.input !== undefined)
+  ) {
+    throw new Error("INVALID_REQUEST: workspace Git inspection does not match its owner");
+  }
+  const trustedArgv = trustedGitRefresh
+    ? [process.execPath, "-e", AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS]
+    : inspection
+      ? [
+          process.execPath,
+          ...workerGitInspectionArgv(
+            inspection.root,
+            inspection.baseCommit,
+            inspection.operation,
+          ).slice(1),
+        ]
+      : undefined;
   const commandEnv = workspaceCommandEnv(homeDir, env);
-  if (trustedGitOperation) {
+  if (trustedArgv) {
     commandEnv.PATH = env.PATH;
   }
   if (input.quiescence) {
@@ -411,10 +432,8 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
   }
   const output = await params.processes.execute({
-    input: trustedGitOperation
-      ? { ...input, argv: [process.execPath, ...input.argv.slice(1)] }
-      : input,
-    ...(trustedGitOperation ? { temporaryHome: true as const } : {}),
+    input: trustedArgv ? { ...input, argv: trustedArgv } : input,
+    ...(trustedArgv ? { temporaryHome: true as const } : {}),
     assertCurrent: params.assertCurrent,
     workspaceDir,
     env: commandEnv,

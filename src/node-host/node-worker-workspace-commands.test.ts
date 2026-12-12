@@ -1,13 +1,86 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { workerGitInspectionArgv } from "../worker/workspace-git-policy.js";
+import {
+  AUTHENTICATED_REF_REFRESH_JS,
+  NODE_WORKSPACE_GIT_INSPECTION_COMMAND,
+  workerGitInspectionArgv,
+} from "../worker/workspace-git-policy.js";
 import { runWorkspaceCommand } from "./node-worker-workspace-commands.js";
+import { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("preserves the shipped refresh command identity", () => {
+  expect(createHash("sha256").update(AUTHENTICATED_REF_REFRESH_JS).digest("hex")).toBe(
+    "9635c036c565dff6e31dae6fa193319be82fa20b4cc253ff6b4a0f899e20881a",
+  );
+});
+
+it("executes negotiated inspection with the node-owned runtime", async () => {
+  const host = tempDirs.make("workspace-owned-inspection-");
+  const runtime = new NodeWorkerWorkspaceRuntime({
+    root: path.join(host, "state"),
+    env: { ...process.env, HOME: host },
+  });
+  const identity = {
+    gatewayNamespace: "gateway",
+    environmentId: "environment",
+    sessionId: "session",
+    generation: 1,
+  };
+  const setup = await runtime.exec({
+    ...identity,
+    argv: [path.basename(process.execPath), "-e", "process.stdout.write(process.env.HOME)"],
+  });
+  expect(setup.code, setup.stderr).toBe(0);
+  const root = setup.workspaceDir;
+  const homeDir = setup.stdout;
+  const git = (args: string[]) =>
+    runWorkspaceCommand({
+      workspaceDir: root,
+      homeDir,
+      argv: [
+        "git",
+        "-c",
+        "user.name=Inspection",
+        "-c",
+        "user.email=inspection@test.invalid",
+        ...args,
+      ],
+    });
+  await git(["init", "--quiet"]);
+  await git(["commit", "--allow-empty", "--quiet", "-m", "base"]);
+  const base = (await git(["rev-parse", "HEAD"])).trim();
+  if (process.platform === "win32") {
+    await fs.copyFile(process.execPath, path.join(root, "git.exe"));
+    await fs.copyFile(process.execPath, path.join(root, "node.exe"));
+  } else {
+    const bin = path.join(homeDir, ".local", "bin");
+    await fs.mkdir(bin, { recursive: true });
+    for (const name of ["git", "node"]) {
+      await fs.writeFile(path.join(bin, name), "#!/bin/sh\nexit 86\n", { mode: 0o700 });
+    }
+  }
+  for (const operation of ["head", "staged"] as const) {
+    const result = await runtime.exec({
+      ...identity,
+      argv: [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, root, base, operation],
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(operation === "head" ? base : "");
+  }
+  await expect(
+    runtime.exec({
+      ...identity,
+      argv: [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, host, base, "head"],
+    }),
+  ).rejects.toThrow("does not match its owner");
+});
 
 it("does not resolve inspection Git from the worker checkout", async () => {
   const root = tempDirs.make("workspace-git-executable-");
