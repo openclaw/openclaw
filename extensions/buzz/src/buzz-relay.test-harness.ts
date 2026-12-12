@@ -300,6 +300,8 @@ export async function createBuzzRelayFixture() {
     roomId,
     received,
     requests,
+    hasSubscription: (id: string) =>
+      [...sessions.values()].some((session) => session.subscriptions.has(id)),
     events,
     authenticatedSessions: () => authenticatedSessions,
     pauseNextMembershipQuery: () => {

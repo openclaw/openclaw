@@ -67,7 +67,7 @@ export async function queryBuzzDirectoryRooms(params: {
   relayPublicKey: string;
   state: BuzzDirectoryState;
   channelIds: string[];
-  onRoomChanged?: () => void;
+  onRoomChanged?: (channelId: string) => void;
   onTimeout?: (error: Error) => void;
   signal?: AbortSignal;
 }): Promise<void> {
@@ -81,11 +81,12 @@ export async function queryBuzzDirectoryRooms(params: {
         limit: roomIds.length,
       },
       onEvent: (event) => {
-        if (
-          event.pubkey.toLowerCase() === params.relayPublicKey &&
-          params.state.applyRoomEvent(event)
-        ) {
-          params.onRoomChanged?.();
+        if (event.pubkey.toLowerCase() !== params.relayPublicKey) {
+          return;
+        }
+        const channelId = params.state.applyRoomEvent(event);
+        if (channelId) {
+          params.onRoomChanged?.(channelId);
         }
       },
       onTimeout: params.onTimeout,
@@ -98,11 +99,10 @@ export function startBuzzDirectoryRelay(params: {
   relay: Relay;
   relayPublicKey: string;
   state: BuzzDirectoryState;
-  subscribedRoomIds: ReadonlySet<string>;
   signal?: AbortSignal;
   onError?: (error: Error) => void;
   onFatalError?: (error: Error) => void;
-  onRoomChanged?: () => void;
+  onRoomChanged?: (channelId: string) => void;
 }) {
   let closed = false;
   let profileSubscriptions: BuzzSubscription[] = [];
@@ -201,18 +201,6 @@ export function startBuzzDirectoryRelay(params: {
           onTimeout: reportFatalError,
           signal: params.signal,
         });
-        const changedRoomId = nextRoomIds.find(
-          (channelId) =>
-            params.subscribedRoomIds.has(channelId) === params.state.isRoomArchived(channelId),
-        );
-        if (changedRoomId) {
-          reportFatalError(
-            new Error(
-              `Buzz room ${changedRoomId} archive status changed; rebuilding subscriptions`,
-            ),
-          );
-          return;
-        }
       }
     })().finally(() => {
       refreshInFlight = undefined;
