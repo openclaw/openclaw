@@ -2,19 +2,30 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveEffectiveMessagesConfig } from "../../agents/identity.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../../channels/message/reply-transform.js";
+import type { MessageReceipt } from "../../channels/message/types.js";
 import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
 import { runAdmittingGatewayDelivery } from "../../channels/turn/admitting-gateway-delivery.js";
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { findPlatformMessageRejectedError } from "../../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isOutboundDeliveryError,
   isPlatformMessageNotDispatchedError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
+import {
+  mediaResultsByOutcome,
+  type RoutedDeliveryEvidence,
+} from "../../infra/outbound/delivery-media-results.js";
+import {
+  resolveDeliveryPlacementEvidence,
+  type DeliveryPlacementEvidence,
+} from "../../infra/outbound/delivery-placement-evidence.js";
 import {
   createStructuredOutboundPayloadPlan,
   resolveOutboundPayloadMirrorText,
@@ -23,12 +34,14 @@ import {
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
+import type { FinalDelivery } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
@@ -103,6 +116,7 @@ type RouteReplyParams = {
   /** Private producer authority revalidated at the final outbound adapter handoff. */
   assertCurrent?: () => void;
   beforeDeliver?: () => Promise<void>;
+  onFinalDelivery?: (delivery: FinalDelivery) => void;
 };
 
 type RouteReplyResult = {
@@ -199,12 +213,19 @@ async function routeReplyOperation(
   assertGatewayCurrent?: () => void,
 ): Promise<RouteReplyResult> {
   const { channel, to, accountId, threadId, cfg, abortSignal } = params;
-  const suppress = (reason?: "suppressed" | "channel_transform"): RouteReplyResult => ({
-    ok: true,
-    delivered: false,
-    ...(reason ? { suppressed: true } : {}),
-    ...(reason === "channel_transform" ? { reason } : {}),
-  });
+  const suppress = (
+    reason?: "suppressed" | "channel_transform" | "adapter_returned_no_send",
+  ): RouteReplyResult => {
+    if (reason && reason !== "adapter_returned_no_send") {
+      params.onFinalDelivery?.({ status: "rejected" });
+    }
+    return {
+      ok: true,
+      delivered: false,
+      ...(reason ? { suppressed: true } : {}),
+      ...(reason === "channel_transform" ? { reason } : {}),
+    };
+  };
   const payload = operation.kind === "raw" ? operation.payload : operation.plan.payload;
   if (operation.kind === "raw" && shouldSuppressReasoningPayload(payload)) {
     return suppress("suppressed");
@@ -343,6 +364,54 @@ async function routeReplyOperation(
     replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
+  let evidence: RoutedDeliveryEvidence | undefined;
+  const intended = { channel: channelId, to, accountId, threadId: resolvedThreadId ?? undefined };
+  const placed = (placement: DeliveryPlacementEvidence) =>
+    resolveDeliveryPlacementEvidence(placement, intended) ? intended : undefined;
+  const receiptRoute = (receipt?: MessageReceipt) => {
+    const recipients = listMessageReceiptSourceTargets(receipt);
+    const thread = receipt?.threadId ?? resolvedThreadId ?? undefined;
+    if (
+      recipients.length <= 1 &&
+      !receipt?.parts.some(
+        (part) => part.threadId !== undefined && part.threadId !== String(thread),
+      )
+    ) {
+      return { channel: channelId, to: recipients[0] ?? to, accountId, threadId: thread };
+    }
+    return undefined;
+  };
+  const reportFinalDelivery = (status: "confirmed" | "pending", receipt?: MessageReceipt) => {
+    if (!params.onFinalDelivery) {
+      return;
+    }
+    if (evidence?.media?.length && evidence.files) {
+      const physical = evidence.media.map((part) =>
+        part && part !== "rejected" ? placed(part) : part,
+      );
+      const files = evidence.files.map(normalizeMediaReferenceForComparison);
+      const original = operation.kind === "prepared" ? operation.plan.parts.mediaUrls : mediaUrls;
+      const mediaRoutes = original.map((url) => {
+        const index = files.indexOf(normalizeMediaReferenceForComparison(url));
+        if (index < 0) {
+          return "rejected" as const;
+        }
+        files[index] = "";
+        return physical[index];
+      });
+      params.onFinalDelivery({
+        status,
+        route: evidence.caption === "missing" ? undefined : (evidence.caption ?? physical[0]),
+        mediaRoutes,
+      });
+      return;
+    }
+    const route = evidence ? placed(evidence.placement) : receiptRoute(receipt);
+    if (route) {
+      params.onFinalDelivery({ status, route, ...(evidence?.textOnly ? { mediaRoutes: [] } : {}) });
+    }
+  };
+
   try {
     // Keep outbound plumbing off the import path until a send is needed.
     const {
@@ -408,6 +477,14 @@ async function routeReplyOperation(
             durability: "required" as const,
           }
         : {}),
+      onPayloadDeliveryOutcome: params.onFinalDelivery
+        ? (outcome) => {
+            evidence = mediaResultsByOutcome.get(outcome);
+            if (!evidence && outcome.status === "sent" && outcome.reportedPlacement) {
+              evidence = { placement: outcome.reportedPlacement };
+            }
+          }
+        : undefined,
       onDeliveredPayload: deliveredPayloads
         ? (delivered: NormalizedOutboundPayload) => deliveredPayloads.push(delivered)
         : undefined,
@@ -449,18 +526,28 @@ async function routeReplyOperation(
       const delivery = summarizeVisibleRouteReplyDelivery(
         send.status === "failed" ? [] : send.results,
       );
+      const ambiguous = durableMessageBatchMayHaveReachedRecipient(send);
+      const queueCustody = isOutboundDeliveryError(send.error)
+        ? send.error.queueCustody
+        : undefined;
+      const rejectedPart =
+        evidence?.caption === "rejected" || evidence?.media?.includes("rejected");
+      if (queueCustody === "held" && !ambiguous && !rejectedPart) {
+        evidence = undefined;
+      }
+      if (findPlatformMessageRejectedError(send.error) && !evidence?.media) {
+        params.onFinalDelivery?.({ status: "rejected" });
+      } else if (ambiguous || queueCustody === "held" || rejectedPart) {
+        reportFinalDelivery("pending", send.status === "partial_failed" ? send.receipt : undefined);
+      }
       return {
         ok: false,
         delivered: delivery.delivered,
         error: `Failed to route reply to ${channel}: ${formatErrorMessage(send.error)}`,
         cause: send.error,
         messageId: delivery.messageId,
-        ...(!delivery.delivered && durableMessageBatchMayHaveReachedRecipient(send)
-          ? { ambiguous: true }
-          : {}),
-        ...(isOutboundDeliveryError(send.error) && send.error.queueCustody
-          ? { queueCustody: send.error.queueCustody }
-          : {}),
+        ...(!delivery.delivered && ambiguous ? { ambiguous: true } : {}),
+        ...(queueCustody ? { queueCustody } : {}),
       };
     }
     if (
@@ -471,20 +558,26 @@ async function routeReplyOperation(
         send.reason === "empty_after_message_sending_hook" ||
         send.reason === "empty_after_reply_payload_sending_hook")
     ) {
-      return suppress("suppressed");
+      return suppress(send.reason === "adapter_returned_no_send" ? send.reason : "suppressed");
     }
     if (send.status === "suppressed" && durableMessageBatchMayHaveReachedRecipient(send)) {
-      return {
-        ok: true,
-        delivered: false,
-        ambiguous: true,
-      };
+      reportFinalDelivery("pending", send.receipt);
+      return { ok: true, delivered: false, ambiguous: true };
     }
     const results = send.status === "sent" ? send.results : [];
     const delivery = summarizeVisibleRouteReplyDelivery(results);
+    if (send.status === "sent" && delivery.delivered) {
+      const incomplete = send.payloadOutcomes?.some(
+        (outcome) => outcome.status !== "sent" || outcome.incompleteReason,
+      );
+      reportFinalDelivery(incomplete ? "pending" : "confirmed", send.receipt);
+    }
     return { ok: true, ...delivery };
   } catch (err) {
     const message = formatErrorMessage(err);
+    if (isOutboundDeliveryError(err) && (err.queueCustody === "held" || err.sentBeforeError)) {
+      reportFinalDelivery("pending");
+    }
     return {
       ok: false,
       delivered: false,

@@ -1,12 +1,22 @@
 import path from "node:path";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook } from "../../plugins/hooks.test-fixtures.js";
+import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import type { FinalDelivery } from "../../utils/delivery-context.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { installRouteReplyFixture } from "./route-reply.fixture.test-support.js";
@@ -28,6 +38,7 @@ function prepare(payload: ReplyPayload) {
 
 describe("prepared reply routing", () => {
   const fixtures = installRouteReplyFixture();
+  const room = { channel: destination.channel, to: destination.to };
   let visible: ReplyPayload[];
   let beforeDelivery: (() => Promise<void>) | undefined;
 
@@ -90,6 +101,281 @@ describe("prepared reply routing", () => {
     },
   );
 
+  it.each([
+    "decline",
+    "throw",
+    "other room",
+    "permanent",
+    "held",
+    "connect",
+    "progress",
+    "caption",
+  ])("recovers only the unsent attachments after a partial send (%s)", async (mode) => {
+    const mediaUrls = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
+    if (mode === "throw" || mode === "permanent") {
+      mediaUrls.push("https://example.invalid/three.png");
+    }
+    fixtures.register({
+      deliveryMode: "direct",
+      sendText: async () => ({ channel: "matrix", messageId: "caption" }),
+      sendMedia:
+        mode === "caption"
+          ? undefined
+          : async ({ mediaUrl, onDeliveryResult }) => {
+              if (mode === "held") {
+                throw new PlatformMessageNotDispatchedError("retry later", {
+                  cause: new Error("offline"),
+                });
+              }
+              if (mediaUrl === mediaUrls[0]) {
+                return {
+                  channel: "matrix",
+                  messageId: "first",
+                  target: { kind: "room", id: destination.to },
+                };
+              }
+              if (mode === "connect") {
+                throw Object.assign(new Error("connection refused"), {
+                  code: "ECONNREFUSED",
+                  syscall: "connect",
+                });
+              }
+              if (mode === "progress") {
+                const result = { channel: "matrix", messageId: "second" };
+                const progress = { ...result, raw: [{ roomId: "!other:example.invalid" }] };
+                await onDeliveryResult?.(progress);
+                return result;
+              }
+              if (mode === "other room") {
+                return {
+                  channel: "matrix",
+                  messageId: "second",
+                  target: { kind: "room", id: "!other:example.invalid" },
+                };
+              }
+              if (mode === "throw" || mode === "permanent") {
+                throw new PlatformMessageNotDispatchedError("declined", {
+                  cause: new Error("offline"),
+                  retryable: mode !== "permanent",
+                });
+              }
+              return { channel: "matrix", messageId: "", outcome: "not_sent" };
+            },
+    });
+    let delivery: FinalDelivery | undefined;
+    const result = await routePreparedReply({
+      ...destination,
+      plan: prepare({ text: "Results", mediaUrls }),
+      onFinalDelivery: (outcome) => {
+        delivery = outcome;
+      },
+    });
+    if (mode === "permanent") {
+      expect(result.error).toContain("declined");
+    }
+    if (mode === "held") {
+      expect(result.queueCustody).toBe("held");
+      expect(delivery).toEqual({ status: "pending", route: room });
+      return;
+    }
+    const remaining =
+      mode === "permanent" ? ["rejected", undefined] : mediaUrls.slice(1).map(() => undefined);
+    expect(delivery).toMatchObject({
+      route: room,
+      mediaRoutes: mode === "caption" ? [] : [room, ...remaining],
+    });
+  });
+
+  it.each([
+    "reorder",
+    "group",
+    "split-caption",
+    "text-progress",
+    "fallback",
+    "permanent-group",
+    "opaque-group",
+    "unknown-scope",
+    "refused-album",
+    "refused-caption",
+    "receipt-other-room",
+    "accepted-caption",
+    "album-caption",
+    "no-id-other",
+    "no-id-matching",
+  ] as const)("retains physical evidence after %s", async (mode) => {
+    const files = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
+    const permanent =
+      mode === "permanent-group" ||
+      mode === "opaque-group" ||
+      mode === "unknown-scope" ||
+      mode === "refused-album" ||
+      mode === "refused-caption";
+    const album = mode === "album-caption";
+    const noId = mode === "no-id-other" || mode === "no-id-matching";
+    if (permanent || mode === "accepted-caption") {
+      files.push("https://example.invalid/three.png");
+    }
+    const caption = album ? "x".repeat(1200) : "Results";
+    const reordered = mode === "reorder";
+    const refused = () =>
+      new PlatformMessageNotDispatchedError("not dispatched", {
+        cause: new Error("offline"),
+        retryable: !permanent,
+      });
+    const accepted = { channel: "matrix", messageId: "first" };
+    const first = async (
+      onDeliveryResult?: Parameters<
+        NonNullable<ChannelOutboundAdapter["sendMedia"]>
+      >[0]["onDeliveryResult"],
+    ) => {
+      const results = album ? [accepted, { ...accepted, messageId: "second" }] : [accepted];
+      for (const result of results) {
+        await onDeliveryResult?.(result);
+      }
+      const receipt = createMessageReceiptFromOutboundResults({
+        results:
+          mode === "receipt-other-room"
+            ? [{ ...accepted, roomId: "!other:example.invalid" }]
+            : results,
+        kind: "media",
+      });
+      if (mode === "accepted-caption" || mode === "refused-album") {
+        receipt.parts.push({ kind: "text", platformMessageId: "caption", index: 1 });
+        receipt.platformMessageIds.push("caption");
+      }
+      throw createChannelPartialDeliveryError(refused(), {
+        messageIds: receipt.platformMessageIds,
+        visibleReplySent: true,
+        content: mode === "split-caption" || mode === "refused-caption" || album ? "" : caption,
+        attemptedMediaCount:
+          mode === "refused-caption"
+            ? 1
+            : mode === "refused-album"
+              ? 3
+              : mode === "permanent-group"
+                ? 2
+                : undefined,
+        receipt: mode === "opaque-group" ? undefined : receipt,
+      });
+    };
+    const sent: string[] = [];
+    fixtures.register({
+      deliveryMode: "direct",
+      sendPayloadGroupsMedia: true,
+      deliveryCapabilities: { durableFinal: { payload: true } },
+      sendText: async ({ onDeliveryResult }) => {
+        if (noId) {
+          return {
+            channel: "matrix",
+            messageId: "",
+            target: {
+              kind: "room",
+              id: mode === "no-id-other" ? "!other:example.invalid" : destination.to,
+            },
+          };
+        }
+        if (mode === "fallback") {
+          await onDeliveryResult?.(accepted);
+          throw refused();
+        }
+        const progress = { ...accepted, raw: [{ roomId: "!other:example.invalid" }] };
+        await onDeliveryResult?.(progress);
+        return accepted;
+      },
+      sendPayload:
+        mode === "group" ||
+        mode === "accepted-caption" ||
+        mode === "receipt-other-room" ||
+        album ||
+        permanent
+          ? async ({ onDeliveryResult }) => first(onDeliveryResult)
+          : undefined,
+      sendMedia:
+        mode === "fallback"
+          ? undefined
+          : async ({ mediaUrl, onDeliveryResult }) => {
+              sent.push(mediaUrl!);
+              if (mode === "split-caption") {
+                return first(onDeliveryResult);
+              }
+              if (sent.length === 2) {
+                throw refused();
+              }
+              return accepted;
+            },
+    });
+    if (reordered) {
+      const registry = getActivePluginRegistry();
+      assert(registry, "Missing channel fixture");
+      addTestHook({
+        registry,
+        pluginId: "control",
+        hookName: "reply_payload_sending",
+        handler: () => ({ payload: { text: caption, mediaUrls: files.toReversed() } }),
+      });
+      initializeGlobalHookRunner(registry);
+    }
+    try {
+      let evidence: FinalDelivery | undefined;
+      const result = await routePreparedReply({
+        ...destination,
+        plan: prepare({
+          text: caption,
+          mediaUrls:
+            mode === "text-progress" || noId
+              ? []
+              : mode === "split-caption"
+                ? files.slice(0, 1)
+                : files,
+        }),
+        onFinalDelivery: (r) => {
+          evidence = r;
+        },
+      });
+      if (reordered) {
+        expect(sent).toEqual(files.toReversed());
+      }
+      if (noId) {
+        expect(result).toMatchObject({ delivered: false, ambiguous: true });
+      }
+      if (mode === "text-progress" || noId) {
+        expect(evidence).toEqual(
+          mode === "no-id-matching" ? { status: "pending", route: room } : undefined,
+        );
+        return;
+      }
+      expect(result.ok).toBe(false);
+      if (mode === "opaque-group" || mode === "unknown-scope") {
+        expect(evidence).toEqual({ status: "rejected" });
+        return;
+      }
+      const expected = {
+        "split-caption": [room],
+        "album-caption": [room, room],
+        "receipt-other-room": [undefined, undefined],
+        "accepted-caption": [room, undefined, undefined],
+        fallback: [],
+        reorder: [undefined, room],
+        "permanent-group": [room, "rejected", undefined],
+        "refused-album": [room, "rejected", "rejected"],
+        "refused-caption": [room, undefined, undefined],
+        group: [room, undefined],
+      };
+      expect(evidence).toMatchObject({
+        route:
+          mode === "refused-caption"
+            ? "rejected"
+            : mode === "split-caption" || mode === "receipt-other-room" || album
+              ? undefined
+              : room,
+        mediaRoutes: expected[mode],
+      });
+    } finally {
+      if (reordered) {
+        resetGlobalHookRunner();
+      }
+    }
+  });
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

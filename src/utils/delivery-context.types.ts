@@ -23,3 +23,9 @@ export type DeliveryContext = Pick<
     queuePolicy?: "required" | "best_effort";
   };
 };
+
+type PartRoute = DeliveryContext | "rejected" | undefined;
+
+export type FinalDelivery =
+  | { status: "rejected" }
+  | { status: "confirmed" | "pending"; route: PartRoute; mediaRoutes?: readonly PartRoute[] };
