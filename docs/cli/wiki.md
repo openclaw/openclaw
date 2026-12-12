@@ -16,6 +16,12 @@ openclaw plugins enable memory-wiki
 
 Related: [Memory Wiki plugin](/plugins/memory-wiki), [Memory Overview](/concepts/memory), [CLI: memory](/cli/memory)
 
+When the local Gateway owns the selected state directory, Wiki commands that
+can update the vault or its compiled snapshot run through that Gateway.
+Otherwise they acquire exclusive offline ownership for the command. Stop the
+local Gateway before running `wiki okf import`, `wiki chatgpt import`, or
+`wiki chatgpt rollback`.
+
 ## Common commands
 
 ```bash
@@ -80,13 +86,17 @@ digests already carry the active runtime agent context.
 
 Show vault mode and scope, resolved agent, health, and Obsidian CLI availability. Use this first to check whether the intended vault is initialized, bridge mode is healthy, or Obsidian integration is available.
 
+With automatic compilation enabled, local status checks can compile changes
+to the vault. When the Gateway is running, the resulting snapshot is published
+to its Memory Wiki overview before the CLI returns.
+
 When bridge mode is active and configured to read memory artifacts, this command queries the running Gateway so it sees the same active memory plugin context as agent/runtime memory. Ctrl-C or SIGTERM stops a pending Gateway read without printing a late result; the CLI exits with status 130 or 143.
 
 ### `wiki doctor`
 
 Run wiki health checks and report actionable fixes. Exits non-zero when unhealthy.
 
-When bridge mode is active and configured to read memory artifacts, this command queries the running Gateway before building the report. Disabled bridge imports and bridge configs that do not read memory artifacts stay local/offline. Ctrl-C or SIGTERM stops a pending Gateway read without printing a late result; the CLI exits with status 130 or 143.
+When bridge mode is active and configured to read memory artifacts, this command queries the configured Gateway before building the report. Bridge configurations that skip artifact reads can also run offline. Ctrl-C or SIGTERM stops a pending Gateway read without printing a late result; the CLI exits with status 130 or 143.
 
 Typical issues:
 
@@ -240,7 +250,7 @@ invalid UTF-8 are rejected before changing the existing synthesis page.
 
 Import public memory artifacts from the active memory plugin into bridge-backed source pages. Use this in `bridge` mode to pull the latest exported memory artifacts into the wiki vault.
 
-For active bridge artifact reads, the CLI routes the import through Gateway RPC so it uses the runtime memory plugin context. If bridge imports are disabled or artifact reads are off, the command keeps the local/offline zero-import behavior. Index refresh after import is gated by `ingest.autoCompile`.
+For active bridge artifact reads, the CLI routes the import through Gateway RPC so it uses the runtime memory plugin context. If bridge imports are disabled or artifact reads are off, the command can also run offline and reports zero imported bridge artifacts. Index refresh after import is gated by `ingest.autoCompile`.
 
 ### `wiki unsafe-local import`
 

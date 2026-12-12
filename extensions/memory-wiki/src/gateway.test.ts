@@ -245,8 +245,20 @@ describe("memory-wiki gateway methods", () => {
     expect(
       registerGatewayMethod.mock.calls
         .map(([method]) => method)
-        .filter((method) => method !== "wiki.obsidian.status"),
+        .filter((method) => method !== "wiki.obsidian.status" && !method.endsWith(".owner")),
     ).toEqual(VAULT_BACKED_GATEWAY_METHODS);
+  });
+
+  it("refuses CLI owner status without direct local operator admission", async () => {
+    const { run, respond, resolveConfig } = await createGateway("wiki.status.owner");
+
+    await run({ expectedOwnerId: "owner" });
+
+    expect(readRespondError(respond)).toMatchObject({
+      code: "UNAVAILABLE",
+      details: { mutationAccepted: false },
+    });
+    expect(resolveConfig).not.toHaveBeenCalled();
   });
 
   it("rejects official Obsidian CLI actions for agent-scoped vaults", async () => {
