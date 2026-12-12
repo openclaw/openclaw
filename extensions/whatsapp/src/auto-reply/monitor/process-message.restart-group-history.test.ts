@@ -706,6 +706,37 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
   });
 
+  it("preserves admitted group history when a debounced batch replays split after restart", async () => {
+    const cfg = makeGroupConfig();
+    const queue = createTestDurableInboundQueue();
+    const seen: Array<string[] | undefined> = [];
+    const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 60 });
+    try {
+      await sendNote(first, "msg-split-note-1", "Delivery: Thursday", 1_700_000_048);
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-split-unmentioned",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "One more thing",
+          timestamp: 1_700_000_049,
+        }),
+      );
+      sendQuestion(first, "msg-split-q-1", "@123 When is delivery?", 1_700_000_050);
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+      await settle();
+    } finally {
+      await first.listener.close();
+    }
+
+    const { recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 0 });
+
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]?.history).toEqual(expect.arrayContaining(["Delivery: Thursday"]));
+    expect(recovered[0]?.body).toContain("@123 When is delivery?");
+  });
+
   it("checkpoints carried history transferred via onCarried across restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
