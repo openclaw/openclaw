@@ -1198,6 +1198,7 @@
     "musicGenerationProviders": ["google"],
     "realtimeVoiceProviders": ["google"],
     "speechProviders": ["google"],
+    "usageProviders": ["google"],
     "videoGenerationProviders": ["google"],
     "webSearchProviders": ["gemini"]
   },
