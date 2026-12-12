@@ -282,6 +282,8 @@ const { values } = parseArgs({
     "mock-port": { type: "string" },
     clients: { type: "string", default: "60" },
     "exact-clients": { type: "string" },
+    "tui-roster-clients": { type: "string" },
+    "legacy-tui-assistant-text": { type: "boolean", default: false },
     "activity-summaries": { type: "boolean", default: false },
     "recap-burst-repeats": { type: "string", default: "0" },
     "recap-burst-interval-ms": { type: "string", default: "50" },
@@ -641,6 +643,10 @@ const exactClients = integer(
 );
 if (exactClients > clientCount) {
   throw new Error("--exact-clients must not exceed --clients");
+}
+const tuiRosterClients = integer(values["tui-roster-clients"] ?? "0", "--tui-roster-clients", 0);
+if (tuiRosterClients > clientCount - exactClients) {
+  throw new Error("--tui-roster-clients must fit within the roster-only clients");
 }
 function parseCapabilityCounts(raw: string | undefined, label: string) {
   if (raw === undefined) {
@@ -4149,13 +4155,19 @@ const clientConnectParams: (typeof connectParams)[] = [];
 for (let offset = 0; clientConnectParams.length < clientCount; offset++) {
   for (const capabilityCohort of sessionCapabilityCohorts) {
     if (offset < capabilityCohort.clients) {
+      const tui = clientConnectParams.length >= clientCount - tuiRosterClients;
       if (clientConnectParams.length < exactClients) {
         capabilityCohort.exactClients++;
       }
       clientConnectParams.push({
         ...connectParams,
         caps: [
-          ...connectParams.caps,
+          ...connectParams.caps.filter(
+            (cap) =>
+              !tui ||
+              (cap !== "session-scoped-events" &&
+                (cap !== "chat-only-assistant-text" || !values["legacy-tui-assistant-text"])),
+          ),
           ...capabilityCohort.caps,
           ...(rosterBodyOptionalCounts && offset < capabilityCohort.rosterBodyOptionalClients
             ? ["roster-message-bodies-optional"]
@@ -8991,6 +9003,8 @@ try {
     initialFullFrame,
     clientCount,
     exactClients,
+    tuiRosterClients,
+    legacyTuiAssistantText: values["legacy-tui-assistant-text"],
     ...(sessionEventAncestors !== undefined ? { sessionEventAncestors, sessionEventLineage } : {}),
     activitySummaries: values["activity-summaries"],
     recapBurstRepeats,
