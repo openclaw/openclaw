@@ -105,8 +105,13 @@ export function createSessionGitHubPublication(host: Host) {
                 ? value.invocation
                 : null;
             },
-            hold: (invocation) =>
-              invocation ? held.set(key, { viewer, rowAuthority, invocation }) : held.delete(key),
+            hold: (invocation) => held.set(key, { viewer, rowAuthority, invocation }),
+            // A retired owner's late settle must not release the session's newer publish.
+            release: (invocationKey) => {
+              if (held.get(key)?.invocation.key === invocationKey) {
+                held.delete(key);
+              }
+            },
           }),
         };
         entry = created;

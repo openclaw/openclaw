@@ -101,7 +101,7 @@ function statusLine(view: GitHubPublicationView) {
             })} · ${t("githubPublication.pushTarget", {
               repository: confirmation.pushRepository,
               branch: confirmation.branch,
-            })} · @${confirmation.account.login} · ${confirmation.sourceHeadCommit.slice(0, 7)}`
+            })} · @${confirmation.account.login} · ${confirmation.sourceHeadCommit.slice(0, 7)} · ${confirmation.workspaceTree.slice(0, 7)}`
           : t("githubPublication.statusConfirm"),
       };
     case undefined:

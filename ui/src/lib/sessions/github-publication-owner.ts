@@ -14,7 +14,12 @@ import type { SessionConnectionScope } from "./session-types.ts";
 export type GitHubPublicationSource = "shared" | "personal";
 
 /** A publish whose acknowledgement never arrived; its retry resends the same key and selection. */
-export type GitHubPublicationInvocation = { key: string; selection: GitHubPublicationSelection };
+export type GitHubPublicationInvocation = {
+  key: string;
+  selection: GitHubPublicationSelection;
+  /** A resend was rejected; only a read by key can tell whether the first send landed. */
+  rejected?: true;
+};
 
 /** Pane facts that decide which publishers this viewer may use right now. */
 export type GitHubPublicationScope = {
@@ -101,12 +106,14 @@ export type GitHubPublicationContext = {
   retire: () => void;
   /** The session's unacknowledged publish; the registry keeps it past the last pane. */
   held: () => GitHubPublicationInvocation | null;
-  hold: (invocation: GitHubPublicationInvocation | null) => void;
+  hold: (invocation: GitHubPublicationInvocation) => void;
+  /** Releases the held invocation only if it is still the one with this key. */
+  release: (key: string) => void;
 };
 
 /** Chat-only operation state for one session; the registry keeps it out of the shared boot chunk. */
 export function createGitHubPublicationOwner(context: GitHubPublicationContext) {
-  const { connection, target, current, held, hold } = context;
+  const { connection, target, current, held, hold, release } = context;
   const listeners = new Set<() => void>();
   const scopes = new Map<object, GitHubPublicationScope | null>();
   // A hidden receipt stays hidden when the Gateway reports it again.
@@ -168,19 +175,28 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       if (publicationPending(state.result)) {
         return await readStatus(state.result!.requestId);
       }
+      const pending = held();
       const options = await connection.client.request<SessionGitHubOptionsResult>(
         "sessions.github.options",
         // The key narrows shared recovery to the lost invocation's own receipt.
-        held() ? { ...target, idempotencyKey: held()!.key } : target,
+        pending ? { ...target, idempotencyKey: pending.key } : target,
       );
       const latest =
         options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
       const recovered = options.pendingPersonal ?? latest;
       // Only this browser saw a finished My GitHub publication; shared receipts come back.
       const kept = state.result?.publisher?.source === "personal" ? state.result : null;
-      // The keyed read returns only the lost invocation's receipt; finding it settles custody.
-      if (held()?.selection.source === "shared" && options.latestShared) {
-        hold(null);
+      // A found receipt settles custody: the keyed shared read returns only the lost invocation's
+      // receipt, and status reads track a pending My GitHub receipt from here. With no receipt, a
+      // rejected resend means the first send was rejected too or never arrived. Accepted edge:
+      // a first send still preparing during this read is released and then reported as the
+      // session's latest receipt.
+      if (
+        pending &&
+        (pending.rejected ||
+          (pending.selection.source === "shared" ? options.latestShared : options.pendingPersonal))
+      ) {
+        release(pending.key);
       }
       return {
         options,
@@ -203,13 +219,20 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
   }
 
   function publish() {
+    if (held()?.rejected) {
+      refresh();
+      return;
+    }
     const chosen = held()?.selection ?? selection();
     if (!chosen) {
       return;
     }
     void run("publishing", "publish", async () => {
-      const invocation = held() ?? { key: generateUUID(), selection: chosen };
-      hold(invocation);
+      const replay = held();
+      const invocation = replay ?? { key: generateUUID(), selection: chosen };
+      if (!replay) {
+        hold(invocation);
+      }
       let result: SessionGitHubPublicationResult;
       try {
         result = await connection.client.request<SessionGitHubPublicationResult>(
@@ -217,15 +240,21 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
           { ...target, idempotencyKey: invocation.key, selection: invocation.selection },
         );
       } catch (error) {
-        // The Gateway admitted nothing for this key: drop the rejected account and read the
-        // current choices instead of replaying it.
         if (readGitHubPublicationSelectionRejectedError(error)?.idempotencyKey === invocation.key) {
-          hold(null);
-          return { error: formatUiError(error), failed: "read", choice: null };
+          if (!replay) {
+            // The first send was rejected: nothing was admitted for this key, so drop the account.
+            release(invocation.key);
+            return { error: formatUiError(error), failed: "read", choice: null };
+          }
+          // A rejected resend says nothing about the first send; read by key before choosing again.
+          if (held()?.key === invocation.key) {
+            hold({ ...invocation, rejected: true });
+          }
+          return { error: formatUiError(error), failed: "read" };
         }
         throw error;
       }
-      hold(null);
+      release(invocation.key);
       // The confirmation details are a read; its failure must not resend the publish.
       stale ||= result.status === "needs_confirmation";
       return { result, confirmation: null };

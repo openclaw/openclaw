@@ -193,7 +193,7 @@ it("names the original account and checkpoint before confirmation", () => {
       },
     }),
   );
-  expect(view.status()?.textContent).toContain("· @alice-tools · 1234567");
+  expect(view.status()?.textContent).toContain("· @alice-tools · 1234567 · 3333333");
 });
 
 it("retries a failed options read and names the reason", () => {

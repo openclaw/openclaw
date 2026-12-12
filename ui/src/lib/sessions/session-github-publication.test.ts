@@ -352,3 +352,112 @@ it("rereads the Gateway when a publication event names the session", async () =>
   await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
   expect((await settled()).result).toEqual(published);
 });
+
+const selectionRejected = (params: unknown) =>
+  new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message: "My GitHub changed. Choose an account again.",
+    details: {
+      code: "GITHUB_PUBLICATION_SELECTION_REJECTED",
+      idempotencyKey: (params as { idempotencyKey: string }).idempotencyKey,
+    },
+  });
+
+it("reads a rejected resend's key before choosing again, since the first send may have landed", async () => {
+  let attempt = 0;
+  let landed = false;
+  const { binding, settled, calls } = setup({
+    "sessions.github.options": (params) =>
+      landed && (params as { idempotencyKey?: string }).idempotencyKey
+        ? { ...options, latestShared: { result: published, confirmation: null } }
+        : options,
+    "sessions.github.publish": (params) => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error("connection lost");
+      }
+      throw selectionRejected(params);
+    },
+  });
+  (await settled()).publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  binding.view()!.retry();
+  expect((await settled()).error).toContain("My GitHub changed");
+  const [lost] = sentPublishes(calls);
+
+  // The first send was still preparing and landed; the keyed read finds it.
+  landed = true;
+  binding.view()!.publish();
+  expect((await settled()).result).toEqual(published);
+  expect(calls("publish")).toHaveLength(2);
+  expect(calls("options").at(-1)?.[1]).toMatchObject({ idempotencyKey: lost?.idempotencyKey });
+  binding.view()!.refresh();
+  await settled();
+  expect(calls("options").at(-1)?.[1]).not.toHaveProperty("idempotencyKey");
+});
+
+it("keeps a newer publish's key when a retired pane's publish settles late", async () => {
+  const replies: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> =
+    [];
+  const { binding, sessions, settled, calls } = setup({
+    "sessions.github.options": () => options,
+    "sessions.github.publish": () =>
+      new Promise((resolve, reject) => {
+        replies.push({ resolve, reject });
+      }),
+  });
+  (await settled()).publish();
+  await vi.waitFor(() => expect(replies).toHaveLength(1));
+  binding.detach();
+
+  const moved = { ...row, sessionId: "publication-moved" };
+  const attach = () => {
+    const next = sessions.githubPublication.attach(moved, createGitHubPublicationOwner)!;
+    onTestFinished(() => next.detach());
+    next.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+    return next;
+  };
+  const newer = attach();
+  await vi.waitFor(() => expect(newer.view()?.busy).toBeNull());
+  newer.view()!.publish();
+  await vi.waitFor(() => expect(replies).toHaveLength(2));
+  replies[0]!.resolve(published);
+  replies[1]!.reject(new Error("connection lost"));
+  await vi.waitFor(() => expect(newer.view()?.error).toContain("connection lost"));
+  newer.detach();
+
+  const [, kept] = sentPublishes(calls);
+  const returned = attach();
+  await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
+  expect(calls("options").at(-1)?.[1]).toMatchObject({ idempotencyKey: kept?.idempotencyKey });
+});
+
+it("settles a lost My GitHub publish once its pending receipt is found", async () => {
+  const requested = {
+    requestId: "request-4",
+    publisher: { source: "personal" as const, ...account },
+    status: "requested" as const,
+  };
+  let found = false;
+  const { binding, settled, calls } = setup({
+    "sessions.github.options": () =>
+      found ? { ...options, pendingPersonal: { result: requested, confirmation: null } } : options,
+    "sessions.github.publish": () => {
+      throw new Error("connection lost");
+    },
+    "sessions.github.status": () => ({ result: { ...published, publisher: requested.publisher } }),
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  found = true;
+  binding.view()!.refresh();
+  expect((await settled()).result).toEqual(requested);
+  binding.view()!.refresh();
+  expect((await settled()).result?.status).toBe("published");
+  found = false;
+  binding.view()!.refresh();
+  await settled();
+  expect(calls("options").at(-1)?.[1]).not.toHaveProperty("idempotencyKey");
+  expect(calls("publish")).toHaveLength(1);
+});
