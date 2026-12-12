@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { imageName } from "./components/chat-image-presentation.ts";
 import { projectMessageMedia } from "./components/chat-message-media-projection.ts";
 
 const UUID = "43007e90-2ade-43f2-a781-42b843e9eca3";
@@ -78,4 +79,15 @@ it.each([
     label,
     mimeType: "application/pdf",
   });
+});
+
+it.each([
+  ["https://example.invalid/charts/latency-p95.png?token=synthetic", "latency-p95.png"],
+  ["/Users/synthetic/project/docs/mobile.png", "mobile.png"],
+  ["https://cdn.example.invalid", undefined],
+  ["data:image/png;base64,AA==", undefined],
+  ["/api/chat/media/outgoing/main/attachment-1/full", undefined],
+  [`/tmp/media/${UUID}.png`, undefined],
+])("names an image from its source %s only when the basename is readable", (url, name) => {
+  expect(imageName({ url })).toBe(name);
 });

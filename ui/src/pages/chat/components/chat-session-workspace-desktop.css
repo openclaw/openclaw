@@ -234,6 +234,13 @@
   text-overflow: ellipsis;
 }
 
+.workspace-desktop__occurrence {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .workspace-breadcrumb__overflow {
   flex: none;
 }

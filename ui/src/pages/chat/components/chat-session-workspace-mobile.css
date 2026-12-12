@@ -279,6 +279,13 @@
   white-space: nowrap;
 }
 
+.chat-workspace-mobile__occurrence {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .chat-workspace-mobile__extension {
   overflow: hidden;
   text-overflow: ellipsis;

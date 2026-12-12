@@ -1,5 +1,6 @@
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { labelForMediaPath } from "../../../lib/media-file-extension.ts";
 import { openExternalUrlSafe, resolveSafeExternalUrl } from "../../../lib/open-external-url.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ImageBlock } from "./chat-message-media.ts";
@@ -31,11 +32,36 @@ export function openResolvedImage(
   openExternalUrlSafe(safeSrc, { allowDataImage: true });
 }
 
-export function imageTitle(image: ImageBlock): string {
-  return image.alt?.trim() || image.fileName?.trim() || t("chat.imageLightbox.untitled");
+const OPAQUE_FILE_STEM =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
+
+function sourceName(image: ImageBlock): string | undefined {
+  const source = image.url?.trim();
+  if (!source || /^(?:data|blob):/i.test(source)) {
+    return undefined;
+  }
+  const basename = labelForMediaPath(source);
+  if (basename === URL.parse(source)?.hostname) {
+    return undefined;
+  }
+  const stem = /^(.+)\.[a-z0-9]{1,8}$/i.exec(basename)?.[1];
+  return stem && !OPAQUE_FILE_STEM.test(stem) ? basename : undefined;
 }
 
-/** False when imageTitle falls back to the generic untitled label. */
-export function imageHasTitle(image: ImageBlock): boolean {
-  return Boolean(image.alt?.trim() || image.fileName?.trim());
+/**
+ * The file a reader recognizes: the original filename, then the description, then a
+ * readable source basename. Inline data, managed routes and opaque ids have no name.
+ */
+export function imageName(image: ImageBlock): string | undefined {
+  return image.fileName?.trim() || image.alt?.trim() || sourceName(image);
+}
+
+/** File rows and cards name the file. */
+export function imageLabel(image: ImageBlock): string {
+  return imageName(image) ?? t("chat.imageLightbox.untitled");
+}
+
+/** Alternative text and viewer titles prefer the image's description. */
+export function imageTitle(image: ImageBlock): string {
+  return image.alt?.trim() || imageLabel(image);
 }

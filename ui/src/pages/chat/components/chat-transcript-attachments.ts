@@ -3,7 +3,7 @@ import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
 import { buildMessageItems, rawMessageTimestamp } from "../chat-thread-items.ts";
-import { imageTitle } from "./chat-image-presentation.ts";
+import { imageLabel } from "./chat-image-presentation.ts";
 import {
   createMessageMediaOptions,
   type MessageMediaOptions,
@@ -94,7 +94,7 @@ export function projectTranscriptAttachments(
           image.factIndex === undefined ? "slot" : "fact",
           image.factIndex ?? index,
         ]),
-        label: imageTitle(image),
+        label: imageLabel(image),
         mimeType: image.mimeType,
         timestamp,
       });
@@ -117,6 +117,20 @@ export function projectTranscriptAttachments(
         mimeType: item.attachment.mimeType,
         timestamp,
       });
+    }
+  }
+  // Repeated names keep their real text; transcript order tells the rows apart.
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    counts.set(entry.label, (counts.get(entry.label) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  for (const entry of entries) {
+    const count = counts.get(entry.label) ?? 0;
+    if (count > 1) {
+      const index = (seen.get(entry.label) ?? 0) + 1;
+      seen.set(entry.label, index);
+      entry.occurrence = { index, count };
     }
   }
   return {
