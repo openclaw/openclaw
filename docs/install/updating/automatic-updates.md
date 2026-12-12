@@ -16,7 +16,8 @@ when a new version can restart each process. Part of the [Updating](/install/upd
 Long-running packaged headless nodes update automatically by default. This
 includes foreground `openclaw node run` and installed node services. After its
 first authenticated connection, the node checks for a newer release and repeats
-the check hourly. It prepares a separate copy of its program
+the check hourly. Each later reconnect to the Gateway starts the next check
+early, unless a check is already running. It prepares a separate copy of its program
 files and dependencies, and activates it only when the node is idle. The global
 CLI package and any Gateway using that package are not replaced by a node update.
 

@@ -78,6 +78,7 @@ extension NodeAppModel {
     var cachedAgentIdentities: IOSCachedAgentIdentities {
         let ownerID = self.chatViewModelOwnerID
         if let memo = self.cachedAgentIdentitiesMemo, memo.ownerID == ownerID { return memo }
+        guard self.hasPreparedClientDatabases else { return IOSCachedAgentIdentities(ownerID: ownerID, agents: []) }
         let memo = IOSCachedAgentIdentities(
             ownerID: ownerID,
             agents: self.makeChatOfflineStore()?.loadAgentIdentities() ?? [])
@@ -205,7 +206,9 @@ extension NodeAppModel {
         }
         guard !Task.isCancelled, request == self.agentAvatarRequest else { return }
         self.refreshShareRecentAgentLook()
-        if request.isConnected, route != nil, !request.entries.isEmpty, let store = self.makeChatOfflineStore(),
+        if request.isConnected, route != nil, !request.entries.isEmpty,
+           let store = await self.prepareChatOfflineStore(),
+           !Task.isCancelled, request == self.agentAvatarRequest,
            GatewayStableIdentifier.matches(store.gatewayID, gatewayID)
         {
             let previous = self.cachedAgentIdentities

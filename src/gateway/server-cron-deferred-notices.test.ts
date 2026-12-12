@@ -64,6 +64,39 @@ async function occurrenceNotices(
   return texts;
 }
 
+it("delivers a deferred webhook to the unconditional turn after a condition check", async () => {
+  const adapter = gateway();
+  const now = Date.now();
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+    }),
+  );
+  try {
+    await cron.add(cronTestInput({ ...receiver, trigger: { script: "return { fire: false };" } }));
+    const target = {
+      agentId: "main",
+      expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+      commitGuard: () => {},
+    };
+    expect(
+      await cron.deferHookWake({ ...target, hookAction: "agent", text: "Job finished" }),
+    ).toMatchObject({ ok: true });
+    const later = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+    );
+    await cron.deferHookWake({ ...target, hookAction: "wake", text: "Bring the umbrella" });
+    expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([
+      "Bring the umbrella",
+    ]);
+  } finally {
+    cron.stop();
+  }
+});
+
 it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {
   const job = cronTestJob({ ...receiver, id: "all-day-reminder" });
   const slot = Date.now() + 60_000;
@@ -179,6 +212,47 @@ it("delivers a notice queued during an hourly run to its rescheduled one-shot", 
     });
     expect(await occurrenceNotices(edited, oneShot - 1, false, adapter)).toEqual([]);
     expect(await occurrenceNotices(edited, oneShot, true, adapter)).toEqual(["Bring the umbrella"]);
+  } finally {
+    clearCronJobActive(job.id, marker);
+    cron.stop();
+  }
+});
+
+it("keeps an accepted notice with a once watcher's running occurrence after a schedule edit", async () => {
+  const adapter = gateway();
+  const slot = Date.parse("2030-01-02T12:00:00Z");
+  let now = slot - 1;
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+    }),
+  );
+  const job = await cron.add(
+    cronTestInput({
+      ...receiver,
+      schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+      trigger: { script: "return { fire: true };", once: true },
+    }),
+  );
+  await cron.deferHookWake({
+    hookAction: "agent",
+    agentId: "main",
+    text: "Bring the umbrella",
+    expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+    commitGuard: () => {},
+  });
+  const marker = markCronJobActive(job.id);
+  try {
+    now = slot;
+    const edited = await cron.update(job.id, {
+      schedule: { kind: "cron", expr: "5 * * * *", tz: "UTC", staggerMs: 0 },
+    });
+    expect(await occurrenceNotices({ ...edited, trigger: undefined }, slot, true, adapter)).toEqual(
+      ["Bring the umbrella"],
+    );
   } finally {
     clearCronJobActive(job.id, marker);
     cron.stop();

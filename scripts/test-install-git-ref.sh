@@ -7,7 +7,7 @@ if [[ "${1:-}" != --case ]]; then
   default_installer="$root/scripts/install-cli.sh"
   [[ ! -f "$root/public/install-cli.sh" ]] || default_installer="$root/public/install-cli.sh"
   for installer in "${@:-$default_installer}"; do
-    for scenario in branch transient ssh exhausted authentication ssh-auth missing lightweight annotated full retained retained-annotated; do
+    for scenario in branch main transient ssh exhausted authentication ssh-auth missing lightweight annotated full retained retained-annotated; do
       fixture="$(mktemp -d)"
       mkdir -p "$fixture/home"
       result=0
@@ -27,6 +27,7 @@ scenario="$3"
 export OPENCLAW_INSTALL_CLI_SH_NO_RUN=1 OPENCLAW_INSTALL_SH_NO_RUN=1
 # shellcheck source=/dev/null
 source "$installer"
+install_node() { :; }
 run_quiet_step() { shift; "$@"; }
 git() {
   if [[ " $* " == *' ls-remote '* ]]; then
@@ -88,13 +89,20 @@ else
 fi
 printf 'main\n' > "$seed/state.txt"
 command git -C "$seed" commit -qam main
-if [[ "$scenario" == branch ]]; then
-  command git -C "$seed" branch release-test "$expected"
-  command git clone -q --no-tags --branch release-test "file://$seed" "$repo"
-  printf 'unpublished\n' > "$repo/local-note"
-  command git -C "$repo" add local-note
-  command git -C "$repo" -c user.email=test@example.invalid -c user.name=test commit -qm local
-  local_head="$(command git -C "$repo" rev-parse HEAD)"
+if [[ "$scenario" == branch || "$scenario" == main ]]; then
+  if [[ "$scenario" == main ]]; then
+    OPENCLAW_VERSION=main
+    expected="$(command git -C "$seed" rev-parse HEAD)"
+    command git clone -q --depth 1 --branch "$ref" "file://$seed" "$repo"
+  else
+    OPENCLAW_VERSION=release-test
+    command git -C "$seed" branch release-test "$expected"
+    command git clone -q --no-tags --branch release-test "file://$seed" "$repo"
+    printf 'unpublished\n' > "$repo/local-note"
+    command git -C "$repo" add local-note
+    command git -C "$repo" -c user.email=test@example.invalid -c user.name=test commit -qm local
+    local_head="$(command git -C "$repo" rev-parse HEAD)"
+  fi
 
   ensure_node() { :; }
   ensure_pnpm() { :; }
@@ -104,12 +112,14 @@ if [[ "$scenario" == branch ]]; then
     exit 73
   }
   set +e
-  (set -e; OPENCLAW_VERSION=release-test; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
+  (set -e; install_openclaw_from_git "$repo") > "$work/reinstall.log" 2>&1
   result=$?
   set -e
   [[ "$result" == 73 ]] || { cat "$work/reinstall.log"; exit 1; }
   [[ "$(command git -C "$repo" rev-parse HEAD)" == "$expected" ]] || exit 1
-  if [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
+  if [[ "$scenario" == main ]]; then
+    [[ "$(command git -C "$repo" symbolic-ref --short HEAD)" == main ]] || exit 1
+  elif [[ "$(command git -C "$repo" rev-parse refs/heads/release-test)" != "$local_head" ]]; then
     echo 'FAIL: reinstall moved the local release-test branch' >&2
     exit 1
   fi
@@ -132,7 +142,9 @@ if [[ "$scenario" == full ]]; then
   git -C "$repo" config status.showUntrackedFiles no
   ensure_node() { exit 90; }
   ensure_pnpm() { exit 90; }
-  for local_file in local-note state.txt; do
+  PREFIX="$repo/.openclaw"
+  mkdir -p "$PREFIX/tools"
+  for local_file in .openclaw/tools/local-note state.txt; do
     echo keep > "$repo/$local_file"
     result=0
     (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
@@ -144,6 +156,33 @@ if [[ "$scenario" == full ]]; then
       rm "$repo/$local_file"
     fi
   done
+  if [[ "$(basename "$installer")" == install-cli.sh ]]; then
+    git -C "$repo" worktree add -q --detach "$work/nested" HEAD
+    for target in "$expected" "$original"; do
+      set +e
+      (
+        set -e
+        PREFIX="$work/nested/.openclaw"
+        install_node() {
+          mkdir -p "$(node_dir)/bin"
+          touch "$(node_bin)"
+          ln -sfn "$(node_dir)" "$PREFIX/tools/node"
+        }
+        ensure_pnpm() { exit 73; }
+        if [[ "$target" == "$original" ]]; then
+          NODE_VERSION=26.12.1
+          install_node
+        fi
+        main --git --git-dir "$work/nested" --prefix "$PREFIX" --version "$target"
+      ) > "$work/nested.log" 2>&1
+      result=$?
+      set -e
+      [[ "$result" == 73 && -f "$work/nested/.openclaw/tools/node/bin/node" &&
+        "$(git -C "$work/nested" rev-parse HEAD)" == "$target" ]] || { cat "$work/nested.log"; exit 1; }
+    done
+    touch "$work/nested/.openclaw/tools/node/bin/personal"
+    [[ "$(git -C "$work/nested" status --porcelain --untracked-files=all)" == '?? .openclaw/tools/node-v26.12.1/bin/personal' ]] || exit 1
+  fi
 fi
 requested="$ref"
 [[ "$scenario" != missing ]] || requested=v404

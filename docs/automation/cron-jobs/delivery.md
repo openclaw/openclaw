@@ -99,6 +99,8 @@ On hosts with multiple configured channels, isolated announce jobs created with 
 
 Channel announcements retry transient failures only when no payload may have reached the recipient. A successful retry records delivery without retaining the earlier attempt's error, including with best-effort delivery. Partial or ambiguous sends are not replayed by the announcement retry loop.
 
+When background recovery confirms the full result for the same run, the automation's latest delivery status is updated and its stale delivery error is cleared, provided the job's definition and latest run still match. The execution outcome and original run timing do not change. Captured completion history and one-shot cleanup policy also remain unchanged. Before finalization, an ACK for a retired route leaves the new occurrence unconfirmed rather than borrowing an earlier run's delivery status. Activity history remains a snapshot of the original completion. Results queued by an older version can still arrive while the previous delivery status remains, because older records may lack enough evidence to link the confirmation safely. OpenClaw does not resend an uncertain result just to repair the status display.
+
 When announce delivery uses `channel: "last"` or omits `channel`, a provider-prefixed target such as `telegram:123` can select the channel before the scheduler falls back to session history or a single configured channel. Only prefixes advertised by the loaded plugin are provider selectors. If `delivery.channel` is explicit, the target prefix must name the same provider; `channel: "whatsapp"` with `to: "telegram:123"` is rejected instead of letting WhatsApp interpret the Telegram ID as a phone number. Target-kind and service prefixes (`channel:<id>`, `user:<id>`, `imessage:<handle>`, `sms:<number>`) stay channel-owned target syntax, not provider selectors.
 
 For isolated jobs, chat delivery is shared: if a chat route is available, the agent can use the `message` tool even with `--no-deliver`. If the agent sends to the configured/current target, OpenClaw skips the fallback announce. Otherwise `announce`, `webhook`, and `none` only control what the runner does with the final reply after the agent turn.
@@ -211,6 +213,10 @@ A timed one-shot job that ends after a permanent failure or exhausted retries no
 
 Repeated failures with the same cause form one incident and do not send repeated alerts, even after the cooldown expires or the Gateway restarts. A changed cause or destination can send a new alert after the cooldown. A successful run clears the incident and its cooldown without sending a notification, so the next failure can alert again; the recovery stays visible in automation history. Skipped runs and unknown delivery outcomes do not establish recovery. A successful quiet trigger check can recover a trigger failure, but cannot establish that a previously failed payload has recovered.
 
+If the last alert was confirmed **Not delivered**, the next qualifying failure of the same incident retries only the transport within the quiet period. It does not repeat the in-app fallback or restart owner repair. **Delivered** and **Unknown** outcomes keep the existing incident quieting.
+
+This retry does not replay historical alerts or reconstruct non-delivery facts that older runs already cleared. An intervening run that requests no alert can also clear the fact needed for this retry.
+
 Startup recovery reconciles incidents from saved run outcomes without sending historical notifications. A saved successful run clears the old incident even if its job-state update was interrupted, so a later recurrence can alert again.
 
 Failure notification routes resolve in this order:
@@ -281,3 +287,5 @@ openclaw automations edit <jobId> \
 ```
 
 For template files, keep the language instruction in the rendered prompt and verify placeholders such as `{{language}}` are filled before the job runs. If the output mixes languages, make the rule explicit, for example: "Use Chinese for narrative text and keep technical terms in English."
+
+A transport-resolved recipient can retain its captured-to-canonical target pair with positive native delivery proof. That pair permits only the same definition after the transport's own target normalization; a different recipient or other configuration edit still blocks writeback. Legacy receipts without the pair are not upgraded by inference.
