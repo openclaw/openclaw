@@ -554,6 +554,7 @@ describe("device code login", () => {
     const start = vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer");
     reply(devicePayload);
     reply(issuedTokens());
+    reply(profilePayload());
     const { ctx } = authContext();
     ctx.prompter.deviceCode = vi.fn(async () => {});
     const pending = loginKilocodeOAuth(ctx);
@@ -581,6 +582,7 @@ describe("device code login", () => {
     mockLoopbackServer({ bindError: true });
     reply(devicePayload);
     reply(issuedTokens());
+    reply(profilePayload());
     const { ctx } = authContext();
     const pending = loginKilocodeOAuth(ctx);
     await vi.advanceTimersByTimeAsync(0);
