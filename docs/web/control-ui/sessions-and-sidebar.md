@@ -298,8 +298,9 @@ prepared names, and only one request runs at a time. A missing or failed utility
 does not fall back to the primary model or prevent you from starting the session.
 
 An explicit personal account selection waits for account confirmation before
-preparing a title. A utility model on the same provider uses that account unless
-the utility model specifies its own auth profile. Changing the model or account
+preparing a title. An Auto-derived model uses the selected session account. An
+explicit utility model or fallback uses its own `@profile`, or the provider’s
+default account if no profile is configured. Changing the model or account
 discards the old suggestion; neither action changes your saved account default.
 With **Automatic**, title preparation uses the agent's utility-model auth, which
 can differ from the personal default selected when the actual chat starts.

@@ -5,7 +5,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { resolveNativeModelPrimary } from "./agent-scope.js";
+import { resolveNativeModelPrimary, tryResolveDefaultAgentId } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -122,7 +122,7 @@ export function resolveAutomaticUtilityModel(
 ):
   | { modelRef: string; source: "declared" | "fallback" | "primary" }
   | { disabled: UtilityModelDisabledReason } {
-  const provider = params.primaryProvider.trim().toLowerCase();
+  const provider = normalizeProviderId(params.primaryProvider);
   if (!provider) {
     return { disabled: "config" };
   }
@@ -207,18 +207,17 @@ export function resolveAutomaticUtilityModel(
         continue;
       }
       const fallbackProvider = normalizeProviderId(resolved.ref.provider);
-      // Match execution's existing same-provider profile inheritance without
-      // transferring a primary account to a different provider or overriding a pin.
-      const profile = ref.profile || (fallbackProvider === provider ? primary?.profile : undefined);
       if (refused({ provider: fallbackProvider, model: resolved.ref.model })) {
         roleRefused = true;
         continue;
       }
-      if (isUtilityModelOffered(catalog, fallbackProvider, resolved.ref.model, profile) === false) {
+      if (
+        isUtilityModelOffered(catalog, fallbackProvider, resolved.ref.model, ref.profile) === false
+      ) {
         continue;
       }
       return {
-        modelRef: profile && !ref.profile ? ref.model + "@" + profile : raw.trim(),
+        modelRef: raw.trim(),
         source: "fallback",
       };
     }
@@ -227,10 +226,22 @@ export function resolveAutomaticUtilityModel(
   if (roleRefused) {
     return { disabled: "role-policy" };
   }
+  const agentId = params.agentId ?? tryResolveDefaultAgentId(params.cfg);
+  const sessionProviderDiffers =
+    agentId &&
+    primary &&
+    provider !==
+      normalizeProviderId(
+        resolveDefaultModelForAgent({
+          cfg: params.cfg,
+          agentId,
+          manifestPlugins: snapshot?.plugins,
+        })?.provider ?? "",
+      );
   if (
     !routed &&
-    declaredRef &&
     primaryModelId &&
+    (declaredRef || sessionProviderDiffers) &&
     isUtilityModelOffered(catalog, provider, primaryModelId, primary?.profile) === true
   ) {
     return refused({ provider, model: primaryModelId })

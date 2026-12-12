@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
+import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import * as utilityCompletion from "../agents/utility-completion.js";
 import { normalizePersistedSessionEntryShape } from "../commands/doctor/shared/session-entry-shape.js";
 import {
@@ -264,6 +265,47 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
   });
+
+  it.each([
+    { utilityModel: undefined, provider: "local", model: "chat", authProfileId: "local:session" },
+    { utilityModel: "local/small", provider: "local", model: "small", authProfileId: undefined },
+    {
+      utilityModel: { fallbacks: ["local/small"] },
+      provider: "local",
+      model: "small",
+      authProfileId: undefined,
+    },
+    {
+      utilityModel: "chosen/small@chosen:operator",
+      provider: "chosen",
+      model: "small",
+      authProfileId: "chosen:operator",
+    },
+  ])(
+    "routes a pinned session's recap with utility setting $utilityModel",
+    async ({ utilityModel, provider, model, authProfileId }) => {
+      mockPublishedUtilityModel("local", model, "local:session");
+      cfg = { agents: { defaults: { model: "primary/chat", utilityModel } } };
+      setRuntimeConfigSnapshot(cfg);
+      prepare.mockImplementation(utilityCompletion.prepareUtilityCompletionForAgent);
+      await seedConversation(scope, "Synthetic recap content.", {
+        providerOverride: "local",
+        modelOverride: "chat",
+        authProfileOverride: "local:session",
+      });
+      const work = new AsyncWorkScope();
+      await work.track(() => ensureRecap(target));
+      await work.drain();
+      expect(complete).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider,
+          model,
+          authProfileId,
+          prompt: expect.stringContaining("Synthetic recap content."),
+        }),
+      );
+    },
+  );
 
   it("finishes an admitted operator recap across access and routing changes and refuses the next recap", async () => {
     const { profile, provider } = await operatorRecaps(["test/utility"]);
@@ -567,7 +609,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         notifyPreparedModelRuntimePublication({ phase: "catalog-published" });
       } else {
         await patchSessionEntryCore(scope, () => ({ authProfileOverride: "test:alternate" }));
-        expected = "test/small@test:alternate";
+        expected = "test/small";
       }
       completion.resolve(result("Admitted route result."));
       await work.drain();

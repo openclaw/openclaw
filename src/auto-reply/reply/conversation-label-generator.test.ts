@@ -2,27 +2,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDiagnosticLogRecordCapture } from "../../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 
 const runIsolatedCompletion = vi.hoisted(() => vi.fn());
-const resolveSimpleCompletionSelectionForAgent = vi.hoisted(() => vi.fn());
 
 vi.mock("../../agents/isolated-completion.js", () => ({ runIsolatedCompletion }));
-// mock-isolation: Keep label fallback tests independent of real provider and catalog state.
-vi.mock("../../agents/simple-completion-selection.js", () => ({
-  resolveSimpleCompletionSelectionForAgent,
-}));
-
 import {
   generateConversationLabel,
   generateConversationLabelWithFallback,
   type ConversationLabelParams,
 } from "./conversation-label-generator.js";
 
-const baseParams = { userMessage: "Message", prompt: "Prompt", cfg: {} };
+const baseParams = {
+  userMessage: "Message",
+  prompt: "Prompt",
+  cfg: modelConfig("openai/gpt-main@work", "openai/gpt-mini@work", []),
+};
 const params = {
   ...baseParams,
   userMessage: "Need help with invoices",
@@ -30,7 +29,6 @@ const params = {
   agentId: "billing",
   utilityModelRef: "openai/gpt-mini@work",
   regularModelRef: "openai/gpt-main@work",
-  preferredProfile: "work",
 };
 const generate = (overrides: Partial<ConversationLabelParams>) =>
   generateConversationLabel({ ...baseParams, ...overrides });
@@ -56,32 +54,126 @@ function modelConfig(
   };
 }
 
-function resolveSelection({ modelRef, useUtilityModel, agentDir }: Record<string, unknown>) {
-  const ref =
-    typeof modelRef === "string"
-      ? modelRef
-      : useUtilityModel
-        ? "openai/gpt-mini@work"
-        : "openai/gpt-main@work";
-  const [rawModel, profileId] = ref.split("@");
-  const model = rawModel ?? "";
-  const slash = model.indexOf("/");
-  return {
-    provider: model.slice(0, slash),
-    modelId: model.slice(slash + 1),
-    profileId,
-    agentDir: typeof agentDir === "string" ? agentDir : "/tmp/openclaw-agent",
-  };
-}
-
 beforeEach(() => {
   runIsolatedCompletion.mockReset();
-  resolveSimpleCompletionSelectionForAgent.mockReset();
-  resolveSimpleCompletionSelectionForAgent.mockImplementation(resolveSelection);
   runIsolatedCompletion.mockResolvedValue({ text: "Topic label" });
 });
 
 describe("generateConversationLabel", () => {
+  it("keeps a topic label on the pinned session model and account in Auto", async () => {
+    await generate({
+      cfg: { agents: { defaults: { model: "primary/chat" } } },
+      sessionEntry: {
+        providerOverride: "local",
+        modelOverride: "chat",
+        authProfileOverride: "local:session",
+      },
+    });
+    expectCompletion({ provider: "local", model: "chat", authProfileId: "local:session" });
+  });
+
+  it("keeps the pinned session's CLI runtime on its derived small title model", async () => {
+    const cfg = {
+      agents: {
+        defaults: {
+          model: "other/main",
+          models: { "anthropic/chat": { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "anthropic",
+          modelCatalog: { providers: { anthropic: { defaultUtilityModel: "small", models: [] } } },
+        },
+      ],
+    });
+    await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
+      generate({
+        cfg,
+        agentId: "main",
+        sessionEntry: {
+          providerOverride: "anthropic",
+          modelOverride: "chat",
+          authProfileOverride: "anthropic:owner",
+        },
+      }),
+    );
+    expectCompletion({
+      provider: "anthropic",
+      model: "small",
+      authProfileId: "anthropic:owner",
+      agentHarnessRuntimeOverride: "claude-cli",
+    });
+  });
+
+  it.each([false, true])(
+    "keeps title fallback within the owner's permitted routes (utility refused: %s)",
+    async (refused) => {
+      const cfg: OpenClawConfig = {
+        agents: {
+          entries: { main: {} },
+          defaults: {
+            model: "other/main",
+            utilityModel: { fallbacks: ["forbidden/utility", "backup/small"] },
+          },
+        },
+      };
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "owner",
+        scopes: ["operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: {
+            sourceAgent: "main",
+            allow: refused ? ["local/chat"] : ["backup/small", "local/chat"],
+          },
+          manifestPlugins: [],
+        }),
+      });
+      await generate({
+        cfg,
+        agentId: "main",
+        operatorAuthority,
+        sessionEntry: {
+          providerOverride: "local",
+          modelOverride: "chat",
+          authProfileOverride: "local:owner",
+        },
+      });
+      expect(attemptedRoutes("provider", "model", "authProfileId")).toEqual([
+        refused ? ["local", "chat", "local:owner"] : ["backup", "small", undefined],
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    "tries the configured backup before the pinned chat (backup succeeds: %s)",
+    async (backupSucceeds) => {
+      runIsolatedCompletion.mockRejectedValueOnce(unavailable());
+      if (!backupSucceeds) {
+        runIsolatedCompletion.mockRejectedValueOnce(unavailable());
+      }
+      await expect(
+        generate({
+          agentId: "main",
+          cfg: modelConfig("agent/main", "down/small", ["up/small"]),
+          sessionEntry: {
+            providerOverride: "local",
+            modelOverride: "chat",
+            authProfileOverride: "local:session",
+          },
+        }),
+      ).resolves.toBe("Topic label");
+      expect(attemptedRoutes("provider", "model", "authProfileId")).toEqual([
+        ["down", "small", undefined],
+        ["up", "small", undefined],
+        ...(backupSucceeds ? [] : [["local", "chat", "local:session"]]),
+      ]);
+    },
+  );
+
   it("uses utility backups for implicit thread and topic labels", async () => {
     runIsolatedCompletion
       .mockRejectedValueOnce(unavailable())
@@ -285,7 +377,7 @@ describe("generateConversationLabelWithFallback", () => {
   it("does not repeat a regular model already attempted by the utility chain", async () => {
     runIsolatedCompletion.mockRejectedValue(unavailable());
     await expect(
-      fallback({ cfg: modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-main"]) }),
+      fallback({ cfg: modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-main@work"]) }),
     ).rejects.toThrow("conversation label generation failed");
     expect(attemptedModels()).toEqual(["gpt-mini", "gpt-main"]);
   });
@@ -394,9 +486,9 @@ describe("generateConversationLabelWithFallback", () => {
   });
 
   it.each([
-    { utilityModelRef: "openai/gpt-mini", provider: "openai", runtime: "codex", profile: "work" },
+    { utilityModelRef: "openai/gpt-mini", provider: "openai", runtime: "codex" },
     { utilityModelRef: "anthropic/claude-haiku", provider: "anthropic" },
-  ])("preserves compatible runtime and profile for $utilityModelRef fallback", async (row) => {
+  ])("does not transfer the regular account to $utilityModelRef", async (row) => {
     if (row.provider === "openai") {
       runIsolatedCompletion.mockResolvedValueOnce({ text: "<think>private" });
     } else {
@@ -407,7 +499,7 @@ describe("generateConversationLabelWithFallback", () => {
       fallback({ utilityModelRef: row.utilityModelRef, agentHarnessRuntimeOverride: "codex" }),
     ).resolves.toBe("Primary title");
     expect(attemptedRoutes("provider", "agentHarnessRuntimeOverride", "authProfileId")).toEqual([
-      [row.provider, row.runtime, row.profile],
+      [row.provider, row.runtime, undefined],
       ["openai", "codex", "work"],
     ]);
   });

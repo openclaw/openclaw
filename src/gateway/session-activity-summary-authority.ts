@@ -1,4 +1,5 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { sessionPersonalProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -10,7 +11,6 @@ import {
 import { operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
-import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 /** Why a session owner may not run a recap now; the next activity asks again. */
 export type ActivitySummaryRefusal = {

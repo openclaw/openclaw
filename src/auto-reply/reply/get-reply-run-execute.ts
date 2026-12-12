@@ -67,6 +67,7 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -733,6 +734,15 @@ export async function executePreparedReplyRun(
     : undefined;
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;
+  const narratedOpts = attachProgressNarratorToReplyOptions({
+    cfg,
+    agentId,
+    model: { provider, model },
+    authProfileId,
+    userMessage: ctx.agentText,
+    opts,
+    disabled: preparedSessionState.sessionEntry?.modelSelectionLocked,
+  });
   const execute = () =>
     runReplyAgent({
       ...params,
@@ -755,11 +765,11 @@ export async function executePreparedReplyRun(
       opts:
         authorityRunId || cronCreatorAuthorityCapability
           ? {
-              ...opts,
+              ...narratedOpts,
               ...(authorityRunId ? { runId: authorityRunId } : {}),
               ...(cronCreatorAuthorityCapability ? { cronCreatorAuthorityCapability } : {}),
             }
-          : opts,
+          : narratedOpts,
       sessionEntry: preparedSessionState.sessionEntry,
       runtimePolicySessionKey,
       resolvedVerboseLevel: resolvedVerboseLevel ?? "off",

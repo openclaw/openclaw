@@ -175,7 +175,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       {
         utilityModelRef: "anthropic/claude-haiku-4-5@work",
         regularModelRef: "anthropic/claude-fable-5@work",
-        preferredProfile: "work",
       },
       {
         ...baseEntry,
@@ -216,41 +215,52 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   });
 
   it.each([
-    ["a chat-only harness with the agent's model", {}, "openai/gpt-5.5", "openai"],
-    [
-      "a harness with one-off completions with its own model",
-      { runIsolatedCompletionV2: vi.fn() },
-      "acp-fixture/agent-model",
-      "acp-fixture",
-    ],
-  ])("names a chat on %s", async (_case, completion, regularModelRef, primaryProvider) => {
-    registerAgentHarness({
-      id: "acp-fixture",
-      label: "ACP fixture",
-      supports: ({ provider }) =>
-        provider === "acp-fixture"
-          ? { supported: true, priority: 100 }
-          : { supported: false, reason: "fixture route only" },
-      runAttempt: vi.fn(),
-      ...completion,
-    });
-    try {
-      await expectTitleRoute(
-        { regularModelRef },
-        { ...baseEntry, providerOverride: "acp-fixture", modelOverride: "agent-model" },
-      );
-      expect(mocks.utility).toHaveBeenCalledWith(expect.objectContaining({ primaryProvider }));
-    } finally {
-      clearAgentHarnesses();
-    }
-  });
+    { agentModel: "openai/gpt-5.5", chatOnly: true, regular: "acp-fixture/agent-model@session" },
+    {
+      agentModel: "acp-fixture/one-off@agent",
+      chatOnly: true,
+      regular: "acp-fixture/one-off@session",
+    },
+    { agentModel: "openai/gpt-5.5", chatOnly: false, regular: "acp-fixture/agent-model@session" },
+  ])(
+    "keeps title recovery on the session provider and account ($agentModel, chat-only: $chatOnly)",
+    async ({ agentModel, chatOnly, regular }) => {
+      registerAgentHarness({
+        id: "acp-fixture",
+        label: "ACP fixture",
+        supports: ({ provider, modelId }) =>
+          provider === "acp-fixture" && modelId === "agent-model"
+            ? { supported: true, priority: 100 }
+            : { supported: false, reason: "fixture route only" },
+        runAttempt: vi.fn(),
+        ...(chatOnly ? {} : { runIsolatedCompletionV2: vi.fn() }),
+      });
+      try {
+        mocks.utility.mockReturnValue(undefined);
+        await expectTitleRoute(
+          { regularModelRef: regular },
+          {
+            ...baseEntry,
+            providerOverride: "acp-fixture",
+            modelOverride: "agent-model",
+            authProfileOverride: "session",
+          },
+          { agents: { defaults: { model: { primary: agentModel } } } },
+        );
+        expect(mocks.utility).toHaveBeenCalledWith(
+          expect.objectContaining({ primaryProvider: "acp-fixture", primaryModelRef: regular }),
+        );
+      } finally {
+        clearAgentHarnesses();
+      }
+    },
+  );
 
   it("preserves the native primary auth profile for utility models under ACP", async () => {
     await expectTitleRoute(
       {
         utilityModelRef: "openai/gpt-5.6-luna",
         regularModelRef: "openai/gpt-5.5@personal",
-        preferredProfile: "personal",
       },
       baseEntry,
       {

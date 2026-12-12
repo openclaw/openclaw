@@ -392,6 +392,7 @@ export function createSessionActivitySummaries(deps: {
               cfg: deps.getConfig(),
               agentId: state.agentId,
               modelRef: ref,
+              sessionPrimary: route.primary,
               useUtilityModel: true,
             });
             assertRequestCurrent();

@@ -4,6 +4,7 @@ import {
   flushSessionActivityAssistantNote,
   noteSessionActivityEvent,
 } from "../../agents/session-activity-notes.js";
+import { sessionUtilityPrimaryForModel } from "../../agents/session-utility-primary.js";
 import { isCommandBearingToolCall } from "../../agents/tool-display.js";
 import { resolveUtilityModelSelectionForAgent } from "../../agents/utility-model.js";
 import { PROGRESS_STATUS_PREAMBLE_FRESH_MS } from "../../channels/progress-draft-compositor.js";
@@ -48,6 +49,8 @@ function normalizeNarrationText(raw: string): string {
 export function attachProgressNarratorToReplyOptions(params: {
   cfg: OpenClawConfig;
   agentId: string;
+  model?: { provider: string; model: string };
+  authProfileId?: string;
   userMessage?: string;
   opts?: InternalGetReplyOptions;
   /** Model-locked native sessions must never invoke the utility model. */
@@ -58,13 +61,14 @@ export function attachProgressNarratorToReplyOptions(params: {
   if (!opts || !onNarrationUpdate || params.disabled === true) {
     return opts;
   }
-  // Explicit config or a provider-declared default both enable narration;
-  // utilityModel: "" and providers without a default keep it off, and so does a
-  // turn whose role refuses every utility model: no narration attempt is made.
+  const sessionPrimary =
+    params.model && sessionUtilityPrimaryForModel(params.model, params.authProfileId);
+  const modelPolicy = opts.operatorAuthority?.modelPolicy;
   const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
-    modelPolicy: opts.operatorAuthority?.modelPolicy,
+    ...sessionPrimary,
+    modelPolicy,
   });
   if (!("modelRef" in utility)) {
     return opts;
@@ -155,6 +159,8 @@ export function attachProgressNarratorToReplyOptions(params: {
       const prepared = await (preparedPromise ??= prepareNarrationModel({
         cfg,
         agentId,
+        sessionPrimary,
+        modelPolicy,
       }));
       // Failed or borrowed routes recheck credentials on the next narration.
       if (!prepared || prepared.agentHarnessRuntimeOverride) {

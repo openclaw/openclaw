@@ -6,6 +6,7 @@ import {
 } from "../agents/isolated-completion-route.js";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import {
   prepareUtilityCompletionForAgent,
@@ -33,7 +34,12 @@ export async function completeComposerPrediction(params: {
   const prepared = await prepareUtilityCompletionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
+    sessionPrimary:
+      params.choice === "utility"
+        ? resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry)
+        : undefined,
     useUtilityModel: params.choice === "utility" ? "required" : false,
+    modelPolicy: params.operatorAuthority?.modelPolicy,
     ...(conversationModel
       ? {
           modelRef: conversationModel.provider + "/" + conversationModel.model,

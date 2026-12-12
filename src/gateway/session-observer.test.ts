@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { mockPublishedUtilityModel } from "../agents/test-helpers/published-utility-model.js";
 import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -89,6 +90,33 @@ it("runs the watched session's utility model, profile and CLI route when the age
     }),
   );
 });
+
+it.each([
+  [undefined, "local", "chat", "local:session"],
+  ["chosen/small@chosen:operator", "chosen", "small", "chosen:operator"],
+] as const)(
+  "routes the watched session's digest with utility setting %s",
+  async (utilityModel, provider, model, authProfileId) => {
+    mockPublishedUtilityModel("local", "chat", "local:session");
+    const harness = createHarness({
+      config: { agents: { defaults: { model: "primary/chat", utilityModel } } },
+      readSession: vi.fn(() => ({
+        sessionId: "session-id",
+        updatedAt: 0,
+        providerOverride: "local",
+        modelOverride: "chat",
+        authProfileOverride: "local:session",
+      })),
+      prepareModel: vi.fn(defaultPrepareModel),
+    });
+    await startAndAddToolNotes(harness.observer);
+    await advance(12_000);
+    await vi.dynamicImportSettled();
+    expect(harness.completeModel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ provider, model, authProfileId }),
+    );
+  },
+);
 
 it("does not retain notes for a watched run with no offered utility model", async () => {
   const defaults: { model: string; utilityModel?: string } = { model: "unoffered/large" };

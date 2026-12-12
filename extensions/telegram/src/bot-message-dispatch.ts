@@ -510,7 +510,13 @@ export const dispatchTelegramMessage = async (
 
   const scheduleDmTopicLabel = () => {
     // Control commands (/reset, /model) leave the topic eligible for its first real message.
-    if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
+    const sessionKey = dispatchContext.ctxPayload.SessionKey;
+    if (
+      !isDmTopic ||
+      !shouldLabelDmTopic ||
+      !sessionKey ||
+      dispatchContext.ctxPayload.CommandSource
+    ) {
       return;
     }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
@@ -532,8 +538,11 @@ export const dispatchTelegramMessage = async (
     // The turn's work scope closes on return; the label outlives it.
     void runInDetachedAsyncContext(async () => {
       try {
+        loadFreshSessionEntry.clear();
+        const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
         const label = await generateTopicLabel({
           userMessage,
+          sessionEntry: entry,
           prompt: autoTopicConfig.prompt,
           maxLength: 128,
           cfg,

@@ -6,6 +6,7 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
+import { resolveSessionUtilityPrimary } from "../agents/session-utility-primary.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
@@ -36,7 +37,6 @@ import {
   sessionTitleRequests,
 } from "./session-title-state.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
-import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,
@@ -316,13 +316,15 @@ async function generateDashboardSessionTitle(params: {
     cfg: params.cfg,
   });
   const agentPrimary = runsChatsOnly(params.cfg, params.agentId, sessionPrimary, sessionRuntime)
-    ? resolveSessionUtilityPrimary(params.cfg, params.agentId)
+    ? resolveSessionUtilityPrimary(params.cfg, params.agentId, {
+        authProfileOverride: params.entry?.authProfileOverride,
+      })
     : undefined;
   const useAgentRoute =
-    agentPrimary !== undefined && !runsChatsOnly(params.cfg, params.agentId, agentPrimary);
+    agentPrimary?.primaryProvider === sessionPrimary.primaryProvider &&
+    !runsChatsOnly(params.cfg, params.agentId, agentPrimary);
   const primary = useAgentRoute ? agentPrimary : sessionPrimary;
   const agentHarnessRuntimeOverride = useAgentRoute ? undefined : sessionRuntime;
-  const { preferredProfile, primaryModelRef: regularModelRef } = primary;
   // A role that refuses every utility model skips the utility pass without an attempt;
   // the regular pass below is the session's own permitted model.
   const utility = resolveUtilityModelSelectionForAgent({
@@ -345,8 +347,8 @@ async function generateDashboardSessionTitle(params: {
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
         ...(utilityModelRef ? { utilityModelRef } : {}),
-        regularModelRef,
-        ...(preferredProfile ? { preferredProfile } : {}),
+        regularModelRef: primary.primaryModelRef,
+        sessionPrimary: primary,
         normalizeLabel: normalizeDashboardSessionTitle,
         maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
         abortSignal: params.abortSignal,

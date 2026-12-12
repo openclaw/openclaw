@@ -34,7 +34,6 @@ export type UtilityCompletionAttempt = Pick<
 function resolveUtilityCompletionForAgent(
   params: Parameters<typeof resolveSimpleCompletionSelectionForAgent>[0] & {
     preferredProfile?: string;
-    sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   },
 ) {
   const selection = resolveSimpleCompletionSelectionForAgent(params);
@@ -62,7 +61,8 @@ function resolveUtilityCompletionForAgent(
     config: params.cfg,
     provider: selection.provider,
     model: selection.modelId,
-    authProfileId: selection.profileId ?? params.preferredProfile,
+    authProfileId:
+      selection.profileId ?? (params.useUtilityModel ? undefined : params.preferredProfile),
     outputTextPolicy: "strict-visible" as const,
     thinkLevel: "off" as const,
     agentId: params.agentId,
@@ -146,9 +146,7 @@ export async function runUtilityCompletion(
         model,
         ...(options?.modelRoutingProvenance.stage === "fallback"
           ? {
-              authProfileId:
-                options.configuredFallbackProfileId ??
-                (provider === params.provider ? params.authProfileId : undefined),
+              authProfileId: options.configuredFallbackProfileId,
               agentHarnessRuntimeOverride: undefined,
             }
           : {}),
@@ -293,14 +291,16 @@ export async function hasAvailableUtilityCompletionAuth(
       preparedRuntimeAuthModes: snapshot.authModes,
       preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(snapshot),
     };
-    for (const [index, candidate] of candidates.entries()) {
+    for (const candidate of candidates) {
       const prepared = {
         ...params,
         ...candidate,
         authProfileId:
-          candidate.configuredFallbackProfileId ??
-          (candidate.provider === params.provider ? params.authProfileId : undefined),
-        agentHarnessRuntimeOverride: index === 0 ? params.agentHarnessRuntimeOverride : undefined,
+          candidate.routeOrigin === "requested"
+            ? params.authProfileId
+            : candidate.configuredFallbackProfileId,
+        agentHarnessRuntimeOverride:
+          candidate.routeOrigin === "requested" ? params.agentHarnessRuntimeOverride : undefined,
       };
       if (await resolveUtilityCompletionRuntimeForAgent(runtimeParams, prepared)) {
         return true;

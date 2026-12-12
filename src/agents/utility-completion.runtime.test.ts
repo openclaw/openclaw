@@ -315,7 +315,7 @@ it("preserves operator model restrictions for utility fallbacks", async () => {
   ]);
 });
 
-it("reads current fallbacks when reusing a prepared primary and retains its credential owner", async () => {
+it("reads current fallbacks without transferring the prepared primary credential", async () => {
   failThenAnswer();
   await run({
     config: config({
@@ -325,7 +325,7 @@ it("reads current fallbacks when reusing a prepared primary and retains its cred
   });
   expect(complete.mock.calls.map(([call]) => [call.model, call.authProfileId])).toEqual([
     ["small", "local:utility"],
-    ["backup", "local:utility"],
+    ["backup", undefined],
   ]);
 });
 
