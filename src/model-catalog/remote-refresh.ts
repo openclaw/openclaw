@@ -1,5 +1,4 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { compareOpenClawVersions } from "../config/version.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
@@ -7,13 +6,12 @@ import {
 } from "../infra/net/fetch-guard.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { VERSION } from "../version.js";
 import { bundledCatalogGeneratedAt } from "./bundled-catalog-stamp.js";
-import {
-  parseRemoteModelCatalogWireBundle,
-  type RemoteModelCatalogWireBundle,
-} from "./remote-bundle.js";
 import { isRemoteModelCatalogRefreshEnabled, resolveRemoteCatalogUrl } from "./remote-config.js";
+import {
+  inspectStoredRemoteModelCatalog,
+  prepareDownloadedRemoteModelCatalog,
+} from "./remote-refresh-worker.js";
 import {
   markRemoteModelCatalogCheckedAsync,
   readRemoteModelCatalogAsync,
@@ -25,44 +23,35 @@ const REMOTE_MODEL_CATALOG_TIMEOUT_MS = 15_000;
 const REMOTE_MODEL_CATALOG_MAX_BYTES = 4 * 1024 * 1024;
 
 type RefreshCounts = { providers: number; models: number };
+export type RemoteModelCatalogRefreshTimingStage =
+  | "storeRead"
+  | "fetch"
+  | "download"
+  | "parse"
+  | "persistence";
+
+type RefreshTimingParams = {
+  onTiming?: (timing: { stage: RemoteModelCatalogRefreshTimingStage; durationMs: number }) => void;
+};
+
+async function timed<T>(
+  params: RefreshTimingParams,
+  stage: RemoteModelCatalogRefreshTimingStage,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const startedAt = performance.now();
+  try {
+    return await operation();
+  } finally {
+    params.onTiming?.({ stage, durationMs: performance.now() - startedAt });
+  }
+}
+
 type RemoteModelCatalogRefreshResult =
   | ({ status: "updated" | "unchanged"; generatedAt: number } & RefreshCounts)
   | ({ status: "fresh"; generatedAt: number; nextCheckInMs: number } & RefreshCounts)
   | { status: "disabled"; providers: 0; models: 0 }
   | { status: "error"; error: string; providers: 0; models: 0 };
-
-function bundleCounts(bundle: RemoteModelCatalogWireBundle): RefreshCounts {
-  return {
-    providers: Object.keys(bundle.providers).length,
-    models:
-      bundle.schemaVersion !== 1
-        ? bundle.models.length
-        : Object.values(bundle.providers).reduce(
-            (total, provider) => total + provider.models.length,
-            0,
-          ),
-  };
-}
-
-function storedCounts(bundleJson: string): RefreshCounts & { generatedAt: number } {
-  const bundle = parseRemoteModelCatalogWireBundle(JSON.parse(bundleJson));
-  return { ...bundleCounts(bundle), generatedAt: bundle.generatedAt };
-}
-
-function assertCompatibleMinVersion(bundle: RemoteModelCatalogWireBundle): void {
-  if (!bundle.minVersion) {
-    return;
-  }
-  const comparison = compareOpenClawVersions(VERSION, bundle.minVersion);
-  if (comparison === null) {
-    throw new Error(`invalid remote catalog minVersion: ${bundle.minVersion}`);
-  }
-  if (comparison < 0) {
-    throw new Error(
-      `remote catalog requires OpenClaw ${bundle.minVersion} or newer (current ${VERSION})`,
-    );
-  }
-}
 
 function isExplicitLocalHttpUrl(config: OpenClawConfig, url: string): boolean {
   if (!config.models?.catalogRefresh?.url) {
@@ -82,6 +71,7 @@ export async function refreshRemoteModelCatalog(params: {
   force?: boolean;
   signal?: AbortSignal;
   databaseOptions?: Pick<OpenClawStateDatabaseOptions, "path" | "env" | "initializationAgentPaths">;
+  onTiming?: RefreshTimingParams["onTiming"];
 }): Promise<RemoteModelCatalogRefreshResult> {
   if (!isRemoteModelCatalogRefreshEnabled(params.config)) {
     return { status: "disabled", providers: 0, models: 0 };
@@ -92,7 +82,7 @@ export async function refreshRemoteModelCatalog(params: {
     const context = captureOpenClawStateWorkerContext(databaseOptions);
     const url = resolveRemoteCatalogUrl(params.config);
     params.signal?.throwIfAborted();
-    const stored = await readRemoteModelCatalogAsync(context);
+    const stored = await timed(params, "storeRead", () => readRemoteModelCatalogAsync(context));
     params.signal?.throwIfAborted();
     const activeStored = stored?.source_url === url ? stored : undefined;
     if (
@@ -103,7 +93,9 @@ export async function refreshRemoteModelCatalog(params: {
       return {
         status: "fresh",
         nextCheckInMs: Math.max(0, REMOTE_MODEL_CATALOG_TTL_MS - (now - activeStored.checked_at)),
-        ...storedCounts(activeStored.bundle_json),
+        ...(await timed(params, "parse", () =>
+          inspectStoredRemoteModelCatalog(activeStored.bundle_json, params.signal),
+        )),
       };
     }
     const headers = new Headers({ Accept: "application/json" });
@@ -125,14 +117,18 @@ export async function refreshRemoteModelCatalog(params: {
     let guarded: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
     if (explicitOverride) {
       const configuredOrigin = new URL(url).origin;
-      guarded = await fetchConfiguredLocalOriginWithSsrFGuard({
-        ...fetchParams,
-        configuredLocalOriginBaseUrl: configuredOrigin,
-        policy: { allowedOrigins: [configuredOrigin] },
-        requireHttps: !localHttp,
-      });
+      guarded = await timed(params, "fetch", () =>
+        fetchConfiguredLocalOriginWithSsrFGuard({
+          ...fetchParams,
+          configuredLocalOriginBaseUrl: configuredOrigin,
+          policy: { allowedOrigins: [configuredOrigin] },
+          requireHttps: !localHttp,
+        }),
+      );
     } else {
-      guarded = await fetchWithSsrFGuard({ ...fetchParams, requireHttps: true });
+      guarded = await timed(params, "fetch", () =>
+        fetchWithSsrFGuard({ ...fetchParams, requireHttps: true }),
+      );
     }
     try {
       if (guarded.response.status === 304) {
@@ -140,57 +136,75 @@ export async function refreshRemoteModelCatalog(params: {
           throw new Error("remote catalog returned 304 without a stored bundle");
         }
         params.signal?.throwIfAborted();
-        const marked = await markRemoteModelCatalogCheckedAsync(
-          now,
-          {
-            expected: activeStored,
-            etag: guarded.response.headers.get("etag") ?? activeStored.etag,
-            lastModified:
-              guarded.response.headers.get("last-modified") ?? activeStored.last_modified,
-          },
-          context,
-        );
-        const current = marked ? activeStored : await readRemoteModelCatalogAsync(context);
+        const current = await timed(params, "persistence", async () => {
+          const marked = await markRemoteModelCatalogCheckedAsync(
+            now,
+            {
+              expected: activeStored,
+              etag: guarded.response.headers.get("etag") ?? activeStored.etag,
+              lastModified:
+                guarded.response.headers.get("last-modified") ?? activeStored.last_modified,
+            },
+            context,
+          );
+          return marked ? activeStored : await readRemoteModelCatalogAsync(context);
+        });
         return {
           status: "unchanged",
-          ...storedCounts(current?.bundle_json ?? activeStored.bundle_json),
+          ...(await timed(params, "parse", () =>
+            inspectStoredRemoteModelCatalog(
+              current?.bundle_json ?? activeStored.bundle_json,
+              params.signal,
+            ),
+          )),
         };
       }
       if (!guarded.response.ok) {
         throw new Error(`remote catalog request failed: HTTP ${guarded.response.status}`);
       }
-      const body = await readResponseWithLimit(guarded.response, REMOTE_MODEL_CATALOG_MAX_BYTES);
-      const bundle = parseRemoteModelCatalogWireBundle(
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)),
+      const body = await timed(params, "download", () =>
+        readResponseWithLimit(guarded.response, REMOTE_MODEL_CATALOG_MAX_BYTES),
       );
-      assertCompatibleMinVersion(bundle);
-      const bundleJson = JSON.stringify(bundle);
+      const prepared = await timed(params, "parse", () =>
+        prepareDownloadedRemoteModelCatalog(body, params.signal),
+      );
+      const bundleJson = prepared.bundleJson;
       const unchanged = activeStored?.bundle_json === bundleJson;
       params.signal?.throwIfAborted();
       // Download cancellation fences new work; accepted persistence settles before lifecycle close.
-      const writeResult = await writeRemoteModelCatalogAsync(
-        {
-          bundle_json: bundleJson,
-          generated_at: bundle.generatedAt,
-          min_version: bundle.minVersion ?? null,
-          source_url: url,
-          etag: guarded.response.headers.get("etag"),
-          last_modified: guarded.response.headers.get("last-modified"),
-          checked_at: now,
-        },
-        context,
+      const writeResult = await timed(params, "persistence", () =>
+        writeRemoteModelCatalogAsync(
+          {
+            bundle_json: bundleJson,
+            generated_at: prepared.generatedAt,
+            min_version: prepared.minVersion,
+            source_url: url,
+            etag: guarded.response.headers.get("etag"),
+            last_modified: guarded.response.headers.get("last-modified"),
+            checked_at: now,
+          },
+          context,
+        ),
       );
       if (writeResult.status === "retained-newer") {
-        return { status: "unchanged", ...storedCounts(writeResult.row.bundle_json) };
+        return {
+          status: "unchanged",
+          ...(await timed(params, "parse", () =>
+            inspectStoredRemoteModelCatalog(writeResult.row.bundle_json, params.signal),
+          )),
+        };
       }
       const bundledGeneratedAt = bundledCatalogGeneratedAt();
       return {
         status:
-          unchanged || bundledGeneratedAt === undefined || bundle.generatedAt <= bundledGeneratedAt
+          unchanged ||
+          bundledGeneratedAt === undefined ||
+          prepared.generatedAt <= bundledGeneratedAt
             ? "unchanged"
             : "updated",
-        generatedAt: bundle.generatedAt,
-        ...bundleCounts(bundle),
+        generatedAt: prepared.generatedAt,
+        providers: prepared.providers,
+        models: prepared.models,
       };
     } finally {
       await guarded.release();

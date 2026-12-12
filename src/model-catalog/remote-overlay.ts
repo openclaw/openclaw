@@ -46,6 +46,14 @@ function selectCompatibleRemoteModelCatalog(
   if (!stored) {
     return null;
   }
+  const revision = createHash("sha256").update(stored.bundle_json).digest("hex");
+  const published = readRemoteModelCatalogStartupPublication({
+    sourceUrl: stored.source_url,
+    revision,
+  });
+  if (published) {
+    return published;
+  }
   const bundle = parseRemoteModelCatalogWireBundle(JSON.parse(stored.bundle_json));
   if (!isCompatible(bundle)) {
     return null;
@@ -65,7 +73,7 @@ function selectCompatibleRemoteModelCatalog(
   return freezeTrustedJsonSnapshot({
     sourceUrl: stored.source_url,
     generatedAt: bundle.generatedAt,
-    revision: createHash("sha256").update(stored.bundle_json).digest("hex"),
+    revision,
     recommendations,
     ...overlay,
   });

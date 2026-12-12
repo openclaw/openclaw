@@ -1,6 +1,6 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { MessageChannel } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
@@ -191,6 +191,85 @@ describe("remote model catalog refresh", () => {
       }
       competitor.close();
     }
+  });
+
+  it("keeps ten near-limit fresh, 304, and changed refreshes below the stall threshold", async () => {
+    const largeBundle = {
+      ...bundle,
+      models: Array.from({ length: 50_000 }, (_, index) => ({
+        id: `claude-test-${index}`,
+        provider: "anthropic",
+        pricing: { status: "unknown" as const },
+      })),
+    };
+    const storedJson = JSON.stringify(largeBundle);
+    const changedBodies = [1, 2, 3].map((offset) =>
+      JSON.stringify({ ...largeBundle, generatedAt: largeBundle.generatedAt + offset }),
+    );
+    for (const json of [storedJson, ...changedBodies]) {
+      expect(Buffer.byteLength(json)).toBeGreaterThan(3.5 * 1024 * 1024);
+      expect(Buffer.byteLength(json)).toBeLessThan(4 * 1024 * 1024);
+    }
+    await storeCatalog(storedCatalog(largeBundle, { bundle_json: storedJson, etag: '"large"' }));
+
+    let response: "not-modified" | "changed" = "not-modified";
+    let changedIndex = 0;
+    mockFetch(async () =>
+      response === "not-modified"
+        ? new Response(null, { status: 304 })
+        : new Response(changedBodies[changedIndex++]!),
+    );
+
+    const tickMs = 5;
+    let maxBlockedMs = 0;
+    let previous = performance.now();
+    const timer = setInterval(() => {
+      const current = performance.now();
+      maxBlockedMs = Math.max(maxBlockedMs, current - previous - tickMs);
+      previous = current;
+    }, tickMs);
+    const statuses: string[] = [];
+    const timingStages = new Set<string>();
+    const refresh = (force = false) =>
+      refreshCatalog({
+        config: {},
+        databaseOptions,
+        force,
+        onTiming: ({ stage }) => timingStages.add(stage),
+      });
+    try {
+      await delay(tickMs * 2);
+      for (let index = 0; index < 4; index += 1) {
+        statuses.push((await refresh()).status);
+      }
+      for (let index = 0; index < 3; index += 1) {
+        statuses.push((await refresh(true)).status);
+      }
+      response = "changed";
+      for (let index = 0; index < 3; index += 1) {
+        statuses.push((await refresh(true)).status);
+      }
+      await delay(tickMs * 2);
+    } finally {
+      clearInterval(timer);
+    }
+
+    expect(statuses).toEqual([
+      "fresh",
+      "fresh",
+      "fresh",
+      "fresh",
+      "unchanged",
+      "unchanged",
+      "unchanged",
+      "updated",
+      "updated",
+      "updated",
+    ]);
+    expect(timingStages).toEqual(
+      new Set(["storeRead", "fetch", "download", "parse", "persistence"]),
+    );
+    expect(maxBlockedMs).toBeLessThan(100);
   });
 
   it("keeps the original physical store while the download yields", async () => {
