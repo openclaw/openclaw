@@ -238,6 +238,48 @@ suite.define(() => {
     });
   });
 
+  it("keeps the first editor tap focused when the layout viewport shrinks before release", async () => {
+    await withComposer(true, false, async (page) => {
+      const editor = page.locator(".agent-chat__input textarea");
+      const shell = page.locator(".agent-chat__composer-shell");
+      const bounds = (await editor.boundingBox())!;
+      const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await expectComposerFocus(page);
+      // interactive-widget=resizes-content shrinks the layout viewport while the
+      // keyboard opens, so the release point can land outside the document.
+      const deviceScaleFactor = await page.evaluate(() => window.devicePixelRatio);
+      await touch.send("Emulation.setDeviceMetricsOverride", {
+        deviceScaleFactor,
+        height: 480,
+        mobile: true,
+        width: 393,
+      });
+      await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(480);
+      await expect.poll(async () => (await editor.boundingBox())!.y).toBeLessThan(480);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => resolve());
+          }),
+      );
+      expect(await editor.evaluate((node) => document.activeElement === node)).toBe(true);
+      await page.keyboard.type("First tap");
+      expect(await editor.inputValue()).toBe("First tap");
+      // A deliberate outside tap must still dismiss the editor.
+      const shellBounds = (await shell.boundingBox())!;
+      const outside = { x: bounds.x + bounds.width / 2, y: Math.max(80, shellBounds.y / 2) };
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [outside] });
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect
+        .poll(async () => editor.evaluate((node) => document.activeElement === node))
+        .toBe(false);
+      await expect.poll(() => shell.getAttribute("data-composer-editing")).toBe("false");
+    });
+  });
+
   it("sends and stops without moving the action out from under an Android-like tap", async () => {
     await narrowSendAndStop(true);
   });
