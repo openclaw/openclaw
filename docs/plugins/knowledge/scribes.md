@@ -516,20 +516,20 @@ See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 ## States
 
 If **Learn from Memory** shows **Waiting for a reply**, the assistant didn’t
-reply in time. You can keep waiting or choose **Open session**, then **Stop**.
-To retry a stopped import, return to the scribe, choose **Start again…**,
-and select the same sources.
+reply in time. Choose **Stop** in the notice. When the status changes to
+**Stopped**, choose **Start again…** and select the same sources to retry.
 
-| State             | Meaning                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Available         | No scribe session, a session that never received its prompt, or an ongoing scribe that was turned off.                                      |
-| Starting          | A once scribe's session received its prompt but has not reported its status yet.                                                            |
-| On                | Its automation is enabled and the last run did not fail.                                                                                    |
-| Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.                      |
-| Disabled          | Its automation is disabled.                                                                                                                 |
-| Failing           | The last run failed, the scheduler disabled it after repeated failures, a turn reported a failure, or a once turn stopped without a status. |
-| Done              | A once scribe finished.                                                                                                                     |
-| Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.                         |
+| State             | Meaning                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Available         | No scribe session, a session that never received its prompt, or an ongoing scribe that was turned off.                         |
+| Starting          | A once scribe's session received its prompt but has not reported its status yet.                                               |
+| On                | Its automation is enabled and the last run did not fail.                                                                       |
+| Needs attention   | Its last run reported `needs attention`: it finished without doing its work, and nothing outside the run held it back.         |
+| Disabled          | Its automation is disabled.                                                                                                    |
+| Stopped           | A Learn from Memory import was canceled. Choose **Start again…** to retry.                                                     |
+| Failing           | The last run failed, the scheduler disabled it after repeated failures, or a one-time run ended unexpectedly without a result. |
+| Done              | A once scribe finished.                                                                                                        |
+| Session not found | The automation exists but its session was archived or deleted. Repair restores an archived one or starts a new one.            |
 
 The Scribes tab derives an ongoing scribe's state from its automation: whether
 it exists and targets the scribe's session, whether it is enabled, and its
@@ -596,7 +596,7 @@ state as their source; for Slack, it also says whether the account has a bot tok
 | Open run           | In **Recent runs**: opens a run of an ongoing scribe on the Automations page, which keeps its chat history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Replace with new…  | For a scribe whose saved run message differs and carries replaced wording: lists the lines that change and saves the new message on the automation when you confirm.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Repair             | Gets the automation running again. For an archived session it restores the session and turns the automation back on. Otherwise it declares the automation again as yours in the scribe's session (a new one when the old one was deleted), keeping its schedule, run message (an unchanged earlier message becomes the new one) and options, and turns it on. Repairing an automation the agent created replaces it, so **Repair…** first asks for the same confirmation as **Upgrade automation…**.                                                                                                                                                                     |
-| Start again…       | For a failing scribe without an automation: opens the start dialog and sends a new prompt in the same session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Start again…       | Opens the start dialog for a stopped import or a failing scribe without an automation. The new attempt uses the same session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 Controls that change an automation need a Gateway administrator. Writes are
 rejected if the automation changed since the page read it; the page shows the

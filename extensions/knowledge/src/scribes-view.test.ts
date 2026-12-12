@@ -834,30 +834,47 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
   });
 });
 
-it("shows how to stop a slow Memory import without offering a second start", async () => {
+it("stops only the waiting Memory import from its notice", async () => {
   const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = { key: "memory", displayName: label, status: "running", activeRunIds: [runId] };
   const timeout = {
     role: "assistant",
     stopReason: "aborted",
     errorMessage: "No response (first-event timeout).",
   };
-  const messages = [userText("Import from Memory"), timeout];
-  const { render, ui } = fixture({
-    sessions: { [label]: { key: "memory", displayName: label, status: "running" } },
+  const start = userText("Import from Memory");
+  const messages = [start, statusLine("done", "One file read."), start, timeout];
+  const { render, ui, calls, load } = fixture({
+    canAdmin: false,
+    sessions: { [label]: session },
     history: { memory: messages },
   });
   ui.s.scribe = "memory";
   const view = await render();
   expect(view.textContent).toContain("The assistant didn’t reply in time.");
-  expect(view.textContent).toContain("Open session, then Stop");
+  expect(view.textContent).toContain("Scribe reported: One file read.");
   expect(buttonNamed(view, "Start again…")).toBeUndefined();
   expect(buttonNamed(view, "Import…")).toBeUndefined();
+  const stop = buttonNamed(view, "Stop");
+  expect(stop).toBeDefined();
+  stop.click();
+  expect(calls.at(-1)).toEqual([
+    "chat.abort",
+    { agentId: "main", sessionKey: session.key, runId, userInitiated: true },
+  ]);
+  await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  Object.assign(session, { status: "killed", activeRunIds: [], lastRunId: runId });
+  const stopped = await render();
+  expect(stopped.querySelector(".scribe-status")?.textContent).toBe("Stopped");
+  expect(buttonNamed(stopped, "Start again…").disabled).toBe(false);
+  Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
   messages.push(statusLine("done", "One file read."), userText("What did you find?"));
   expect((await render()).textContent).toContain("Starting");
   messages.push(timeout);
-  expect((await render()).textContent).toContain(
-    "The assistant didn’t reply in time. You can keep waiting",
-  );
+  const followUp = await render();
+  expect(followUp.textContent).not.toContain("Waiting for a reply");
+  expect(buttonNamed(followUp, "Stop")).toBeUndefined();
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {

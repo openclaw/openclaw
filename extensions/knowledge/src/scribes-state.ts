@@ -8,6 +8,7 @@ import {
   SCRIBES,
   scribeDeclarationKey,
   scribeLabel,
+  setupIdempotencyKey,
   type RunMessageCheck,
   type ScribeDefinition,
   type ScribePlugin,
@@ -17,6 +18,7 @@ export type ScribeStatus =
   | "available"
   | "starting"
   | "waiting"
+  | "stopped"
   | "on"
   | "attention"
   | "paused"
@@ -28,6 +30,8 @@ export type ScribeStatus =
 type ScribeSession = {
   key: string;
   sessionId?: string;
+  activeRunIds?: string[];
+  lastRunId?: string;
   displayName?: string;
   agentId?: string;
   archived?: boolean;
@@ -262,9 +266,16 @@ function deriveStatus(input: {
     if (!setupSent) {
       return "available";
     }
+    const importKey =
+      scribe.id === "memory" ? setupIdempotencyKey(scribe.id, session.key, "") : undefined;
+    if (importKey && session.status === "killed" && session.lastRunId?.startsWith(importKey)) {
+      return "stopped";
+    }
     if (
-      scribe.id === "memory" &&
+      importKey &&
       session.status === "running" &&
+      session.activeRunIds?.length === 1 &&
+      session.activeRunIds[0]?.startsWith(importKey) &&
       isRecord(lastMessage) &&
       lastMessage.role === "assistant" &&
       lastMessage.stopReason === "aborted" &&

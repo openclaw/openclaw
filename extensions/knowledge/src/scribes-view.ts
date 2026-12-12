@@ -160,7 +160,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
     parts.push(t("knowledge.scribes.slowReply"));
   } else if (status === "failing" && job?.state.lastError) {
     parts.push(job.state.lastError);
-  } else if (result?.summary && status !== "starting") {
+  } else if (result?.summary && status !== "starting" && status !== "stopped") {
     parts.push(resultSummary(snapshot));
   }
   parts.forEach((part, i) => {
@@ -449,8 +449,8 @@ function detail(
   const { scribe, job, session, status } = snapshot;
   const host = ui.s.context.host;
   const { agentId, agentName, storeName } = pageNames(ui);
-  // Every automation control is an administrator's write.
   const canAdmin = host.connection.canAdmin;
+  const canControl = job ? canAdmin : host.connection.canWrite;
   const root = el("div", undefined, "scribe-detail");
   const crumb = button("", () => openScribe(ui, ""), "knowledge-quiet knowledge-crumb");
   crumb.append(icon("arrowLeft", 14), el("span", t("knowledge.page.tabs.scribes")));
@@ -466,23 +466,20 @@ function detail(
   const actions = el("span", undefined, "scribe-actions");
   const controls: HTMLButtonElement[] = [];
   // Run one control at a time, then reload the detail to show the Gateway's state.
-  const control = (
-    text: string,
-    run: () => Promise<unknown>,
-    done: string,
-    className = "knowledge-button knowledge-small",
-  ) => {
+  const control = (text: string, run: () => Promise<unknown>, done?: string) => {
     const node = button(
       text,
       () => {
         controls.forEach((other) => (other.disabled = true));
         feedback.textContent = "";
         feedback.className = "knowledge-dialog-feedback";
-        const restore = () => controls.forEach((other) => (other.disabled = !canAdmin));
+        const restore = () => controls.forEach((other) => (other.disabled = !canControl));
         run().then(
           () => {
             restore();
-            ui.announce(done);
+            if (done) {
+              ui.announce(done);
+            }
             void ui.load();
           },
           (error: unknown) => {
@@ -495,10 +492,10 @@ function detail(
           },
         );
       },
-      className,
+      "knowledge-button knowledge-small",
     );
-    node.disabled = !canAdmin;
-    if (!canAdmin) {
+    node.disabled = !canControl;
+    if (job && !canAdmin) {
       node.title = needsAdmin();
     }
     controls.push(node);
@@ -578,7 +575,7 @@ function detail(
   if (!job && status !== "starting" && status !== "waiting") {
     const again = button(
       t(
-        status === "failing"
+        status === "failing" || status === "stopped"
           ? "knowledge.scribes.startAgain"
           : `knowledge.scribes.catalog.${scribe.id}.start`,
       ),
@@ -736,9 +733,29 @@ function detail(
   } else if (job && snapshot.runMessage?.state === "differs") {
     root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage.current));
   }
-  root.append(
-    grid,
-    renderScribeRunHistory(snapshot, runs, host.basePath, runHistoryFailed, ui.errorText),
-  );
+  root.append(grid);
+  const runId = session?.activeRunIds?.[0];
+  if (status === "waiting" && session && runId) {
+    const notice = el("div", undefined, "knowledge-notice scribe-update");
+    const message = el("span", t("knowledge.scribes.slowReply"));
+    message.setAttribute("role", "status");
+    notice.append(
+      message,
+      control(t("knowledge.scribes.stop"), () =>
+        host.request("chat.abort", {
+          agentId,
+          sessionKey: session.key,
+          runId,
+          userInitiated: true,
+        }),
+      ),
+    );
+    root.append(notice);
+  }
+  if (snapshot.result || (status !== "waiting" && status !== "stopped")) {
+    root.append(
+      renderScribeRunHistory(snapshot, runs, host.basePath, runHistoryFailed, ui.errorText),
+    );
+  }
   return root;
 }
