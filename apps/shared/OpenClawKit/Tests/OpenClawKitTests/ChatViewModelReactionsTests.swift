@@ -248,7 +248,7 @@ struct ChatViewModelReactionsTests {
             "features": {"methods": ["session.reactions.list", "session.reactions.set"]},
             "snapshot": {"presence": [], "health": {},
               "stateVersion": {"presence": 0, "health": 0}, "uptimeMs": 0},
-            "auth": {"role": "operator", "scopes": ["operator.write"], "sessionCap": "\(cap)"},
+            "auth": {"role": "operator", "scopes": ["operator.write"], "sessionCap": "\(cap)", "roleAllowsAdmin": false},
             "policy": {"maxPayload": 1, "maxBufferedBytes": 1, "tickIntervalMs": 30000}
           }
         }
@@ -256,6 +256,7 @@ struct ChatViewModelReactionsTests {
         let hello = try JSONDecoder().decode(Response.self, from: response).payload
         let access = GatewayReactionAccessFacts(hello: hello)
         #expect(access.sessionCap == cap)
+        #expect(access.roleAllowsAdmin == false)
         #expect(access.role == "operator")
         #expect(access.scopes == ["operator.write"])
         #expect(access.methods?.contains("session.reactions.set") == true)
