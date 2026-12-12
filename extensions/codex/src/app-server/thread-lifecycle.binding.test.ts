@@ -998,6 +998,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
         switched.threadId,
         switched.liveThreadOwnership?.release,
         switched.liveThreadConfigFingerprint,
+        undefined,
+        { instructionSources: [path.join(workspaceDir, "AGENTS.override.md")] },
       ),
     ).resolves.toBe(true);
     const restored = await startOrResumeThread({
@@ -1007,6 +1009,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
     expect(switched.threadId).toBe(started.threadId);
     expect(restored.threadId).toBe(started.threadId);
+    expect(restored.preparedInstructionSources).toBeUndefined();
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
       "thread/start",

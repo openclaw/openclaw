@@ -38,6 +38,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   preparedServiceTier?: CodexServiceTier | null;
   /** OpenClaw base this lifecycle rendered for the thread, for reports; never persisted. */
   preparedOpenClawBaseInstructions?: string;
+  preparedInstructionSources?: readonly string[];
   /** This attempt's preflight config/read snapshot; never persisted in the binding. */
   preparedEffectiveConfig?: CodexConfigReadResponse;
   preparedToolResultMaxBytes?: number;

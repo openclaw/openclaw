@@ -196,6 +196,35 @@ describe("Codex app-server attempt context", () => {
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
+    for (const [file, source, expected] of [
+      ["/workspace/AGENTS.md", "/workspace/AGENTS.override.md", 0],
+      ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
+      ["c:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["c:\\work\\AGENTS.md", "C:/work/AGENTS.md", agentsChars],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\?\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\.\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+    ] as const) {
+      const selected = buildCodexSystemPromptReport({
+        ...reportParams,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, path: file },
+          ],
+          contextFiles: [],
+        },
+        instructionSources: [source],
+        nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
+      });
+      expect
+        .soft(selected.injectedWorkspaceFiles[0]?.injectedChars, `${file} -> ${source}`)
+        .toBe(expected);
+      expect(selected.systemPrompt.projectContextChars).toBe(fragment.length);
+    }
+
     // Base text taken from configuration rather than the loaded thread is marked estimated.
     const estimated = buildCodexSystemPromptReport({
       ...reportParams,

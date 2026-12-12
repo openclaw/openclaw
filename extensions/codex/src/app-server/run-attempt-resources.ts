@@ -460,7 +460,10 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           serviceTier: state.turnStartAttempted
             ? connection.mutable.pluginAppServer.serviceTier
             : thread.liveThreadOwnership?.serviceTier,
-          ephemeralPolicy: thread.liveThreadEphemeralPolicy,
+          ephemeralPolicy: thread.liveThreadEphemeralPolicy && {
+            ...thread.liveThreadEphemeralPolicy,
+            instructionSources: thread.preparedInstructionSources,
+          },
         });
       };
       try {

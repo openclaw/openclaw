@@ -410,6 +410,7 @@ export async function materializePendingSupervisionBranch(
       modelProvider: bindingModelProvider,
       historyCoveredThrough,
       preparedOpenClawBaseInstructions: openClawBaseInstructions,
+      preparedInstructionSources: startResponse.instructionSources,
       lifecycle: { action: "forked" },
     };
   } catch (error) {

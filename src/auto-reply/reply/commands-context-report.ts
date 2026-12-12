@@ -511,6 +511,9 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
 
   const fileLines = report.injectedWorkspaceFiles.map((f) => {
     const label = formatInjectedWorkspaceFileLabel(f, report.injectedWorkspaceFiles);
+    if (f.injectionStatus === "overridden") {
+      return `- ${label}: Codex used AGENTS.override.md instead`;
+    }
     const nativeUnverified = f.injectionStatus === "native_unverified";
     const status = nativeUnverified
       ? "NATIVE/UNVERIFIED"
@@ -555,8 +558,10 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
   const bootstrapMaxLabel = `${formatInt(bootstrapMaxChars)} chars`;
   const bootstrapTotalLabel = `${formatInt(bootstrapTotalMaxChars)} chars`;
   const bootstrapAnalysis = analyzeBootstrapBudget({
-    files: report.injectedWorkspaceFiles.filter(
-      (file) => file.injectionStatus !== "native_unverified",
+    files: report.injectedWorkspaceFiles.flatMap((file) =>
+      file.injectionStatus === "native_unverified" || file.injectionStatus === "overridden"
+        ? []
+        : file,
     ),
     bootstrapMaxChars,
     bootstrapTotalMaxChars,

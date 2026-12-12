@@ -175,6 +175,7 @@ export type CodexThreadResumeParams = CodexThreadConfigurationParams & {
 };
 
 export type CodexThreadStartResponse = {
+  instructionSources?: string[];
   thread: CodexThread;
   model: string;
   modelProvider?: string | null;

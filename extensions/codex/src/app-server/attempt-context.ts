@@ -1,3 +1,5 @@
+import path from "node:path";
+import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   compactCatalogForSkillRead,
@@ -31,6 +33,7 @@ import type { CodexAgentsMdSnapshot, CodexNativeModelContext } from "./client-wo
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
+import { mapCodexAppServerRemoteWorkspacePath } from "./remote-workspace-path.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import {
   readCodexMirroredSessionHistoryMessages,
@@ -161,6 +164,8 @@ export function buildCodexSystemPromptReport(params: {
   sourceTools?: readonly AnyAgentTool[];
   /** What Codex recorded after the turn; absent before the first turn or off-host. */
   nativeModelContext?: CodexNativeModelContext;
+  instructionSources?: readonly string[];
+  remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
 }): CodexSystemPromptReport {
   const tools = flattenCodexDynamicToolFunctions(params.tools);
   const sources = new Map((params.sourceTools ?? []).map((tool) => [tool.name, tool]));
@@ -292,6 +297,38 @@ function stableJsonHash(value: JsonValue): string {
   return sha256Text(JSON.stringify(stabilizeJsonValue(value)) ?? "null");
 }
 
+function instructionPathKey(value: string): string {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(value)) {
+    return path.posix.normalize(value);
+  }
+  return normalizeWindowsPathForComparison(
+    value.replace(/^([\\/]{2})\.(?=[\\/](?:[a-z]:|UNC)[\\/])/iu, "$1?"),
+  );
+}
+
+function matchInstructionSource(
+  params: Parameters<typeof buildCodexSystemPromptReport>[0],
+  filePath: string,
+) {
+  if (!params.instructionSources) {
+    return undefined;
+  }
+  let target = filePath;
+  if (params.remoteWorkspace) {
+    try {
+      target = mapCodexAppServerRemoteWorkspacePath({ ...params.remoteWorkspace, value: filePath });
+    } catch {
+      return "unlisted";
+    }
+  }
+  const sources = new Set(params.instructionSources.map(instructionPathKey));
+  if (sources.has(instructionPathKey(target))) {
+    return "selected";
+  }
+  const override = target.replace(/AGENTS\.md$/iu, "AGENTS.override.md");
+  return sources.has(instructionPathKey(override)) ? "overridden" : "unlisted";
+}
+
 function buildCodexBootstrapInjectionStats(
   params: Parameters<typeof buildCodexSystemPromptReport>[0],
 ): CodexSystemPromptReport["injectedWorkspaceFiles"] {
@@ -326,20 +363,27 @@ function buildCodexBootstrapInjectionStats(
       injected === undefined &&
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
-      // Codex's recorded AGENTS.md state confirms native injection; anything else
-      // (changed, truncated, or not yet recorded content) stays unverified.
+      const source = matchInstructionSource(params, pathValue);
+      const overridden = source === "overridden";
       const nativeText = params.nativeModelContext?.agentsMd?.text;
-      if (nativeText === null || (nativeText && content && nativeText.includes(content))) {
-        const injectedChars = nativeText ? rawChars : 0;
-        return {
+      if (
+        overridden ||
+        nativeText === null ||
+        (source !== "unlisted" && nativeText && content && nativeText.includes(content))
+      ) {
+        const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,
           path: pathValue,
           origin: file.origin,
           missing: false,
           rawChars,
-          injectedChars,
+          injectedChars: overridden || !nativeText ? 0 : rawChars,
           truncated: false,
         };
+        if (overridden) {
+          entry.injectionStatus = "overridden";
+        }
+        return entry;
       }
       return {
         name: displayName,

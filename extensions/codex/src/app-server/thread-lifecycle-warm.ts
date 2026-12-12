@@ -380,6 +380,9 @@ export async function tryReuseCodexLiveThread(
     throwIfAborted,
   } = options;
   const incognito = isIncognitoSessionKey(params.params.sessionKey);
+  const sameInstructionScope =
+    binding.cwd === params.cwd &&
+    binding.environmentSelectionFingerprint === environmentSelectionFingerprint;
   const creationPolicy = incognito
     ? readCodexLiveThreadEphemeralPolicy(params.client, binding.threadId)
     : undefined;
@@ -422,6 +425,9 @@ export async function tryReuseCodexLiveThread(
           // Nothing is sent to this live thread, so report the base it got at creation,
           // never a render of current inputs.
           preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
+          preparedInstructionSources: sameInstructionScope
+            ? creationPolicy?.instructionSources
+            : undefined,
           lifecycle: { action: "resumed" },
         },
       };
@@ -741,6 +747,7 @@ export async function tryReuseCodexLiveThread(
     });
     const liveThreadEphemeralPolicy = ephemeralPolicy && {
       ...ephemeralPolicy,
+      instructionSources: sameInstructionScope ? ephemeralPolicy.instructionSources : undefined,
       refreshableInstructions: params.refreshableInstructions,
     };
     ownershipTransferred = true;
@@ -764,6 +771,7 @@ export async function tryReuseCodexLiveThread(
         ...(!incognito && retainedThread.serviceTier && resumeParams.serviceTier === undefined
           ? { clearInheritedServiceTier: true }
           : {}),
+        preparedInstructionSources: liveThreadEphemeralPolicy?.instructionSources,
         lifecycle: { action: "resumed" },
       },
     };

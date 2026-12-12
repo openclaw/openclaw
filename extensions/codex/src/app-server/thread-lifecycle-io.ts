@@ -382,6 +382,7 @@ export async function resumeExistingCodexThread(
       ),
       liveThreadEphemeralPolicy: createCodexPersistentThreadPolicy(params.refreshableInstructions),
       preparedOpenClawBaseInstructions: context.resolveOpenClawBaseInstructions(promptBinding),
+      preparedInstructionSources: response.instructionSources,
       lifecycle: {
         action: "resumed",
         ...(activeTurnIds.length ? { activeTurnIds } : {}),
@@ -736,6 +737,7 @@ export async function startFreshCodexThread(
           ),
         }
       : {}),
+    preparedInstructionSources: response.instructionSources,
     lifecycle: {
       action: "started",
       ...(preserveExistingBinding ? { preserveExistingBinding: true as const } : {}),

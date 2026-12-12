@@ -2335,8 +2335,20 @@ describe("runCodexAppServerAttempt", () => {
     ]);
     enableRuntimeTools(params);
     setAgentWorkspaceForTest(params, workspaceDir);
-    const harness = createStartedThreadHarness();
-    const result = await finishRun(runCodexAppServerAttempt(params), harness);
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "thread/start"
+        ? {
+            ...threadStartResult(),
+            instructionSources: ["/home/example/AGENTS.md", "/remote/workspace/AGENTS.override.md"],
+          }
+        : undefined,
+    );
+    const result = await finishRun(
+      runCodexAppServerAttempt(params, {
+        pluginConfig: { appServer: { remoteWorkspaceRoot: "/remote/workspace/." } },
+      }),
+      harness,
+    );
     const threadStart = getRequestParams(harness.requests, "thread/start");
     const threadDeveloperInstructions = threadStart?.developerInstructions ?? "";
     const collaborationInstructions =
@@ -2385,9 +2397,9 @@ describe("runCodexAppServerAttempt", () => {
     });
     expect(fileStats.get("AGENTS.md")).toMatchObject({
       rawChars: agentsGuidance.length,
-      injectionStatus: "native_unverified",
-      injectedChars: null,
-      truncated: null,
+      injectionStatus: "overridden",
+      injectedChars: 0,
+      truncated: false,
     });
   });
 
