@@ -61,7 +61,7 @@ contract. Audit existing matches:
   `pnpm deadcode:unused-files`, and `pnpm deadcode:exports` (all phases): removed
   tests orphan support files/exports that ordinary PR CI misses and main's
   `check-dependencies` catches.
-- Inspect `git diff --numstat`; get final autoreview.
+- Inspect `git diff --numstat`.
 - Report causes, removed categories/seams, retained false positives, proof/cost,
   production versus test/support LOC, PR state, follow-ups.
 - Commit/push/land only when authorized through native maintainer workflow.

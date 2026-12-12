@@ -69,7 +69,6 @@ or blast radius, and verification state/proof needed. Do not invent missing
 fields. Show merged/closed refs only when requested; distinguish partial source
 coverage from a complete scan with no open candidates.
 
-Research does not authorize comments, closure, merging or other writes. Follow
-the applicable maintainer workflow when writes are requested. Never close from
-a title alone: prove a duplicate or current-main fix and comment with evidence
-before an authorized closure. Bulk close/reopen above five needs explicit scope.
+Research is read-only. For authorized writes, follow [maintainer scope and bulk rules](../openclaw-pr-maintainer/SKILL.md#maintainer-authority).
+Prove a duplicate or current-main fix and comment with evidence
+before closing.

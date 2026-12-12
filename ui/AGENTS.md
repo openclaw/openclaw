@@ -44,8 +44,8 @@ imports inside their route's `component` loader.
 
 ## Reload Performance
 
-- Reload cost is main-thread render/reconcile triggered per Gateway message; JSON parse and transport are negligible. Measured no win or regressions (2026-10-15, Team-scale bench, quiet AWS, ≥7 interleaved pairs): socket worker/SharedWorker, delivery scheduling/chunking, batched boot RPC, V8 compile hints/chunk sizing, cached DOM shell replay. WebSocket permessage-deflate saves bytes on slow links, not render time. Retry only with new evidence.
-- Cut work at its owner: memoize values read per item (`createMemo`), render reused UI as components rather than helper calls, keep row identity through placement/history/live updates, check cheap state before reading layout.
+- First remove repeated render and reconciliation work per Gateway message. Preserve row identity across placement, history and live updates. Reuse components rather than helper calls, memoize per-item values (`createMemo`) and check cheap state before reading layout.
+- Retry socket workers, delivery scheduling/chunking, batched boot RPC, compile hints/chunk sizing or cached DOM shell replay only with new evidence. Parsing and transport cost little; permessage-deflate saves bytes, not render time.
 - Measure with `scripts/bench-control-ui-cold-load.ts` (long-task and render-pass probes) over several untraced runs; single DevTools traces inflate timing. Confirm the hot function with `--cpu-profile` first; never mix profiled and unprofiled timings.
 
 ## i18n Rules
@@ -78,7 +78,9 @@ imports inside their route's `component` loader.
 
 ## Modal Completion Actions
 
-- Place workflow completion actions last in `<openclaw-modal-actions>`, after content, status and validation errors. Inside it, order dismissive and secondary buttons (Cancel, Close, Keep, Back, Retry) first and the primary or confirming action last, so the action sits at the trailing edge; destructive confirms follow the same order. The native modal stylesheet owns right alignment, wrapping and label containment. Keep submit buttons inside their native form; no renderer or custom-element registration is needed. Caller styles own spacing, not competing alignment or mobile full-width rules. Header X/Expand and field-local controls are not completion actions. Scrollable panels respect `--openclaw-modal-height-limit` so the footer stays reachable. Set the intended width with `--openclaw-modal-width` on the native host and let child panels fill the shell instead of imposing a wider independent width.
+- Put `<openclaw-modal-actions>` after content, status and errors. Dismissive and secondary actions come first; confirm (including destructive) or primary comes last. Keep submits inside the native form. Header X/Expand and field controls stay local.
+- Native CSS owns right alignment, wrapping and label containment. Callers set spacing, not alignment or mobile full-width rules. No renderer or custom-element registration needed.
+- Set `--openclaw-modal-width` on the native host. Panels fill the shell; scrollable panels respect `--openclaw-modal-height-limit` so the footer stays reachable.
 
 ## Gateway Coupling
 

@@ -12,7 +12,7 @@ description: "Review, triage, repair, or land OpenClaw issues and pull requests 
 
 - **Red `main` is an emergency, not an unrelated landing prerequisite.** Push proven red-`main` fixes directly to `main` within repair scope. For a scoped maintainer instruction to land despite unrelated/pre-existing CI, select the [inherited-failure exception](references/landing.md#authorized-pre-existing-failures); do not demand special wording, renewed approval, or repair/rerun unrelated main CI first. Human authorization, failure evidence, and the protected writer's execution capability are separate checks.
 - Repair-and-land authority covers internal scheduling, database admission, lifecycle design, risk, verification. In-task bug fixes (including compatible SDK fixes) and backed-up repairs removing only invalid or unreachable data need no renewed approval.
-- Bulk close/reopen above 50 items needs explicit count and scope.
+- Every close/reopen needs task authority. Above 5 items, require explicit scope; above 50, require an explicit count as well.
 - Advisory workflows need explicit security request.
 - Peter-instructed Team updates use the [release deployer](https://github.com/openclaw/maintainers/blob/main/.agents/skills/update-team-server/SKILL.md); never edit live state outside its owner. Notify Night Watch of every deploy/restart; it coordinates restart timing, not update approval.
 
@@ -57,10 +57,9 @@ ghx issue view <issue> --repo openclaw/openclaw \
 
 ## Review and publish
 
-- Before opening your own PR or pushing substantial repairs, run [pr-simplify](../pr-simplify/SKILL.md) on the complete change; recheck the affected owners after later repairs. Follow the [simplification evidence contract](../../../docs/reference/pull-request-review-flow.md#simplification-before-publication) before declaring readiness through either native tooling or a managed publisher. Passing tests, ordinary review, loading a skill, or an unchecked worker/PR-body claim do not complete this pass.
-- The reviewer verifies the simplification result against the actual candidate before recording it. Native review artifacts require completed, current-head `simplification` evidence for READY; missing evidence remains unfinished, not an implicit no-change result.
-
-- Before committing or landing nontrivial code, use the [selected local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr). Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
+- Authors: follow [simplification before publication](../../../docs/reference/pull-request-review-flow.md#simplification-before-publication) for new PRs and substantial repairs.
+- Reviewers: verify the actual candidate before recording `simplification`. Native READY requires current-head evidence even after a patch-identical rebase.
+- After focused validation, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr) on the final committed range before publication or landing. Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
 - If review times out without a report, continue the authorized work. For a tested, staged repair, commit and push to the authorized PR branch for CI rather than wait for another push instruction. A worker stopping its review does not end the parent’s task.
 - Reopen review for substantive changes/unresolved concerns, not patch-identical rebase/mechanical head change. Address real human/bot findings; explain rejections. Bot scores/Rank-up lists create no separate obligations. ClawSweeper advisory; never wait for comment to land.
 - Current PR template: plain problem/impact; inventories in diff/details. Keep risks, migrations, actions, proof, gaps, credit current; explain material tradeoffs. No invented internal-only user benefit or universal LOC/provenance/alternate-fix essays.

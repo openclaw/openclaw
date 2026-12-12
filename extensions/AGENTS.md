@@ -15,11 +15,11 @@ Bundled plugins. Same boundary as third-party plugins.
 
 ## Boundary Rules
 
-- Production imports: `openclaw/plugin-sdk/*` + own local barrels (`./api.ts`, `./runtime-api.ts`) only. Enforced by `pnpm lint:extensions:no-src-outside-plugin-sdk` and `pnpm lint:extensions:no-relative-outside-package`.
+- Production imports of OpenClaw code: use `openclaw/plugin-sdk/*` and your own local barrels (`./api.ts`, `./runtime-api.ts`) only. Enforced by `pnpm lint:extensions:no-src-outside-plugin-sdk` and `pnpm lint:extensions:no-relative-outside-package`.
 - Accurate metadata in `openclaw.plugin.json` + package `openclaw` block: discovery/setup without executing plugin code.
 - Plugin runtime dependencies → owning plugin package. Runtime peer: declare/provide in plugin `package.json`; never move to root unless root/package dist owns import. Runtime never installs deps; repair points = install/update/doctor.
 - Package-ownership dependency assertions → generic contracts (`package-manifest.contract.test.ts`, `extension-runtime-dependencies.contract.test.ts`), not plugin e2e tests.
-- `src/**`, `onboard.ts`, other local helpers private unless intentionally promoted through `api.ts`. Core/core tests needing bundled plugin helper: import from `api.ts`, never deep-import extension internals.
+- Keep `src/**`, `onboard.ts` and local helpers private. Promote shared helpers through `api.ts`; core and tests follow the [SDK import rules](../src/plugin-sdk/AGENTS.md#bundled-plugin-imports).
 - Provider auth, onboarding, catalog selection, vendor-only product behavior: plugin-local. Never move to core merely because two providers look similar. Host policy every provider shares (sign-in flow, native-runtime consent) stays core.
 - Sign-in: the Models page and `/login <provider>` through the running Gateway, with no terminal-only step or restart. Setup persists the connection only; catalog rows (models, prices, effort lists) stay out of config and `models.json`.
 - Native CLI runtimes (Claude Code, Codex, Copilot CLI, OpenCode): the CLI owns login, tokens and model menu. Read its status and menu; keep no token copies or static model tables.
@@ -27,7 +27,6 @@ Bundled plugins. Same boundary as third-party plugins.
 - Provider transport compat (`wrapStreamFn`, `buildReplayPolicy`, `normalizeToolSchemas`, `inspectToolSchemas`, payload patches): reuse a named shared `openclaw/plugin-sdk/*` family helper, never raw option bags or inline policy knobs (examples: OpenAI-style Anthropic tool payload compat, Gemini schema cleanup, XAI compat patch). Second copy: extract one helper and migrate both call sites in same change. Vendor attribution headers: one helper, on discovery and every transport.
 - Plugin work outliving originating caller/turn: active service-owned capability required. Never retain/extend caller-bound Gateway handles. Check that the service is active when the deferred work starts.
 - Never eager global registry seeding/import-time side effects for plugin availability. Manifest ownership + targeted activation (`src/plugins/contracts/runtime-import-side-effects.contract.test.ts`).
-- Core hot-path plugin-owned static data: lightweight top-level artifact (`gateway-auth-api.ts`, `message-tool-api.ts`, similarly narrow `*-api.ts`). Artifact + full plugin reuse same local helper; fast paths must not drift from runtime behavior.
 
 ## Expanding The Boundary
 

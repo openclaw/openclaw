@@ -26,9 +26,16 @@ Public contract between plugins/core; changes can affect bundled + third-party p
 - Public SDK entrypoints: cheap module load. Async-only helper (send, monitor, probe, directory-live, login, setup): prefer narrow `*.runtime` subpath, not broad SDK barrel re-export imported by hot channel entrypoints at startup.
 - SDK facades: acyclic. No back-edge re-exports routing lightweight contract file through heavier policy/runtime modules.
 - Never mix static/dynamic imports for same runtime surface when shaping SDK seams. Lazy surface: eager side on light contract file, deferred side on dedicated runtime subpath.
-- Core/tests needing bundled plugin helpers: plugin package `api.ts` / `runtime-api.ts` + generic SDK capabilities. No provider-named `src/plugin-sdk/<id>.ts` seam merely to expose bundled channel's private helpers to core.
 - Provider work: family-level over provider-specific seams. Shared helpers describe reusable replay policy, tool-schema compat, payload normalization, stream-wrapper composition, transport decoration. No new SDK export wrapping only one provider's local implementation unless second consumer already exists.
 - SDK subpaths: resolve one capability/runtime need at a time. No new surfaces requiring broad runtime registry access by default.
+
+## Bundled Plugin Imports
+
+Core and tests use generic SDK capabilities or public plugin surfaces, never private imports or a provider-named SDK shim for private helpers.
+
+- Shared helpers: `api.ts`. Execution only: `runtime-api.ts`.
+- Hot paths: use narrow top-level artifacts (`gateway-auth-api.ts`, `message-tool-api.ts`, similar `*-api.ts`) for static data. Share the local helper with the full plugin.
+- Shared test helpers: use the [public surface resolver](../../test/helpers/AGENTS.md#bundled-plugin-imports). [Channel contract fixtures](../channels/plugins/contracts/test-helpers/AGENTS.md) exclude broad barrels.
 
 ## Versioned Required Capabilities
 

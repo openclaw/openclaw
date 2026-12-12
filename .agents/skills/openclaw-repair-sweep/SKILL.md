@@ -24,9 +24,8 @@ The lead remains hands-on and delegates independent work where useful.
   Never infer release, schema/config/protocol, credential, security, or product
   approval from campaign authority.
 
-Use `$gitcrawl` for available archive discovery, `$openclaw-testing` for proof,
-`$autoreview` for independent code review, and `$crabbox` when the proof requires
-remote environment or untrusted-source isolation. Author-history research is
+Use `$gitcrawl` for archive discovery and `$crabbox` for remote environment
+or untrusted-source isolation. Author-history research is
 conditional on a concrete question, not a campaign prerequisite.
 
 ## Coordinate ownership
@@ -46,15 +45,13 @@ The lead may take over stalled work safely; it is not an orchestration-only role
 Read root and scoped guides before acting. Each verdict-bearing worker inspects
 its relevant dependency contracts directly, including the root's personal Codex
 source requirement. The lead verifies consequential results, not just summaries.
-Use independent challenge for nontrivial repairs and closure evidence; one
-independent autoreview is enough for the code-review requirement.
+Independently challenge nontrivial repairs and closure evidence.
 
 ## Investigate and repair
 
 Search existing work before creating another fix: current body/comments, related
-archive results, live state when it matters, and current source/history. Use bare
-PATH `gh` with narrow JSON fields; reuse shared evidence and avoid unnecessary
-pagination or repeated item fetches.
+archive results, live state when it matters, and current source/history. Follow the
+[triage workflow](../openclaw-pr-maintainer/references/triage.md) for live reads.
 
 Prefer, in order:
 
@@ -88,10 +85,8 @@ repository tooling never runs locally or on a credential-hydrated host. Preserve
 explicit live requirements and never describe a mock, skipped test, old head, or
 unfinished soak as live proof.
 
-Run `$autoreview` on the completed nontrivial candidate and resolve verified
-findings. Re-review substantive changes or unresolved concerns; do not multiply
-reviews for mechanical head movement. Address actionable human/bot findings
-without a separate Rank-up checklist or score-refresh gate.
+Follow [review and publication](../openclaw-pr-maintainer/SKILL.md#review-and-publish). One independent
+review of the completed repair satisfies the campaign code-review requirement.
 
 Land through the native maintainer workflow only with current required CI and
 review evidence. Verify remote merge state and ancestry before counting success.
@@ -114,9 +109,8 @@ maintainer decision, never an automatic cleanup conclusion.
 
 Recheck live state before mutation and explain the fixed behavior, canonical
 commit/PR, known containing version, and useful proof. If a closure is challenged,
-pause the affected closure work and correct the evidence before resuming. No more
-than three workers should hold simultaneous closure duty; more than fifty
-close/reopen actions require the root's explicit count/scope approval.
+pause the affected closure work and correct the evidence before resuming. Limit closure duty
+to three concurrent workers. Apply the [bulk close/reopen rules](../openclaw-pr-maintainer/SKILL.md#maintainer-authority).
 
 Keep a resumable ledger of owner, source/head, outcome, proof/CI state, PR/merge,
 credit, blockers, and cleanup. Count verified outcomes, not planned or launched

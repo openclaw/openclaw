@@ -2,13 +2,7 @@
 
 ## Reliability Invariants
 
-### Core drain contracts (do not re-implement in Telegram)
-
-- Claim, complete, retry, supersede: core drain
-  (`src/channels/AGENTS.md#durable-ingress`); never re-implement.
-
-### Telegram-owned (transport + channel policy)
-
+- Core owns [claim, completion, retry and supersede](../../src/channels/AGENTS.md#durable-ingress). Keep transport and channel policy here.
 - Album and forward buffers hold flushes while the same-lane backlog contains a matching member; quiet windows stay sized for Telegram delivery, not local load.
 - Durable-before-ack on both transports. Polling: ingress worker advances its
   offset only after the parent's committed spool enqueue
@@ -43,14 +37,6 @@
   400 falls back to a legacy reply. New recoveries go into the shared
   predicates (`send-error-predicates.ts`, `reply-parameters.ts`), never into
   one funnel only.
-- Outbound flood waits have one owner: `getOrCreateAccountThrottler` in
-  `account-throttler.ts` (wraps grammY `apiThrottler`); every client for a
-  token goes through it. A 429 pauses every call for that bot token until
-  `retry_after` (one fixed 1 s pause when it is missing; a shorter concurrent
-  429 never shortens an active pause).
-  Final replies wait and retry within `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS`;
-  stream previews and typing run as replaceable requests and are skipped, not
-  queued. Send retry runners must not retry 429 themselves.
 - Webhook security ordering. The secret header is validated first
   (constant-time compare, single-header enforcement, connection close on 401);
   the request rate limit budgets only failed-auth attempts so Telegram's own
@@ -60,13 +46,7 @@
 
 ## Streaming
 
-- Do not reintroduce `sendMessageDraft` for answer streaming. Telegram drafts
-  are ephemeral 30-second previews in private chats; final delivery still
-  requires a separate `sendMessage`. OpenClaw uses `sendMessage` plus
-  `editMessageText`, then finalizes in place so the user sees one persistent
-  answer.
-- Streaming owns one visible preview message. Edit it forward. Do not send an
-  extra final bubble unless the final edit genuinely failed.
+- Send one persistent preview with `sendMessage`. Update and finalize it with `editMessageText`; send another final message only if the edit fails. Never stream answers with `sendMessageDraft`: private-chat drafts expire after 30 seconds and require a separate send.
 - Keep the first-preview debounce. If a provider sends token-sized deltas,
   coalesce them into cumulative preview text instead of removing the debounce.
 - Respect Telegram limits in the Telegram layer. Text over 4096 chars chains
@@ -77,18 +57,10 @@
 - Prefer grammY primitives and Telegram-native helpers when they model the
   behavior directly. Avoid custom Bot API wrappers for behavior grammY already
   owns.
-- Throttling is bot-token scoped. All Telegram API clients for the same token
-  share one limiter owned by `account-throttler.ts`. The limiter mirrors
-  grammY `apiThrottler()` defaults (upstream does not expose its Bottleneck
-  instances for disposal). Retirement runs in the Gateway process: the
-  account lifecycle hooks (config change, removal, `stopAccount`) release the
-  throttler once its token is no longer configured, settling queued group
-  sends and chat actions that have not started transport I/O — including
-  pacing and authorization-backoff waits — before disconnecting limiters
-  while in-flight requests finish; the final dispatch boundary re-checks
-  retirement for DM and group actions alike. A token still configured
-  (unchanged reloads, manual stops) keeps its limiter. The CLI lifecycle
-  hooks release in the mutating process as well.
+- All outbound clients for a bot token share `getOrCreateAccountThrottler` in `account-throttler.ts`. It mirrors grammY `apiThrottler()` defaults so it can dispose of limiters. The throttler alone handles outbound 429s; send retry runners must not retry them. Pause all calls for `retry_after` (1 s if absent); concurrent 429s can only extend the pause.
+- Final replies wait and retry within `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS`. Skip replaceable stream previews and typing instead of queuing them.
+- On config change, removal or `stopAccount`, Gateway lifecycle hooks retire only unconfigured tokens. Keep limiters across unchanged reloads and manual stops. CLI hooks also release in the mutating process.
+- Recheck retirement at final DM and group dispatch. Before disconnecting limiters, settle queued group sends and chat actions still awaiting transport I/O, including pacing and authorization backoff. Let in-flight requests finish.
 - Do not silently retry failed topic sends without topic metadata. A
   wrong-surface success is worse than a loud Telegram error.
 - DM topics and forum topics are distinct. `direct_messages_topic_id` and

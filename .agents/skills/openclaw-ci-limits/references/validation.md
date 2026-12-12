@@ -16,22 +16,17 @@ git diff --check
 If `pnpm docs:list` tries to reconcile dependencies in a linked Codex worktree,
 stop and use `node scripts/docs-list.js`.
 
-Follow the [shared review setup](../../autoreview/SKILL.md) and the
-[maintainer landing workflow](../../openclaw-pr-maintainer/references/landing.md)
-for review, proof, and authorized landing. Bind any CI watcher to the PR's full
-40-character head SHA:
+Follow [review and publication](../../openclaw-pr-maintainer/SKILL.md#review-and-publish).
+Bind any CI watcher to the PR’s full 40-character head SHA:
 
 ```bash
-python3 "$HOME/.agents/skills/autoreview/scripts/autoreview" --mode branch --base origin/main
 node scripts/watch-pr-ci.mjs <pr> <head-sha> --repo openclaw/openclaw
 ```
 
-Focused local proof; PR CI = broad proof. Testbox only for CI/local gaps, immediate grant.
-Observe existing CI; never dispatch/rerun/re-push just for green.
-CI fails → `pnpm test:ci-failed <pr>`; read classification, fix new failures →
-`pnpm test:ci-failed <pr> --run` until local pass → push once. Never local full-suite CI repair.
-Proven red-main repairs: maintainer workflow direct-main rule. Other changes:
-native PR route under existing user authorization. Never combine
+Use [focused proof](../../openclaw-testing/SKILL.md#proof-policy) and the
+[CI failure policy](../../openclaw-testing/SKILL.md#ci-failures). For proven
+[red main](../../openclaw-pr-maintainer/SKILL.md#maintainer-authority), use the direct repair route.
+Never combine
 `OPENCLAW_TESTBOX=1` with `OPENCLAW_PR_GATES_REMOTE=github`.
 
 ## Post-Land Monitoring

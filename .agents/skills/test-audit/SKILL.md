@@ -5,7 +5,7 @@ description: "Writing/changing/reviewing/sweeping tests: reject duplicate or imp
 
 # Test Audit
 
-- Audits: remove low-value proof in coherent owner batches; never chase deletion counts.
+- Review-only: report findings. With edit authority, remove low-value tests by owner, not by quota.
 - Whole-subsystem campaign: read [CAMPAIGN.md](CAMPAIGN.md) first.
 
 ## Authoring gate
@@ -26,7 +26,7 @@ Before adding or changing a test, answer:
 
 ## Junk patterns
 
-- Reject self-comparisons, copied inventories, source greps,
+- Reject self-comparisons, copied inventories, source greps that check spelling rather than contracts,
   implementation/call-shape assertions, duplicate contracts, test-only seams,
   subject-generated expected values, mocks supplying asserted behavior.
 - Fixtures must not fabricate owner receipts/order or claim persistence path
@@ -49,6 +49,7 @@ Before adding or changing a test, answer:
   inspect full owners/callers/history; record remaining proof before deletion.
 - Delete obsolete production seams with their tests.
 - Follow [proof policy](../openclaw-testing/SKILL.md#proof-policy); preserve active
-  Vitest checkouts; run owner/sibling proof + changed checks; then autoreview.
+  Vitest checkouts; run owner/sibling proof and changed checks.
+- For publication, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr).
 - Report causes, retained contracts, proof/cost, production versus test LOC,
   follow-ups. Commit/push/land only with task authority.

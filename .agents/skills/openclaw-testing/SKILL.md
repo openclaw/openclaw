@@ -7,8 +7,8 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 
 ## Proof policy
 
-- **PR CI = default broad proof.** Change builds + focused tests pass → open
-  ready PR. CI runs broad suites; never delay PR for pre-PR suite runs.
+- **PR CI = default broad proof.** With publication authority, open a
+  ready PR once the build and focused checks pass. Leave broad suites to CI.
 - **Build unavailable before publication:** when publication is already authorized,
   remote capacity is unavailable, and local execution is unqualified, push/open a
   draft PR with the exact missing build and capacity gap recorded. Defer that build
@@ -47,6 +47,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## Select the proof
 
 - Runtime defect: reproduce real entry point; rerun it + relevant siblings.
+- Update, Doctor, config or state change: verify an upgrade from latest stable.
 - Trusted source: use `pnpm changed:lanes --json` to select lanes; `pnpm check:changed` is optional.
 - Public SDK/plugin contract: representative consumers, not all-plugin sweep.
 - Build output, lazy imports, package boundaries: include `pnpm build` or the
@@ -90,7 +91,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## CI failures
 
 - PR CI fails → `pnpm test:ci-failed <pr>`; read pre-existing/new/unknown classification.
-- Fix new failures; investigate unknown → `pnpm test:ci-failed <pr> --run` until selected tests pass locally → push once.
+- Investigate unknown failures. Fix new failures and rerun affected tests with `pnpm test:ci-failed <pr> --run` on a host allowed by [source and state boundaries](#source-and-state-boundaries). Push once when authorized and passing.
 - `--run` enables `OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE=1`: collect ordinary failures across selected configs, while infrastructure failures still stop; use the same opt-in for manual focused reruns.
 - Pre-existing failures: [failure-table landing rule](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures). Matching signatures ≠ job-name-only attribution.
 - Never `gh run rerun` to chase green; never local full suite for CI repair.
@@ -122,9 +123,8 @@ Verify the updated baseline with a guard run without `--prune`.
   identify owner; fix product, fixture, shared-state, ordering bugs.
 - Proven repair: add regression; cite another owner's fix when applicable.
 - Safe fix cannot be established/completed: record original failure, attempts,
-  evidence, uncertainty in PR; continue under normal CI/review gates.
-- Unresolved failure alone neither blocks landing nor requires extra approval.
-  Passing replay ≠ proven fix.
+  evidence and uncertainty in the task or PR. Passing replay ≠ proven fix.
+- Optional gaps do not block landing. Required gates still apply: repair PR-caused failures and treat unknowns as PR-caused until [attributed](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
 - Never hide failures with retries, weaker assertions, broader mocks, altered
   baselines.
 - Flake fixes must hold on very slow and very fast machines: wait on the real
