@@ -1,77 +1,27 @@
-import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { logInfo } from "openclaw/plugin-sdk/logging-core";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger, success, defaultRuntime, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { resolveWhatsAppAccount } from "./accounts.js";
-import { restoreCredsFromBackupIfNeeded } from "./auth-store.js";
-import { closeWaSocket, waitForWhatsAppLoginResult } from "./connection-controller.js";
+import {
+  prepareWebAuthForLogin,
+  restoreCredsFromBackupIfNeeded,
+  WhatsAppAuthUnstableError,
+} from "./auth-store.js";
+import { closeWaSocket } from "./connection-controller.js";
+import { formatWhatsAppAccountCommand, prepareWebAuthForLoginOrThrow } from "./login-auth.js";
+import { createLoginPersistence, waitForWhatsAppLoginResult } from "./login-result.js";
+import { createPhonePairing, normalizeWhatsAppPairingPhoneNumber } from "./phone-code.js";
 import { renderQrTerminal } from "./qr-terminal.js";
-import { createWaSocket, waitForWaConnection } from "./session.js";
+import { createWaSocket, WHATSAPP_PHONE_CODE_BROWSER, waitForWaConnection } from "./session.js";
 import { resolveWhatsAppSocketTiming } from "./socket-timing.js";
 
 const QR_LINK_INSTRUCTION = "Open the WhatsApp app, go to Linked Devices, then scan this QR:";
 const CLEAR_TERMINAL = "\x1b[2J\x1b[H";
+const PHONE_CODE_PAIRING_READY_TIMEOUT_MS = 5 * 60_000;
 
-type CredentialPersistenceFailure = { error: unknown };
-
-export async function loginWeb(
-  verbose: boolean,
-  waitForConnection?: typeof waitForWaConnection,
-  runtime: RuntimeEnv = defaultRuntime,
-  accountId?: string,
-  options?: { beforeCredentialPersistence?: () => Promise<void> },
-) {
-  const cfg = await captureRuntimeConfigAsyncReader()();
-  const account = resolveWhatsAppAccount({ cfg, accountId });
-  const socketTiming = resolveWhatsAppSocketTiming();
-  const restoredFromBackup = await restoreCredsFromBackupIfNeeded(account.authDir, {
-    beforeCredentialPersistence: options?.beforeCredentialPersistence,
-  });
-  const credentialPersistenceState: { failure: CredentialPersistenceFailure | null } = {
-    failure: null,
-  };
-  const credentialPersistenceFailure = createDeferred<CredentialPersistenceFailure>();
-  const onCredentialPersistenceError = (error: unknown) => {
-    if (credentialPersistenceState.failure) {
-      return;
-    }
-    credentialPersistenceState.failure = { error };
-    credentialPersistenceFailure.resolve(credentialPersistenceState.failure);
-  };
-  const credentialPersistenceTasks = new Set<Promise<unknown>>();
-  const onCredentialPersistenceTask = (task: Promise<unknown>) => {
-    credentialPersistenceTasks.add(task);
-    void task.then(
-      () => credentialPersistenceTasks.delete(task),
-      () => credentialPersistenceTasks.delete(task),
-    );
-  };
-  const waitForCredentialPersistence = async () => {
-    // Baileys schedules the final LID key write on nextTick after reporting open.
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    while (credentialPersistenceTasks.size > 0) {
-      await Promise.allSettled(credentialPersistenceTasks);
-    }
-  };
-  const credentialPersistenceOptions = options?.beforeCredentialPersistence
-    ? {
-        beforeCredentialPersistence: async () => {
-          try {
-            await options.beforeCredentialPersistence?.();
-          } catch (error) {
-            onCredentialPersistenceError(error);
-            throw error;
-          }
-        },
-        onCredentialPersistenceError,
-        onCredentialPersistenceTask,
-      }
-    : {};
+function terminalQrHandler(runtime: RuntimeEnv) {
   let qrVersion = 0;
-  const onQr = (qr: string) => {
+  return (qr: string) => {
     const currentQrVersion = ++qrVersion;
     void renderQrTerminal(qr, { small: true })
       .then((output) => {
@@ -89,55 +39,100 @@ export async function loginWeb(
         runtime.error(`failed rendering WhatsApp QR: ${String(err)}`);
       });
   };
-  let sock = await createWaSocket(false, verbose, {
-    authDir: account.authDir,
-    ...socketTiming,
-    onQr,
-    ...credentialPersistenceOptions,
+}
+
+async function runWebLogin(
+  verbose: boolean,
+  waitForConnection: typeof waitForWaConnection | undefined,
+  runtime: RuntimeEnv,
+  accountId: string | undefined,
+  options: { phoneNumber?: string; beforeCredentialPersistence?: () => Promise<void> },
+): Promise<void> {
+  const { phoneNumber, beforeCredentialPersistence } = options;
+  const cfg = await captureRuntimeConfigAsyncReader()();
+  const account = resolveWhatsAppAccount({ cfg, accountId });
+  const { authDir, isLegacyAuthDir } = account;
+  const socketTiming = resolveWhatsAppSocketTiming();
+  await prepareWebAuthForLoginOrThrow({
+    authDir,
+    accountId: account.accountId,
+    isLegacyAuthDir,
+    runtime,
+    beforeCredentialPersistence,
   });
-  logInfo("Waiting for WhatsApp connection...", runtime);
+  const restoredFromBackup = await restoreCredsFromBackupIfNeeded(authDir, {
+    beforeCredentialPersistence,
+  });
+  const persistence = createLoginPersistence();
+  const phone = phoneNumber
+    ? createPhonePairing({
+        phoneNumber,
+        authDir,
+        accountId: account.accountId,
+        runtime,
+        timeoutMs: Math.max(
+          socketTiming.connectTimeoutMs ?? 0,
+          PHONE_CODE_PAIRING_READY_TIMEOUT_MS,
+        ),
+      })
+    : undefined;
+  const socketOptions = {
+    authDir,
+    ...socketTiming,
+    ...(phone
+      ? {
+          qrTimeoutMs: PHONE_CODE_PAIRING_READY_TIMEOUT_MS,
+          browser: WHATSAPP_PHONE_CODE_BROWSER,
+          onQr: phone.onQr,
+        }
+      : { onQr: terminalQrHandler(runtime) }),
+    beforeCredentialPersistence,
+    onCredentialPersistenceError: persistence.onCredentialPersistenceError,
+    onCredentialPersistenceTask: persistence.onCredentialPersistenceTask,
+  };
+  let sock = await createWaSocket(false, verbose, socketOptions);
+  if (!phone) {
+    logInfo("Waiting for WhatsApp connection...", runtime);
+  }
   try {
     const result = await waitForWhatsAppLoginResult({
       sock,
-      authDir: account.authDir,
-      isLegacyAuthDir: account.isLegacyAuthDir,
+      socketOptions,
+      isLegacyAuthDir,
       verbose,
       runtime,
       waitForConnection,
-      socketTiming,
-      onQr,
-      ...credentialPersistenceOptions,
-      ...(options?.beforeCredentialPersistence
-        ? {
-            credentialPersistenceFailure: credentialPersistenceFailure.promise,
-            getCredentialPersistenceFailure: () => credentialPersistenceState.failure,
-            waitForCredentialPersistence,
-          }
-        : {}),
+      phone,
+      persistence,
       onSocketReplaced: (replacementSock) => {
         sock = replacementSock;
       },
     });
-    if (credentialPersistenceState.failure) {
-      throw credentialPersistenceState.failure.error;
-    }
+    persistence.throwIfFailed();
     if (result.outcome === "connected") {
+      const linkedMessage = phone
+        ? "✅ Linked with phone code! Credentials saved for future sends."
+        : "✅ Linked! Credentials saved for future sends.";
       runtime.log(
         success(
           result.restarted
             ? "✅ Linked after restart; web session ready."
             : restoredFromBackup
               ? "✅ Recovered from creds.json.bak; web session ready."
-              : "✅ Linked! Credentials saved for future sends.",
+              : linkedMessage,
         ),
       );
       return;
     }
 
     if (result.outcome === "logged-out") {
+      const loginCommand = formatWhatsAppAccountCommand("login", account.accountId);
+      const relinkInstruction = phone
+        ? `${loginCommand}, choose phone-number linking, and link again.`
+        : `${loginCommand} and scan the QR again.`;
       runtime.error(
         danger(
-          `WhatsApp reported the session is logged out. Cleared cached web session; please rerun ${formatCliCommand("openclaw channels login")} and scan the QR again.`,
+          `WhatsApp reported the session is logged out. Cleared cached web session; please rerun ${relinkInstruction}`,
         ),
       );
       throw new Error("Session logged out; cache cleared. Re-run login.", {
@@ -146,9 +141,46 @@ export async function loginWeb(
     }
 
     runtime.error(danger(`WhatsApp Web connection ended before fully opening. ${result.message}`));
+    if (phone && result.error instanceof WhatsAppAuthUnstableError) {
+      throw result.error;
+    }
     throw new Error(result.message, { cause: result.error });
+  } catch (error) {
+    if (phone && !(error instanceof WhatsAppAuthUnstableError)) {
+      await prepareWebAuthForLogin({
+        authDir,
+        isLegacyAuthDir,
+        mode: "preserve-linked",
+        runtime,
+      });
+    }
+    throw error;
   } finally {
     // Let Baileys flush any final events before closing the socket.
     setTimeout(closeWaSocket, 500, sock);
   }
+}
+
+export async function loginWeb(
+  verbose: boolean,
+  waitForConnection?: typeof waitForWaConnection,
+  runtime: RuntimeEnv = defaultRuntime,
+  accountId?: string,
+  options?: { beforeCredentialPersistence?: () => Promise<void> },
+): Promise<void> {
+  return runWebLogin(verbose, waitForConnection, runtime, accountId, {
+    beforeCredentialPersistence: options?.beforeCredentialPersistence,
+  });
+}
+
+export async function loginWebWithPhoneCode(
+  verbose: boolean,
+  phoneNumber: string,
+  waitForConnection?: typeof waitForWaConnection,
+  runtime: RuntimeEnv = defaultRuntime,
+  accountId?: string,
+): Promise<void> {
+  return runWebLogin(verbose, waitForConnection, runtime, accountId, {
+    phoneNumber: normalizeWhatsAppPairingPhoneNumber(phoneNumber),
+  });
 }
