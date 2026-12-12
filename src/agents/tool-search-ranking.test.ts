@@ -388,6 +388,14 @@ it.each([
   expect((await names(search, query))[0]).toBe(expected);
 });
 
+it("keeps a contextual collection behind the requested operation", async () => {
+  const search = catalogRuntime([
+    { name: "services_list", description: "Enumerate services" },
+    { name: "inspect", description: "Show error logs for services" },
+  ]);
+  expect(await names(search, "show error logs for services", { limit: 1 })).toEqual(["inspect"]);
+});
+
 it("keeps task descriptions ahead of incidental single-term name matches", async () => {
   const search = catalogRuntime([
     {

@@ -331,33 +331,59 @@ export function tokenizeQuery(input: string) {
   return { text, words };
 }
 
-export function collectionTargets(words: readonly string[], names: LexicalIndex<number>) {
+function inverseDocumentFrequency(total: number, matching: number): number {
+  return Math.log(1 + (total - matching + 0.5) / (matching + 0.5));
+}
+
+export function scoreToolNames(
+  names: LexicalIndex<number>,
+  query: ReturnType<typeof tokenizeQuery>,
+) {
+  const scores = new Map<number, number>();
+  for (const hit of scoreLexical(names, query.text)) {
+    if (hit.literalMatches > 1) {
+      scores.set(hit.value, hit.score * hit.literalMatches);
+    }
+  }
+  const { words } = query;
   const lists = names.postings.get("list");
-  if (!lists || words.includes("list") || (!words.includes("show") && !words.includes("display"))) {
-    return undefined;
+  if (
+    scores.size ||
+    !lists ||
+    words.includes("list") ||
+    (!words.includes("show") && !words.includes("display"))
+  ) {
+    return scores;
   }
   const nouns = words.filter((word) => word.endsWith("s") && stripOneSuffix(word) !== word);
-  if (!nouns.length) {
-    return undefined;
+  if (nouns.length !== 1) {
+    return scores;
   }
-  const listPositions = new Set<number>();
-  for (let i = 0; i < lists.length; i += 2) {
-    listPositions.add(lists[i]!);
-  }
-  const matches = new Set<number>();
-  for (const noun of new Set(nouns.flatMap(stemVariants))) {
-    if (noun === "list") {
+  const resources = new Set<number>();
+  for (const term of stemVariants(nouns[0]!)) {
+    if (term === "list") {
       continue;
     }
-    const postings = names.postings.get(noun) ?? [];
+    const postings = names.postings.get(term) ?? [];
     for (let i = 0; i < postings.length; i += 2) {
-      const position = postings[i]!;
-      if (listPositions.has(position)) {
-        matches.add(names.documents[position]!.value);
-      }
+      resources.add(postings[i]!);
     }
   }
-  return matches;
+  const matches: number[] = [];
+  for (let i = 0; i < lists.length; i += 2) {
+    const position = lists[i]!;
+    if (resources.has(position)) {
+      matches.push(names.documents[position]!.value);
+    }
+  }
+  const total = names.documents.length;
+  const bonus =
+    inverseDocumentFrequency(total, lists.length / 2) +
+    inverseDocumentFrequency(total, matches.length);
+  for (const value of matches) {
+    scores.set(value, bonus);
+  }
+  return scores;
 }
 
 type RankedDocument<T> = { value: T; terms: ReadonlyMap<string, number> };
@@ -414,7 +440,7 @@ export function scoreLexical<T>(
       continue;
     }
     const matching = matches.length / 2;
-    const idf = Math.log(1 + (total - matching + 0.5) / (matching + 0.5));
+    const idf = inverseDocumentFrequency(total, matching);
     for (let offset = 0; offset < matches.length; offset += 2) {
       const position = matches[offset]!;
       const frequency = matches[offset + 1]!;

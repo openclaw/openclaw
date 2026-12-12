@@ -68,7 +68,7 @@ import type {
   ToolSearchConfig,
   UnknownToolErrorOptions,
 } from "./tool-search-protocol.js";
-import { collectionTargets, scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
+import { scoreLexical, scoreToolNames, tokenizeQuery } from "./tool-search-ranking.js";
 import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
 import { createCatalogInputError, formatCatalogOutputError } from "./tool-search-recovery.js";
 import { readToolSearchLimit } from "./tool-search-request.js";
@@ -269,15 +269,10 @@ export class ToolSearchRuntime {
     // Resolve shared positions only against this search's effective catalog.
     const terms = tokenizeQuery(query);
     const hits = scoreLexical(index.text, terms.text);
-    const nameScores = new Map(
-      scoreLexical(index.names, terms.text)
-        .filter((hit) => hit.literalMatches > 1)
-        .map((hit) => [hit.value, hit.score * hit.literalMatches]),
-    );
+    const nameScores = scoreToolNames(index.names, terms);
     for (const hit of hits) {
       hit.score += nameScores.get(hit.value) ?? 0;
     }
-    const collections = nameScores.size ? undefined : collectionTargets(terms.words, index.names);
     const exactMatchSet = new Set(exactMatches);
     // A tool whose name is a stopword ("do") tokenizes to nothing and so never
     // reaches the ranking at all. Naming it exactly is still an unambiguous
@@ -295,8 +290,6 @@ export class ToolSearchRuntime {
               Number(exactMatchSet.has(entries[b.value]!)) -
                 Number(exactMatchSet.has(entries[a.value]!)) ||
               Number(b.literalMatches > 0) - Number(a.literalMatches > 0) ||
-              (collections &&
-                Number(collections.has(b.value)) - Number(collections.has(a.value))) ||
               b.score - a.score ||
               entries[a.value]!.id.localeCompare(entries[b.value]!.id),
           ).map((hit) => entries[hit.value]!)

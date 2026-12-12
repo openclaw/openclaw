@@ -417,10 +417,12 @@ names, descriptions, and first-party parameter names and descriptions). Tool
 names matching multiple literal query terms also receive a separately normalized
 BM25 score. This keeps those name matches relevant without promoting incidental
 single-term name hits above description matches.
-When no tool name matches multiple literal terms, a request to show or display
-a collection favors list tools for the plural noun. For example, `show services
-please` favors the service list, while `show service details` does not.
-This preference adds no search terms or literal matches.
+When no name matches multiple literal terms, a request to show or display a
+single collection can boost a list tool for the matching plural noun. For
+example, `show services please` favors the service list, while `show service
+details` does not. The boost adds no literal matches. It can be outweighed
+by a better description match and is skipped for ambiguous requests like
+`show error logs for services`.
 Exact-name lookups still come first, and literal matches stay ahead of
 expansion-only matches. Search uses light English stemming so `scheduling`
 reaches a tool described as `Schedule a
