@@ -39,6 +39,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath as statePathFor } from "../../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import * as channelContext from "../../update/channel-context.js";
 import * as packageWriteAccess from "../../update/package-write-access.js";
 import { VERSION } from "../../version.js";
 import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
@@ -153,6 +154,7 @@ it.each([
   { name: "newer npm", selected: "0.0.1", build: "resident-build" },
   { name: "older npm", selected: "9999.0.0", build: "resident-build" },
   { name: "unknown build", selected: VERSION, build: undefined },
+  { name: "same version, different build", selected: VERSION, build: "resident-build" },
   { name: "pending", selected: VERSION, build: "cli-build", phase: "pending" },
   { name: "remote", selected: "0.0.1", build: "resident-build", remote: true },
 ] as const)("separates CLI, selected release and observed Gateway: $name", async (variant) => {
@@ -191,6 +193,14 @@ it.each([
     await fs.writeFile(path.join(prefix, "releases", ".trial"), JSON.stringify(trial));
   }
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(cli);
+  if (fixture.name === "same version, different build") {
+    vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+      root: selected,
+      currentVersion: VERSION,
+      installKind: "git",
+      installation: { root: selected, version: VERSION },
+    });
+  }
   vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
     // The handshake identifies the serving build even without health-RPC scope.
     reachable: false,
@@ -219,6 +229,15 @@ it.each([
           : "responding",
     },
   });
+  if (fixture.name === "same version, different build") {
+    expect(result.releaseStatus.cli.path).toBe(cli);
+    expect(result.releaseStatus.registryScope).toBe("installation");
+    expect(result.releaseStatus.split).toBe(true);
+    expect(result.releaseStatus.notice).toContain("builds differ");
+  }
+  expect(result.releaseStatus.registryScope).toBe(
+    fixture.name === "same version, different build" ? "installation" : "cli",
+  );
   await textStatus();
   expectOutput("Active release", "resident launcher (selected)", VERSION);
   expect(outputText()).not.toMatch(/up to date/i);

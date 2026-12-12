@@ -137,14 +137,6 @@ async function inspectUpdateStatus(
     inspect<OpenClawConfig>("configuration", readSourceConfigBestEffort, {}),
     inspect("Node runtime", collectNodeRuntimeFindings, []),
   ]);
-  const channelContext = root
-    ? await inspect(
-        "serving installation",
-        () => readUpdateChannelContext({ root, timeoutMs: remainingMs() }),
-        undefined,
-      )
-    : undefined;
-  const currentVersion = channelContext ? channelContext.currentVersion : null;
   const migrationWarningErrors: string[] = [];
   const databaseInspectionPromise = inspect(
     "state database",
@@ -214,6 +206,14 @@ async function inspectUpdateStatus(
       migrationWarningErrors[0] = message;
     },
   );
+  const channelContext = root
+    ? await inspect(
+        "serving installation",
+        () => readUpdateChannelContext({ root, timeoutMs: remainingMs() }),
+        undefined,
+      )
+    : undefined;
+  const currentVersion = channelContext ? channelContext.currentVersion : null;
   const configChannel = normalizeUpdateChannel(config.update?.channel);
   const gitTargetChannel =
     opts.json && (configChannel === "stable" || configChannel === "beta")
@@ -401,7 +401,8 @@ async function inspectUpdateStatus(
   const migrationWarningsError = migrationWarningErrors.filter(Boolean).join("\n");
   const { releaseStatus, packageActivation, packageActivationError, packageReleases, releaseRows } =
     await inspectUpdateReleaseStatus({
-      root: channelContext?.root ?? root,
+      root,
+      registryScope: channelContext?.installation ? "installation" : "cli",
       config,
       update,
       progressUnavailable,

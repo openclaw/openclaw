@@ -25,6 +25,7 @@ export async function inspectUpdateReleaseStatus({
   inspect,
   remainingMs,
   safeMessage,
+  registryScope = "cli",
 }: {
   root: string | null;
   config: OpenClawConfig;
@@ -33,6 +34,7 @@ export async function inspectUpdateReleaseStatus({
   inspect: <T>(section: string, operation: () => T | Promise<T>, fallback: T) => Promise<T>;
   remainingMs: () => number;
   safeMessage: (message: string) => string;
+  registryScope?: "cli" | "installation";
 }) {
   let packageActivation;
   let packageActivationError: string | undefined;
@@ -114,7 +116,7 @@ export async function inspectUpdateReleaseStatus({
                 ? `${cli.version} is installed but is not selected by the resident launcher.${action}`
                 : `CLI and selected release builds differ or could not be verified.${action}`
             : gateway.kind !== "responding"
-              ? "Gateway version is not verified; registry freshness describes the CLI only."
+              ? `Gateway version is not verified; registry freshness describes ${registryScope === "cli" ? "the CLI" : "the inspected installation"} only.`
               : gateway.version !== selectedRelease.version ||
                   !gateway.buildId ||
                   gateway.buildId !== selectedRelease.build
@@ -122,7 +124,7 @@ export async function inspectUpdateReleaseStatus({
                 : undefined;
           return {
             cli,
-            registryScope: "cli",
+            registryScope,
             selectedRelease,
             trial,
             ...(trialCheckout ? { trialCheckout } : {}),

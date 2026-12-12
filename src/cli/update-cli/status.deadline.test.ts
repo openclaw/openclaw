@@ -1,6 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 const mocks = {
   check: vi.fn(),
+  context: vi.fn(async () => ({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    currentVersion: "2026.9.1",
+    installation: undefined,
+  })),
   run: vi.fn(),
   list: vi.fn(async () => []),
   migrations: vi.fn(async () => []),
@@ -10,6 +16,7 @@ const mocks = {
 };
 const overrides = {
   "../../runtime.js": { defaultRuntime: mocks },
+  "../../update/channel-context.js": { readUpdateChannelContext: mocks.context },
   "./shared.js": { resolveUpdateRoot: async () => "/fixture/openclaw" },
   "./update-command-database-engine.js": {
     withUpdateDatabaseEngine: async (_env: NodeJS.ProcessEnv, run: () => Promise<unknown>) => run(),
@@ -60,6 +67,12 @@ const { updateStatusCommand } = await import("./status.js");
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  mocks.context.mockResolvedValue({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    currentVersion: "2026.9.1",
+    installation: undefined,
+  });
   mocks.list.mockResolvedValue([]);
   mocks.migrations.mockResolvedValue([]);
   mocks.sessionMigration.mockReturnValue({ warnings: [], historicalNotices: [] });
@@ -184,3 +197,20 @@ it.each(["installation", "update history"])(
     await pending;
   },
 );
+
+it("starts history before a stalled serving-context read consumes the deadline", async () => {
+  mocks.context.mockImplementation(() => new Promise<never>(() => {}));
+  mocks.run.mockResolvedValue({ lastRun });
+  vi.useFakeTimers();
+  const pending = updateStatusCommand({ json: true });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(mocks.run).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(30_001);
+  await pending;
+  expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({ lastRun });
+  expect(mocks.writeJson.mock.lastCall?.[0].inspectionErrors).toContainEqual({
+    section: "serving installation",
+    message: expect.stringMatching(/timed out.*30.*second/i),
+  });
+  expect(mocks.check).not.toHaveBeenCalled();
+});
