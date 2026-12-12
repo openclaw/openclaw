@@ -4,6 +4,7 @@ import {
   resolveAgentWorkspaceDir,
   tryResolveAmbientOwnerAgentId,
 } from "../../agents/agent-scope.js";
+import { findChannelRegistration } from "../../channels/plugins/registry-loader.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { applyPluginAutoEnable } from "../../config/plugin-auto-enable.js";
 import { resolveStateDir } from "../../config/state-dir.js";
@@ -22,7 +23,7 @@ function resolveSendCapableRegistry(
   registry: PluginRegistry | null | undefined,
   channel: string,
 ): PluginRegistry | undefined {
-  const entry = registry?.channels?.find((candidate) => candidate?.plugin?.id === channel);
+  const entry = findChannelRegistration(registry, channel);
   return registry && (entry?.plugin?.outbound?.sendText ?? entry?.plugin?.message?.send?.text)
     ? registry
     : undefined;
@@ -51,9 +52,7 @@ function resolveBootstrapPlan(
   }
 
   const scopedRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const scopedEntry = scopedRegistry?.channels?.find(
-    (entry) => entry?.plugin?.id === params.channel,
-  );
+  const scopedEntry = findChannelRegistration(scopedRegistry, params.channel);
   const activeRegistry = scopedEntry ? scopedRegistry : getActivePluginRegistry();
   const activeSendRegistry = resolveSendCapableRegistry(activeRegistry, params.channel);
   if (activeSendRegistry) {

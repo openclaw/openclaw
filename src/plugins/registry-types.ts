@@ -119,6 +119,8 @@ export type PluginHttpRouteRegistration = {
 };
 
 export type PluginChannelRegistration = PluginRegistrationOwner & {
+  /** Normalized before binding the runtime. A plugin may register multiple channels. */
+  channelId?: string;
   plugin: AnyChannelPlugin;
   /** Prepared views retain the exact transport donor in addition to their local admission. */
   borrowedRuntimeRecord?: PluginRecord;

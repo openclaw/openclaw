@@ -1,10 +1,18 @@
 import { expect, it, vi } from "vitest";
+import { createChannelHandler } from "../infra/outbound/deliver-channel.js";
 import { createChatChannelPlugin } from "../plugin-sdk/channel-core.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
   channelFixture as createChannelPlugin,
   expectDiagnostic,
 } from "./registry-registration.test-support.js";
 import { createTestPluginRegistry as createTestRegistry } from "./registry-runtime.test-helpers.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  rollbackStagedPluginRegistry,
+  stageActivePluginRegistry,
+} from "./runtime.js";
+import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { createPluginRecord } from "./status.test-fixtures.js";
 import type { OpenClawPluginChannelRegistration, PluginRegistrationMode } from "./types.js";
 
@@ -18,6 +26,53 @@ function fixture(
   const api = builder.createApi(record, { config: {}, registrationMode });
   return { registry: builder.registry, record, api };
 }
+
+it("sends through a live channel after an unrelated channel was disposed", async () => {
+  const builder = createTestRegistry();
+  const register = (id: string) => {
+    const record = createPluginRecord({ id: `${id}-owner` });
+    builder.registry.plugins.push(record);
+    builder.createApi(record, { config: {}, registrationMode: "full" }).registerChannel({
+      plugin: {
+        ...createChannelPlugin(id),
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async ({ text }) => ({ channel: id, messageId: id + ":" + text }),
+        },
+      },
+    });
+    return getPluginInstance(record)!;
+  };
+  const donor = register("first");
+  const live = register("second");
+  // A prepared channel view wraps its transport donor in the local plugin instance.
+  const local = createPluginRecord({ id: "prepared" });
+  builder.registry.plugins.push(local);
+  builder.createApi(local, { config: {} });
+  const borrower = getPluginInstance(local)!;
+  const entry = builder.registry.channels[0]!;
+  builder.registry.channels[0] = { ...borrower.wrap(donor.wrap(entry)) };
+  const previous = captureActivePluginRegistrySnapshot();
+  try {
+    stageActivePluginRegistry(builder.registry, null, "default");
+    await borrower.dispose();
+    for (const channels of [builder.registry.channels, builder.registry.channels.slice(0, 1), []]) {
+      await withPluginRuntimeRegistryScope({ ...builder.registry, channels }, async () => {
+        const load = (channel: string) =>
+          createChannelHandler({ channel, cfg: {}, to: "recipient" });
+        const handler = await load("second");
+        await expect(handler.sendText("hello")).resolves.toMatchObject({
+          messageId: "second:hello",
+        });
+        await expect(load("first")).rejects.toThrow(/reloaded or disabled/);
+      });
+    }
+  } finally {
+    rollbackStagedPluginRegistry(previous);
+    await live.dispose();
+    await donor.dispose();
+  }
+});
 
 it("rejects conflicted tool registration before reading declarations", () => {
   const builder = createTestRegistry();
