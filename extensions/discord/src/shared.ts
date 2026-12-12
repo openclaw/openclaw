@@ -1,4 +1,7 @@
-import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import {
@@ -37,10 +40,10 @@ import { deriveLegacySessionChatType } from "./session-contract.js";
 import { parseDiscordTarget } from "./target-parsing.js";
 
 const DISCORD_CHANNEL = "discord" as const;
-const livePolicyConfigPrefixes = [
-  ...Object.keys(selectDiscordLivePolicyConfig({})),
-  "mediaMaxMb",
-].flatMap((key) => [`channels.discord.${key}`, `channels.discord.accounts.*.${key}`]);
+const livePolicyConfigPrefixes = Object.keys(selectDiscordLivePolicyConfig({})).flatMap((key) => [
+  `channels.discord.${key}`,
+  `channels.discord.accounts.*.${key}`,
+]);
 type DiscordConfigAccessorAccount = {
   allowFrom: string[] | undefined;
   defaultTo: string | undefined;
@@ -166,7 +169,7 @@ export function createDiscordPluginBase(params: {
         ...livePolicyConfigPrefixes,
         "messages.inbound",
         "messages.ackReactionScope",
-        "agents.defaults.mediaMaxMb",
+        ...channelMediaLimitReloadPrefixes(DISCORD_CHANNEL),
       ],
     },
     configSchema: DiscordChannelConfigSchema,

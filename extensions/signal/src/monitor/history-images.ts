@@ -132,34 +132,34 @@ async function fetchSignalHistoryImages(
       quoted,
     }));
   });
+  const maxBytes = resolveChannelMediaLimit({
+    cfg: readConfig(),
+    channel: "signal",
+    accountId: deps.accountId,
+  }).maxBytes;
   // Reserve space for the explicit reply target before taking the newest ambient photos.
   candidates.sort((left, right) => Number(left.quoted) - Number(right.quoted));
   const fetchedImages = await Promise.all(
-    candidates.slice(-MAX_HISTORY_IMAGES).map(async ({ attachment, messageId }) => {
-      try {
-        const maxBytes = resolveChannelMediaLimit({
-          cfg: readConfig(),
-          channel: "signal",
-          accountId: deps.accountId,
-        }).maxBytes;
-        if (attachment.size != null && attachment.size > maxBytes) {
+    candidates
+      .filter(({ attachment }) => attachment.size == null || attachment.size <= maxBytes)
+      .slice(-MAX_HISTORY_IMAGES)
+      .map(async ({ attachment, messageId }) => {
+        try {
+          const fetched = await deps.fetchAttachment({
+            baseUrl: deps.baseUrl,
+            account: deps.account,
+            groupId,
+            attachment,
+            maxBytes,
+          });
+          const contentType = fetched?.contentType ?? attachment.contentType;
+          return fetched && contentType && kindFromMime(contentType) === "image"
+            ? { kind: "image" as const, path: fetched.path, contentType, messageId }
+            : undefined;
+        } catch {
           return undefined;
         }
-        const fetched = await deps.fetchAttachment({
-          baseUrl: deps.baseUrl,
-          account: deps.account,
-          groupId,
-          attachment,
-          maxBytes,
-        });
-        const contentType = fetched?.contentType ?? attachment.contentType;
-        return fetched && contentType && kindFromMime(contentType) === "image"
-          ? { kind: "image" as const, path: fetched.path, contentType, messageId }
-          : undefined;
-      } catch {
-        return undefined;
-      }
-    }),
+      }),
   );
   return fetchedImages.filter((image) => image !== undefined);
 }
@@ -174,7 +174,12 @@ export function rememberSignalHistoryImages(
   const images = (message.attachments ?? []).filter(
     (attachment) => attachment?.id && kindFromMime(attachment.contentType ?? undefined) === "image",
   );
-  return images.length ? { sender, attachments: images.slice(-MAX_HISTORY_IMAGES) } : undefined;
+  const retained = images
+    .toSorted((left, right) => (right.size ?? 0) - (left.size ?? 0))
+    .slice(-MAX_HISTORY_IMAGES);
+  return retained.length
+    ? { sender, attachments: images.filter((attachment) => retained.includes(attachment)) }
+    : undefined;
 }
 
 export function forgetSignalHistoryImages(

@@ -534,6 +534,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     const { dispatcherOptions, delivery, replyOptions } = createMSTeamsReplyDispatcher({
       cfg: currentCfg,
+      readConfig,
       agentId: route.agentId,
       sessionKey: route.sessionKey,
       accountId: route.accountId,

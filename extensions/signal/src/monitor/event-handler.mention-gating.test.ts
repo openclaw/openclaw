@@ -324,6 +324,39 @@ it.each([2, 4])(
   },
 );
 
+it.each([false, true])(
+  "keeps an eligible history photo ahead of oversized photos in one message: %s",
+  async (singleMessage) => {
+    const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(
+      async ({ attachment }) => ({ path: `/tmp/${attachment.id}.jpg` }),
+    );
+    const handler = createMentionHandler({
+      historyLimit: 10,
+      ignoreAttachments: false,
+      fetchAttachment,
+      cfg: {
+        messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns: ["@bot"] } },
+        channels: { signal: { mediaMaxMb: 2, groups: { "*": { requireMention: true } } } },
+      },
+    });
+    const attachments = [1, 3, 3, 3, 3].map((size, index) => ({
+      id: `photo-${index}`,
+      contentType: "image/jpeg",
+      size: size * 1024 * 1024,
+    }));
+    const messages = singleMessage ? [attachments] : attachments.map((attachment) => [attachment]);
+    for (const [index, images] of messages.entries()) {
+      await handler(groupEvent("", { attachments: images }, { timestamp: 1700000000000 + index }));
+    }
+    await handler(groupEvent("@bot describe the photo", {}, { timestamp: 1700000000010 }));
+
+    expect(fetchAttachment).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ attachment: attachments[0], maxBytes: 2 * 1024 * 1024 }),
+    );
+    expect(getCapturedCtx().media?.map(({ path }) => path)).toEqual(["/tmp/photo-0.jpg"]);
+  },
+);
+
 it.each([
   { name: "own photos", quote: undefined, expected: ["own"], groupId: "g1" },
   {

@@ -155,6 +155,7 @@ export async function sendMSTeamsMessages(
     /** SharePoint site ID for file uploads in group chats/channels */
     sharePointSiteId?: string;
     cfg?: OpenClawConfig;
+    readConfig?: () => OpenClawConfig;
     /** Agent-scoped local media access; omitted roots fall back to the process defaults. */
     mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
     mediaLocalRoots?: readonly string[];
@@ -203,7 +204,7 @@ export async function sendMSTeamsMessages(
 
         if (isLocalPath(msg.mediaUrl)) {
           const { maxBytes } = resolveChannelMediaLimit({
-            cfg: params.cfg ?? {},
+            cfg: params.readConfig?.() ?? params.cfg ?? {},
             channel: "msteams",
             accountId: params.accountId,
             direction: "outbound",

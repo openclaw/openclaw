@@ -46,6 +46,7 @@ import type { MSTeamsApp } from "./sdk.js";
 
 export function createMSTeamsReplyDispatcher(params: {
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   agentId: string;
   sessionKey: string;
   accountId?: string;
@@ -274,6 +275,7 @@ export function createMSTeamsReplyDispatcher(params: {
             tokenProvider: params.tokenProvider,
             sharePointSiteId: params.sharePointSiteId,
             cfg: params.cfg,
+            readConfig: params.readConfig,
             mediaAccess,
             mediaLocalRoots,
             feedbackLoopEnabled,
