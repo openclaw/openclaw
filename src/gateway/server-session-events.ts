@@ -50,7 +50,7 @@ import {
 } from "./session-request-agent.js";
 import type { SessionRosterRefresh } from "./session-roster-event-pacing.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
-import type { MaterializedRow } from "./session-row-projection-record.js";
+import { isCurrentGeneration, type MaterializedRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
   resolveSessionSubscriptionKey,
@@ -802,7 +802,9 @@ function prepareTranscriptRosterRefresh(input: {
       withPreparedEventRow(projection, query, (read, ancestors, record) => {
         if (
           !isCurrent() ||
-          (record && (record.privateSource || record.generation !== input.generation))
+          (record &&
+            (record.privateSource ||
+              !isCurrentGeneration({ key: query.key, generation: input.generation }, record)))
         ) {
           settled = true;
           return;
