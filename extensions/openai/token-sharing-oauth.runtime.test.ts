@@ -589,6 +589,60 @@ describe("ChatGPT token-sharing authorization", () => {
     },
   );
 
+  it("preserves refresh eligibility when the connection times out before dispatch", async () => {
+    const credential = existingCredential();
+    const timeout = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }),
+    });
+    request.mockRejectedValueOnce(timeout);
+    await expect(refreshTokenSharingCredential(credential)).rejects.toMatchObject({
+      cause: timeout,
+      oauthRefreshOutcome: {
+        version: 1,
+        phase: "before-dispatch",
+        outcome: "not-attempted",
+        recovery: { kind: "later", evidence: "dispatch-not-started" },
+      },
+    });
+  });
+
+  it.each(["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET"])(
+    "does not mark %s as safe to retry after an uncertain dispatch",
+    async (code) => {
+      const credential = existingCredential();
+      const failure = new TypeError("fetch failed", {
+        cause: Object.assign(new Error("Transport failure"), { code }),
+      });
+      request.mockRejectedValueOnce(failure);
+      await expect(refreshTokenSharingCredential(credential)).rejects.toBe(failure);
+    },
+  );
+
+  it("does not retry the token POST if the later identity lookup fails to connect", async () => {
+    const credential = existingCredential();
+    identity.nonce = "unused-in-refresh";
+    const timeout = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }),
+    });
+    request
+      .mockResolvedValueOnce(
+        oauthResponse({
+          access_token: "renewed-access",
+          refresh_token: "renewed-refresh",
+          expires_in: 3600,
+          token_type: "Bearer",
+          id_token: await identityToken(),
+          scope: TOKEN_SHARING_SCOPE,
+        }),
+      )
+      .mockRejectedValueOnce(timeout);
+    await expect(refreshTokenSharingCredential(credential)).rejects.toMatchObject({
+      cause: timeout,
+      oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("classifies revoked refreshes without exposing the provider response or credentials", async () => {
     const credential = await loginCredential();
     mockTokens({ error: "invalid_grant", error_description: "secret-provider-detail" }, 400);
