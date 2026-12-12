@@ -5,10 +5,8 @@ import { MAX_PROMETHEUS_FAMILY_SERIES } from "./prometheus-family-budget.js";
 import { createMetricsHarness, expectMetrics } from "./service.test-helpers.js";
 
 // mock-isolation: supply a fixed operator scope without binding test scrapes to a live Gateway request context.
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    client: { connect: { scopes: ["operator.read"] } },
-  }),
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+  getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 
 const retain: PluginMetricFamily = {

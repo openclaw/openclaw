@@ -5,10 +5,7 @@ description: Use gitcrawl to search duplicate OpenClaw PRs/issues, group related
 
 # Tag Duplicate PRs and Issues
 
-Use this skill when a maintainer needs to decide whether a pull request or issue is a duplicate of existing work.
-
-This skill is for maintainer triage and grouping.
-It is not for reviewing the implementation quality of a PR.
+Triage duplicate work, not implementation quality.
 
 ## Required Setup
 
@@ -32,17 +29,7 @@ When authentication is actually needed, read
 
 ## Missing-Setup Rule
 
-Do not require an up-front preflight before starting the workflow.
-Proceed with the normal steps until you actually need a tool or account state.
-
-As soon as you discover that `prtags` is missing or not logged in at the write step, stop immediately.
-Do not continue in a partial write mode after that point.
-
-If `prtags` is missing, ask the user to run the pinned install command from
-[Install the CLIs](references/setup.md#install-the-clis).
-Keep that section as the single source of the installed version; do not improvise another install path.
-
-If `prtags auth status` shows that the user is not logged in, ask the user to run:
+Check setup only when needed. At the write step, stop all writes if `prtags` is missing or unauthenticated. For a missing CLI, ask the user to run only the pinned command in [Install the CLIs](references/setup.md#install-the-clis). If `prtags auth status` shows no login, ask them to run:
 
 ```bash
 prtags auth login
@@ -52,115 +39,36 @@ Resume only after the missing tool or login state has been fixed.
 
 ## Read-Path Default
 
-For candidate discovery in this workflow, use `gitcrawl` first.
-Treat it as the local history and clustering layer for related issues, duplicate attempts, and closed threads.
-
-Use live `gh` or `gh api` for the target thread and for any candidate before making an actionable judgment.
-Use live GitHub when `gitcrawl` is missing or stale for a concrete reason, such as:
-
-- the target or candidate is not present yet
-- the local data is clearly stale or incomplete for the decision you need to make
-- `gitcrawl` errors, times out, or lacks the needed neighbor/search data
-
-When you fall back to live GitHub search, note that you did so and why.
-
-If a later `prtags` target-level write fails because its own mirror has not caught up, stop and report that the curation backend is missing the target object instead of forcing a fallback write.
+Verify the target and each candidate live with `gh` or `gh api` before judgment. Use `gh search` only for missing, stale, failed or unsupported Gitcrawl queries. Report why.
 
 ## Goal
 
-For each target PR or issue:
-
-1. gather duplicate evidence
-2. decide whether it is a real duplicate
-3. create or reuse one `prtags` group for that duplicate cluster
-4. save the maintainer judgment in `prtags`
-5. rely on normal `prtags` group writes to drive GitHub comment sync when that integration is configured
+Decide each target from evidence. For authorized duplicates, save one coherent group and judgment.
 
 ## Tool Roles
 
-Use the tools with these boundaries:
-
-- `gitcrawl` is candidate generation and historical context
-  - use it first for local title/body search, neighbors, clusters, and closed-thread discovery
-  - treat every candidate as a lead until live GitHub confirms it
-- `gh` is live GitHub truth
-  - use it for target state, body, comments, reviews, files, linked issues, and current open/closed/merged status
-  - use `gh search` only when `gitcrawl` is stale, missing data, or cannot express the needed query
-- `prtags` is the maintainer curation layer
-  - use it to create or reuse one duplicate group
-  - use it to save the duplicate status, confidence, rationale, and group summary
-  - use it as the source of truth for the GitHub-facing group comment
+- `gitcrawl`: local history, search, neighbors and clusters.
+- `gh`: current state, bodies, comments, reviews, files and linked issues.
+- `prtags`: groups, confidence, rationale, summaries and automatic GitHub comment sync when configured.
 
 ## Working Rules
 
-- Do not call something a duplicate only because the titles are similar.
-- Do not call something a duplicate only because the same files changed.
-- A duplicate cluster should be based on the same user-facing problem, the same intent, and substantially overlapping implementation or investigation context.
+Require the same problem, intent and substantial overlap in implementation or investigation. Titles, keywords or files alone never suffice.
 
 ## One-Group Rule
 
-Treat duplicate groups as exclusive.
-A PR or issue should belong to at most one duplicate group at a time.
-
-That means:
-
-- before creating a new group, search for an existing group that already represents the same duplicate story
-- if the target already appears to belong to a different duplicate group, stop and resolve that conflict first
-- do not create a second group for the same target just because the wording is slightly different
-- if two plausible existing groups overlap and you cannot safely merge the judgment, stop and ask the maintainer
-
-This rule matters more than speed.
-The skill should keep one coherent duplicate cluster per problem, not many near-duplicate clusters.
+Search before creating. Each target belongs to at most one group. Resolve conflicting membership first. Ask the maintainer if two plausible groups cannot safely be reconciled.
 
 ## What A Good Duplicate Group Represents
 
-A duplicate group should describe the underlying problem and the intended fix direction.
-Do not group items only because they share a keyword.
-
-Good group shape:
-
-- same user-facing bug or same maintainer-facing task
-- same subsystem or code surface
-- same intended change direction
-- same likely duplicate-resolution path
-
-Bad group shape:
-
-- “all PRs that touch Slack”
-- “all issues mentioning retry”
-- “all auth-related items”
-
-The group title should name the real problem.
-The group description should summarize the intent and the code surface.
-
-Examples:
-
-- `gateway: startup regression from channel status bootstrap`
-- `whatsapp: QR preflight timeout handling`
-- `release: cross-OS validation handoff gaps`
+Name the problem, not a subsystem: `whatsapp: QR preflight timeout handling`. Describe the shared subsystem, intent and resolution path.
 
 ## Evidence Checklist
 
-Before declaring a duplicate, gather evidence from at least two categories.
-`gitcrawl` neighbors, search hits, and cluster membership count as candidate generation, not as enough proof by themselves.
+Require at least two categories beyond archive leads:
 
-For PRs:
-
-- same or nearly same problem statement
-- same changed files or overlapping file ranges
-- same fix direction
-- same subsystem and failure mode
-- same linked issue or same user-visible symptom
-
-For issues:
-
-- same user-visible problem
-- same reproduction story or same failure mode
-- same likely fix area
-- same PRs already linked or discussed
-- same maintainers already steering toward the same duplicate grouping
-
-If you only have wording similarity, that is not enough.
+- PRs: problem, file/range overlap, fix direction, subsystem and failure mode, linked issue or symptom.
+- Issues: symptom, reproduction or failure mode, fix area, linked PRs, maintainer grouping.
 
 ## Gather evidence
 
@@ -168,21 +76,9 @@ Follow [the discovery procedure](references/discovery.md) to read the target, fi
 
 ## Step 4: Decide The Outcome
 
-Choose one of these outcomes:
-
-- `not_duplicate`
-- `duplicate_needs_judgment`
-- `duplicate_confirmed`
-
-Use `duplicate_confirmed` only when the evidence is strong enough that the maintainer could safely close or retag the duplicate item.
-
-Use `duplicate_needs_judgment` when:
-
-- the problem looks the same but the implementation goal differs
-- the code overlap is weak
-- the issue wording is ambiguous
-- there may be two valid duplicate group interpretations
-- the target appears to intersect two existing duplicate groups
+- `not_duplicate`: distinct work.
+- `duplicate_confirmed`: strong enough to close or retag safely.
+- `duplicate_needs_judgment`: ambiguous wording or groups, weak overlap or divergent intent. Apply [stop conditions](#stop-conditions).
 
 ## Curate the result
 
@@ -211,13 +107,4 @@ prtags actions:
 
 ## Stop Conditions
 
-Stop and escalate instead of forcing a duplicate decision when:
-
-- the target appears to belong to two different duplicate groups
-- the duplicate grouping is unclear
-- the wording matches but the implementation goals differ
-- two PRs touch the same files for different reasons
-- two issues describe similar symptoms but likely different root causes
-
-The maintainer should get one clean duplicate judgment or an explicit “needs judgment” result.
-Do not blur the line.
+Escalate unclear or overlapping groups, matching wording with different goals, shared files changed for different reasons, or similar symptoms with different likely causes. Return `duplicate_needs_judgment` instead of forcing a match.

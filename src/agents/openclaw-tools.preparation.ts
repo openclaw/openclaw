@@ -82,6 +82,9 @@ export async function prepareOpenClawTools(
       : resolveAgentWorkspaceDir(captured.config, sessionAgentId);
   const workspaceDir = resolveWorkspaceRoot(captured.workspaceDir ?? inferredWorkspaceDir);
   const mediaPlan = resolveOptionalMediaToolFactoryPlan({
+    sandboxed: captured.sandboxed,
+    sandboxRoot: captured.sandboxRoot,
+    sandboxFsBridge: captured.sandboxFsBridge,
     config: availabilityConfig,
     workspaceDir,
     authStore: captured.authProfileStore,
