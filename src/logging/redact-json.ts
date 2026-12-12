@@ -331,8 +331,9 @@ function projectedStringEnd(
     : token.currentValue.length;
 }
 
-type RedactionPatternGroup = {
+export type RedactionPatternGroup = {
   patterns: ResolvedRedactPattern[];
+  scalarOnly?: boolean;
   couldMatch?: (input: string) => boolean;
   visitMatches?: typeof visitRedactMatches;
 };
@@ -447,7 +448,7 @@ export function redactJsonRecord(
             visitMatches(decodedToken.currentValue, pattern, visitDecodedMatch);
           }
         } else {
-          visitMatches(current, pattern, (match) => {
+          const visitSerializedMatch = (match: RedactMatch) => {
             const capture = getCapture(match, pattern);
             if (!capture || capture.end < capture.start) {
               return;
@@ -456,21 +457,23 @@ export function redactJsonRecord(
             if (batch && tokens.length === 0) {
               tokens = readBatchTokens(input, origins, batch.preserveLines);
             }
-            for (
-              let index = firstIntersectingToken(tokens, capture.start);
-              index < tokens.length;
-              index += 1
-            ) {
+            const firstIndex = firstIntersectingToken(tokens, capture.start);
+            const limit = group.scalarOnly
+              ? Math.min(firstIndex + 1, tokens.length)
+              : tokens.length;
+            for (let index = firstIndex; index < limit; index += 1) {
               const token = expectDefined(tokens[index], "serialized capture token");
               if (token.currentStart >= capture.end) {
                 break;
               }
               const unquoted = token.raw || token.deferEncoding;
               const padding = unquoted ? 0 : 1;
-              const captureInsideToken =
-                capture.start >= token.currentStart + padding &&
-                capture.end <= token.currentEnd - padding;
-              if (batch && token.isKey && !captureInsideToken) {
+              const startsInToken = capture.start >= token.currentStart + padding;
+              const captureInsideToken = startsInToken && capture.end <= token.currentEnd - padding;
+              if (
+                token.isKey &&
+                (group.scalarOnly ? !startsInToken : batch && !captureInsideToken)
+              ) {
                 continue;
               }
               const value = token.currentValue;
@@ -530,7 +533,22 @@ export function redactJsonRecord(
               }
               add(token, { ...edit, replacement });
             }
-          });
+          };
+          if (group.scalarOnly) {
+            if (batch && tokens.length === 0) {
+              tokens = readBatchTokens(input, origins, batch.preserveLines);
+            }
+            for (const token of tokens) {
+              const text = current.slice(token.currentStart, token.currentEnd);
+              if (text.includes("=")) {
+                visitMatches(text, pattern, (match) =>
+                  visitSerializedMatch({ ...match, sourceOffset: token.currentStart }),
+                );
+              }
+            }
+          } else {
+            visitMatches(current, pattern, visitSerializedMatch);
+          }
         }
         if (pending.size === 0) {
           continue;

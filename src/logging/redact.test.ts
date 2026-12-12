@@ -770,6 +770,29 @@ describe("redactSecrets", () => {
 });
 
 describe("redactSensitiveLines", () => {
+  it("masks URL credentials without changing log metadata or neighboring records", () => {
+    const record = {
+      message:
+        "gateway connect failed wss://fixture-user:fixture-pass@gw.example.test/?token=fixture-token",
+      _meta: { logLevelName: "ERROR", name: JSON.stringify({ subsystem: "gateway" }) },
+      time: "2026-12-11T00:00:00.000Z",
+    };
+    const ordinary = '{ "message": "ordinary record", "_meta": { "logLevelName": "INFO" } }';
+    expect(
+      redactSensitiveLines(
+        [JSON.stringify(record), ordinary],
+        resolveRedactOptions({ mode: "tools" }),
+        [true, true],
+      ),
+    ).toEqual([
+      JSON.stringify({
+        ...record,
+        message: "gateway connect failed wss://fixture-user:***@gw.example.test/?token=***",
+      }),
+      ordinary,
+    ]);
+  });
+
   it("redacts line batches without changing safe lines or inventing empty lines", () => {
     const cases: { lines: string[]; expected: string[]; patterns?: string[] }[] = [
       {
@@ -808,6 +831,57 @@ describe("redactSensitiveLines", () => {
       ).toStrictEqual(expected);
     }
   });
+
+  it.each(["", "&safe=1"])("masks credentials inside URL-shaped keys (suffix %j)", (suffix) => {
+    const url = "https://gw.example.test/?client%5Fsecret=";
+    const record = {
+      upstreams: { [`${url}fixture-value${suffix}`]: 503 },
+      _meta: { logLevelName: "ERROR" },
+    };
+    const expected = { upstreams: { [`${url}***${suffix}`]: 503 }, _meta: record._meta };
+    expect(redactLogRecordForTransport(record)).toEqual(expected);
+    expect(
+      redactSensitiveLines([JSON.stringify(record)], resolveRedactOptions({ mode: "tools" })),
+    ).toEqual([JSON.stringify(expected)]);
+  });
+
+  it.each([
+    [2, "record"],
+    [2, "tail"],
+    [3, "record"],
+    [3, "tail"],
+  ])("masks all %i URL-shaped keys in %s output", (count, output) => {
+    const upstreams = Object.fromEntries(
+      ["alpha", "bravo", "charlie"]
+        .slice(0, count)
+        .map((name, index) => [
+          `https://${name}.test/?client%5Fsecret=${name}-secret`,
+          503 + index,
+        ]),
+    );
+    const record = {
+      upstreams,
+      message: "upstream result",
+      _meta: { logLevelName: "ERROR", name: JSON.stringify({ subsystem: "gateway" }) },
+    };
+    const expected = {
+      ...record,
+      upstreams: Object.fromEntries(
+        Object.entries(upstreams).map(([key, value]) => [
+          key.replace(/[=][a-z]+-secret$/, "=***"),
+          value,
+        ]),
+      ),
+    };
+    if (output === "record") {
+      expect(redactLogRecordForTransport(record)).toEqual(expected);
+    } else {
+      expect(
+        redactSensitiveLines([JSON.stringify(record)], resolveRedactOptions({ mode: "tools" })),
+      ).toEqual([JSON.stringify(expected)]);
+    }
+  });
+
   it("returns lines unmodified when redaction is off", () => {
     const resolved = resolveRedactOptions({ mode: "off", patterns: defaults });
     const secret = "opaque-registry-value-1234567890";
