@@ -252,7 +252,7 @@ jobs:
               # Keep preflight and policy in one invocation: policy reuses completed guards.
               guards) pnpm check --include-test-types --include-architecture --stage preflight --stage policy ;;
               types) pnpm check --include-test-types --include-architecture --stage typecheck ;;
-              lint-core) node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
+              lint-core) GOMAXPROCS=4 GOMEMLIMIT=8GiB node --import tsx scripts/run-oxlint-shards.mts --only=core --threads=2 ;;
               lint-extensions) node --import tsx scripts/run-oxlint-shards.mts --only=extensions ;;
               lintformat)
                 # The canonical lint wrapper also owns controller, i18n, and style checks.
