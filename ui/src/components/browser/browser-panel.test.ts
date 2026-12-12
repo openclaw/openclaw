@@ -163,7 +163,7 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
-  it.each(["embedded", "dock", "open", "default"])(
+  it.each(["embedded", "dock", "open", "default", "unlisted"])(
     "keeps Release control reachable for sign-in in the %s panel",
     async (mode) => {
       stubScreenshotMedia();
@@ -173,7 +173,8 @@ describe("Browser panel", () => {
       let held = false;
       const { client } = createBrowserClient(async ({ method, path }) => {
         if (path === "/tabs") {
-          return { running: true, tabs: [createBrowserPanelTestTab("tab-a", url, "Page")] };
+          const id = mode === "unlisted" && !pending ? "tab-b" : "tab-a";
+          return { running: true, tabs: [createBrowserPanelTestTab(id, url, "Page")] };
         }
         if (path === "/control") {
           if (method !== "GET") {
@@ -198,7 +199,8 @@ describe("Browser panel", () => {
         client,
         embedded: mode !== "dock",
         sessionKey: "agent:main:chat",
-        preferredTab: mode === "default" ? undefined : { tab, revision: "1" },
+        preferredTab:
+          mode === "default" || mode === "unlisted" ? undefined : { tab, revision: "1" },
       });
       if (mode === "dock") {
         panel.toggle();
@@ -221,7 +223,7 @@ describe("Browser panel", () => {
       if (mode === "dock") {
         panel.toggle();
       }
-      if (mode === "open" || mode === "default") {
+      if (mode === "open" || mode === "default" || mode === "unlisted") {
         toggle(panel, { open: true });
       }
       await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());

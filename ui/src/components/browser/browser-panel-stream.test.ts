@@ -526,6 +526,30 @@ describe("Browser panel streaming", () => {
     expect(controller.view?.targetId).toBe("tab-a");
   });
 
+  it("clears sign-in on refresh after another window hands back the same open tab", async () => {
+    let pending = true;
+    const { controller, host } = setup(async (request) =>
+      request.path === "/control"
+        ? {
+            available: true,
+            controlled: false,
+            byYou: false,
+            login: pending ? { id: "request", tab: otherRoute } : undefined,
+          }
+        : undefined,
+    );
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    await vi.advanceTimersByTimeAsync(0);
+    await receive(sockets.at(-1)!, screencastFrame());
+    expect(controller.login?.id).toBe("request");
+    pending = false;
+    await controller.refreshAll();
+    await flush();
+    expect(controller.login).toBeNull();
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
   it("retries a closed sign-in cancellation without starting Chrome", async () => {
     let attempts = 0;
     const { controller, host, calls } = setup(async (request) => {
