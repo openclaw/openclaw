@@ -746,13 +746,13 @@ export function runServiceChildGroupAnchor(): void {
         const targets = waitingTargets;
         unconfirmedStop = undefined;
         stopAttempt = createDeferredCore<StopOutcome>();
-        void Promise.all(targets.map(stopTarget)).then((outcomes) => {
+        void Promise.all(targets.map(stopTarget)).then(async (outcomes) => {
           if (
             waitingTargets === targets &&
             !forceCleanup &&
             outcomes.some((outcome) => outcome.status === "uncertain")
           ) {
-            return reportUnconfirmedStop(
+            await reportUnconfirmedStop(
               "Target cleanup could not be confirmed before stopping the remaining command processes",
             );
           }
