@@ -4621,7 +4621,6 @@
 ["src/gateway/server-startup-transcripts.test-support.ts","../transcripts/capture-startup.js","d2bdfd85902d2802eebebab1574eb5eab426effca2882ab47a63c53ef91a586d",1]
 ["src/gateway/server-startup-web-fetch-bind.test.ts","../agents/prepared-model-runtime.js","a4926b6d37b78de1c57f8c5008888c6f447905dcf7c621521363923166071d7e",1]
 ["src/gateway/server-startup.test.ts","../agents/prepared-model-runtime.js","42804b8060291696dcf9b02b370041a544030ba5b6addd4ac84a63e2ddcd0b41",1]
-["src/gateway/server-tailscale.test.ts","../infra/tailscale.js","f98be7299e99a3e837aef0003a075eae59d6317004b2e004b8b9e987684e3b24",1]
 ["src/gateway/server-tls-renewal.test.ts","../infra/tls/gateway.js","e46704192d8ff451fcb26b7dcc7239923be8eb7142dda0a4d424ff1ff6662929",1]
 ["src/gateway/server-worker-environment-startup.lazy.test.ts","./worker-environments/worker-session-tool-executor.js","2efe29e31c9d74331754f09ed3972c3d157a5959220705170df4c9e65c57c7c2",1]
 ["src/gateway/server-worker-environment-startup.state.test.ts","../config/paths.js","5b8d3eed6785d21ad0c5036359b06676be92b793a63bcd91c9f7dc21d2afe950",1]

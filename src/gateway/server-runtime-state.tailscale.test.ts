@@ -5,6 +5,7 @@ import { resolveRequestClientIp } from "../plugin-sdk/webhook-ingress.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
@@ -121,6 +122,33 @@ describe("managed Tailscale gateway ingress", () => {
       expect(runtime.httpServer.listening).toBe(true);
     },
   );
+
+  it("offers a sandbox-only loopback target for managed Serve", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const block = await acquireTestPortBlock({ offsets: [0, 1], signal });
+    onTestFinished(() => block.release());
+    const runtime = await createGatewayRuntimeStateForTest(undefined, {
+      port: block.port,
+      tailscaleMode: "serve",
+      prepareManagedTailscaleIngress: async (gateway, startSandbox) => {
+        if (!startSandbox) {
+          throw new Error("Missing managed Serve sandbox target");
+        }
+        const { targetPort } = await startSandbox();
+        expect(targetPort).not.toBe(gateway.port);
+        const get = (path: string) => requestStatus({ host: gateway.host, port: targetPort, path });
+        const sandbox = await get("/mcp-app-sandbox");
+        expect(sandbox.status).toBe(200);
+        expect(sandbox.body).toContain("ui/notifications/sandbox-proxy-ready");
+        expect(await get("/ready")).toMatchObject({ status: 404 });
+        expect(await get("/")).toMatchObject({ status: 404 });
+      },
+    });
+    openServers.push(runtime);
+    await runtime.startListening();
+  });
 
   it("binds a distinct private listener and rejects the same headers on the ordinary listener", async () => {
     const runtime = await createGatewayRuntimeStateForTest(undefined, {

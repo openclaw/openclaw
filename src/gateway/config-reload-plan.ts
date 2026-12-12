@@ -41,6 +41,7 @@ export type GatewayReloadPlan = {
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;
   disposeMcpRuntimes: boolean;
+  reconcileTailscaleSandbox: boolean;
   /** Account targets; absent means no targeted restarts for hand-built plans. */
   restartChannelAccounts?: Map<ChannelKind, Set<string>>;
   noopPaths: string[];
@@ -54,6 +55,7 @@ const RELOAD_ACTIONS = [
   "restartCron",
   "reloadPlugins",
   "disposeMcpRuntimes",
+  "reconcileTailscaleSandbox",
 ] as const;
 type ReloadAction = (typeof RELOAD_ACTIONS)[number];
 
@@ -223,7 +225,6 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.auth.trustedProxy",
       "diagnostics.enabled",
       "discovery.mdns.mode",
-      "mcp.apps.sandboxOrigin",
       "agents.defaults",
       "models",
       "desktop.host",
@@ -232,6 +233,7 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
     ],
     kind: "hot",
   },
+  { prefixes: ["mcp.apps.sandboxOrigin"], kind: "hot", actions: ["reconcileTailscaleSandbox"] },
   { prefixes: ["hooks.gmail"], kind: "hot", actions: ["restartGmailWatcher", "reloadHooks"] },
   {
     prefixes: ["hooks.internal", "agents.defaults.workspace"],
@@ -643,6 +645,7 @@ export function buildGatewayReloadPlan(
     restartChannels: new Set(),
     restartServices: new Set(),
     disposeMcpRuntimes: false,
+    reconcileTailscaleSandbox: false,
     restartChannelAccounts,
     noopPaths: [],
   };

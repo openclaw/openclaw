@@ -17,6 +17,9 @@ it.each(vectors.filter(({ name }) => name !== "test-host-with-port"))(
   "maps $name to its fixed-length production sandbox URL",
   ({ clawHost, sandboxLabel }) => {
     const result = viewForOrigin(`https://${clawHost}`);
+    if (!result) {
+      throw new Error("Missing linked claw sandbox");
+    }
     const url = new URL(result.sandboxUrl);
     const separator = clawHost.indexOf(".");
     const sandboxHost = sandboxLabel + clawHost.slice(separator).toLowerCase();
@@ -37,6 +40,9 @@ it.each(vectors.filter(({ name }) => name === "test-host-with-port"))(
   "hashes the complete $name input including its port",
   ({ clawHost, sandboxLabel }) => {
     const result = viewForOrigin(`http://${clawHost}`);
+    if (!result) {
+      throw new Error("Missing linked claw sandbox");
+    }
     expect(new URL(result.sandboxUrl).hostname.split(".")[0]).toBe(sandboxLabel);
   },
 );

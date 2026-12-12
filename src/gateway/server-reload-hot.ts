@@ -52,6 +52,7 @@ import {
 import { startGatewayCronWithLogging } from "./server-runtime-services.js";
 import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 import { resolveHookClientIpConfig } from "./server/hook-client-ip-config.js";
+import { reconcileTailscaleSandboxRoute } from "./tailscale-published-origin.js";
 
 const MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS = 5_000;
 
@@ -639,6 +640,10 @@ export function createGatewayReloadHandlers(
           timeoutMs: MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS,
           onWarn: params.logReload.warn,
         });
+      }
+
+      if (plan.reconcileTailscaleSandbox) {
+        reconcileTailscaleSandboxRoute(nextConfig.mcp?.apps?.sandboxOrigin);
       }
 
       if (plan.restartGmailWatcher) {

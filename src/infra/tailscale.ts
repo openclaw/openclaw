@@ -385,6 +385,7 @@ export async function claimTailscaleServePort(
   target: number,
   httpsPort: number,
   assertCurrent: () => void,
+  signal?: AbortSignal,
 ): Promise<TailscaleRouteClaim> {
   for (const [name, port] of [
     ["target", target],
@@ -400,6 +401,7 @@ export async function claimTailscaleServePort(
       target,
       httpsPort,
       assertCurrent,
+      signal,
       info: () => undefined,
     }),
   );

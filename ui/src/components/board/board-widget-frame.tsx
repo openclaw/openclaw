@@ -41,6 +41,8 @@ function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
+export class BoardWidgetSandboxUnavailableError extends Error {}
+
 export type BoardWidgetFrameOwner = ReturnType<typeof createBoardWidgetFrame>;
 export function createBoardWidgetFrame(host: {
   active: () => boolean;
@@ -606,7 +608,7 @@ export function createBoardWidgetFrame(host: {
       lastFrameUrl = src;
       const sandboxSrc = resolveSandboxFrameUrl(value);
       if (!sandboxSrc && (value.sandboxUrl || value.sandboxPort || value.viewTicket)) {
-        throw new Error(t("board.widget.sandboxUnavailable"));
+        throw new BoardWidgetSandboxUnavailableError(t("board.widget.sandboxUnavailable"));
       }
       return {
         src,

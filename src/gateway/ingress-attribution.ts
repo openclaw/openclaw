@@ -135,6 +135,18 @@ export function readGatewayIngressTransport(
   return requestTransport.get(req);
 }
 
+export function isManagedTailscaleServeRequest(
+  req: IncomingMessage,
+  attribution: GatewayIngressAttribution,
+): boolean {
+  const transport = readGatewayIngressTransport(req);
+  return (
+    attribution.kind === "tailscale-serve" &&
+    transport?.kind === "managed-tailscale" &&
+    transport.mode === "serve"
+  );
+}
+
 export function getRemoteControlUiIngressContext(
   req: IncomingMessage,
 ): RemoteControlUiIngressContext | undefined {

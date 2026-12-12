@@ -150,6 +150,7 @@ vi.mock("../gateway/config-reload-plan.js", () => ({
       reloadPlugins: false,
       restartChannels: new Set(),
       disposeMcpRuntimes: false,
+      reconcileTailscaleSandbox: false,
       noopPaths: [],
     };
   },

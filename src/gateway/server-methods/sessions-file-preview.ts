@@ -10,7 +10,11 @@ import {
   releaseSessionFilePreviewGrant,
   sessionFilePreviewBinding,
 } from "../artifact-download-grants.js";
-import { usesClawSandbox } from "../sandbox-view.js";
+import {
+  MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE,
+  resolveSandboxOrigin,
+  usesClawSandbox,
+} from "../sandbox-view.js";
 import {
   analyzeSessionHtmlPreview,
   analyzeSessionHtmlPreviewCss,
@@ -172,12 +176,18 @@ export async function respondSessionFilePreview({
     assertCurrent();
     const sandboxOrigin =
       options.client?.remoteControlUiIngress?.sandboxOrigin ??
-      options.context.getRuntimeConfig().mcp?.apps?.sandboxOrigin;
+      resolveSandboxOrigin(
+        options.context.getRuntimeConfig().mcp?.apps?.sandboxOrigin,
+        options.client?.browserOrigin?.managedTailscaleServe,
+      );
+    if (sandboxOrigin === null) {
+      throw new Error(MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
+    }
     options.respond(true, {
       status: "ready",
       html: params.html,
       omitted: omitted.size,
-      ...(sandboxOrigin ? { sandboxOrigin: new URL(sandboxOrigin).origin } : {}),
+      ...(sandboxOrigin ? { sandboxOrigin } : {}),
       previewId: grant.previewId,
       sandboxPath: grant.sandboxPath,
     } satisfies SessionsFilesPreviewResult);
