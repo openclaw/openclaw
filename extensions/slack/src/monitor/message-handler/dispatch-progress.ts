@@ -861,7 +861,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     markNativeProgressCompletionSent() {
       nativeStream.completionSent = true;
     },
-    onReplyPending() {
+    onReplyPending: () => {
       if (nativeProgressTerminalStatus === "silent") {
         nativeProgressTerminalStatus = "waiting";
       }

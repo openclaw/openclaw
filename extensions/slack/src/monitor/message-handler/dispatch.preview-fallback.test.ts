@@ -1785,7 +1785,7 @@ it("settles a failed native progress rotation before starting the queued turn", 
 });
 
 it.each([false, true])(
-  "completes a native Slack progress plan without final text (closeout rejected: %s)",
+  "closes a native Slack progress plan as unanswered without final text (closeout rejected: %s)",
   async (rejected) => {
     if (rejected) {
       stopSlackStreamMock.mockRejectedValueOnce(new TooLongError("", "msg_too_long"));
@@ -1803,6 +1803,7 @@ it.each([false, true])(
     expectNoCalls(appendSlackStreamMock, deliverRepliesMock);
     expectMockCallArgFields(stopSlackStreamMock, 0, {
       chunks: [
+        planUpdate("No final reply"),
         taskUpdate(contentTaskId("item"), "tool one", "complete"),
         taskUpdate(contentTaskId("item"), "tool two", "complete"),
         taskUpdate(contentTaskId("item"), "tool three", "complete"),
