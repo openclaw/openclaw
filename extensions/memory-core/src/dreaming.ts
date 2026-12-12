@@ -640,13 +640,15 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
           logger: api.logger,
           subagent: api.runtime.subagent,
           narrativeTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: currentConfig }),
-          ...(typeof currentConfig.agents?.defaults?.timeoutSeconds === "number"
-            ? {
-                consolidationTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({
-                  cfg: currentConfig,
-                }),
-              }
-            : {}),
+          ...(typeof config.maxConsolidationTimeoutMs === "number"
+            ? { consolidationTimeoutMs: config.maxConsolidationTimeoutMs }
+            : typeof currentConfig.agents?.defaults?.timeoutSeconds === "number"
+              ? {
+                  consolidationTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({
+                    cfg: currentConfig,
+                  }),
+                }
+              : {}),
         });
       } catch (err) {
         api.logger.error(`memory-core: dreaming trigger failed: ${formatErrorMessage(err)}`);

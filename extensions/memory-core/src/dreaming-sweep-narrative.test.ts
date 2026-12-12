@@ -73,6 +73,7 @@ async function createSweep(
     failRemReport?: boolean;
     narrativeGate?: Promise<void>;
     timeoutSeconds?: number | null;
+    consolidationTimeoutMs?: number;
     managedBackground?: boolean;
     remLookbackDays?: number;
   } = {},
@@ -131,6 +132,9 @@ async function createSweep(
                   minScore: options.promote ? 0 : 1,
                   minRecallCount: options.promote ? 0 : 100,
                   minUniqueQueries: 0,
+                  ...(options.consolidationTimeoutMs !== undefined
+                    ? { maxConsolidationTimeoutMs: options.consolidationTimeoutMs }
+                    : {}),
                 },
               },
             },
@@ -274,6 +278,18 @@ describe("dreaming sweep diary publication", () => {
     expect(narrative).toMatchObject({ timeoutMs: 180_000 });
     expect(sweep.consolidations).toHaveLength(1);
     expect(sweep.consolidations[0]).toMatchObject({ timeoutMs: 60_000 });
+  });
+
+  it("prefers the dedicated deep-dreaming consolidation timeout over the agent default", async () => {
+    const sweep = await createSweep({
+      promote: true,
+      timeoutSeconds: 180,
+      consolidationTimeoutMs: 300_000,
+    });
+
+    expectHandled(await sweep.run());
+    expect(sweep.consolidations).toHaveLength(1);
+    expect(sweep.consolidations[0]).toMatchObject({ timeoutMs: 300_000 });
   });
 
   it.each([false, true])(
