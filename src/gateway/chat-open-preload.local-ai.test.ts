@@ -52,8 +52,30 @@ const credentials = vi.hoisted(() => ({
   heldAt: 0,
   held: undefined as Promise<unknown> | undefined,
   reached: vi.fn(),
+  lookups: [] as Promise<unknown>[],
 }));
+const released = vi.hoisted(() => ({ load: undefined as (() => void) | undefined }));
 
+vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/net/fetch-guard.js")>();
+  return {
+    ...actual,
+    fetchConfiguredLocalOriginWithSsrFGuard: async (
+      params: Parameters<typeof actual.fetchConfiguredLocalOriginWithSsrFGuard>[0],
+    ) => {
+      const result = await actual.fetchConfiguredLocalOriginWithSsrFGuard(params);
+      return {
+        ...result,
+        release: async () => {
+          await result.release();
+          if (params.url.endsWith("/models/load")) {
+            released.load?.();
+          }
+        },
+      };
+    },
+  };
+});
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
@@ -111,15 +133,26 @@ vi.mock("../agents/model-auth-provider.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agents/model-auth-provider.js")>();
   return {
     ...actual,
-    resolveScopedAuthProfileStoreAsync: async (
+    resolveScopedAuthProfileStoreAsync: (
       ...args: Parameters<typeof actual.resolveScopedAuthProfileStoreAsync>
     ) => {
-      credentials.calls += 1;
-      if (credentials.calls === credentials.heldAt) {
-        credentials.reached();
-        await credentials.held;
-      }
-      return await actual.resolveScopedAuthProfileStoreAsync(...args);
+      const started = (async () => {
+        credentials.calls += 1;
+        if (credentials.calls === credentials.heldAt) {
+          credentials.reached();
+          await credentials.held;
+        }
+        return await actual.resolveScopedAuthProfileStoreAsync(...args);
+      })();
+      credentials.lookups.push(started);
+      return started;
+    },
+    resolveProviderEntryApiKeyAuth: (
+      ...args: Parameters<typeof actual.resolveProviderEntryApiKeyAuth>
+    ) => {
+      const started = actual.resolveProviderEntryApiKeyAuth(...args);
+      credentials.lookups.push(started);
+      return started;
     },
   };
 });
@@ -229,6 +262,8 @@ describe("preloadShownChatModel with the app's Local AI", () => {
     credentials.heldAt = 0;
     credentials.held = undefined;
     credentials.reached.mockClear();
+    credentials.lookups.length = 0;
+    released.load = undefined;
     leases.taken.mockClear();
     leases.released.mockClear();
     preloadLog.mockClear();
@@ -1515,6 +1550,70 @@ describe("preloadShownChatModel with the app's Local AI", () => {
       "Local model preload failed: the router did not load qwen within 1000 ms",
     );
   });
+
+  it.each(
+    (
+      ["the caller's access ends", "the Gateway closes", "the load deadline passes"] as const
+    ).flatMap((end) => [
+      { end, chat: "a shown chat", sessionKey: CHAT },
+      { end, chat: "a New chat page", sessionKey: undefined },
+    ]),
+  )(
+    "starts no readiness credential lookup and leaves no rejection unhandled when $end after the load ($chat)",
+    async ({ end, sessionKey }) => {
+      rows.set(CHAT, { sessionId: "session-1", updatedAt: 1, chatType: "direct" });
+      const server = await router();
+      const cfg = appConfig(server.port);
+      const unhandled: unknown[] = [];
+      const observe = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", observe);
+      onTestFinished(() => {
+        process.off("unhandledRejection", observe);
+      });
+      if (end === "the load deadline passes") {
+        app(cfg).timeoutSeconds = 1;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      }
+      const caller = new AbortController();
+      const closing = new AbortController();
+      let lookupsAtEnd = 0;
+      released.load = () => {
+        lookupsAtEnd = credentials.calls;
+        if (end === "the caller's access ends") {
+          caller.abort(new Error("caller left"));
+        } else if (end === "the Gateway closes") {
+          closing.abort(new Error("Gateway closed"));
+        } else {
+          vi.advanceTimersByTime(1_000);
+        }
+      };
+
+      await preloadShownChatModel({
+        getConfig: () => cfg,
+        agentId: "main",
+        sessionKey,
+        callerSignal: caller.signal,
+        signal: closing.signal,
+      });
+      for (let seen = -1; seen !== credentials.lookups.length;) {
+        seen = credentials.lookups.length;
+        await Promise.allSettled(credentials.lookups);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+
+      expect({
+        lookupsAtEnd,
+        lookupsAfterEnd: credentials.calls - lookupsAtEnd,
+        unhandled,
+      }).toEqual({ lookupsAtEnd: 2, lookupsAfterEnd: 0, unhandled: [] });
+      expect(server.requests).toEqual([HEALTH, LOAD]);
+      expect(leases.released).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each(
     ["", "   "].flatMap((apiKey) => [
