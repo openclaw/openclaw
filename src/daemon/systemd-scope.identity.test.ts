@@ -7,12 +7,23 @@ import {
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
+import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
 
 const findServices = vi.hoisted(() =>
   vi.fn<typeof import("./inspect.js").findSystemGatewayServices>(async () => []),
 );
 vi.mock("./inspect.js", () => ({ findSystemGatewayServices: () => findServices() }));
-const readCommand = vi.hoisted(() => ({ refusal: undefined as Error | undefined }));
+const systemOwnership = vi.hoisted(() => vi.fn());
+vi.mock("./systemd-system.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemd-system.js")>()),
+  assertNoSystemSystemdOwnership: systemOwnership,
+}));
+const readCommand = vi.hoisted(() => ({
+  refusal: undefined as Error | undefined,
+  command: undefined as
+    | Awaited<ReturnType<typeof import("./systemd-service-files.js").readSystemdServiceExecStart>>
+    | undefined,
+}));
 vi.mock("./systemd-service-files.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./systemd-service-files.js")>();
   return {
@@ -22,7 +33,9 @@ vi.mock("./systemd-service-files.js", async (importOriginal) => {
     ) =>
       readCommand.refusal
         ? Promise.reject(readCommand.refusal)
-        : original.readSystemdServiceExecStart(...args),
+        : readCommand.command !== undefined
+          ? Promise.resolve(readCommand.command)
+          : original.readSystemdServiceExecStart(...args),
   };
 });
 const HOME = "/tmp/openclaw-test-home";
@@ -50,7 +63,9 @@ function marker(name: string) {
 }
 
 beforeEach(() => {
+  systemOwnership.mockReset().mockResolvedValue(undefined);
   readCommand.refusal = undefined;
+  readCommand.command = undefined;
   files = [];
   findServices.mockReset().mockResolvedValue([]);
   vi.spyOn(fs, "access").mockImplementation(async (file) => {
@@ -118,9 +133,10 @@ it.each(selectionCases)(
       marker(name);
     }
     if (kind) {
-      vi.spyOn(fs, "readFile").mockResolvedValue(
-        `[Service]\nEnvironment=OPENCLAW_SERVICE_KIND=${kind}\n`,
-      );
+      readCommand.command = {
+        programArguments: ["/usr/bin/openclaw", kind, "run"],
+        environment: { OPENCLAW_SERVICE_KIND: kind },
+      };
     }
     const selected = {
       scope,
@@ -130,6 +146,30 @@ it.each(selectionCases)(
     await expect(findScope(profile, override)).resolves.toEqual(found !== false ? selected : null);
   },
 );
+
+it.each(["gateway", "node"])("uses the effective %s command for an ambiguous legacy name", async (kind) => {
+  files = [userPath(nodeName)];
+  readCommand.command = { programArguments: ["/usr/bin/openclaw", kind, "run"] };
+  await expect(findScope("node-work")).resolves.toEqual(
+    kind === "gateway"
+      ? { scope: "user", unitName: `${nodeName}.service`, unitPath: userPath(nodeName) }
+      : null,
+  );
+});
+
+it("keeps the canonical system owner visible for a selected legacy unit", async () => {
+  systemOwnership.mockImplementation(async (unit: string) => {
+    if (unit === "openclaw-gateway-work.service") {
+      throw new Error("canonical system ownership");
+    }
+  });
+  await expect(
+    assertNoSystemGatewayOwnership({
+      OPENCLAW_PROFILE: "work",
+      OPENCLAW_SYSTEMD_UNIT: "openclaw-work.service",
+    }),
+  ).rejects.toThrow("canonical system ownership");
+});
 
 const skippedUnit: SystemdServiceAccountMismatch = {
   unitName: "company-gateway.service",

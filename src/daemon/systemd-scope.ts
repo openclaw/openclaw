@@ -17,7 +17,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { GATEWAY_SERVICE_KIND, isGatewayServiceEnv, NODE_SERVICE_KIND } from "./constants.js";
+import { GATEWAY_SERVICE_KIND, isGatewayServiceEnv } from "./constants.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import {
@@ -51,7 +51,6 @@ import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadPaths,
 } from "./systemd-unit-load-paths.js";
-import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
 type SystemdDiscoveryOptions = Pick<
   GatewayServiceReadOptions,
@@ -216,7 +215,15 @@ export async function assertNoSystemGatewayOwnership(
   if (env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return;
   }
-  await assertNoSystemSystemdOwnership(`${resolveSystemdServiceName(env)}.service`, timeoutMs);
+  const selected = resolveSystemdServiceName(env);
+  const candidates = resolveInstalledSystemdServiceNameCandidates({
+    ...env,
+    OPENCLAW_SYSTEMD_UNIT: undefined,
+  });
+  await assertNoSystemSystemdOwnership(`${selected}.service`, timeoutMs);
+  if (selected !== candidates[0] && candidates.includes(selected)) {
+    await assertNoSystemSystemdOwnership(`${candidates[0]}.service`, timeoutMs);
+  }
 }
 
 /**
@@ -535,21 +542,26 @@ export async function findSystemdGatewayScope(
         }
         continue;
       }
-      // A legacy Gateway for profile node-<x> shares its name with profile <x>'s node.
-      if (
-        !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-        name.startsWith("openclaw-node-") &&
-        parseSystemdInlineEnvironment(
-          await fs.readFile(unitPath, "utf8"),
-        ).OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND
-      ) {
-        continue;
-      }
-      return {
+      const target: SystemdServiceReadTarget = {
         scope,
         unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
         unitPath,
       };
+      // A legacy Gateway for profile node-<x> shares its name with profile <x>'s node.
+      if (!env.OPENCLAW_SYSTEMD_UNIT?.trim() && name.startsWith("openclaw-node-")) {
+        const command = await readSystemdGatewayCommand(env, target, options);
+        const entrypoint = command
+          ? resolveServiceEntrypointIndex(command.programArguments)
+          : undefined;
+        if (
+          !command ||
+          (command.environment.OPENCLAW_SERVICE_KIND?.trim() !== GATEWAY_SERVICE_KIND &&
+            (entrypoint === undefined || command.programArguments[entrypoint + 1] !== "gateway"))
+        ) {
+          continue;
+        }
+      }
+      return target;
     }
   }
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
