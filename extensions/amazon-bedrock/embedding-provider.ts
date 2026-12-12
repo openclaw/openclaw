@@ -62,8 +62,17 @@ type AwsCredentialProviderLoader = () => Promise<AwsCredentialProvider | null>;
 let credentialProviderPromise: Promise<AwsCredentialProvider | null> | null = null;
 
 function loadDefaultCredentialProvider(): Promise<AwsCredentialProvider | null> {
-  return (credentialProviderPromise ??= import("@aws-sdk/credential-provider-node")
-    .then(({ defaultProvider }) => defaultProvider)
+  // The probe shares the request path's bounded retry: a dropped IMDSv2 token exchange
+  // would otherwise report "no credentials" before memory setup reaches the wrapper.
+  return (credentialProviderPromise ??= Promise.all([
+    import("@aws-sdk/credential-provider-node"),
+    import("./aws-credential-refresh.js"),
+  ])
+    .then(([{ defaultProvider }, { bedrockCredentialDefaultProvider }]) => {
+      const wrapped = bedrockCredentialDefaultProvider({});
+      // hasAwsCredentials calls the SDK factory shape: factory(options) returns the provider.
+      return ((options) => () => wrapped(options)) as typeof defaultProvider;
+    })
     .catch(() => null));
 }
 
@@ -289,12 +298,9 @@ export async function hasAwsCredentials(
     return false;
   }
   try {
-    // A single slow IMDSv2 exchange must not report "no credentials" for embeddings.
-    const credentials = await defaultProvider({
-      ignoreCache: true,
-      timeout: 5000,
-      maxRetries: 2,
-    })();
+    // The loader returns the request path's retrying wrapper, so a dropped IMDSv2
+    // exchange recovers here instead of reporting "no credentials".
+    const credentials = await defaultProvider({ ignoreCache: true })();
     return typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0;
   } catch {
     return false;
