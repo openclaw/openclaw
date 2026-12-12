@@ -358,6 +358,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-swarm-summary.test.ts",
   "src/gateway/session-transcript-preview.hydration.test.ts",
   "src/gateway/session-transcript-title-reader.test.ts",
+  "src/gateway/session-utility-route.perf.test.ts",
   "src/gateway/session-utils-read-lifetime.test.ts",
   "src/gateway/session-utils-store-lookup.test.ts",
   "src/gateway/session-utils-store-sources.test.ts",

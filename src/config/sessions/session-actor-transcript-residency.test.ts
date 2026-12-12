@@ -28,7 +28,7 @@ import {
   readSessionActorTranscriptContext,
   seedSessionActorTranscriptContext,
 } from "./session-actor-transcript-replica.js";
-import { summaryFacts, transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
+import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import { withActor, type Fixture, type Mutation } from "./session-actor-worker.test-support.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
 import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
@@ -164,7 +164,9 @@ function expectProjections(
     "question",
     "answer",
   ]);
-  expect(context.summary()?.page.events.map(({ event }) => event)).toEqual(events);
+  expect(context.summary()?.notes).toEqual(
+    events.map(({ message }) => `${message.role}: ${message.content}`),
+  );
 }
 
 function storedEvents(f: Fixture) {
@@ -436,11 +438,12 @@ it("advances retained context through native actor appends and preserves it thro
     expect(context.canonicalAnchors().watermark).toEqual(
       context.replica.read()!.transcript.watermark,
     );
-    expect(context.summary()?.page.events).toHaveLength(4);
-    expect(context.summary()?.page.events.at(-1)?.event).toMatchObject({
-      id: "next-answer",
-      message: { content: "Next answer" },
-    });
+    expect(context.summary()?.notes).toEqual([
+      "user: Original question",
+      "assistant: Original answer",
+      "user: Next question",
+      "assistant: Next answer",
+    ]);
   }));
 
 it("settles a resident correlation rewrite once and leaves rollback payloads unchanged", () =>
@@ -603,7 +606,7 @@ it("invalidates retained context for nonactor content and topology writer classe
         const scope = { ...f.scope, sessionId: after.entry!.sessionId };
         const source = await readActivitySummarySource({ scope, assertCurrent() {} });
         const canonical = readActivitySummaryBatch({ scope });
-        expect(summaryFacts(source), change).toEqual(summaryFacts(canonical));
+        expect(source, change).toEqual(canonical);
         expect(source?.notes, change).toEqual(
           change === "rewind"
             ? []

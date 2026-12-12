@@ -1,6 +1,8 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
-import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  trackSqliteStatementExecutions,
+  observeSqliteReadSql,
+} from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   type SessionActivitySummary,
@@ -13,9 +15,9 @@ import {
   retainSessionActorTranscriptReplica,
 } from "../config/sessions/session-actor-replica.js";
 import { seedSessionActorTranscriptContext } from "../config/sessions/session-actor-transcript-replica.js";
-import { summaryFacts } from "../config/sessions/session-actor-transcript.test-support.js";
 import { withActor } from "../config/sessions/session-actor-worker.test-support.js";
 import type { PreparedSessionTranscriptHydration } from "../config/sessions/session-history-read.types.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { readActivitySummaryBatchFromReplica } from "./session-activity-summary-replica.js";
@@ -52,9 +54,10 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
       makeEvent(3, "user", "é".repeat(40 * 1024)),
       makeEvent(4, "assistant", "é".repeat(40 * 1024)),
       exactCapEvent,
-      makeEvent(6, "assistant", `${exactCapEvent.message.content}x`),
+      makeEvent(6, "assistant", "y".repeat(exactCapEvent.message.content.length + 1)),
+      ...Array.from({ length: 4 }, (_, index) => makeEvent(index + 7, "user", `Question ${index}`)),
       ...Array.from({ length: 64 }, (_, index) =>
-        makeEvent(index + 7, "user", `Question ${index}`),
+        makeEvent(index + 11, "toolResult", "tool output"),
       ),
     ];
     runSqliteImmediateTransactionSync(f.database.db, () => {
@@ -128,36 +131,30 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
         totalMessages: events.length,
         omittedContent: true,
       });
-      const page = (covered: number, selected: unknown[], omitted: boolean) => ({
-        covered,
-        scannedMessages: 1,
-        events: selected,
-        omitted,
-      });
       const readReplica = (prior?: SessionActivitySummary) =>
-        summaryFacts(readActivitySummaryBatchFromReplica({ scope: f.scope, previous: prior }));
+        readActivitySummaryBatchFromReplica({ scope: f.scope, previous: prior });
+      const notes = [
+        expect.stringMatching(/^assistant: x+ … x+$/u),
+        ...[0, 1, 2, 3].map((n) => `user: Question ${n}`),
+      ];
       for (const [prior, expected] of [
-        [undefined, page(0, [], false)],
-        [previous(1), page(1, [events[1]], false)],
-        [previous(2), page(2, [], true)],
-        [previous(3), page(3, [events[3]], true)],
-        [{ ...previous(5), omittedContent: false }, page(5, [events[5]], false)],
-        [previous(6), page(6, [], true)],
-        [previous(7), { covered: 7, scannedMessages: 64, omitted: true }],
+        [undefined, { notes, omitted: true }],
+        [previous(1), { notes, omitted: true }],
+        [previous(events.length), { notes: [], omitted: true }],
         [
-          { ...previous(1), formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION },
-          { covered: 1, omitted: true },
+          { ...previous(events.length), formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION },
+          { notes: [], omitted: true },
         ],
         ...[
           { ...previous(1), generation: "obsolete" },
           { ...previous(1), leafEntryId: "off-path" },
           previous(events.length + 1),
-        ].map((invalid) => [invalid, { previous: undefined, covered: 0 }] as const),
+        ].map((invalid) => [invalid, { previous: undefined, notes }] as const),
       ] as const) {
         const input = { scope: f.scope, previous: prior };
         const resident = readReplica(prior);
         expect(resident).toMatchObject(expected);
-        expect(resident).toEqual(summaryFacts(readActivitySummaryBatch(input)));
+        expect(resident).toEqual(readActivitySummaryBatch(input));
       }
 
       const reads = trackSqliteStatementExecutions(
@@ -171,14 +168,26 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
           previous: previous(1),
           assertCurrent() {},
         });
-        expect(source?.notes).toEqual(["user: Small question"]);
+        expect(source?.notes).toEqual(notes);
         expect(reads.counts.read).toBe(0);
-        const event = source?.page.events[0]?.event;
-        assert(isRecord(event) && isRecord(event.message), "Expected a selected user message");
-        event.message.content = "caller mutation";
-        expect(readReplica(previous(1)).events).toEqual([events[1]]);
+        assert(source);
+        source.notes[0] = "caller mutation";
+        expect(readReplica(previous(1))?.notes).toEqual(notes);
       } finally {
         reads.restore();
+      }
+      const pages = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+      try {
+        const prior = {
+          ...previous(events.length - 1),
+          formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
+        };
+        const appended = readActivitySummaryBatch({ scope: f.scope, previous: prior });
+        expect(appended?.notes).toEqual([]);
+        expect(appended).toEqual(readReplica(prior));
+        expect(pages.queries.filter((sql) => sql.includes('as "oversized"'))).toHaveLength(1);
+      } finally {
+        pages.restore();
       }
     } finally {
       replica.close();

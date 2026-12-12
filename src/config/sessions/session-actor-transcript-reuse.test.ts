@@ -16,7 +16,7 @@ import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-wr
 import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.types.js";
 import type { SessionActor, SessionActorAuthority } from "./session-actor-contract.js";
 import { createSessionActorFactory } from "./session-actor-durable.js";
-import { summaryFacts, transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
+import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { recordSessionParticipantInWorker } from "./session-sharing-store.async.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
@@ -132,7 +132,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
       expect(historyReads).toHaveBeenCalled();
       const cold = await readActivitySummarySource({ scope, assertCurrent() {} });
       expect(cold?.notes).toEqual(["user: Original question", "assistant: Original answer"]);
-      expect(summaryFacts(cold)).toEqual(summaryFacts(readActivitySummaryBatch({ scope })));
+      expect(cold).toEqual(readActivitySummaryBatch({ scope }));
       expect(historyReads).toHaveBeenCalled();
       await actor.read(authority);
       await withOwnedSessionTranscriptWrites(
@@ -170,8 +170,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           expect(historyReads).toHaveBeenCalled();
           clearReads();
           const initial = await readActivitySummarySource({ scope, assertCurrent() {} });
-          expect(summaryFacts(initial)).toEqual(summaryFacts(cold));
-          expect(initial?.notes).toEqual(cold?.notes);
+          expect(initial).toEqual(cold);
           expect(await readSessionTranscriptAccountingAsync(scope, accountingOptions)).toEqual(
             initialAccounting,
           );
@@ -311,7 +310,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           expectResident();
           clearReads();
           const summary = await readActivitySummarySource({ scope, assertCurrent() {} });
-          expect(summaryFacts(summary)).toEqual(summaryFacts(readActivitySummaryBatch({ scope })));
+          expect(summary).toEqual(readActivitySummaryBatch({ scope }));
           expect(summary?.snapshot.totalMessages).toBe(4);
           expect(summary?.notes).toEqual([
             "user: Original question",
@@ -320,13 +319,6 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
             "assistant: Next answer",
           ]);
           expect(summary?.snapshot.activeLeafEntryId).toBe("next-answer");
-          expect(summary?.page.events).toContainEqual({
-            event: expect.objectContaining({ id: "next-question", message: captured }),
-          });
-          expect(summary?.page.events.at(-1)?.event).toMatchObject({
-            id: "next-answer",
-            message: { content: "Next answer" },
-          });
           expect((await hydration.read()).snapshot.events).toContainEqual(
             expect.objectContaining({ id: "next-question", message: captured }),
           );
@@ -436,9 +428,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           expect(historyReads).toHaveBeenCalled();
           historyReads.mockClear();
           const rewrittenSummary = await readActivitySummarySource({ scope, assertCurrent() {} });
-          expect(summaryFacts(rewrittenSummary)).toEqual(
-            summaryFacts(readActivitySummaryBatch({ scope })),
-          );
+          expect(rewrittenSummary).toEqual(readActivitySummaryBatch({ scope }));
           expect(rewrittenSummary?.notes).toEqual([
             "user: Original question",
             "assistant: Corrected answer",

@@ -5,6 +5,7 @@ import type {
 } from "../config/sessions/activity-summary-source.types.js";
 import { readSessionActorCompleteTranscriptFromReplica } from "../config/sessions/session-actor-replica.js";
 import { hasTranscriptMessage } from "../config/sessions/session-transcript-projection-append.js";
+import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
 import {
   ACTIVITY_SUMMARY_MAX_BYTES,
   selectActivitySummaryBatch,
@@ -26,45 +27,40 @@ export function readActivitySummaryBatchFromReplica(
   if (!current) {
     return undefined;
   }
-  const messages = current.rows.filter(
-    ({ event }) => isRecord(event) && event.type !== "session" && hasTranscriptMessage(event),
-  );
-  return structuredClone(
-    selectActivitySummaryBatch({
-      previous: params.previous,
-      snapshot: {
-        totalMessages: messages.length,
-        activeLeafEntryId: current.activeLeafEntryId,
-        snapshot: { generation: current.snapshot.transcript.version.generation ?? undefined },
-      },
-      watermark: current.snapshot.transcript.watermark,
-      isOnActivePath: (entryId) =>
-        current.rows.some(
-          ({ event }) => isRecord(event) && event.type !== "session" && event.id === entryId,
-        ),
-      readPage: (start, count, includeEarlier = false) => {
-        const end = start + count;
-        // Replica sizes include the JSONL newline; SQL classifies payload bytes alone.
-        const hasOversizedMessages = messages
-          .slice(includeEarlier ? 0 : start, end)
-          .some(
-            ({ event, serializedBytes }) =>
-              serializedBytes > ACTIVITY_SUMMARY_MAX_BYTES &&
-              isRecord(event) &&
-              isRecord(event.message) &&
-              (event.message.role === "user" || event.message.role === "assistant"),
-          );
-        const events: { event: unknown }[] = [];
-        let bytes = 0;
-        for (let index = end - 1; index >= start; index -= 1) {
-          const row = messages[index]!;
-          if (bytes + row.serializedBytes <= ACTIVITY_SUMMARY_MAX_BYTES) {
-            events.push({ event: row.event });
-            bytes += row.serializedBytes;
-          }
-        }
-        return { events: events.toReversed(), scannedMessages: count, hasOversizedMessages };
-      },
-    }),
-  );
+  const messages: (typeof current.rows)[number][] = [];
+  for (const row of current.rows) {
+    const { event } = row;
+    if (!isRecord(event) || event.type === "session" || !hasTranscriptMessage(event)) {
+      continue;
+    }
+    if (isRecord(event.message) && isSubagentCoordinationHistoryInput(event.message, () => true)) {
+      return undefined;
+    }
+    messages.push(row);
+  }
+  const isOversized = ({ event, serializedBytes }: (typeof messages)[number]) =>
+    serializedBytes > ACTIVITY_SUMMARY_MAX_BYTES &&
+    isRecord(event) &&
+    isRecord(event.message) &&
+    (event.message.role === "user" || event.message.role === "assistant");
+  return selectActivitySummaryBatch({
+    previous: params.previous,
+    snapshot: {
+      totalMessages: messages.length,
+      activeLeafEntryId: current.activeLeafEntryId,
+      snapshot: { generation: current.snapshot.transcript.version.generation ?? undefined },
+    },
+    watermark: { ...current.snapshot.transcript.watermark },
+    isOnActivePath: (entryId) =>
+      current.rows.some(
+        ({ event }) => isRecord(event) && event.type !== "session" && event.id === entryId,
+      ),
+    hasOversizedMessages: () => messages.some(isOversized),
+    *messages(start, end) {
+      for (let position = end - 1; position >= start; position--) {
+        const row = messages[position]!;
+        yield isOversized(row) ? undefined : { event: row.event, seq: position + 1 };
+      }
+    },
+  });
 }

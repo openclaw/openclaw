@@ -115,8 +115,6 @@ it.skipIf(process.env.OPENCLAW_BENCH_SESSION_UTILITY_ROUTE !== "1")(
             previous: params.previous,
             snapshot: { totalMessages: 1, snapshot: {} },
             watermark: { generation: null, maxSeq: 1 },
-            covered: 1,
-            page: { events: [], scannedMessages: 0 },
             notes: [],
             omitted: false,
           };

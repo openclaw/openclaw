@@ -37,6 +37,7 @@ import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
@@ -393,7 +394,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     }
   });
 
-  it("backfills chronological chunks cumulatively and shares the durable result across viewers and restart", async () => {
+  it("shares one recap of the last five messages across viewers and restart", async () => {
     await messages(70);
     await transcript(
       Array.from({ length: 129 }, (_, offset) => ({
@@ -421,10 +422,38 @@ describe("Activity recap lifecycle with the canonical session store", () => {
               },
       })),
     );
+    await transcript([
+      {
+        eventId: "handoff",
+        parentId: "message-198",
+        message: {
+          role: "user",
+          provenance: { kind: "internal_system", sourceTool: "tool_handoff" },
+          content: "Internal tool handoff",
+        },
+      },
+      {
+        eventId: "stopped",
+        parentId: "handoff",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: STOPPED_PARTIAL_MODEL_TAG }],
+          openclawDisplayContent: [{ type: "image", url: "/media/partial.png" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "partial" },
+        },
+      },
+      {
+        eventId: "hidden",
+        parentId: "stopped",
+        message: { role: "user", display: false, content: "Hidden reminder" },
+      },
+      {
+        eventId: "silent",
+        parentId: "hidden",
+        message: { role: "assistant", content: "NO_REPLY" },
+      },
+    ]);
     const originalActivity = read()?.updatedAt;
-    complete.mockImplementation(async () =>
-      result(`Recap through batch ${complete.mock.calls.length}.`),
-    );
     const unrelatedLabel = "Unrelated retained recap inventory marker";
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: "agent:main:unrelated-recap" },
@@ -442,34 +471,31 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     });
     expect(parse.mock.calls.some(([json]) => json.includes(unrelatedLabel))).toBe(false);
     parse.mockRestore();
-    expect(complete).toHaveBeenCalledTimes(3);
-    const [first, second] = complete.mock.calls.map(([request]) => request);
-    expect(first).toMatchObject({
+    expect(complete).toHaveBeenCalledTimes(1);
+    const [request] = complete.mock.calls[0]!;
+    expect(request).toMatchObject({
       model: "utility",
       provider: "test",
       purpose: "session-activity-summary",
     });
-    const [firstPrompt, secondPrompt] = [first, second].map((request) =>
-      JSON.parse(request!.prompt),
-    );
-    expect(firstPrompt.messages[0]).toContain("Outcome 0");
-    expect(firstPrompt.messages.at(-1)).toContain("Outcome 63");
-    expect(secondPrompt).toMatchObject({ previousRecap: "Recap through batch 1." });
-    expect(secondPrompt.messages.at(-1)).toContain("Outcome 69");
-    expect(JSON.parse(complete.mock.calls[2]![0].prompt).messages).toEqual([
-      "assistant: Shipped the fix. Waiting for review.",
-    ]);
-    expect(complete.mock.calls.map(([request]) => request.prompt).join("\n")).not.toMatch(
-      /Internal tool log dump|internal_tool|Old progress/,
-    );
+    expect(JSON.parse(request.prompt)).toEqual({
+      messages: [
+        "user: Outcome 66",
+        "assistant: Outcome 67",
+        "user: Outcome 68",
+        "assistant: Outcome 69",
+        "assistant: Shipped the fix. Waiting for review.",
+      ],
+      omittedContent: false,
+    });
     expect(read()).toMatchObject({
-      activitySummary: { coveredMessages: 199, totalMessages: 199, version: 1 },
+      activitySummary: { coveredMessages: 203, totalMessages: 203, version: 1 },
       updatedAt: originalActivity,
     });
     await service.dispose();
     service = createService();
     expect(await ensureRecap(target)).toMatchObject({ state: "current" });
-    expectProgress("current", 3);
+    expectProgress("current", 1);
   });
 
   it("keeps describe non-current while the newer first-turn recap is queued or held", async () => {
