@@ -31,6 +31,7 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
 import {
   deriveMemoryFlushRequestId,
@@ -698,6 +699,28 @@ export function createKnowledgeService(
         nextOffset: null,
         freshness: queryFreshness(now()),
       })),
+      notify_record: async (input, context) => {
+        if (context.source !== "session-action") {
+          throw operatorOnly();
+        }
+        const page = await use(context, "read", async (runtime, access) => {
+          const result = await runtime.client.call("record", access, {
+            id: input.id,
+            view: "summary",
+            metadataView: "none",
+          });
+          if (!result.record) {
+            throw new Error("This Knowledge page is unavailable.");
+          }
+          return recordPageTarget(access.agentId, runtime.vaultId, result.record.id);
+        });
+        return api.runtime.gateway.notifyPage({
+          sessionKey: input.sessionKey,
+          profileId: input.profileId,
+          page,
+          idempotencyKey: input.requestId,
+        });
+      },
       record_detail: call("record"),
       ontology: call("ontology"),
       diagnostics: call("diagnostics", false, () => ({

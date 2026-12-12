@@ -210,6 +210,11 @@ Omitting the ID retains the legacy single-observer behavior.
 Older clients remain compatible with the updated Gateway; the updated SDK's
 ownership fields require an updated Gateway.
 
+The OpenClaw ACP bridge advertises `session-scoped-events` and subscribes to the
+sessions opened by its editor. It restores those subscriptions after a reconnect
+so an in-flight prompt can continue. The MCP channel bridge also advertises this
+capability and keeps its separate roster subscription for message notifications.
+
 Clients that need final chat states for sessions they have not subscribed to can
 advertise `session-scoped-stream-deltas` instead of `session-scoped-events`. The
 Gateway then sends `agent` frames and `chat` deltas only for sessions subscribed

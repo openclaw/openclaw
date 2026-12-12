@@ -173,7 +173,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
   const decideDeliveryBatch = (settled = false): void => {
     if (
       batchDecision.decided ||
-      params.onDeliveryBatch === undefined ||
+      (params.onDeliveryBatch === undefined && !(queueOwner && params.cronRunReceipt)) ||
       (!settled && payloadOutcomes.length < payloadCount)
     ) {
       return;
@@ -395,7 +395,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       reusableProducerClaimId &&
       results.length > 0 &&
       (payloadOutcomes.some(hasMissingDeliveryIdentity) ||
-        (params.onDeliveryBatch !== undefined &&
+        ((params.cronRunReceipt !== undefined || params.onDeliveryBatch !== undefined) &&
           failedOutcomes.length === 0 &&
           !batchDecision.proof))
     ) {
@@ -483,7 +483,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               .ack(
                 results.length === 0 && typeof params.completionRetention === "object"
                   ? { suppressCompletionReceipt: true }
-                  : undefined,
+                  : params.cronRunReceipt && batchDecision.proof
+                    ? { confirmedDelivery: { ...batchDecision.proof, directDelivery: true } }
+                    : undefined,
               )
               .then(() => true)
               .catch(async (err: unknown) => {
