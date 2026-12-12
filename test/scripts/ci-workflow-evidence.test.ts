@@ -490,6 +490,7 @@ function runProtocolSinceFixture(checkout: string, baseSha: string) {
     "packages/normalization-core/src/record-coerce.ts",
     "scripts/check-protocol-since.mts",
     "scripts/lib/native-typescript.mts",
+    "scripts/lib/local-check-runtime.mts",
     "scripts/lib/repo-root.mjs",
     "scripts/lib/ts-guard-utils.mts",
   ]) {
