@@ -584,4 +584,59 @@ describe("acpx register runtime service", () => {
     expect(createServiceMock).not.toHaveBeenCalled();
     expect(getAcpRuntimeBackend("acpx")).toBeNull();
   });
+
+  it("reuses the already-published acpx runtime from an unstarted secondary registration", async () => {
+    const registerWithRuntime = (options: Parameters<typeof createRegisteredAcpxService>[0] = {}) =>
+      createRegisteredAcpxService(options) as ReturnType<typeof createRegisteredAcpxService> & {
+        getRuntime: (context: OpenClawPluginServiceContext) => Promise<DeferredRuntime>;
+      };
+
+    const { service: generationA, runtime: runtimeA } = await start({
+      pluginConfig: {
+        permissionMode: "approve-reads",
+        nativeAgents: { antigravity: { enabled: true } },
+      },
+    });
+    const generationB = registerWithRuntime({
+      pluginConfig: {
+        permissionMode: "approve-reads",
+        nativeAgents: { antigravity: { enabled: false } },
+      },
+    });
+
+    const resolvedB = await generationB.getRuntime(ctx);
+    expect(resolvedB).toBe(runtimeA);
+    await session(resolvedB, "reused-session");
+    expect(createServiceMock).toHaveBeenCalledOnce();
+    expect(createServiceMock).toHaveBeenCalledWith(
+      expect.objectContaining({ probeAtStartup: true, startupPurpose: "gateway" }),
+    );
+    expect(startMock).toHaveBeenCalledOnce();
+
+    const generationC = registerWithRuntime({
+      pluginConfig: { permissionMode: "deny-all" },
+    });
+    const resolvedC = await generationC.getRuntime(ctx);
+    expect(resolvedC).not.toBe(runtimeA);
+    expect(createServiceMock).toHaveBeenCalledTimes(2);
+    expect(createServiceMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pluginConfig: { permissionMode: "deny-all" } }),
+    );
+
+    const generationD = registerWithRuntime({
+      pluginConfig: { permissionMode: "approve-reads" },
+    });
+    const resolvedD = await generationD.getRuntime({ ...ctx, stateDir: "/tmp/other-state" });
+    expect(resolvedD).not.toBe(runtimeA);
+    expect(createServiceMock).toHaveBeenCalledTimes(3);
+
+    await generationA.stop?.(ctx);
+    expect(getAcpRuntimeBackend("acpx")).toBeNull();
+    await expect(session(resolvedB, "after-stop")).rejects.toThrow(
+      "ACPX runtime service is not started",
+    );
+    const fallbackB = await generationB.getRuntime(ctx);
+    expect(fallbackB).not.toBe(runtimeA);
+    expect(createServiceMock).toHaveBeenCalledTimes(4);
+  });
 });
