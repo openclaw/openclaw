@@ -612,8 +612,8 @@ describe("minimax video generation provider", () => {
   it.each([
     [
       "failed",
-      { status: "failed", error: { message: "safety policy rejected" } },
-      "MiniMax video generation failed: safety policy rejected",
+      { status: "failed", error: { message: "safety policy rejected provider-key" } },
+      "MiniMax video generation failed: safety policy rejected ***",
     ],
     ["canceled", { status: "Canceled" }, "MiniMax video generation canceled"],
     [
@@ -830,8 +830,8 @@ describe("minimax music generation provider", () => {
       "text/event-stream",
     ],
     [
-      streamFrame({}) + streamFrame({}, 2013, "render rejected"),
-      "MiniMax music generation failed (2013): render rejected",
+      streamFrame({}) + streamFrame({}, 2013, "render rejected for provider-key"),
+      "MiniMax music generation failed (2013): render rejected for ***",
       "text/event-stream",
     ],
     ...["{}", "null", "false"].map((body) => [

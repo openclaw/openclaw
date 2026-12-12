@@ -392,7 +392,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
             stage: "download",
             operation: async () => {
               const { response, release } = useProviderHeaders
-                ? await http.fetchGeneration(downloadUrl, { method: "GET" }, timeoutMs)
+                ? await http.fetchDownload(downloadUrl, timeoutMs)
                 : await fetchWithSsrFGuard({ url: downloadUrl, timeoutMs });
               try {
                 if (!response.ok) {

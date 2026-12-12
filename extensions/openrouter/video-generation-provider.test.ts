@@ -625,7 +625,7 @@ describe("openrouter video generation provider", () => {
     ["submission", "nearly_done", undefined, "OpenRouter video generation response malformed"],
     ["submission", "failed", "  synthetic failure  ", "synthetic failure"],
     ["submission", "cancelled", undefined, "OpenRouter video generation cancelled"],
-    ["poll", "expired", "  synthetic expiry  ", "synthetic expiry"],
+    ["poll", "expired", "  synthetic expiry for openrouter-key  ", "synthetic expiry for ***"],
     ["submission", "expired", " ", "OpenRouter video generation expired"],
   ])("rejects %s status %s without waiting for timeout", async (phase, status, error, expected) => {
     postMock.mockResolvedValue(

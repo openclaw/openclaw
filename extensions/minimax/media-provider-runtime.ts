@@ -1,5 +1,6 @@
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
+  redactProviderResponseErrorText,
   assertOkOrThrowHttpError,
   executeProviderOperationWithRetry,
   fetchWithTimeoutGuarded,
@@ -57,11 +58,11 @@ export async function resolveMinimaxMediaRequestConfig(params: {
   });
 }
 
-export function assertMinimaxBaseResp(value: unknown, context: string): void {
+export function assertMinimaxBaseResp(value: unknown, context: string, headers: HeadersInit): void {
   const baseResp = asOptionalRecord(value);
   if (baseResp && typeof baseResp.status_code === "number" && baseResp.status_code !== 0) {
     throw new Error(
-      `${context} (${baseResp.status_code}): ${readStringField(baseResp, "status_msg") ?? "unknown error"}`,
+      `${context} (${baseResp.status_code}): ${redactProviderResponseErrorText(readStringField(baseResp, "status_msg") ?? "unknown error", headers)}`,
     );
   }
 }

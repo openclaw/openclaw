@@ -5,6 +5,7 @@ import type {
   MusicGenerationProvider,
 } from "openclaw/plugin-sdk/music-generation";
 import {
+  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   resolveProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
@@ -157,7 +158,9 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       }
       const terminalReason = resolveTerminalNoAudioReason(response);
       if (terminalReason) {
-        throw new Error(`Google music generation returned no audio: ${terminalReason}`);
+        throw new Error(
+          `Google music generation returned no audio: ${redactProviderResponseErrorText(terminalReason, headers)}`,
+        );
       }
     }
     throw new Error("Google music generation response missing audio data");

@@ -7,6 +7,7 @@ import { extensionForMime, type MediaKind } from "openclaw/plugin-sdk/media-mime
 import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
+  redactProviderResponseErrorText,
   assertOkOrThrowHttpError,
   createProviderOperationDeadline,
   createProviderOperationTimeoutError,
@@ -271,7 +272,10 @@ export async function runVydraGeneration(params: {
     const jobId = resolveVydraResponseJobId(submitted);
     if (!jobId) {
       throw new Error(
-        resolveVydraErrorMessage(submitted) ?? `${operationLabel} response missing job id`,
+        redactProviderResponseErrorText(
+          resolveVydraErrorMessage(submitted) ?? `${operationLabel} response missing job id`,
+          requestPolicy.headers,
+        ),
       );
     }
     completedPayload = await pollProviderOperationJson<unknown>({
@@ -298,7 +302,10 @@ export async function runVydraGeneration(params: {
       getFailureMessage: (payload) => {
         const status = resolveVydraResponseStatus(payload);
         return status === "failed" || status === "error" || status === "cancelled"
-          ? (resolveVydraErrorMessage(payload) ?? `Vydra job ${jobId} failed`)
+          ? redactProviderResponseErrorText(
+              resolveVydraErrorMessage(payload) ?? `Vydra job ${jobId} failed`,
+              requestPolicy.headers,
+            )
           : undefined;
       },
     });

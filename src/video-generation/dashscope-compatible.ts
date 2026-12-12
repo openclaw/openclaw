@@ -12,6 +12,7 @@ import {
   postJsonResponse,
   readProviderBinaryResponse,
   readProviderJsonResponse,
+  redactProviderResponseErrorText,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
   type postJsonRequest,
@@ -433,7 +434,7 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
       const reason = payload.output?.message?.trim() || payload.message?.trim();
       throw new Error(
         `${params.providerLabel} video generation task ${params.taskId} is unknown or expired${
-          reason ? `: ${reason}` : ""
+          reason ? `: ${redactProviderResponseErrorText(reason, params.headers)}` : ""
         }`,
       );
     }
@@ -441,9 +442,12 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
     // continue until the shared operation deadline or max poll attempts wins.
     if (status === "FAILED" || status === "CANCELED") {
       throw new Error(
-        payload.output?.message?.trim() ||
-          payload.message?.trim() ||
-          `${params.providerLabel} video generation task ${params.taskId} ${normalizeLowercaseStringOrEmpty(status)}`,
+        redactProviderResponseErrorText(
+          payload.output?.message?.trim() ||
+            payload.message?.trim() ||
+            `${params.providerLabel} video generation task ${params.taskId} ${normalizeLowercaseStringOrEmpty(status)}`,
+          params.headers,
+        ),
       );
     }
     await waitProviderOperationPollInterval({

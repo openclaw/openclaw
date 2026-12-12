@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
+  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperationJson,
@@ -49,15 +50,19 @@ const MODE_CAPABILITIES: VideoGenerationModeCapabilities = {
   providerOptions: { quality: "string", fps: "number" },
 };
 
-function isTaskComplete(payload: Record<string, unknown>): boolean {
+function isTaskComplete(payload: Record<string, unknown>, headers: Headers): boolean {
   const status = normalizeOptionalString(payload.task_status);
   if (status !== "PROCESSING" && status !== "SUCCESS" && status !== "FAIL") {
     throw new Error("Z.AI video status response missing or unknown task_status");
   }
   if (status === "FAIL") {
     throw new Error(
-      normalizeOptionalString(isRecord(payload.error) ? payload.error.message : payload.message) ??
-        "Z.AI video generation failed",
+      redactProviderResponseErrorText(
+        normalizeOptionalString(
+          isRecord(payload.error) ? payload.error.message : payload.message,
+        ) ?? "Z.AI video generation failed",
+        headers,
+      ),
     );
   }
   return status === "SUCCESS";
@@ -191,7 +196,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
         pollIntervalMs: POLL_INTERVAL_MS,
         requestFailedMessage: "Z.AI video status request failed",
         timeoutMessage: `Z.AI video generation task ${taskId} did not finish in time`,
-        isComplete: isTaskComplete,
+        isComplete: (payload) => isTaskComplete(payload, headers),
       });
       const output = Array.isArray(completed.video_result) ? completed.video_result[0] : undefined;
       const videoUrl = isRecord(output) ? normalizeOptionalString(output.url) : undefined;

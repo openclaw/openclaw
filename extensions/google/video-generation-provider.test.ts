@@ -601,13 +601,18 @@ describe("google video generation provider", () => {
     expect(result.videos[0]?.fileName).toBe("video-1.mp4");
   });
 
-  it("authenticates file handles at the configured relay without adding a native key", async () => {
+  it("authenticates relay file handles and follows signed redirects without relay headers", async () => {
     mockGoogleApiKeyAuth();
     generateVideosMock.mockResolvedValue(completedVideo({ uri: "files/generated-video" }));
-    const fetchMock = vi.fn(async () => videoDownloadResponse("sdk-video"));
+    const signedUrl = "https://assets.example.com/video.mp4?signature=fixture";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.redirect(signedUrl))
+      .mockResolvedValueOnce(videoDownloadResponse("sdk-video"));
     vi.stubGlobal("fetch", fetchMock);
     const google = {
       baseUrl: "https://proxy.example.com/v1beta",
+      headers: { "X-Tenant": "studio", "User-Agent": "private-relay" },
       models: [],
       request: { auth: { mode: "authorization-bearer" as const, token: "override" } },
     };
@@ -618,6 +623,10 @@ describe("google video generation provider", () => {
     const headers = new Headers(requireFetchCall(fetchMock, 0)[1]?.headers);
     expect(headers.get("authorization")).toBe("Bearer override");
     expect(headers.has("x-goog-api-key")).toBe(false);
+    expect(headers.get("x-tenant")).toBe("studio");
+    expect(fetchInputUrl(fetchMock, 1)).toBe(signedUrl);
+    const asset = new Headers(requireFetchCall(fetchMock, 1)[1]?.headers);
+    expect([...asset.keys()]).toEqual([]);
   });
 
   it("requires an authorized Google Files link from a relay", async () => {

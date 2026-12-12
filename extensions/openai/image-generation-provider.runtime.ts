@@ -462,6 +462,7 @@ async function generateOpenAICodexImage(params: {
       });
       return await readCodexImageGenerationResponse(response, {
         model,
+        headers,
         ...resolveOutputMime(req.outputFormat),
       });
     } finally {

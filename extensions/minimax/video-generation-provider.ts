@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
+  redactProviderResponseErrorText,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   pollProviderOperation,
@@ -407,7 +408,9 @@ function buildMinimaxH3RequestBody(
   return body;
 }
 
-async function submitAndPollMinimaxVideoTask<TPayload>(params: {
+async function submitAndPollMinimaxVideoTask<
+  TPayload extends { base_resp?: MinimaxBaseResp },
+>(params: {
   submitUrl: string;
   body: Record<string, unknown>;
   headers: Headers;
@@ -430,7 +433,7 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
     dispatcherPolicy: params.requestPolicy.dispatcherPolicy,
     errorLabel: "MiniMax video generation failed",
   });
-  assertMinimaxBaseResp(submitted.base_resp, "MiniMax video generation failed");
+  assertMinimaxBaseResp(submitted.base_resp, "MiniMax video generation failed", params.headers);
   const taskId = normalizeOptionalString(submitted.task_id);
   if (!taskId) {
     throw new Error("MiniMax video generation response missing task_id");
@@ -469,6 +472,7 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
           "MiniMax video generation failed",
           {
             timeoutMs: resolveTimeoutMs,
+            requestHeaders: params.headers,
             onTimeout: ({ timeoutMs }) =>
               new Error(`MiniMax video generation timed out after ${timeoutMs}ms`),
           },
@@ -477,8 +481,14 @@ async function submitAndPollMinimaxVideoTask<TPayload>(params: {
         await releasePoll();
       }
     },
-    isComplete: params.isComplete,
-    getFailureMessage: params.getFailureMessage,
+    isComplete: (payload) => {
+      assertMinimaxBaseResp(payload.base_resp, "MiniMax video generation failed", params.headers);
+      return params.isComplete(payload);
+    },
+    getFailureMessage: (payload) => {
+      const message = params.getFailureMessage(payload);
+      return message && redactProviderResponseErrorText(message, params.headers);
+    },
   });
   return { taskId, completed };
 }
@@ -604,10 +614,8 @@ export function buildMinimaxVideoGenerationProvider(
           deadline,
           requestPolicy,
           buildPollUrl: (id) => `${baseUrl}/v2/query/video_generation/${encodeURIComponent(id)}`,
-          isComplete: (payload) => {
-            assertMinimaxBaseResp(payload.base_resp, "MiniMax video generation failed");
-            return normalizeOptionalLowercaseString(payload.task?.status) === "succeeded";
-          },
+          isComplete: (payload) =>
+            normalizeOptionalLowercaseString(payload.task?.status) === "succeeded",
           getFailureMessage: (payload) => {
             const status = normalizeOptionalLowercaseString(payload.task?.status);
             if (status !== "failed" && status !== "canceled" && status !== "cancelled") {
@@ -679,10 +687,7 @@ export function buildMinimaxVideoGenerationProvider(
           url.searchParams.set("task_id", id);
           return url.toString();
         },
-        isComplete: (payload) => {
-          assertMinimaxBaseResp(payload.base_resp, "MiniMax video generation failed");
-          return normalizeOptionalString(payload.status) === "Success";
-        },
+        isComplete: (payload) => normalizeOptionalString(payload.status) === "Success",
         getFailureMessage: (payload) =>
           normalizeOptionalString(payload.status) === "Fail"
             ? normalizeOptionalString(payload.base_resp?.status_msg) ||
@@ -722,6 +727,7 @@ export function buildMinimaxVideoGenerationProvider(
             "MiniMax generated video metadata",
             {
               timeoutMs: metadataTimeoutMs,
+              requestHeaders: headers,
               onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>
                 new Error(
                   `MiniMax generated video metadata timed out after ${metadataDeadline.timeoutMs ?? bodyTimeoutMs}ms`,
@@ -734,6 +740,7 @@ export function buildMinimaxVideoGenerationProvider(
         assertMinimaxBaseResp(
           metadata.base_resp,
           "MiniMax generated video metadata request failed",
+          headers,
         );
         const downloadUrl = normalizeOptionalString(metadata.file?.download_url);
         if (!downloadUrl) {
