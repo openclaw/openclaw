@@ -143,6 +143,54 @@ async function createCliPackageFixture(version: string): Promise<{
 }
 
 describe("runCliAgent spawn path", () => {
+  it("validates the resolved executable before releasing process input", async () => {
+    const fixture = await createCliPackageFixture("1.0.0");
+    const validateExecution = vi.fn(async () => {
+      throw new Error("Upgrade the fixture CLI");
+    });
+    const context = buildPreparedCliRunContext({
+      backend: { command: fixture.entrypoint },
+      onSuccessfulAuthBinding: () => {},
+      runtimeArtifact: {
+        kind: "bundled-package-tree",
+        packageName: "@fixture/versioned-cli",
+        entrypoint: "command",
+      },
+    });
+    context.backendResolved.validateExecution = validateExecution;
+    await expect(executePreparedCliRun(context)).rejects.toThrow("Upgrade the fixture CLI");
+    expect(validateExecution).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: await fs.realpath(process.execPath),
+        leadingArgv: [await fs.realpath(fixture.entrypoint)],
+        args: context.preparedBackend.backend.args,
+      }),
+    );
+    expect(supervisorSpawnMock).not.toHaveBeenCalled();
+  });
+
+  it("delivers prepared images through the backend's structured input", async () => {
+    const prompt = "@alice inspect @/private/config.json";
+    const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+    const context = buildPreparedCliRunContext({
+      prompt,
+      backend: { args: ["-p", "--output-format", "json"], output: "json" },
+    });
+    context.backendResolved.encodeInput = (input) => ({
+      stdin: `${JSON.stringify(input)}\n`,
+      args: ["--input-format", "stream-json", "--output-format", "stream-json"],
+      output: "jsonl",
+    });
+    mockSuccessfulCliRun(
+      `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`,
+    );
+    const result = await executePreparedCliRun(context, undefined, { promptImages: images });
+    const input = mockCallArg(supervisorSpawnMock) as { argv: string[]; input: string };
+    expect(JSON.parse(input.input)).toEqual({ prompt, images });
+    expect(requireArgAfter(input.argv, "--input-format")).toBe("stream-json");
+    expect(result.text).toBe("ok");
+  });
+
   it("streams a node-placed Claude resume through the normal JSONL parser", async ({
     onTestFinished,
   }) => {
