@@ -21,7 +21,7 @@ import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.j
 import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { isCronJobPausePatch } from "../../cron/service/jobs-mutation.js";
+import { isCronDisableOnlyPatch } from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
   resolveCronOperatorExecutionRevision,
@@ -156,7 +156,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     }
     const patch: CronJobPatch = normalizedPatch;
-    const pauseOnly = isCronJobPausePatch(patch);
+    const pauseOnly = isCronDisableOnlyPatch(patch);
     const cfg = context.getRuntimeConfig();
     const currentJob = await context.cron.readJob(jobId);
     const personalEdit =
@@ -213,7 +213,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = false;
+    let keepExecutionSource = pauseOnly;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       p.expectedConfigRevision ??
@@ -413,7 +413,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
       capture =
-        pauseOnly || currentJob.requiresOperatorSource
+        currentJob.requiresOperatorSource || keepExecutionSource
           ? undefined
           : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();

@@ -20,7 +20,7 @@ import {
   applyCronStreamSandboxTarget,
   cloneCronJobForMutation,
   finalizeUpdatedJob,
-  isCronJobPausePatch,
+  isCronDisableOnlyPatch,
 } from "../service/jobs-mutation.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import {
@@ -93,7 +93,7 @@ export function planCronJobMutation(
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
-    const pauseOnly = mutation.kind === "update" && isCronJobPausePatch(mutation.patch);
+    const pauseOnly = mutation.kind === "update" && isCronDisableOnlyPatch(mutation.patch);
     const options: typeof mutation.options = pauseOnly
       ? {
           captured: false,

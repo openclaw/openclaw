@@ -21,7 +21,7 @@ import {
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 
-export function isCronJobPausePatch(patch: CronJobPatch): boolean {
+export function isCronDisableOnlyPatch(patch: CronJobPatch): boolean {
   return patch.enabled === false && Object.keys(patch).length === 1;
 }
 
