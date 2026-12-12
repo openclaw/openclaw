@@ -327,6 +327,28 @@ it("shows a read that lands after the token count moved, then refreshes the tota
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("refreshes once when the token count returns to the requested value mid-read", async () => {
+  const first = createDeferredCore<ReturnType<typeof response>>();
+  const second = createDeferredCore<ReturnType<typeof response>>();
+  const { request, store } = setup(first.promise, second.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  store.watch(owner, { ...target, used: target.used + 8_000 });
+  store.watch(owner, { ...target });
+  const read = store.refresh(target);
+  first.resolve(response());
+  await read;
+  // Spend accumulated across the intervening step, so the reply is not the final total.
+  expect(store.get(target)).toMatchObject({ report, loading: true });
+  expect(request).toHaveBeenCalledTimes(2);
+  const refresh = store.refresh(target);
+  second.resolve(response({ ...report, generatedAt: 2 }));
+  await refresh;
+  expect(store.get(target)).toMatchObject({ report: { generatedAt: 2 }, loading: false });
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("keeps a priced session's total and breakdown while a drifting read is unfinished", async () => {
   const priced = (
     totalCost: number | null,

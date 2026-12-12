@@ -185,8 +185,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           offline: false,
         };
         // Only a settled usage row is complete for its token count; anything else is provisional.
-        entry.accepted = usage && !settling ? target.used : undefined;
-        entry.resolved = entry.target.used === target.used;
+        // Each token change replaces the target, so a count that returns mid-read still reloads.
+        entry.resolved = entry.target === target;
+        entry.accepted = usage && !settling && entry.resolved ? target.used : undefined;
         if (sameInstance && (settling || unhydrated) && entry.resolved) {
           retryLater(key, entry);
         } else {
@@ -224,7 +225,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         }
         delete entry.request;
         changes.publish();
-        if (!entry.resolved && entry.target.used !== target.used && demanded(key)) {
+        if (!entry.resolved && entry.target !== target && demanded(key)) {
           void load(key, entry);
         }
       });
