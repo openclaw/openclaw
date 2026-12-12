@@ -158,7 +158,14 @@ offline behavior remains available only for an implicitly selected local
 Gateway.
 
 Git and local directory installs expect `SKILL.md` at the source root. The
-install slug comes from `SKILL.md` frontmatter `name` when it is valid, then
+ClawHub install path also accepts legacy root names `skills.md`, `skill.md`, and
+`SKILL.MD`, preserving the original file and adding `SKILL.md` when needed
+for discovery.
+Run `openclaw skills update @owner/<slug>` for an already-installed legacy skill;
+add `--global` if it was installed globally.
+
+For Git and local directory installs, the install slug comes from `SKILL.md`
+frontmatter `name` when it is valid, then
 the source directory or repository name; use `--as <slug>` to override it.
 `--version` is ClawHub-only. Skill installs do not support npm package specs
 or zip/archive paths, and `openclaw skills update` updates ClawHub-tracked

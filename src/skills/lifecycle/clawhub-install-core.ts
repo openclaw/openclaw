@@ -1,3 +1,5 @@
+import { constants } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -22,7 +24,8 @@ import {
   type ClawHubSkillDetail,
   type ClawHubSkillInstallResolutionResponse,
 } from "../../infra/clawhub-skills.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
+import { pathExists } from "../../infra/fs-safe.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import type { PackageDirInstallTransaction } from "../../infra/install-package-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -49,6 +52,24 @@ import type { ClawHubSkillFileState } from "./skill-tree-digest.js";
 import type { ClawHubSkillLockEntry, ClawHubSkillRef } from "./workspace-types.js";
 
 const log = createSubsystemLogger("skills");
+
+async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
+  const canonical = path.join(rootDir, "SKILL.md");
+  if (await pathExists(canonical)) {
+    return rootDir;
+  }
+  for (const marker of CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.slice(1)) {
+    try {
+      await fs.copyFile(path.join(rootDir, marker), canonical, constants.COPYFILE_EXCL);
+      break;
+    } catch (error) {
+      if (!isMissingPathError(error)) {
+        throw error;
+      }
+    }
+  }
+  return rootDir;
+}
 
 export type Logger = {
   info?: (message: string) => void;
@@ -427,9 +448,11 @@ export async function performClawHubSkillInstall(
           const result = await installExtractedSkillRoot({
             workspaceDir: installParams.workspaceDir,
             slug: installParams.slug,
-            extractedRoot: github
-              ? path.join(rootDir, ...normalizeGitHubSourcePath(github.path).split("/"))
-              : rootDir,
+            extractedRoot: await prepareClawHubSkillRoot(
+              github
+                ? path.join(rootDir, ...normalizeGitHubSourcePath(github.path).split("/"))
+                : rootDir,
+            ),
             mode: installParams.force ? "update" : "install",
             beforePersistentApply: installParams.beforePersistentApply,
             beforePersistentEffect: installParams.beforePersistentEffect,
