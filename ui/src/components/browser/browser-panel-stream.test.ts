@@ -526,6 +526,27 @@ describe("Browser panel streaming", () => {
     expect(controller.view?.targetId).toBe("tab-a");
   });
 
+  it("forgets the sign-in when the panel closes its tab by alias", async () => {
+    let closed = false;
+    const { controller, host } = setup(async (request) => {
+      if (request.path === "/tabs/tab-a" && request.method === "DELETE") {
+        closed = true;
+        return { ok: true, targetId: "raw-tab-a" };
+      }
+      return closed && request.path === "/tabs" ? { running: true, tabs: [] } : undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    await start(controller);
+    controller.showLogin({
+      id: "request",
+      tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.login?.id).toBe("request");
+    await controller.closeTab("tab-a");
+    expect(controller.login).toBeNull();
+  });
+
   it("lets an explicit refresh replace an action's error", async () => {
     const { controller } = setup();
     await controller.runAction(async () => {

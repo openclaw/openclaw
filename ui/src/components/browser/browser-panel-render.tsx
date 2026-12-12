@@ -549,6 +549,11 @@ export function BrowserPanelChrome(
             </strong>
             <span>{t("browser.signInAccess")}</span>
           </div>
+          {props.controller.controlling ? (
+            <button class="btn" onClick={() => props.controller.toggleControl()}>
+              {t("browser.releaseControl")}
+            </button>
+          ) : null}
           <button
             class="btn"
             disabled={props.controller.login?.sending}

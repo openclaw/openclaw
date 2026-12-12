@@ -72,6 +72,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     suspendView(): void {
+      control.invalidateProbe();
       native.cancelCapture();
       native.presentation.hide();
       input.resetCaptureState();
@@ -221,7 +222,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active) {
+        if (active || host.sessionKey) {
           control.probe(client);
         }
         panel.setState(
@@ -545,7 +546,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       await panel.runAction(async (client) => {
         const epoch = operations.epoch;
+        const closing = panel.tabs.find((tab) => tab.id === targetId)?.targetId ?? targetId;
         await closeBrowserTab(client, targetId);
+        if (panel.login?.tab.targetId === closing) {
+          panel.setState("login", null);
+          control.invalidateProbe();
+        }
         operations.forgetNavigation(client, targetId);
         if (!operations.isLive(epoch, client)) {
           if (operations.isLive(operations.epoch, client)) {
@@ -621,7 +627,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("login", null);
           panel.setState(
             "noticeText",
-            t(cancel ? "browser.loginCancelled" : "browser.loginReturned"),
+            t(
+              cancel
+                ? "browser.loginCancelled"
+                : panel.controlling
+                  ? "browser.loginReturnedHeld"
+                  : "browser.loginReturned",
+            ),
           );
         }
       } catch {

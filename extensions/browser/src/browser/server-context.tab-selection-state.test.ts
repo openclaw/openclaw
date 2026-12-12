@@ -1,4 +1,6 @@
 import { lookup as dnsLookup } from "node:dns";
+import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
 import "../test-support/browser-security.mock.js";
@@ -784,4 +786,43 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("POPUP");
   });
+});
+
+it("notifies the requesting conversation when its sign-in tab closes", async () => {
+  const { openclaw } = await labeled();
+  const enqueueSessionEvent = vi
+    .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
+    .mockReturnValue({
+      id: "closed",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+    });
+  const captureSessionEventTarget = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
+  const state = sessionTabStore.initializeBrowserSessionTabStore({
+    state: { openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options) },
+    system: { captureSessionEventTarget, enqueueSessionEvent },
+  });
+  const sessionKey = "agent:main:chat";
+  const tab = { target: "host" as const, profile: "openclaw", targetId: "ABC999" };
+  state.loginRequests = new Map([
+    [
+      tab.targetId,
+      {
+        id: "request",
+        agentId: "main",
+        sessionKey,
+        tab,
+        expectedTarget: await captureSessionEventTarget("main", sessionKey),
+      },
+    ],
+  ]);
+  await openclaw.closeTab("docs");
+  expect(enqueueSessionEvent).not.toHaveBeenCalled();
+  await openclaw.closeTab("app");
+  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("cancelled"),
+    expect.objectContaining({ sessionKey, idempotencyKey: "request" }),
+  );
+  expect(state.loginRequests.size).toBe(0);
 });

@@ -1,28 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { callGatewayTool } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
+  type BrowserLoginRequest,
   browserLoginForSession,
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
   isBrowserStateRuntimeCurrent,
 } from "./browser-runtime-state.js";
-import { browserTabs } from "./browser/client.js";
+import type { BrowserTab } from "./browser/client.types.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
 import { resolveTargetIdFromTabs } from "./browser/target-id.js";
 
 const logger = createSubsystemLogger("browser");
-
-export type BrowserLoginRequest = {
-  id: string;
-  sessionKey: string;
-  agentId: string;
-  tab: { target: "host"; profile: string; targetId: string };
-  expectedTarget: Awaited<ReturnType<PluginRuntime["system"]["captureSessionEventTarget"]>>;
-  sending?: boolean;
-};
 
 export function createBrowserToolTabGuard() {
   const runtime = getOptionalBrowserStateRuntime();
@@ -50,6 +41,7 @@ export async function requestBrowserLogin(params: {
   profile: string;
   targetId: string;
   targetUrl?: string;
+  tabs: BrowserTab[];
   signal?: AbortSignal;
 }) {
   const { agentId, profile, targetId, signal } = params;
@@ -59,7 +51,7 @@ export async function requestBrowserLogin(params: {
   if (!system || !sessionKey) {
     throw new Error("Ask for sign-in from a conversation with the Browser panel.");
   }
-  const { tabs } = await browserTabs(undefined, { profile, signal });
+  const { tabs } = params;
   const resolved = resolveTargetIdFromTabs(targetId, tabs);
   const tab = resolved.ok && tabs.find((entry) => entry.targetId === resolved.targetId);
   if (!tab || !/^https?:/.test(tab.url) || tab.urlUnavailableReason) {
@@ -182,4 +174,17 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
   } finally {
     login.sending = false;
   }
+}
+
+export async function closeBrowserLogin(targetId: string) {
+  const requests = getOptionalBrowserStateRuntime()?.loginRequests;
+  const login = requests?.get(targetId);
+  if (login && !login.sending) {
+    try {
+      await finishBrowserLogin(login.sessionKey, login.id, true);
+    } catch {
+      logger.warn("Could not notify the agent that the sign-in tab closed.");
+    }
+  }
+  requests?.delete(targetId);
 }

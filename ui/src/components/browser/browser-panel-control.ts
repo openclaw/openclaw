@@ -51,6 +51,10 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
       );
     },
 
+    invalidateProbe(): void {
+      probed = undefined;
+    },
+
     /** The Gateway releases control when the holding connection or route goes away. */
     reset(): void {
       probed = undefined;

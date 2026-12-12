@@ -163,6 +163,74 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
+  it.each(["embedded", "dock", "open"])(
+    "keeps Release control reachable for sign-in in the %s panel",
+    async (mode) => {
+      stubScreenshotMedia();
+      const url = "https://example.test/page";
+      const tab = { target: "host" as const, profile: "openclaw", targetId: "raw-tab-a" };
+      let pending = false;
+      let held = false;
+      const { client } = createBrowserClient(async ({ method, path }) => {
+        if (path === "/tabs") {
+          return { running: true, tabs: [createBrowserPanelTestTab("tab-a", url, "Page")] };
+        }
+        if (path === "/control") {
+          if (method !== "GET") {
+            held = method === "POST";
+          }
+          return {
+            available: true,
+            controlled: held,
+            byYou: held,
+            login: pending ? { id: "request", tab } : undefined,
+          };
+        }
+        if (path === "/screenshot") {
+          return { path: "/fresh.png", targetId: tab.targetId, url };
+        }
+        if (path === "/act") {
+          return createBrowserPanelTestMetrics(url);
+        }
+        throw new Error(path);
+      });
+      const { panel, mounted } = mountPanel({
+        client,
+        embedded: mode !== "dock",
+        sessionKey: "agent:main:chat",
+        preferredTab: { tab, revision: "1" },
+      });
+      if (mode === "dock") {
+        panel.toggle();
+      }
+      const button = (name: string) => mounted.getByRole("button", { name });
+      await waitForSolid(() => expect(button("Take control")).toBeTruthy());
+      button("Take control").click();
+      await waitForSolid(() => expect(button("Release control")).toBeTruthy());
+      if (mode === "embedded") {
+        panel.presented = false;
+      }
+      if (mode === "dock") {
+        panel.toggle();
+      }
+      await panel.updateComplete;
+      pending = true;
+      if (mode === "embedded") {
+        panel.presented = true;
+      }
+      if (mode === "dock") {
+        panel.toggle();
+      }
+      if (mode === "open") {
+        toggle(panel, { open: true });
+      }
+      await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
+      button("Release control").click();
+      await waitForSolid(() => expect(held).toBe(false));
+      expect(button("Hand back to agent")).toBeTruthy();
+    },
+  );
+
   it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
     stubScreenshotMedia();
     const url = "https://example.test/page";

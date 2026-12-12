@@ -1,6 +1,6 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
-import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
+import { closeBrowserLogin } from "../browser-login.js";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
 import { fetchOk, normalizeCdpHttpBaseForJsonEndpoints } from "./cdp.helpers.js";
@@ -307,7 +307,7 @@ export function createProfileSelectionOps({
       return close();
     });
 
-    getOptionalBrowserStateRuntime()?.loginRequests?.delete(resolvedTargetId);
+    await closeBrowserLogin(resolvedTargetId);
     if (runtime.lastTargetId === resolvedTargetId) {
       // Retire only the closed sticky identity; otherwise an unprovable session
       // handle can block every later targetless action.

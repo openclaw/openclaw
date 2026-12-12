@@ -238,6 +238,7 @@ export function createBrowserPanelPresentation(
       !browserPanelIsOpen() ||
       !element.available ||
       !element.client ||
+      browser.login ||
       !preferred ||
       !revision ||
       revision === consumedPreferredRevision
@@ -246,7 +247,7 @@ export function createBrowserPanelPresentation(
     }
     consumedPreferredRevision = revision;
     const tab = readBrowserTabTarget(preferred.tab);
-    if (tab && !browser.login) {
+    if (tab) {
       // Session results own the panel route and view, not the user's physical browser focus.
       void browser.selectTab(tab.targetId, tab, { focusBrowserTab: false });
     }

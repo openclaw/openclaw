@@ -522,6 +522,7 @@ export async function executeBrowserTabAction(context: {
         sessionKey: opts.agentSessionKey,
         profile: selectedProfile,
         targetId: readStringParam(params, "targetId", { required: true }),
+        tabs: (await browserTabs(undefined, { profile: selectedProfile, signal })).tabs,
         targetUrl: readStringParam(params, "targetUrl") ?? readStringParam(params, "url"),
         signal,
       });

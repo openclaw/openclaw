@@ -7,7 +7,15 @@ import type {
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { SessionBrowserDashboard } from "./browser-dashboard.types.js";
-import type { BrowserLoginRequest } from "./browser-login.js";
+
+export type BrowserLoginRequest = {
+  id: string;
+  sessionKey: string;
+  agentId: string;
+  tab: { target: "host"; profile: string; targetId: string };
+  expectedTarget: Awaited<ReturnType<PluginRuntime["system"]["captureSessionEventTarget"]>>;
+  sending?: boolean;
+};
 
 export type BrowserDashboardRegistration = {
   kind: "dashboard-registration";

@@ -12,6 +12,7 @@ const enBrowser = {
     signInAccess: "The agent’s browser tool can’t view or use this tab until you hand it back.",
     handBack: "Hand back to agent",
     loginReturned: "The agent has been notified.",
+    loginReturnedHeld: "The agent has been notified. Release control to let it click and type.",
     loginCancelled: "Sign-in cancelled. This tab stays hidden from the agent’s browser tool.",
     loginNotifyFailed: "Couldn’t notify the agent. Try again or send a message in the chat.",
     takeControl: "Take control",
