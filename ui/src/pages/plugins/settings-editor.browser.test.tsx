@@ -258,6 +258,30 @@ describe("grouped plugin settings", () => {
     await update({ model: { ...model, configHints: {} } });
     expect(query(".plugin-editor__nav")).toBeNull();
   });
+  it("contains a long group link on desktop without wrapping the compact rail", async () => {
+    const { editor, query } = await mount({
+      configHints: {
+        [prefix]: {
+          groups: [{ id: "capture", title: "W".repeat(200), properties: ["enabled"] }],
+        },
+      },
+    });
+    const nav = query<HTMLElement>(".plugin-editor__nav")!;
+    const link = nav.querySelector("a")!;
+    const text = document.createRange();
+    text.selectNodeContents(link);
+
+    editor.style.width = "769px";
+    expect(text.getClientRects().length).toBeGreaterThan(1);
+    expect(text.getBoundingClientRect().right).toBeLessThanOrEqual(
+      nav.getBoundingClientRect().right,
+    );
+
+    editor.style.width = "768px";
+    expect(text.getClientRects()).toHaveLength(1);
+    nav.scrollLeft = nav.scrollWidth;
+    expect(nav.scrollLeft).toBeGreaterThan(0);
+  });
   it("does not persist inherited values or automatic placeholders on blur", async () => {
     const { model, query } = await mount({
       configHints: { [`${prefix}.automatic`]: { placeholder: "Automatic" } },
