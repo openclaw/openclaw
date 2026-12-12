@@ -335,3 +335,18 @@ describe("discordMessageActions", () => {
     expect(handleDiscordMessageActionMock).toHaveBeenCalledWith(forwarded);
   });
 });
+
+it("advertises availableTags for channel-edit so forum tags can be created", () => {
+  const discovery = discordMessageActions.describeMessageTool?.({
+    cfg: discordCfg({ token: "Bot token-main" }),
+  });
+  const schema = discovery?.schema;
+  const contributions = Array.isArray(schema) ? schema : schema ? [schema] : [];
+  const properties = Object.assign(
+    {},
+    ...contributions
+      .filter((entry) => entry.actions?.includes("channel-edit"))
+      .map((entry) => entry.properties ?? {}),
+  );
+  expect(properties).toHaveProperty("availableTags");
+});

@@ -150,6 +150,19 @@ const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[]
     categoryId: optionalStringSchema(),
     clearParent: optionalBooleanSchema("Clear parent/category when supported."),
   }),
+  actionFields(["channel-edit"], {
+    availableTags: Type.Optional(
+      Type.Array(
+        Type.Object({
+          name: Type.String(),
+          emoji_name: Type.Optional(Type.String()),
+          emoji_id: Type.Optional(Type.String()),
+          moderated: Type.Optional(Type.Boolean()),
+        }),
+        { description: "Forum/media channel tags to create or replace." },
+      ),
+    ),
+  }),
 ];
 
 export const discordMessageActions: ChannelMessageActionAdapter = {

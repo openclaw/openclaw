@@ -1731,6 +1731,12 @@ describe("handleDiscordGuildAction - channel management", () => {
       [editPayload({ parentId: null, appliedTags: [] })],
     ],
     [
+      "channelEdit",
+      { channelId: "C1", availableTags: [{ name: "active", emoji_name: "🟢" }] },
+      editChannelDiscord,
+      [editPayload({ availableTags: [{ name: "active", emoji_name: "🟢" }] })],
+    ],
+    [
       "channelMove",
       { guildId: "G1", channelId: "C1", parentId: null },
       moveChannelDiscord,
