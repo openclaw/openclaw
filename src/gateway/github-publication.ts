@@ -392,6 +392,7 @@ export function createGitHubPublicationCoordinator(params: {
                 },
                 requester: policy,
                 assertCurrent,
+                published: completed,
               })
                 .then(({ result }) => {
                   // A head repository deleted right after the push has no head to bind.

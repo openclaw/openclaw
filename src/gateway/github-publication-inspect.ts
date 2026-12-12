@@ -145,6 +145,8 @@ export async function inspectOwnGitHubPullRequest(params: {
   session: PublicationSessionIdentity;
   requester: GitHubPublicationRequesterPolicyV2;
   assertCurrent: () => void;
+  /** The receipt the caller just completed; the session does not select it until it binds the PR. */
+  published?: PublicationRow;
 }): Promise<{
   result: Inspection;
   details: Awaited<ReturnType<typeof readOwnGitHubPullRequest>>["details"];
@@ -165,10 +167,12 @@ export async function inspectOwnGitHubPullRequest(params: {
     throw new OperatorRefusalError("channel-unverified", { action: "inspect this PR" });
   }
   // Updating an imported PR must not create guest author eligibility.
-  const published = await readSharedGitHubPublication(params.session, {
-    status: "published",
-    authorEligibilityOnly: true,
-  });
+  const published =
+    params.published ??
+    (await readSharedGitHubPublication(params.session, {
+      status: "published",
+      authorEligibilityOnly: true,
+    }));
   assertRequester();
   const inspected = await readOwnGitHubPullRequest({
     pullRequestUrl: params.pullRequestUrl,
