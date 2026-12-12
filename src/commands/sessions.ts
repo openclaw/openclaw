@@ -255,11 +255,12 @@ export async function sessionsCommand(
     sessionEntries.map(async ({ acpSessionKey, agentId, entry, row }, index) => {
       const acpMeta = acpSessionMetadata[index];
       const acpRuntime = acpMeta != null;
+      const syntheticAcpModel = acpRuntime && isAcpSessionKey(acpSessionKey);
       // ACP rows need stored-key metadata before model/runtime resolution so
       // bridge sessions and true ACP runtime sessions display differently.
       let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
       /** True ACP sessions use the child runtime's model, not the configured fallback. */
-      if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
+      if (syntheticAcpModel) {
         const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
         modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
       }
@@ -287,8 +288,9 @@ export async function sessionsCommand(
         acpBackend: acpMeta?.backend,
       });
       const catalogKey = `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
-      let pendingCatalog = catalogs.get(catalogKey);
-      if (!pendingCatalog) {
+      // The ACP model is a display placeholder, not a discoverable provider.
+      let pendingCatalog = syntheticAcpModel ? undefined : catalogs.get(catalogKey);
+      if (!syntheticAcpModel && !pendingCatalog) {
         const readSavedCatalog = () =>
           loadPreparedModelCatalogSnapshot({
             config: cfg,
