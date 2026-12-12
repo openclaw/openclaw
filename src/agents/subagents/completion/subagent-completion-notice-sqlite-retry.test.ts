@@ -19,6 +19,7 @@ import {
   records,
   requesterWakeDriver,
   seedSubagentCompletionOwner,
+  updateCompletionOwner,
   withSubagentCompletionWorkerState,
 } from "./subagent-completion-admission.test-helpers.js";
 
@@ -96,6 +97,93 @@ it.each(["subagent-completion", "subagent-completion-notice"] as const)(
         expect(subagentRuns.get(input.subagent.runId)?.requesterSettleWake).toBeUndefined();
       } finally {
         transcriptFault.disable();
+      }
+    });
+  },
+);
+
+it.each(["hidden status", "visible notice"] as const)(
+  "rejects a stopped pause before writing its %s",
+  async (cut) => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const input = armRequesterWake(records());
+      const scope = {
+        agentId: "main",
+        sessionKey: input.subagent.requesterSessionKey,
+        sessionId: "paused-requester",
+        storePath: path.join(process.env.OPENCLAW_STATE_DIR!, "sessions.json"),
+      };
+      await replaceSessionEntry(scope, {
+        sessionId: scope.sessionId,
+        lifecycleRevision: "original",
+        updatedAt: Date.now(),
+      });
+      input.subagent.requesterStorePath = scope.storePath;
+      input.subagent.pauseReason = "sessions_yield";
+      input.subagent.execution.outcome = undefined;
+      input.subagent.completion = { required: true };
+      input.subagent.delivery = { status: "pending", generation: 1 };
+      input.subagent.requesterSettleWake!.pauseNotice = { acknowledgment: "Need input." };
+      seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
+      using driver = requesterWakeDriver([input]);
+      const entered = createDeferred();
+      const release = createDeferred();
+      const append = sessionAccessor.appendSessionTranscriptReport;
+      let writeCount = 0;
+      using _hold = vi
+        .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+        .mockImplementation(async (...args) => {
+          writeCount += 1;
+          if (writeCount === (cut === "hidden status" ? 1 : 2)) {
+            entered.resolve();
+            await release.promise;
+          }
+          return append(...args);
+        });
+      const pending = mutateRequesterSettleWakeBatch(
+        driver.controller,
+        [input.subagent],
+        1,
+        {
+          kind: "settle",
+          outcome: { delivered: false, path: "none", error: "requester failed" },
+        },
+        captureOpenClawStateWorkerContext(),
+        {},
+      );
+      try {
+        await awaitGateBeforeSettlement(entered.promise, pending, "No pause append was attempted");
+        const killIntent = { requestedAt: Date.now(), reason: "stop" };
+        await updateCompletionOwner(input.subagent.runId, (current) => ({
+          ...current,
+          killIntent,
+        }));
+        expect(subagentRuns.get(input.subagent.runId)).toMatchObject({
+          killIntent,
+          requesterSettleWake: { rearmGeneration: 1 },
+          delivery: { generation: 1 },
+        });
+        release.resolve();
+        await expect(pending).rejects.toThrow(
+          "Subagent requester wake cohort changed before mutation",
+        );
+        const events = (await loadTranscriptEvents(scope)).filter(
+          (event) => event.type === "custom_message",
+        );
+        if (cut === "hidden status") {
+          expect(events).toEqual([]);
+        } else {
+          expect(events).toHaveLength(1);
+          expect(events[0]).toMatchObject({
+            customType: "subagent-completion",
+            display: false,
+            content: expect.stringContaining("waiting for instructions"),
+          });
+        }
+        expect(subagentRuns.get(input.subagent.runId)?.killIntent).toEqual(killIntent);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([pending]);
       }
     });
   },

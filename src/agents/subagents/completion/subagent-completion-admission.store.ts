@@ -852,12 +852,16 @@ export async function mutateRequesterCompletionBatch(
     !params.operation.outcome.delivered &&
     !params.committed
   ) {
-    params.assertCurrent();
+    const assertReportCurrent = () => {
+      params.assertCurrent();
+      currentRequesterEntries(subagentRuns, params.entries, "settle");
+    };
+    assertReportCurrent();
     // Delete cleanup may retire the last result row. Its history entry must commit first.
     await appendChildStatusToRequester(
       params.entries.map((entry) => subagentRuns.get(entry.runId) ?? entry),
       params.operation.outcome.error,
-      params.assertCurrent,
+      assertReportCurrent,
     );
   }
   const publication = await mutateCompletion(
