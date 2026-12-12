@@ -4,6 +4,7 @@ import { createTestFollowupRun } from "../auto-reply/reply/agent-runner.test-fix
 import {
   enqueueTurnSuccessor,
   recordGoalCommandSettlement,
+  resumeParkedGoal,
 } from "../auto-reply/reply/goal-continuation.js";
 import * as queue from "../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -417,7 +418,9 @@ it("continues the Goal parked behind an acknowledged native result", () =>
           }).deliver,
         };
         enqueue.mockClear();
+        let deliveredRunId = "";
         announce.mockImplementation(async ({ directIdempotencyKey: runId, controllerInput }) => {
+          deliveredRunId = runId;
           const waiting = claimSessionControllerTask(controllerInput!, () => {});
           if (ending !== "no waiting turn") {
             await enqueueTurnSuccessor({
@@ -461,6 +464,9 @@ it("continues the Goal parked behind an acknowledged native result", () =>
             result: "First change checked.",
             isSourceSessionAdmissionAllowed: () => true,
           });
+          if (ending === "cancelled") {
+            await resumeParkedGoal(sessionKey, deliveredRunId);
+          }
           const resumes = ending === "direct" || ending === "handled failure";
           expect(enqueue, ending).toHaveBeenCalledTimes(Number(resumes));
           if (resumes) {

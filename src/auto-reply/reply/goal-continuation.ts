@@ -452,18 +452,22 @@ export function recordGoalCommandSettlement(
 }
 
 export async function deliverGoalCommandResult<T>(
-  command: { sessionKey: string; runId: string; input?: SessionControllerInput },
+  command: { sessionKey: string; runId?: string; input?: SessionControllerInput },
   deliver: () => Promise<T>,
 ): Promise<T> {
-  const run = JSON.stringify([command.sessionKey, command.runId]);
-  resultRuns.add(run);
+  const run = command.runId && JSON.stringify([command.sessionKey, command.runId]);
+  if (run) {
+    resultRuns.add(run);
+  }
   if (command.input) {
     commandInputs.add(command.input);
   }
   try {
     return await deliver();
   } finally {
-    resultRuns.delete(run);
+    if (run) {
+      resultRuns.delete(run);
+    }
     if (command.input) {
       commandInputs.delete(command.input);
     }

@@ -285,12 +285,17 @@ async function deliverAgentHarnessCompletionBound(
           if (!controllerInput) {
             return announce();
           }
+          const resumable = params.status === "succeeded" || params.status === "failed";
           const receipt = await deliverGoalCommandResult(
-            { sessionKey: requester.canonicalKey, runId: sourceRunId, input: controllerInput },
+            {
+              sessionKey: requester.canonicalKey,
+              ...(resumable ? { runId: sourceRunId } : {}),
+              input: controllerInput,
+            },
             announce,
           );
           if (
-            (params.status === "succeeded" || params.status === "failed") &&
+            resumable &&
             receipt.path === "direct" &&
             isDurableAgentHarnessCompletionDelivery(receipt)
           ) {
