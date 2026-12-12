@@ -185,8 +185,14 @@ in `taskId`; an empty ID cannot authorize a read.
 { "action": "read", "channel": "a2a", "target": "hermes", "messageId": "<remote-task-id>" }
 ```
 
-`read` sends `GetTask`, or retries once as `tasks/get` only if the peer reports
-method-not-found. It returns `taskId`, `contextId`, normalized `state`, `terminal`,
+The first request uses `GetTask` for reads or `SendMessage` for sends. OpenClaw
+retries once with A2A 0.3 (`tasks/get` or `message/send`) only when a JSON-RPC
+2.0 error echoes the request ID and reports method not found (`-32601`) or
+version not supported (`-32009`). An error without a matching ID cannot trigger
+a second send. Native A2A sends reject `bestEffort: false` before contacting
+the peer because direct delivery cannot guarantee durable queueing.
+
+A read returns `taskId`, `contextId`, normalized `state`, `terminal`,
 `inputRequired`, bounded artifact `text`, and optional `statusText`. It does not
 send another task, poll automatically, resume a task, or cancel work. A working
 task or read timeout means the caller can read the **same** task again later.

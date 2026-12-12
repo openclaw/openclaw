@@ -128,6 +128,30 @@ describe("A2A source-bound task reads", () => {
     ).toEqual([]);
   });
 
+  it.each([
+    { bestEffort: false },
+    { bestEffort: "false" },
+    { best_effort: false },
+  ])("refuses required delivery before sending or minting a receipt: %j", async (params) => {
+    const f = fixture();
+    await expect(
+      handleA2aTaskAction({ ...f.context, params: { ...f.context.params, ...params } }),
+    ).rejects.toThrow("does not support required durable delivery");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+    await expect(f.read()).rejects.toThrow("SendMessage receipt");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("allows explicitly best-effort sends", async () => {
+    const f = fixture();
+    const result = await handleA2aTaskAction({
+      ...f.context,
+      params: { ...f.context.params, bestEffort: true },
+    });
+    expect(result.details).toMatchObject({ ok: true, readAvailable: true });
+    expect(f.fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("does not send or mint a read receipt for a dry run", async () => {
     const f = fixture();
     expect((await handleA2aTaskAction({ ...f.context, dryRun: true })).details).toMatchObject({

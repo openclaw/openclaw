@@ -1,3 +1,4 @@
+import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
@@ -43,6 +44,11 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     throw new Error("A2A peer target is required");
   }
   if (ctx.action === "send") {
+    if (readBooleanParam(ctx.params, "bestEffort") === false) {
+      throw new Error(
+        "A2A native send does not support required durable delivery (bestEffort: false).",
+      );
+    }
     const text = readStringParam(ctx.params, "message", { required: true, trim: false });
     if (!text.trim()) {
       throw new Error("A2A task text is required");
