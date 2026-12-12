@@ -206,6 +206,21 @@ it.each(["provisioning failure", "revoked lease"])("releases the lease on %s", a
   expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
 });
 
+it.for([
+  ["retired", { removedAt: 1 }],
+  ["deleted", {}],
+] as const)("reports a %s worktree instead of its missing path", async ([, retirement]) => {
+  const { record } = bindSession(true, path.join(tempDirs.make("cron-removed-"), "checkout"));
+  worktrees.read.mockResolvedValue({ ...record, ...retirement });
+  expect(await run()).toMatchObject({
+    status: "error",
+    error: "Bound automation worktree is missing, retired, or mismatched.",
+    errorClassification: { kind: "session-conflict" },
+  });
+  expect(worktrees.acquire).not.toHaveBeenCalled();
+  expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+});
+
 it("drains admitted workspace preparation before a lifecycle owner removes its binding", async () => {
   const { entry, record, session } = bindSession();
   const reading = createDeferred();
