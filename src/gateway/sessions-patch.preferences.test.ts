@@ -82,22 +82,3 @@ test.each([
     expect(store).toEqual(before);
   },
 );
-
-test.each([true, false])(
-  "choosing fastMode=%s again clears a provider's declined Fast",
-  async (fastMode) => {
-    const store = mainStoreEntry({
-      fastMode: true,
-      fastModeDeclined: {
-        provider: "anthropic",
-        model: "claude-opus-5-5",
-        reason: "extra_usage_disabled",
-      },
-    });
-    const entry = expectPatchOk(
-      await runPatch({ store, patch: { key: MAIN_SESSION_KEY, fastMode } }),
-    );
-    expect(entry.fastMode).toBe(fastMode);
-    expect(entry.fastModeDeclined).toBeUndefined();
-  },
-);

@@ -51,6 +51,11 @@ function humanClient(): GatewayClient {
 const archivedBy = { type: "human", id: "perf-reviewer", label: "Performance Reviewer" };
 const normalizeSql = (sql: string) => sql.toLowerCase().replaceAll(/\s+/g, " ").trim();
 const sessionScope = (sessionKey: string) => ({ agentId: "main", sessionKey });
+const fastModeDeclined = {
+  provider: "anthropic",
+  model: "claude-opus-5-5",
+  reason: "extra_usage_disabled",
+};
 const seedSession = (key: string, sessionId: string, entry: Partial<SessionEntry>) =>
   upsertSessionEntryCore(sessionScope(key), { sessionId, ...entry });
 
@@ -85,6 +90,7 @@ test.for([
           updatedAt: 1,
           markedUnreadAt: 1,
           fastMode: patch.fastMode !== true,
+          fastModeDeclined,
           agentStatus: { note: "Synthetic status", expiresAt: Date.now() + 60_000 },
           skillsSnapshot,
           sessionDiffBaseline: baseline(key, "before"),
@@ -197,6 +203,10 @@ test.for([
         });
         expect(committed?.agentStatus).toBeUndefined();
         expect(committed?.fastMode).toBe(patch.fastMode === null ? undefined : true);
+        // Choosing a speed is the retry after a declined Fast; other field patches keep it.
+        expect(committed?.fastModeDeclined).toEqual(
+          patch.fastMode === undefined ? fastModeDeclined : undefined,
+        );
         expect(committed?.lifecycleRevision).toBe(stale && index === 1 ? "after" : "before");
         if (stale || noop) {
           expect(committed?.markedUnreadAt).toBe(1);
