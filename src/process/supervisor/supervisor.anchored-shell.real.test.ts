@@ -171,6 +171,7 @@ async function expectPending<T>(promise: Promise<T>) {
 describe("supervisor anchored shell real process ownership", () => {
   it.skipIf(process.platform !== "linux").for(["nested", "naturally-reaped"] as const)(
     "preserves sibling custody when an isolated target is %s",
+    { timeout: 20_000 },
     async (mode, { signal }) => {
       const cwd = tempDirs.make("openclaw-retained-target-");
       const worker = path.join(cwd, "worker.mjs");
@@ -265,7 +266,6 @@ describe("supervisor anchored shell real process ownership", () => {
       expect(isProcessAlive(sibling)).toBe(true);
       expect(isProcessAlive(mode === "nested" ? natural : parent)).toBe(true);
     },
-    20_000,
   );
 
   it.skipIf(process.platform !== "darwin")(
