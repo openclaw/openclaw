@@ -21,6 +21,7 @@ import {
 } from "./notification-intent.js";
 import { captureNotificationRunFacts } from "./notification-run-facts.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import { SessionMutationFactsUnavailableError } from "./session-sharing-preparation.js";
 
 const mocks = vi.hoisted(() => ({
   canReceive: vi.fn(),
@@ -398,6 +399,48 @@ describe("notification session facts", () => {
       expect(facts.publication(prepare)).toBe(prepare);
       expect(facts.publication()).toBeUndefined();
     });
+  });
+
+  it("reacquires transiently unavailable facts once for completion delivery", async () => {
+    mocks.prepareFacts.mockReset();
+    const release = vi.fn();
+    mocks.prepareFacts
+      .mockRejectedValueOnce(new SessionMutationFactsUnavailableError())
+      .mockResolvedValue({
+        prepareRead: () => undefined,
+        readCurrent: () => ({ target: null, membership: new Set() }),
+        release,
+      });
+
+    const result = await withNotificationSessionFacts(
+      {
+        getRuntimeConfig: () => ({}),
+        sessionKeys: ["agent:main:retry"],
+        retryUnavailableOnce: true,
+      },
+      async (facts) => facts.read({}).size,
+    );
+
+    expect(result).toBe(1);
+    expect(mocks.prepareFacts).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("stops after one failed reacquisition", async () => {
+    mocks.prepareFacts.mockReset();
+    mocks.prepareFacts.mockRejectedValue(new SessionMutationFactsUnavailableError());
+
+    await expect(
+      withNotificationSessionFacts(
+        {
+          getRuntimeConfig: () => ({}),
+          sessionKeys: ["agent:main:retry"],
+          retryUnavailableOnce: true,
+        },
+        async () => undefined,
+      ),
+    ).rejects.toThrow(SessionMutationFactsUnavailableError);
+    expect(mocks.prepareFacts).toHaveBeenCalledTimes(2);
   });
 });
 

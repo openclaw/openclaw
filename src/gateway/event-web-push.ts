@@ -88,7 +88,13 @@ export function createWebPushNotificationDestination(
             ? undefined
             : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
         const groupedResults = await withCurrentWebPushAuthority(
-          { getRuntimeConfig, sessionKeys, agentId, preparePublication: recipient?.prepare },
+          {
+            getRuntimeConfig,
+            sessionKeys,
+            agentId,
+            preparePublication: recipient?.prepare,
+            retryUnavailableOnce: intent.category === "agent-finished",
+          },
           (authority) => {
             const { cfg } = authority;
             const recipientProfileId = currentNotificationRecipientProfileId(

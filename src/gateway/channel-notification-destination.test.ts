@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   nativeRoute: vi.fn(() => false),
   sessionLabel: undefined as string | undefined,
   residentEntry: undefined as Record<string, unknown> | undefined,
+  sessionFactsParams: [] as Array<Record<string, unknown>>,
 }));
 
 // mock-isolation: records sends instead of reaching a live channel.
@@ -79,13 +80,15 @@ vi.mock("../state/user-channel-identity-operations.js", () => ({
 vi.mock("./notification-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./notification-authority.js")>()),
   withNotificationSessionFacts: async (
-    _params: unknown,
+    params: Record<string, unknown>,
     run: (facts: unknown) => Promise<unknown>,
-  ) =>
-    run({
+  ) => {
+    mocks.sessionFactsParams.push(params);
+    return run({
       read: () => mocks.sessions,
       publication: (prepare?: () => Promise<void>) => prepare,
-    }),
+    });
+  },
 }));
 vi.mock("./server-methods/approval-record-lookup.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./server-methods/approval-record-lookup.js")>()),
@@ -198,6 +201,7 @@ describe("channel notification destination", () => {
     mocks.sessions.clear();
     mocks.sessionLabel = undefined;
     mocks.residentEntry = undefined;
+    mocks.sessionFactsParams.length = 0;
     mocks.nativeRoute.mockReturnValue(false);
     mocks.normalizeTarget.mockReturnValue(undefined);
     mocks.describeDirectSendFailure.mockReturnValue(undefined);
@@ -219,6 +223,9 @@ describe("channel notification destination", () => {
     await deliver(finishedIntent());
 
     expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.sessionFactsParams).toEqual([
+      expect.objectContaining({ retryUnavailableOnce: true }),
+    ]);
     expect(mocks.send).toHaveBeenCalledWith({
       cfg,
       channel: "slack",
