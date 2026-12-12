@@ -19,6 +19,24 @@ export function getRealtimeTwimlParams(ctx: WebhookContext): URLSearchParams | n
     : null;
 }
 
+// Plivo fetches the answer XML once per call leg. Outbound legs carry flow=answer; an inbound
+// number's Answer URL is usually the plain webhook, so its first request arrives without a flow
+// and is recognized by Event=StartApp. Status, hangup and transfer requests stay on the classic path.
+export function getRealtimePlivoParams(ctx: WebhookContext): URLSearchParams | null {
+  const flow = ctx.query?.flow;
+  const form = new URLSearchParams(ctx.rawBody);
+  const isInboundAnswer =
+    !flow &&
+    form.get("Direction") === "inbound" &&
+    form.get("Event") === "StartApp" &&
+    !form.get("Digits");
+  if (flow !== "answer" && !isInboundAnswer) {
+    return null;
+  }
+  const callStatus = form.get("CallStatus");
+  return callStatus && isProviderStatusTerminal(callStatus) ? null : form;
+}
+
 export async function acceptRealtimeInboundRequest(params: {
   request: WebhookContext;
   form: URLSearchParams;
@@ -48,6 +66,6 @@ export async function acceptRealtimeInboundRequest(params: {
     verifiedRequestKey: params.verifiedRequestKey,
   });
   await params.processEvents(parsed.events);
-  const providerCallId = params.form.get("CallSid");
+  const providerCallId = params.form.get("CallSid") ?? params.form.get("CallUUID");
   return Boolean(providerCallId && params.manager.getCallByProviderCallId(providerCallId));
 }

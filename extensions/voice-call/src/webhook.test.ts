@@ -597,6 +597,57 @@ it.each(["outbound-api", "inbound"] as const)(
   },
 );
 
+it("serves realtime stream XML for inbound Plivo answers on the plain webhook URL", async () => {
+  const parseWebhookEvent = vi.fn(() => ({ events: [] }));
+  const buildPlivoStreamPayload = vi.fn(() => streamResponse());
+  const { server, processEvent } = fixture(
+    {
+      provider: "plivo",
+      plivo: { authId: "MA000000000000000000", authToken: "plivo-token" },
+      realtime: { enabled: true },
+      inboundPolicy: "allowlist",
+      allowFrom: ["+15550001111"],
+    },
+    {
+      ...provider,
+      name: "plivo",
+      verifyWebhook: (ctx) => ({ ok: true, verifiedRequestKey: ctx.rawBody }),
+      parseWebhookEvent,
+    },
+  );
+  server.setRealtimeHandler({
+    buildPlivoStreamPayload,
+    close: async () => {},
+    getStreamPathPattern: () => "/voice/stream/realtime",
+  } as unknown as RealtimeCallHandler);
+  const url = await server.start();
+  const plivoHeaders = {
+    "x-plivo-signature-v3": "sig",
+    "x-plivo-signature-v3-nonce": "nonce",
+  };
+  const answer = (from: string) =>
+    `CallUUID=plivo-inbound-1&Direction=inbound&CallStatus=ringing&Event=StartApp&From=${encodeURIComponent(from)}`;
+
+  expect(await reply(post(url, answer("+15550001111"), plivoHeaders))).toContain(
+    "<Connect><Stream",
+  );
+  expect(buildPlivoStreamPayload).toHaveBeenCalledOnce();
+  expect(buildPlivoStreamPayload.mock.calls[0]?.[2]).toBe("plivo-inbound-1");
+  expect(await reply(post(url, answer("+15550002222"), plivoHeaders))).toContain(
+    '<Hangup reason="rejected"',
+  );
+  await reply(
+    post(
+      url,
+      "CallUUID=plivo-inbound-1&Direction=inbound&CallStatus=completed&Event=Hangup",
+      plivoHeaders,
+    ),
+  );
+  expect(buildPlivoStreamPayload).toHaveBeenCalledOnce();
+  expect(parseWebhookEvent).toHaveBeenCalledOnce();
+  notCalled(processEvent);
+});
+
 it.each([false, true])(
   "limits pre-auth requests (missing remote address: %s)",
   async (missingRemote) => {

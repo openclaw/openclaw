@@ -23,7 +23,7 @@ audio mode per call.
 
 Runtime behavior:
 
-- `realtime.enabled` is supported for Twilio and Telnyx.
+- `realtime.enabled` is supported for Twilio, Telnyx, and Plivo. Plivo answers the call with a bidirectional `<Stream>` (8 kHz μ-law) bound to a one-time session token, and the stream start frame must carry the same `CallUUID` that fetched the answer XML.
 - `realtime.provider` is optional. If unset, Voice Call selects the first configured realtime voice provider in provider priority order. Providers named in `realtime.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
 - Bundled realtime voice providers: Google Gemini Live (`google`) and OpenAI (`openai`), registered by their provider plugins.
 - Provider-owned raw config lives under `realtime.providers.<providerId>`.
@@ -419,8 +419,8 @@ options.
 
 `streaming` connects Twilio Media Streams to a realtime transcription provider.
 The classic streaming path requires `provider: "twilio"`; configuration with
-Telnyx, Plivo, or mock is rejected. Telnyx live audio uses the separately
-authenticated `realtime.enabled` path instead.
+Telnyx, Plivo, or mock is rejected. Telnyx and Plivo live audio use the
+separately authenticated `realtime.enabled` path instead.
 
 Runtime behavior:
 

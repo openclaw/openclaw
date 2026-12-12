@@ -392,6 +392,24 @@ describe("RealtimeCallHandler path routing", () => {
     );
   });
 
+  it("answers Plivo calls with a bidirectional mu-law stream bound to a session token", () => {
+    const { handler } = makeCallHarness();
+    handler.setPublicUrl("https://public.example/voice/webhook");
+    const payload = handler.buildPlivoStreamPayload(
+      makeRequest("/voice/webhook", "127.0.0.1:3334"),
+      new URLSearchParams({ Direction: "inbound", From: "+15550001234", To: "+15550009999" }),
+      "plivo-call-uuid",
+    );
+
+    expect(payload.headers).toEqual({ "Content-Type": "text/xml" });
+    expect(payload.body).toContain(
+      '<Stream bidirectional="true" keepCallAlive="true" contentType="audio/x-mulaw;rate=8000">',
+    );
+    expect(payload.body).toMatch(
+      /wss:\/\/public\.example\/voice\/stream\/realtime\/[0-9a-f-]{36}<\/Stream>/,
+    );
+  });
+
   it("normalizes Twilio outbound realtime directions", async () => {
     const triggerGreeting = vi.fn();
     const call = makeCallRecord("CA-outbound", { direction: "outbound" });
