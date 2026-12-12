@@ -140,10 +140,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     effectiveWorkspace,
     sessionAgentId,
   };
-  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const usesSystemPromptSeries =
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
-  const toolFree = toolBase.toolFree && !forkPin;
   const toolSurface = codeModeControlsEnabledForRun
     ? "code-mode"
     : toolBase.toolSearchControlsEnabledForRun
@@ -280,17 +278,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     readRunOperatorAuthority(attempt)?.participationCeiling,
     attempt.toolBindings,
   );
-  const readPinnedNames = () =>
-    readSessionPinnedToolNames({
-      state: sessionPromptState,
-      routeKey: promptRouteKey,
-      toolPolicy: toolPolicyDigest,
-      entries: sessionManager[sessionManagerReadTranscriptBranch](),
-      historyBoundaryCount: sessionManager.getBoundaryCount(),
-      requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
-    });
-  const pinSessionTools = usesSystemPromptSeries && !toolFree;
-  if (pinSessionTools) {
+  if (usesSystemPromptSeries && !toolBase.toolFree) {
     const changed = await input.toolCatalog.installToolListingPin(
       (tools, refresh) =>
         prepareSessionPublicationToolListing({
@@ -306,7 +294,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       () =>
         attempt.memoryFlushPin
           ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
-          : readPinnedNames(),
+          : readSessionPinnedToolNames({
+              state: sessionPromptState,
+              routeKey: promptRouteKey,
+              toolPolicy: toolPolicyDigest,
+              entries: sessionManager[sessionManagerReadTranscriptBranch](),
+              historyBoundaryCount: sessionManager.getBoundaryCount(),
+              requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
+            }),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;
@@ -323,8 +318,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   // Assigned once the session exists; earlier prompt preparations keep their ranking.
   const sessionTools: { refresh?: () => void } = {};
   // A session fork sends its source's pinned prompt and tool list unchanged.
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
-    usesSystemPromptSeries && (!toolFree || readPinnedNames() !== undefined)
+    usesSystemPromptSeries
       ? async (nextPrompt: string, freshlyRendered = false) => {
           if (forkPin) {
             return {
@@ -363,6 +359,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             historyBoundaryCount: sessionManager.getBoundaryCount(),
             requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           });
+          if (toolBase.toolFree && prepared.restart) {
+            return { systemPrompt: freshSystemPrompt };
+          }
           // Keep an attempt's restart visible through subsequent continuation preparations.
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -402,7 +401,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   resources.getUserTranscriptContexts =
     preparedSessionManager.userMessageBoundary.getUserTranscriptContexts;
 
-  const pinTools = pinSessionTools
+  const pinTools = usesSystemPromptSeries
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
@@ -415,6 +414,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           entries: sessionManager[sessionManagerReadTranscriptBranch](),
           historyBoundaryCount: sessionManager.getBoundaryCount(),
           tools,
+          toolFree: toolBase.toolFree,
           requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
           sessionId: attempt.sessionId,
         });

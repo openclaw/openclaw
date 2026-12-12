@@ -379,9 +379,16 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
  * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
  */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { sessionId?: string; requesterMcpListingKey?: string },
+  params: ToolSurfaceInput & {
+    sessionId?: string;
+    requesterMcpListingKey?: string;
+    toolFree?: boolean;
+  },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
+  if (params.toolFree) {
+    return [];
+  }
   // A turn without a requester has no new account observation. Keep declarations, not executors.
   const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
   let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;

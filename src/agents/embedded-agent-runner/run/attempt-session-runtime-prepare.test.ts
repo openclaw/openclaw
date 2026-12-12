@@ -366,7 +366,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       prompt.commit?.();
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const tools = toolFree ? [] : [{ ...tool, description: text }];
-      const listed = pinTools?.(tools) ?? tools;
+      const listed = pinTools(tools);
       await fixture.persist(runtime);
       return { prefix: prompt.systemPrompt, listed };
     };
@@ -376,6 +376,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       prefix: "Original",
       listed: [{ description: "Original" }],
     });
+    fixture.input.attempt.config = { tools: { profile: "minimal" } };
+    expect(await turn("New policy", true)).toEqual({ prefix: "Original", listed: [] });
   });
 
   it.each(["direct", "search", "code-mode"] as const)(
