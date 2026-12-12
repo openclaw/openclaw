@@ -645,8 +645,8 @@ target worker must use a writable, non-shared Docker sandbox for that exact
 workspace, without elevated execution, persisted host/node exec overrides, or
 unclassified plugin and MCP tools. Workboard enumerates its registered tools
 instead of trusting a `workboard_*` prefix, and dispatch refuses a hot Docker
-container whose live mount/config hash is stale. Dispatch reports the
-incompatible target policy instead of starting a less-confined worker.
+container whose live mount/config hash is stale. Dispatch reports incompatible
+target policy before claiming the card; see [Worker selection](/plugins/workboard#worker-selection).
 Full-host dispatch may target other local checkouts and keeps normal managed-
 worktree setup.
 
@@ -677,6 +677,29 @@ back to the same worker lane instead of creating unrelated sessions:
 - Assigned cards: `agent:<agentId>:subagent:workboard-<boardId>-<cardId>`
 - Unassigned cards: `subagent:workboard-<boardId>-<cardId>` (Gateway resolves
   the configured default agent)
+
+If workspace checks or target policy refuse a ready card before claim, the
+card stays `ready` and unclaimed. The refusal does not use a retry or add a
+worker-log entry. Check that pass's `startFailures` in
+`openclaw workboard dispatch --json` for each reason; the Control UI summary
+shows the failure count and the first reason. The card can be tried again on a
+later pass if ordering and capacity allow it.
+
+An unarchived card with an assigned agent can show `stranded_ready` after more
+than an hour unchanged in `ready`. This generic waiting diagnostic does not
+give the refusal reason.
+
+For a workspace error, select a workspace that meets the checks above, or
+re-save an older card's workspace if the error says its authority is unknown.
+For a target policy error, check the agent's effective policy with
+[sandbox explain](/cli/sandbox), then choose or configure a compatible sandboxed
+target. If the error points to stale Docker settings, recreate the affected
+sandbox. To pause scheduled dispatch for the card, archive the card and restore
+it after the fix.
+
+An archived worker session is a separate pre-claim refusal: dispatch also
+attempts to write recovery guidance to the card's worker log, without using a
+retry. Restore the worker session to continue it.
 
 If a worker cannot be started after a card is claimed, Workboard blocks the
 card, clears the claim, records the run-start failure, and appends a worker
