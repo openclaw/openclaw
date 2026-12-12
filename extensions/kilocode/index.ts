@@ -95,27 +95,7 @@ export default defineSingleProviderPluginEntry({
               ? { refreshExpiresAt: login.refreshExpiresAt }
               : {}),
           };
-          if (ctx.credentialOnly) {
-            return {
-              profiles: [
-                {
-                  profileId: login.profileId,
-                  credential: {
-                    type: "oauth" as const,
-                    provider: PROVIDER_ID,
-                    access: login.access,
-                    refresh: login.refresh,
-                    expires: login.expires,
-                    ...(login.email ? { email: login.email } : {}),
-                    ...(login.displayName ? { displayName: login.displayName } : {}),
-                    ...credentialExtra,
-                  },
-                },
-              ],
-              notes,
-            };
-          }
-          return buildOauthProviderAuthResult({
+          const result = buildOauthProviderAuthResult({
             providerId: PROVIDER_ID,
             defaultModel: KILOCODE_DEFAULT_MODEL_REF,
             access: login.access,
@@ -127,6 +107,10 @@ export default defineSingleProviderPluginEntry({
             credentialExtra,
             notes,
           });
+          if (ctx.credentialOnly) {
+            return { profiles: result.profiles, notes: result.notes };
+          }
+          return result;
         },
         revoke: async (ctx) => (await loadOAuth()).revokeKilocodeOAuth(ctx),
         disconnectLabel: "Disconnect Kilo Gateway sign-in",

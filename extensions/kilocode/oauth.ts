@@ -408,7 +408,7 @@ async function finishLogin(
   }
   const jwtIdentity = decodeInferenceIdentity(tokens.access);
   if (jwtIdentity) {
-    const profileName = `oauth-${profileDigest(jwtIdentity.subject, jwtIdentity.organizationId)}`;
+    const profileName = profileDigest(jwtIdentity.subject, jwtIdentity.organizationId);
     return {
       ...rest,
       profileId: `kilocode:${profileName}`,
@@ -683,13 +683,14 @@ async function loginDeviceCode(
   const pollMs = intervalSeconds === undefined ? undefined : Math.ceil(intervalSeconds * 1000);
   const deviceCode = readNonBlankString(record?.device_code);
   const userCode = readNonBlankString(record?.user_code);
+  const verificationUri = readNonBlankString(record?.verification_uri);
   if (
     issued.status < 200 ||
     issued.status >= 300 ||
     !record ||
     !deviceCode ||
     !userCode ||
-    record.verification_uri !== DEVICE_VERIFICATION_URL ||
+    verificationUri !== DEVICE_VERIFICATION_URL ||
     expiresAt === undefined ||
     pollMs === undefined ||
     pollMs > MAX_TIMER_TIMEOUT_MS
@@ -697,22 +698,28 @@ async function loginDeviceCode(
     throw new Error("Kilo Gateway OAuth returned an invalid device authorization response.");
   }
   if (ctx.prompter.deviceCode) {
+    try {
+      await ctx.openUrl(verificationUri);
+    } catch {
+      // The displayed URL remains usable when this host cannot launch a browser.
+    }
+    assertCurrent();
     await ctx.prompter.deviceCode({
       title: "Kilo Gateway sign-in",
       code: userCode,
       expiresInMinutes: Math.max(1, Math.ceil((expiresAt - Date.now()) / 60_000)),
-      message: `Open ${DEVICE_VERIFICATION_URL} and enter this one-time code to sign in to Kilo Gateway.`,
+      message: `Open ${verificationUri} and enter this one-time code to sign in to Kilo Gateway.`,
     });
   } else {
     await ctx.prompter.note(
-      `Open ${DEVICE_VERIFICATION_URL} and enter code ${userCode} to sign in to Kilo Gateway.`,
+      `Open ${verificationUri} and enter code ${userCode} to sign in to Kilo Gateway.`,
       "Kilo Gateway sign-in",
     );
   }
   assertCurrent();
   if (!ctx.isRemote && !ctx.prompter.deviceCode) {
     try {
-      await ctx.openUrl(DEVICE_VERIFICATION_URL);
+      await ctx.openUrl(verificationUri);
     } catch {
       // The displayed URL remains usable when this host cannot launch a browser.
     }
@@ -843,27 +850,23 @@ export async function refreshKilocodeOAuthCredential(
       const tokens = parseTokenSet(result.record, credential.refresh);
       const jwtIdentity = decodeInferenceIdentity(tokens.access);
       let accountId = credential.accountId;
-      if (jwtIdentity) {
-        const stored = credential.accountId
-          ? parseKilocodeAccountId(credential.accountId)
-          : undefined;
-        const matchesStored =
-          stored?.encoded === true
-            ? stored.subject === jwtIdentity.subject &&
-              stored.organizationId === jwtIdentity.organizationId
-            : credential.accountId === undefined || credential.accountId === jwtIdentity.subject;
-        if (!matchesStored) {
+      if (credential.accountId !== undefined) {
+        const stored = parseKilocodeAccountId(credential.accountId);
+        if (
+          stored?.encoded !== true ||
+          (jwtIdentity !== undefined &&
+            (stored.subject !== jwtIdentity.subject ||
+              stored.organizationId !== jwtIdentity.organizationId))
+        ) {
           throw new Error(
             "Kilo Gateway token refresh returned a different account. Sign in again.",
           );
         }
+      } else if (jwtIdentity) {
         accountId = formatKilocodeAccountId(jwtIdentity.subject, jwtIdentity.organizationId);
       }
-      const { organizationId: _organizationId, ...stored } = credential as OAuthCredential & {
-        organizationId?: string;
-      };
       return {
-        ...stored,
+        ...credential,
         ...(accountId !== undefined ? { accountId } : {}),
         access: tokens.access,
         refresh: tokens.refresh,

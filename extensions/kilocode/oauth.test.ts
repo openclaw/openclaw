@@ -353,11 +353,40 @@ describe("loopback login", () => {
     const login = await loginKilocodeOAuth(ctx);
     const digest = createHash("sha256").update("account-789\norg-999").digest("hex").slice(0, 32);
     expect(login.access).toBe(inferenceAccess);
-    expect(login.profileId).toBe(`kilocode:oauth-${digest}`);
+    expect(login.profileId).toBe(`kilocode:${digest}`);
+    expect(login.profileName).toBe(digest);
     expect(login.profileId).not.toBe("kilocode:default");
     expect(login.accountId).toBe(formatKilocodeAccountId("account-789", "org-999"));
     expect(login).not.toHaveProperty("organizationId");
     expect(login).not.toHaveProperty("profileAccess");
+  });
+
+  it("derives the same profileId and accountId from profile success and JWT fallback", async () => {
+    mockLoopbackServer();
+    const inferenceAccess = jwtAccessToken({ sub: "account-789", org: "org-999" });
+    const payload = issuedTokens();
+    payload.issued_tokens = payload.issued_tokens.map((entry) =>
+      entry.scope === "kilo-gateway:inference"
+        ? { ...entry, access_token: inferenceAccess }
+        : entry,
+    );
+    reply(payload);
+    reply(
+      profilePayload({
+        account: { id: "account-789", name: "Ada Lovelace", email: "ada@example.com" },
+        organization: { id: "org-999", name: "Acme" },
+      }),
+    );
+    const profileLogin = await loginKilocodeOAuth(authContext().ctx);
+
+    reply(payload);
+    reply({ error: "temporarily_unavailable" }, 503);
+    const jwtLogin = await loginKilocodeOAuth(authContext().ctx);
+
+    expect(jwtLogin.profileId).toBe(profileLogin.profileId);
+    expect(jwtLogin.profileName).toBe(profileLogin.profileName);
+    expect(jwtLogin.accountId).toBe(profileLogin.accountId);
+    expect(jwtLogin.accountId).toBe(formatKilocodeAccountId("account-789", "org-999"));
   });
 
   it("uses the OAuth-only fallback slot when the profile read fails and the access token is opaque", async () => {
@@ -487,7 +516,7 @@ describe("device code login", () => {
     expect(progress.stop).toHaveBeenCalledWith("Kilo Gateway sign-in complete");
   });
 
-  it("uses the hosted device-code prompter without opening the complete URL", async () => {
+  it("opens the bare device URL before publishing the code in the hosted flow", async () => {
     const start = vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer");
     reply(devicePayload);
     reply(issuedTokens());
@@ -496,13 +525,19 @@ describe("device code login", () => {
     const pending = loginKilocodeOAuth(ctx);
     await vi.advanceTimersByTimeAsync(0);
     expect(start).not.toHaveBeenCalled();
+    expect(ctx.openUrl).toHaveBeenCalledTimes(1);
+    expect(ctx.openUrl).toHaveBeenCalledWith("https://uts.kiloapps.io/device");
+    expect(ctx.openUrl).not.toHaveBeenCalledWith(expect.stringContaining("user_code"));
+    expect(ctx.openUrl).not.toHaveBeenCalledWith(expect.stringContaining("#user_code"));
+    const openOrder = vi.mocked(ctx.openUrl).mock.invocationCallOrder[0]!;
+    const publishOrder = vi.mocked(ctx.prompter.deviceCode!).mock.invocationCallOrder[0]!;
+    expect(openOrder).toBeLessThan(publishOrder);
     expect(ctx.prompter.deviceCode).toHaveBeenCalledWith(
       expect.objectContaining({
         code: "ABCD-EFGH",
         message: expect.stringContaining("https://uts.kiloapps.io/device"),
       }),
     );
-    expect(ctx.openUrl).not.toHaveBeenCalledWith(expect.stringContaining("#user_code"));
     await vi.advanceTimersByTimeAsync(100);
     const login = await pending;
     expect(login.access).toBe("inference-access");
@@ -723,27 +758,26 @@ describe("refresh", () => {
     });
   });
 
-  it("upgrades a legacy plain-subject accountId to the encoded composite on refresh", async () => {
+  it("rejects an unencoded accountId on refresh", async () => {
     const own = jwtAccessToken({ sub: "account-123", org: "org-456" });
-    const payload = issuedTokens({ refresh_token: REFRESH_2 });
-    payload.issued_tokens = payload.issued_tokens.map((entry) =>
+    const jwtPayload = issuedTokens({ refresh_token: REFRESH_2 });
+    jwtPayload.issued_tokens = jwtPayload.issued_tokens.map((entry) =>
       entry.scope === "kilo-gateway:inference" ? { ...entry, access_token: own } : entry,
     );
-    reply(payload);
-    const refreshed = await refreshKilocodeOAuthCredential(
+    reply(jwtPayload);
+    const jwtError = await refreshKilocodeOAuthCredential(
       storedCredential({ accountId: "account-123" }),
-    );
-    expect(refreshed.accountId).toBe(formatKilocodeAccountId("account-123", "org-456"));
-    expect(refreshed).not.toHaveProperty("organizationId");
-  });
+    ).catch((caught: unknown) => caught);
+    expect(jwtError).toMatchObject({
+      oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },
+    });
 
-  it("strips a legacy top-level organizationId from the refreshed credential", async () => {
     reply(issuedTokens({ refresh_token: REFRESH_2 }));
-    const legacy = { ...storedCredential(), organizationId: "org-456" } as OAuthCredential;
-    const refreshed = await refreshKilocodeOAuthCredential(legacy);
-    expect(refreshed).not.toHaveProperty("organizationId");
-    expect(reloadCredential(refreshed)).toMatchObject({
-      accountId: formatKilocodeAccountId("account-123", "org-456"),
+    const opaqueError = await refreshKilocodeOAuthCredential(
+      storedCredential({ accountId: "account-123" }),
+    ).catch((caught: unknown) => caught);
+    expect(opaqueError).toMatchObject({
+      oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },
     });
   });
 
