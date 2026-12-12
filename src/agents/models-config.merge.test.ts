@@ -101,12 +101,18 @@ describe("models-config merge", () => {
 
     const authoredRow = merge.mergeProviderModels(discovered, {
       ...configured,
-      models: [{ ...configured.models[0], baseUrl: configUrl }],
+      models: [{ ...configured.models[0]!, baseUrl: configUrl }],
     });
     expect([authoredRow.models[0]?.api, authoredRow.models[0]?.baseUrl]).toEqual([
       undefined,
       configUrl,
     ]);
+
+    const row = merge.mergeProviderModels(discovered, {
+      ...configured,
+      models: [{ ...configured.models[0]!, api: "openai-responses" }],
+    });
+    expect([row.models[0]?.api, row.models[0]?.baseUrl]).toEqual(["openai-responses", undefined]);
   });
 
   it("normalizes providers, retaining valid secrets and dropping invalid stale catalogs", () => {
