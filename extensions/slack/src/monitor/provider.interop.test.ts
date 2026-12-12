@@ -15,6 +15,7 @@ import {
 } from "./reconnect-policy.js";
 
 const socketOptions = {
+  accountId: "default",
   slackMode: "socket",
   token: "xoxb-test",
   appToken: "xapp-test",
@@ -150,7 +151,23 @@ describe("createSlackBoltApp", () => {
       socketModeLogger.warn(message);
     }
     socketModeLogger.warn("another socket warning");
-    expect(warn.mock.calls).toEqual([["socket-mode:SlackWebSocket:1", "another socket warning"]]);
+    expect(warn.mock.calls).toEqual([
+      ["slack:default:socket-mode:SlackWebSocket:1", "another socket warning"],
+    ]);
+  });
+
+  it("attributes Socket Mode errors to the configured account", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { socketModeLogger } = createFakeApp({ accountId: "support" });
+    socketModeLogger.error("WebSocket error!", "SMWebsocketError");
+    expect(error).toHaveBeenCalledWith(
+      "slack:support:socket-mode:socket-mode",
+      "WebSocket error!",
+      "SMWebsocketError",
+    );
+    expect(socketModeLogger.getLastMessage()).toBe(
+      "slack:support:socket-mode:socket-mode WebSocket error! SMWebsocketError",
+    );
   });
 
   it("applies OpenClaw self-event filtering through installed Bolt middleware", async () => {
@@ -407,8 +424,9 @@ describe("slack socket reconnect helpers", () => {
     expect(onSharedConnection.mock.calls).toEqual([[2]]);
     const warning = formatSlackSocketModeSharedConnectionWarning(
       onSharedConnection.mock.calls[0]?.[0],
+      "support",
     );
-    expect(warning).toContain("2 active connections");
+    expect(warning).toContain("[support] slack socket mode reports 2 active connections");
     expect(warning).toContain("equivalent routing and authorization");
 
     unregister();

@@ -276,10 +276,10 @@ function formatSlackSdkLogArgs(args: readonly unknown[]) {
     .join(" ");
 }
 
-function createSlackSocketModeLogger(): SlackSocketModeLogger {
+function createSlackSocketModeLogger(accountId: string): SlackSocketModeLogger {
   let level = "info" as SlackSdkLogLevel;
   let name = "socket-mode";
-  const prefix = () => `socket-mode:${name}`;
+  const prefix = () => `slack:${accountId}:socket-mode:${name}`;
   let lastMessage: string | undefined;
   const remember = (args: readonly unknown[]) => {
     const message = formatSlackSdkLogArgs([prefix(), ...args]);
@@ -341,6 +341,7 @@ function shouldSkipOpenClawSlackSelfEvent(args: SlackSelfFilterArgs): boolean {
 
 export function createSlackBoltApp(params: {
   interop: SlackBoltResolvedExports;
+  accountId: string;
   slackMode: "socket" | "http" | "relay";
   token: string;
   appToken?: string;
@@ -359,7 +360,7 @@ export function createSlackBoltApp(params: {
   socketClient: InstanceType<SlackSocketModeReceiverConstructor>["client"] | undefined;
   socketModeLogger: SlackSocketModeLogger;
 } {
-  const socketModeLogger = createSlackSocketModeLogger();
+  const socketModeLogger = createSlackSocketModeLogger(params.accountId);
   const socketModeReceiverOptions: SlackSocketModeReceiverOptions = {
     appToken: params.appToken ?? "",
     autoReconnectEnabled: true,

@@ -80,7 +80,7 @@ describe("slack socket reconnect loop", () => {
     await finishRetries();
     expect(runtime.error).toHaveBeenCalledWith(
       expect.stringContaining(
-        "last SDK log: socket-mode:socket-mode failed to retrieve WSS URL slack error: missing_scope; needed: connections:write",
+        "last SDK log: slack:default:socket-mode:socket-mode failed to retrieve WSS URL slack error: missing_scope; needed: connections:write",
       ),
     );
   });
