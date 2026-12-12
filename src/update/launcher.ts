@@ -197,12 +197,12 @@ if (!gatewayRun) {
       .catch(() => false);
     const stored = readTrial();
     let owned = readOwnTrial(stored);
-    if (!stored || owned) {
+    if (!stored || owned?.phase === "pending") {
       try {
-        followLegacySlot(true);
+        followLegacySlot();
       } catch (error) {
         console.warn("openclaw: starting the current release. Check the old installation link and its directory permissions before restarting: " + error.message);
-        if (owned?.phase === "pending") owned = null;
+        owned = null;
       }
     }
     const switching = owned?.phase === "pending";

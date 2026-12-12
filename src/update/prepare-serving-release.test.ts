@@ -751,13 +751,14 @@ describe("preparing the selected Git release", () => {
     "failed",
     "keep",
     "cancel",
+    "cancel-canonical",
   ] as const;
   it.each(servingScenarios)(
     "preserves the dirty repository and running release (%s)",
     async (scenario) => {
       const deferred = scenario === "deferred" || scenario === "failed" || scenario === "keep";
       const nested = scenario === "nested" || deferred || scenario === "cancel";
-      const invoker = nested ? "updater" : scenario;
+      const invoker = nested || scenario === "cancel-canonical" ? "updater" : scenario;
       const fixture = await selectedRelease(
         nested ? "lib/node_modules/openclaw" : "openclaw",
         scenario !== "keep",
@@ -799,8 +800,17 @@ describe("preparing the selected Git release", () => {
       }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
-      if (invoker === "checkout" || scenario === "failed" || scenario === "cancel") {
+      if (
+        invoker === "checkout" ||
+        scenario === "failed" ||
+        scenario === "cancel" ||
+        scenario === "cancel-canonical"
+      ) {
         await fs.mkdir(path.dirname(entry));
+        await fs.copyFile(
+          new URL("../../cli-root-options.mjs", import.meta.url),
+          path.join(fixture.checkout, "cli-root-options.mjs"),
+        );
         await fs.copyFile(
           new URL("../../release-launcher-forward.mjs", import.meta.url),
           path.join(fixture.checkout, "release-launcher-forward.mjs"),
@@ -855,7 +865,7 @@ describe("preparing the selected Git release", () => {
       if (deferred) {
         expect(await fs.readFile(launcher, "utf8")).not.toBe("// legacy launcher");
       }
-      if (scenario === "cancel") {
+      if (scenario === "cancel" || scenario === "cancel-canonical") {
         await fs.writeFile(
           path.join(fallback, "dist", "entry.js"),
           'console.log("rebuilt-release");\n',

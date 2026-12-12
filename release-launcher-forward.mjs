@@ -66,6 +66,10 @@ export async function forwardToReleaseLauncher(rootUrl) {
   if (!launcher || root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
     return false;
   }
+  if (existsSync(path.join(root, ".git"))) {
+    const { isUpdateCommandArgv } = await import("./cli-root-options.mjs");
+    if (isUpdateCommandArgv(process.argv)) return false;
+  }
   process.env[FORWARDED_ENV] = "1";
   // The launcher reads process.argv; argv[1] names it so its own classification applies.
   process.argv[1] = launcher;
