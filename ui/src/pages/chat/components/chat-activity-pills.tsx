@@ -99,16 +99,8 @@ function ActivityGlyph(props: { name: Glyph }) {
 
 function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView {
   const goal = input.value;
-  const recovery = input.recovery;
-  if (recovery?.goalId === goal.id && recovery.action === "resume" && !recovery.retired) {
-    return recovery.pending
-      ? { label: t("chat.goals.resuming"), icon: "spinner" }
-      : {
-          label: t("chat.activityPills.goal.resumeUnconfirmed"),
-          icon: "alertTriangle",
-          tone: "warn",
-          attention: true,
-        };
+  if (input.pending?.goalId === goal.id && input.pending.action === "resume") {
+    return { label: t("chat.goals.resuming"), icon: "spinner" };
   }
   switch (goal.status) {
     case "active":
