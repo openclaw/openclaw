@@ -8,11 +8,12 @@ import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
-import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../config/sessions/types.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { registerForkableCliBackend } from "./server.sessions.create.forks.test-support.js";
 import {
   setupSessionCreateTestHarness,
@@ -34,13 +35,11 @@ import {
 
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
 
-test("sessions.create attaches the running workflow before replying to the fork", async () => {
+async function moveWorkflow(sessionKey: string, fields: Partial<SessionEntry>, key?: string) {
   const { storePath } = await createSessionStoreDir();
-  const sessionKey = "agent:main:dashboard:warehouse";
   const runId = "warehouse-check";
-  const forkSource = { sessionKey: "agent:main:dashboard:older", sessionId: "older" };
   await writeSessionStore({
-    entries: { [sessionKey]: sessionStoreEntry("warehouse", { forkSource }) },
+    entries: { [sessionKey]: sessionStoreEntry("warehouse", fields) },
   });
   await seedSessionTranscript({
     sessionKey,
@@ -58,28 +57,74 @@ test("sessions.create attaches the running workflow before replying to the fork"
     activation: "read",
     workflow: true,
   });
-  try {
-    const copy = await rpcReq<{ key: string }>(ws, "sessions.create", {
-      parentSessionKey: sessionKey,
-      fork: true,
-      forkFrom: "last-completed",
-      backgroundActiveTurn: true,
-    });
-    expect(copy.ok, JSON.stringify(copy.error)).toBe(true);
-    expect(copy.payload).not.toHaveProperty("runError");
-    const key = requireNonEmptyString(copy.payload?.key, "copy key");
-    expect(loadSessionEntry({ sessionKey: key, storePath })?.movedRunId).toBe(runId);
-    expect(getSubagentRunByRunId(runId)?.requesterSessionKey).toBe(key);
-    const source = loadSessionEntry({ sessionKey, storePath });
-    expect(source).toMatchObject({ sessionId: "warehouse", spawnedBy: key, forkSource });
-    expect(source?.movedRunId).toBeUndefined();
-  } finally {
+  onTestFinished(async () => {
     await resetSubagentRegistryForTests({ persist: false });
     emitAgentEvent({ runId, stream: "lifecycle", data: { phase: "end" } });
     clearAgentRunContext(runId);
     consumeRunSkillUsage(runId);
-  }
+  });
+  const copy = await rpcReq<{ key: string }>(ws, "sessions.create", {
+    key,
+    parentSessionKey: sessionKey,
+    fork: true,
+    forkFrom: "last-completed",
+    backgroundActiveTurn: true,
+  });
+  return { copy, runId, storePath, source: loadSessionEntry({ sessionKey, storePath }) };
+}
+
+test("sessions.create attaches the running workflow before replying to the fork", async () => {
+  const forkSource = { sessionKey: "agent:main:dashboard:older", sessionId: "older" };
+  const { copy, runId, storePath, source } = await moveWorkflow("agent:main:dashboard:warehouse", {
+    forkSource,
+    parentSessionKey: forkSource.sessionKey,
+  });
+  expect(copy.ok, JSON.stringify(copy.error)).toBe(true);
+  expect(copy.payload).not.toHaveProperty("runError");
+  const key = requireNonEmptyString(copy.payload?.key, "copy key");
+  expect(loadSessionEntry({ sessionKey: key, storePath })?.movedRunId).toBe(runId);
+  expect(getSubagentRunByRunId(runId)?.requesterSessionKey).toBe(key);
+  expect(source).toMatchObject({ sessionId: "warehouse", spawnedBy: key, forkSource });
+  expect(source?.movedRunId).toBeUndefined();
 });
+
+test.each<[string, Partial<SessionEntry>]>([
+  ["main", {}],
+  ["discord:channel:room", {}],
+  ["dashboard:channel", { createdVia: "channel" }],
+  [
+    "dashboard:routed",
+    {
+      delivery: normalizeSessionDeliveryState({
+        context: { channel: "discord", to: "channel:room" },
+      }),
+    },
+  ],
+  ["dashboard:child", { spawnedBy: "agent:main:dashboard:owner" }],
+  ["dashboard:delegated", { completionOwnerSessionKey: "agent:main:dashboard:owner" }],
+])(
+  "sessions.create refuses a background move from %s before saving the copy",
+  async (key, fields) => {
+    const target = "agent:main:dashboard:copy";
+    const { copy, runId, storePath, source } = await moveWorkflow(
+      "agent:main:" + key,
+      fields,
+      target,
+    );
+    expect(copy).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: "This chat can’t move a workflow to the background.",
+      },
+    });
+    expect(loadSessionEntry({ sessionKey: target, storePath })).toBeUndefined();
+    expect(source?.sessionId).toBe("warehouse");
+    expect(source?.spawnedBy).toBe(fields.spawnedBy);
+    expect(source?.completionOwnerSessionKey).toBe(fields.completionOwnerSessionKey);
+    expect(getSubagentRunByRunId(runId)).toBeUndefined();
+  },
+);
 
 test("an explicit API chat fork preserves searchable history larger than its model window", async () => {
   registerForkableCliBackend();
