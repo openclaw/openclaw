@@ -1,6 +1,7 @@
 // Models method tests cover published inventory, configured/all views,
 // validation errors, and protocol response shapes.
 
+import { CLAUDE_FABLE_5_THINKING_PROFILE } from "@openclaw/llm-core/model-contracts/anthropic";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -67,7 +68,8 @@ vi.mock("../../plugins/plugin-metadata-snapshot.js", async (importOriginal) => (
   resolvePluginMetadataSnapshot: () => modelPluginMetadataSnapshot,
 }));
 
-vi.mock("../../plugins/provider-thinking.js", () => ({
+vi.mock("../../plugins/provider-thinking.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/provider-thinking.js")>()),
   resolveEffectiveThinkingProfile: (params: { provider: string; context: { modelId: string } }) => {
     if (params.provider !== "claude-cli") {
       return undefined;
@@ -76,19 +78,7 @@ vi.mock("../../plugins/provider-thinking.js", () => ({
       return { levels: [{ id: "off" }], defaultLevel: "off" };
     }
     if (params.context.modelId === "claude-fable-5") {
-      return {
-        levels: [
-          { id: "minimal" },
-          { id: "low" },
-          { id: "medium" },
-          { id: "high" },
-          { id: "xhigh" },
-          { id: "adaptive" },
-          { id: "max" },
-        ],
-        defaultLevel: "high",
-        preserveWhenCatalogReasoningFalse: true,
-      };
+      return CLAUDE_FABLE_5_THINKING_PROFILE;
     }
     return undefined;
   },
@@ -156,8 +146,26 @@ function createDemoOAuthStore(params: { access: string; expires: number }) {
   };
 }
 
+// Provider names are asserted in models-presentation.test.ts; these tests cover availability.
+function withoutProviderPresentation(call: unknown[] | undefined) {
+  const [ok, payload, error] = call ?? [];
+  const { providerPresentations: _presentations, ...result } = payload as {
+    models: Array<Record<string, unknown>>;
+    providerPresentations?: unknown;
+  };
+  return [
+    ok,
+    { ...result, models: result.models.map(({ providerName: _name, ...model }) => model) },
+    error,
+  ];
+}
+
 function expectModels(respond: ReturnType<typeof vi.fn>, models: unknown) {
-  expect(respond).toHaveBeenCalledWith(true, { models: withStatedRuntime(models) }, undefined);
+  expect(withoutProviderPresentation(respond.mock.calls[0])).toEqual([
+    true,
+    { models: withStatedRuntime(models) },
+    undefined,
+  ]);
 }
 
 async function expectModelsList(params: Parameters<typeof requestModelsList>[0], models: unknown) {
@@ -170,14 +178,17 @@ function modelPayload(respond: ReturnType<typeof vi.fn>) {
   return respond.mock.calls[0]?.[1] as { models: Array<Record<string, unknown>> };
 }
 
-async function expectDemoAvailability(available: boolean, runtimeConfig?: OpenClawConfig) {
+async function expectDemoAvailability(
+  available: boolean | undefined,
+  runtimeConfig?: OpenClawConfig,
+) {
   await expectModelsList(
     {
       view: "all",
       runtimeConfig,
       loadGatewayModelCatalog: catalogLoader([EXPECTED_DEMO_IDENTITY]),
     },
-    [{ ...EXPECTED_DEMO_IDENTITY, available }],
+    [{ ...EXPECTED_DEMO_IDENTITY, ...(available === undefined ? {} : { available }) }],
   );
 }
 
@@ -359,8 +370,8 @@ describe("models.list", () => {
     ).toMatchObject({
       reasoning: false,
       agentRuntime: { id: "claude-cli" },
-      thinkingLevels: thinkingLevels("minimal low medium adaptive high xhigh max ultra"),
-      thinkingDefault: "high",
+      thinkingLevels: thinkingLevels("low medium high xhigh max ultra"),
+      thinkingDefault: "medium",
     });
   });
 
@@ -501,6 +512,29 @@ describe("models.list", () => {
       clearRuntimeConfigSnapshot();
     }
   });
+
+  it.each(["configured", "all"] as const)(
+    "preserves unknown Ollama readiness in the %s catalog",
+    async (view) => {
+      const model = { id: "local-model", name: "Local Model", provider: "ollama" };
+      const respond = await listModels({
+        view,
+        includeDefaultModels: false,
+        runtimeConfig: {
+          agents: { defaults: { models: { "ollama/local-model": {} } } },
+          models: configForProviders({
+            ollama: { baseUrl: "http://127.0.0.1:11434", apiKey: "ollama-local", models: [] },
+          }).models,
+        },
+        loadGatewayModelCatalog: catalogLoader([model]),
+      });
+      const rows = modelPayload(respond).models;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject(model);
+      expect(rows[0]).not.toHaveProperty("available");
+      expect(rows[0]).not.toHaveProperty("unavailableReason");
+    },
+  );
 
   it("omits unknown provider-config availability", async () => {
     const config = {
@@ -657,7 +691,7 @@ describe("models.list", () => {
     expect(loadGatewayModelCatalog).not.toHaveBeenCalled();
   });
 
-  it("keeps SecretRef configured rows unavailable without acquiring auth", async () => {
+  it("keeps SecretRef configured readiness unknown without acquiring auth", async () => {
     const catalog = createDeferred<never>();
     const loadGatewayModelCatalog = vi.fn(() => catalog.promise);
     const runtimeConfig = {
@@ -678,7 +712,7 @@ describe("models.list", () => {
         runtimeConfig,
         loadGatewayModelCatalog,
       },
-      [{ ...LLAMA_SECURE, local: false, available: false, tags: ["default"] }],
+      [{ ...LLAMA_SECURE, local: false, tags: ["default"] }],
     );
   });
 
@@ -704,7 +738,6 @@ describe("models.list", () => {
           {
             ...GPT_TEST,
             agentRuntime: EXPECTED_IMPLICIT_CODEX_RUNTIME,
-            available: false,
             cyberAccessProgramDefault: "standard",
           },
         ]);
@@ -790,8 +823,6 @@ describe("models.list", () => {
             id: "claude-test",
             name: "Claude Test",
             provider: "anthropic",
-            available: false,
-            unavailableReason: "missing-auth",
           },
           ...configuredModels,
         ],
@@ -927,7 +958,7 @@ describe("models.list", () => {
           } as unknown as OpenClawConfig,
           loadGatewayModelCatalog: catalogLoader([model]),
         },
-        [{ ...model, available: false }],
+        [model],
       );
     },
   );
@@ -977,12 +1008,12 @@ describe("models.list", () => {
         });
 
         expect
-          .soft(respond)
-          .toHaveBeenCalledWith(
+          .soft(withoutProviderPresentation(respond.mock.calls[0]))
+          .toEqual([
             true,
             { models: withStatedRuntime([{ ...LLAMA_SECURE, available: true }]) },
             undefined,
-          );
+          ]);
       }
     } finally {
       clearRuntimeConfigSnapshot();
@@ -998,7 +1029,7 @@ describe("models.list", () => {
         }),
       );
 
-      await expectDemoAvailability(false);
+      await expectDemoAvailability(undefined);
     });
   });
 
@@ -1021,7 +1052,7 @@ describe("models.list", () => {
         },
       ]);
 
-      await expectDemoAvailability(false);
+      await expectDemoAvailability(undefined);
     });
   });
 
@@ -1038,7 +1069,7 @@ describe("models.list", () => {
       tokenRef: { source: "file", provider: "mounted-json", id: "/providers/demo/token" },
       env: {},
       runtimeConfig: { secrets: FILE_SECRETS },
-      available: false,
+      available: undefined,
     },
   ] as const)("projects $name SecretRef-backed profile availability", async (fixture) => {
     await withModelsTestState({ env: fixture.env }, async (state) => {
@@ -1166,7 +1197,7 @@ describe("models.list", () => {
       name: "unhydrated file SecretRef",
       apiKey: VLLM_KEY_REF,
       secrets: FILE_SECRETS,
-      available: false,
+      available: undefined,
       unavailableReason: undefined,
     },
     {
@@ -1225,7 +1256,7 @@ describe("models.list", () => {
           [
             {
               ...LLAMA_SECURE,
-              available: fixture.available,
+              ...(fixture.available === undefined ? {} : { available: fixture.available }),
               ...(fixture.unavailableReason
                 ? { unavailableReason: fixture.unavailableReason }
                 : {}),
@@ -1257,8 +1288,6 @@ describe("models.list", () => {
         {
           ...EXPECTED_DEMO_IDENTITY,
           local: false,
-          available: false,
-          unavailableReason: "missing-auth",
         },
       ],
     );
@@ -1345,8 +1374,6 @@ describe("models.list", () => {
           id: "vision-model",
           name: "Vision Model",
           provider: "demo-provider",
-          available: false,
-          unavailableReason: "missing-auth",
           contextWindow: 128_000,
           contextTokens: 96_000,
         },
@@ -1363,4 +1390,3 @@ describe("models.list", () => {
     expect(respond).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

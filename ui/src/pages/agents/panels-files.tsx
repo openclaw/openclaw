@@ -36,7 +36,7 @@ import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { hasAgentFileContent, isAgentFileDirty, type AgentFileOutcome } from "./files.ts";
 import { AgentPanelAction } from "./panel-ui.tsx";
-import { AgentReadNotice, createAgentReadPending } from "./read-status.tsx";
+import { AgentReadNotice } from "./read-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -109,7 +109,6 @@ export function AgentFiles(
       canWrite: boolean;
     },
 ) {
-  const inventoryPending = createAgentReadPending(() => params.listRead);
   const contentRequest = createMemo(() => ({ request: params.readData().agentFileRead }), {
     equals: (previous, next) => previous.request === next.request,
   });
@@ -118,7 +117,7 @@ export function AgentFiles(
   });
   const loading = () =>
     params.readData().agentFilesLoading ||
-    inventoryPending() ||
+    params.listLoading ||
     (params.readData().agentFileRead !== null &&
       (isPending(contentRead) || latest(contentRead) === undefined));
   // The owner admits writes synchronously, including overwrite's preceding hash read.
@@ -128,9 +127,25 @@ export function AgentFiles(
     setSaving(true);
     yield Promise.race([completion, retired]);
   });
-  const save = (name: string, overwrite = false) => {
+  let saveButton: HTMLButtonElement | undefined;
+  let editorElement: HTMLTextAreaElement | undefined;
+  const recoveryBusy = () => loading() || saving();
+  const focusOnResolution = (source: HTMLButtonElement, target: HTMLElement | undefined) => {
+    const presentation = params.presentationRetired();
+    return () => {
+      if (
+        presentation === params.presentationRetired() &&
+        source.ownerDocument.activeElement === source
+      ) {
+        target?.focus();
+      }
+    };
+  };
+  const save = (name: string, onOverwrite?: () => void) => {
     const retired = params.presentationRetired();
-    const completion = overwrite ? params.onFileOverwrite(name) : params.onFileSave(name);
+    const completion = onOverwrite
+      ? params.onFileOverwrite(name, onOverwrite)
+      : params.onFileSave(name);
     if (completion) {
       // Publish the admitted owner state before opening the optimistic transaction.
       onSettled(() => {
@@ -203,16 +218,30 @@ export function AgentFiles(
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving()}
-                onClick={() => void params.onFileReload(name())}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    void params.onFileReload(
+                      name(),
+                      focusOnResolution(event.currentTarget, editorElement),
+                    );
+                  }
+                }}
               >
                 {t("common.reload")}
               </button>
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving() || !params.canWrite}
-                onClick={() => save(name(), true)}
+                disabled={!params.canWrite}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    save(name(), focusOnResolution(event.currentTarget, saveButton));
+                  }
+                }}
               >
                 {t("agents.files.overwrite")}
               </button>
@@ -242,7 +271,7 @@ export function AgentFiles(
       >
         {!list() ? (
           <Show
-            when={inventoryPending()}
+            when={params.listLoading}
             fallback={<SettingsEmpty message={t("agents.files.loadHint")} />}
           >
             <SettingsLoadingSkeleton rows={1} />
@@ -308,7 +337,6 @@ export function AgentFiles(
               >
                 {(entry) => {
                   let previewModal: OpenClawModalDialog | undefined;
-                  let editorElement: HTMLTextAreaElement | undefined;
                   const [fullscreen, setFullscreen] = createSignal(false);
                   const fullscreenLabel = () =>
                     t(fullscreen() ? "agents.files.collapsePreview" : "agents.files.expandPreview");
@@ -336,13 +364,24 @@ export function AgentFiles(
                           </button>
                           <AgentPanelAction
                             label={t("common.reset")}
-                            disabled={!params.canWrite || !hasBase() || !isDirty()}
+                            disabled={!params.canWrite || loading() || !hasBase() || !isDirty()}
                             onClick={() => params.onFileReset(entry().name)}
                           />
                           <button
                             class="btn btn--sm primary"
-                            disabled={!params.canWrite || !hasContent() || saving() || !isDirty()}
-                            onClick={() => save(entry().name)}
+                            ref={(element) => (saveButton = element)}
+                            disabled={
+                              !params.canWrite ||
+                              !hasContent() ||
+                              (!saving() && (loading() || !isDirty()))
+                            }
+                            aria-disabled={saving() ? "true" : undefined}
+                            tabindex={saving() ? -1 : undefined}
+                            onClick={() => {
+                              if (!saving()) {
+                                save(entry().name);
+                              }
+                            }}
                           >
                             {saving() ? t("common.saving") : t("common.save")}
                           </button>

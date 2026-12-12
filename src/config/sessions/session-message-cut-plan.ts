@@ -100,8 +100,6 @@ export function summarizeSelectedCompactions<T>(
 }
 
 /**
- * True when this event is a compaction whose committed details mark the history
- * quality-degraded (a summary committed without passing the safeguard audit).
  * Shared by the cut planners and both readers so the flag is derived from the
  * selected transcript path in one place.
  */
@@ -427,6 +425,7 @@ function buildMessageCutSessionEntry(
     cacheRead: undefined,
     cacheWrite: undefined,
     estimatedCostUsd: undefined,
+    promptCacheExpiresAt: undefined,
     totalTokens: undefined,
     totalTokensFresh: undefined,
     totalTokensVersion: undefined,
@@ -550,7 +549,7 @@ function extractEditorAttachments(
 
 function extractEditorMediaRefs(
   message: Record<string, unknown>,
-): Array<{ path: string; contentType: string }> | undefined {
+): Array<{ path: string; contentType: string; fileName?: string }> | undefined {
   const media = asRecord(message["__openclaw"])?.media;
   if (!Array.isArray(media)) {
     return undefined;
@@ -567,8 +566,14 @@ function extractEditorMediaRefs(
           ? mediaUrl
           : "";
     const contentType = record?.contentType;
-    return mediaPath && typeof contentType === "string" && contentType.startsWith("image/")
-      ? [{ path: mediaPath, contentType }]
+    return mediaPath && typeof contentType === "string" && contentType.trim()
+      ? [
+          {
+            path: mediaPath,
+            contentType,
+            ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+          },
+        ]
       : [];
   });
   return refs.length > 0 ? refs : undefined;

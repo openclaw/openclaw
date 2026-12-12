@@ -842,7 +842,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--timeout",
         "1200",
       ],
-      expectedPackageSpec: undefined,
+      expectedPackageSpec: "http://127.0.0.1:49152/openclaw-current.tgz",
       expectedNpmTag: undefined,
     },
     {
@@ -876,12 +876,8 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       FOO: "bar",
       OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
       NODE_DISABLE_COMPILE_CACHE: "1",
-      ...(testCase.expectedPackageSpec
-        ? {
-            OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
-            NPM_CONFIG_TAG: testCase.expectedNpmTag,
-          }
-        : {}),
+      OPENCLAW_UPDATE_PACKAGE_SPEC: testCase.expectedPackageSpec,
+      ...(testCase.expectedNpmTag ? { NPM_CONFIG_TAG: testCase.expectedNpmTag } : {}),
     });
   });
 
@@ -1217,6 +1213,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         process.env.SystemRoot = originalSystemRoot;
       }
     }
+  });
+
+  it("runs the resident JavaScript entry with Node on Windows", () => {
+    const entry = String.raw`C:\OpenClaw State\git-install\openclaw\openclaw.mjs`;
+    expect(
+      resolveInstalledCliInvocation(entry, ["plugins", "install"], { platform: "win32" }),
+    ).toEqual({
+      command: process.execPath,
+      args: [entry, "plugins", "install"],
+      shell: false,
+    });
   });
 
   it("wraps installed Windows CLI cmd fallbacks without Node shell argv", () => {

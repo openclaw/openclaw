@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { BindOptions, Endpoint } from "../../crates/openclaw-iroh-node/index.js";
+import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
 import {
   ed25519SignerFromSeed,
   fingerprint,
@@ -201,7 +203,7 @@ async function start() {
 }
 
 async function requestThrough(tunnel: Awaited<ReturnType<typeof start>>) {
-  const socketPath = tunnel.url.slice("ws+unix:".length, -":/".length);
+  const { socketPath } = parseUnixGatewayUrl(tunnel.url)!;
   return await new Promise<number | undefined>((resolve, reject) => {
     const request = http.get({ socketPath, path: "/healthz", agent: false }, (response) => {
       response.resume();
@@ -217,6 +219,7 @@ async function requestThrough(tunnel: Awaited<ReturnType<typeof start>>) {
 unixTest(
   "refreshes a saved server key before dialing and retains rollback evidence across restart",
   async () => {
+    using tmpdir = vi.spyOn(os, "tmpdir").mockReturnValue(tempDirs.make("oc:", "/tmp"));
     const tunnel = await start();
     const rotated = await signStatement(
       "ServerBinding",
@@ -233,6 +236,7 @@ unixTest(
 
     await tunnel.close();
     transports.splice(transports.indexOf(tunnel), 1);
+    tmpdir.mockReturnValue(tempDirs.make("é".repeat(48), stateDir));
     const restarted = await start();
     served = await responseFor();
     expect(await requestThrough(restarted)).toBe(502);
@@ -362,3 +366,27 @@ unixTest("explains an unsigned Discovery refusal once without stopping or dialin
     expect.stringContaining("If the owner removed this node, re-join it"),
   ]);
 });
+
+unixTest.each(["relay_unreachable", "claw_unreachable"])(
+  "re-resolves Discovery after %s and dials its updated relay",
+  async (failure) => {
+    connect.mockRejectedValue(new Error(failure));
+    const tunnel = await start();
+    expect(await requestThrough(tunnel)).toBe(502);
+    expect(connect).toHaveBeenLastCalledWith(
+      world.binding.body.k_srv.slice(5),
+      expect.any(Buffer),
+      expect.objectContaining({ relayUrl: "https://relay.example/" }),
+    );
+    served.descriptor.relay_url = "https://relay2.example/";
+    expect(await requestThrough(tunnel)).toBe(502);
+    expect(reads).toBe(2);
+    expect(connect).toHaveBeenLastCalledWith(
+      world.binding.body.k_srv.slice(5),
+      expect.any(Buffer),
+      expect.objectContaining({ relayUrl: "https://relay2.example/" }),
+    );
+    expect(saved.relayUrl).toBe("https://relay2.example/");
+    expect(signatureErrors).toEqual([]);
+  },
+);

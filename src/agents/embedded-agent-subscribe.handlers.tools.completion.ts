@@ -257,6 +257,9 @@ export async function prepareToolExecutionEnd(
         }
       : {}),
   });
+  if (terminal.effectReceipt.state === "read_completed") {
+    terminalMeta.replaySafe = true;
+  }
   const toolUsageId = nestedToolUsageId === undefined ? startData?.toolUsageId : nestedToolUsageId;
   if (
     ctx.params.toolUsageRecorder &&
@@ -367,7 +370,10 @@ export async function prepareToolExecutionEnd(
     });
   const sourceReplyFinal =
     deliveredMessageToolSourceReply || messageDelivery?.sourceReplyDelivered
-      ? resolveMessageToolSourceReplyFinal(startArgs, ctx.params.messageToolFinalByDefault)
+      ? resolveMessageToolSourceReplyFinal(startArgs, ctx.params.messageToolFinalByDefault, {
+          assistantMessage: startData?.issuingAssistant,
+          toolCallId,
+        })
       : undefined;
   ctx.state.sourceReplyDelivered ||= messageDelivery?.sourceReplyDelivered;
   if (

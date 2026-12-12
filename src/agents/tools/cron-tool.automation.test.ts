@@ -66,6 +66,21 @@ describe("automation invocation tools", () => {
       const tool = invocation?.tool ?? createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
       expect(tool.description.includes("scratch_get")).toBe(state !== "inactive");
       expect(tool.description.includes("record_result")).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "Reserve blocked and needs_attention for problems the Gateway operator must act on",
+        ),
+      ).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "stay flagged in Automations across quiet no_change checks until a later run records progress or done",
+        ),
+      ).toBe(state !== "inactive");
+      expect(
+        tool.description.includes(
+          "a delivered report or alert that only asks recipients to act records done or progress",
+        ),
+      ).toBe(state !== "inactive");
       expect(tool.description.includes("next_check")).toBe(state === "paced");
       const conversation = { agentSessionKey: "agent:main:main" };
       const user = createTestCronTool(conversation);
@@ -333,7 +348,7 @@ describe("automation invocation tools", () => {
     },
   );
 
-  it("fits the actual direct or dispatched scratch envelope at 128 tokens", async () => {
+  it("returns the same whole scratch through dispatch_action as a direct call at 128 tokens", async () => {
     const budget = 128 * 4;
     const { tool } = createInvocation(false, () => budget);
     const content = '"'.repeat(150);
@@ -356,25 +371,9 @@ describe("automation invocation tools", () => {
       createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
       "dispatch",
     );
-    let args: Record<string, unknown> | undefined = first;
-    let received = "";
-    let pages = 0;
-    while (args) {
-      const call = await dispatch.execute("page-" + pages, { id: tool.name, args });
-      const envelope = call.content[0];
-      if (envelope?.type !== "text") {
-        throw new Error("Expected dispatched scratch");
-      }
-      expect(Buffer.byteLength(envelope.text)).toBeLessThanOrEqual(budget);
-      const page = JSON.parse(JSON.parse(envelope.text).result.content[0].text);
-      expect(page.offset).toBe(received.length);
-      expect(page.scratch.content.length).toBeGreaterThan(0);
-      received += page.scratch.content;
-      args = page.nextRead;
-      pages++;
-    }
-    expect(pages).toBeGreaterThan(1);
-    expect(received).toBe(content);
+    const call = await dispatch.execute("dispatched", { id: tool.name, args: first });
+    // A quote-heavy snapshot that fits a direct call is not paged again for dispatch.
+    expect(call.content).toEqual(direct.content);
   });
 
   it("carries the exact invocation fence and caller revision to the scratch owner", async () => {

@@ -324,9 +324,10 @@ describe("placement standing grants", () => {
       rows.return?.();
     }
     expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
-    await insertOperatorApproval({ approval: approval("approval-unrelated"), databaseOptions });
+    const otherApprovalId = "approval-2674"; // Shared a revision slot with approval-1.
+    await insertOperatorApproval({ approval: approval(otherApprovalId), databaseOptions });
     await resolveOperatorApproval({
-      id: "approval-unrelated",
+      id: otherApprovalId,
       decision: "deny",
       resolver: { kind: "device", id: "reviewer-1" },
       nowMs: NOW_MS + 1_000,

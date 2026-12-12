@@ -20,6 +20,8 @@ export type SessionInitResult = Required<
   sessionEntryHandle: ReplySessionEntryHandle;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  /** This turn's runtime policy identity; a main-session external DM uses its peer key. */
+  runtimePolicySessionKey: string;
   isNewSession: boolean;
   resetTriggered: boolean;
   storePath: string;

@@ -24,6 +24,7 @@ import { ChatDetailsEnvironmentMobile } from "./chat-details-environment-mobile.
 import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
 import { ChatDetailsSession } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
+import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
 import { publication, sessionBranch, pullRequest } from "./chat-pull-requests.test-support.ts";
 
 async function mount(overrides: Partial<ChatDetailsProps> = {}, context?: ApplicationContext) {
@@ -674,6 +675,43 @@ it("demands mobile changes only while presented and retires native navigation ca
   setPresented(true);
   flush();
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("honors live mobile machine placement overrides without replacing the selected worktree", () => {
+  const selectedSession: GatewaySessionRow = {
+    key: "agent:main:details",
+    kind: "direct",
+    placement: createActiveSessionPlacement(),
+    worktree: { id: "details", branch: "feature/details", repoRoot: "/workspace/project" },
+  };
+  const [placement, setPlacement] = createSignal<ChatPanePlacementProps>();
+  const view = mountSolid(() =>
+    createComponent(ChatDetailsEnvironmentMobile, {
+      details: { selectedSession },
+      presented: true,
+      onOpenMachine: vi.fn(),
+      get placement() {
+        return placement();
+      },
+    }),
+  );
+  expect(view.getByRole("button", { name: "worker:device" })).toBeTruthy();
+  setPlacement({
+    session: {
+      key: selectedSession.key,
+      kind: "direct",
+      placement: createActiveSessionPlacement({ environmentId: "worker:studio" }),
+    },
+  });
+  flush();
+  expect(view.getByRole("button", { name: "worker:studio" })).toBeTruthy();
+  setPlacement({ session: undefined, machineName: "Studio" });
+  flush();
+  expect(view.queryByRole("button")).toBeNull();
+  expect(view.getByText("Worktree")).toBeTruthy();
+  setPlacement(undefined);
+  flush();
+  expect(view.getByRole("button", { name: "worker:device" })).toBeTruthy();
 });
 
 it.each([false, true])(

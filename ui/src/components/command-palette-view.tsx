@@ -13,6 +13,7 @@ import {
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { isMobileBrowserPlatform, keepMobileReturnNative } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
+import { preserveComposerActionTarget } from "../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -25,6 +26,7 @@ import {
   sessionNavigationTarget,
 } from "../lib/sessions/route-navigation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { nativeListener } from "../lib/solid-native-listener.ts";
 import { paneDomId } from "../pages/chat/components/chat-composer-dom.ts";
 import { HumanMentionMenuView } from "../pages/chat/components/chat-composer-mention-menu.tsx";
 import { SelectedHumanMentions } from "../pages/chat/components/chat-composer-selected-mentions.tsx";
@@ -199,9 +201,15 @@ function PaletteSearch(props: {
     return null;
   };
   const results = () => props.results;
+  const showInventoryNotices = () =>
+    current().filter === "all" && Boolean(current().searchQuery.trim());
+  const skillSearchFailed = () => showInventoryNotices() && current().skillSearchFailed;
+  const pluginSearchFailed = () => showInventoryNotices() && current().pluginSearchFailed;
   const notices = () =>
     [
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
+      skillSearchFailed() ? t("palette.skillSearchFailed") : null,
+      pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
         : current().sessionSearchIndexing
@@ -217,6 +225,8 @@ function PaletteSearch(props: {
     !isPending(props.modelRead) &&
     !current().remoteSearchOffline &&
     !current().modelSearchError &&
+    !skillSearchFailed() &&
+    !pluginSearchFailed() &&
     !current().sessionSearchFailed &&
     !current().sessionSearchPartial &&
     !current().sessionSearchIndexing;
@@ -310,7 +320,15 @@ function PaletteSearch(props: {
                     <a
                       href={disabled() ? undefined : href() || undefined}
                       tabindex={href() ? -1 : undefined}
-                      ref={[optionRef(`${item().category}:${item().id}`)]}
+                      ref={[
+                        optionRef(`${item().category}:${item().id}`),
+                        nativeListener("pointermove", (event) => {
+                          const snapshot = props.readCurrentProps();
+                          if (event.pointerType !== "touch" && snapshot.activeId !== item().id) {
+                            snapshot.onActiveIdChange(item().id);
+                          }
+                        }),
+                      ]}
                       id={getOptionId(index())}
                       class={[
                         "cmd-palette__item",
@@ -337,7 +355,6 @@ function PaletteSearch(props: {
                         event.preventDefault();
                         selectItem(item(), props.readCurrentProps());
                       }}
-                      onMouseEnter={() => props.readCurrentProps().onActiveIdChange(item().id)}
                     >
                       <CommandPaletteResult
                         item={item()}
@@ -572,7 +589,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
               </div>
             </div>
             <Show when={current().mode === "compose"}>
-              <div class="agent-chat__composer-footer">
+              <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
                 <div class="agent-chat__composer-lead">
                   <PaletteSessionControls draft={current().draft} revision={current()} />
                 </div>
@@ -606,7 +623,10 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                           }
                         }}
                       >
-                        <Icon name={current().draft.submitting ? "loader" : "arrowUp"} />
+                        {/* Separate elements so the busy spin ends with its svg; see StartControl. */}
+                        <Show when={current().draft.submitting} fallback={<Icon name="arrowUp" />}>
+                          <Icon name="loader" />
+                        </Show>
                       </button>
                     </openclaw-tooltip>
                   </div>

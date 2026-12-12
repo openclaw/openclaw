@@ -20,6 +20,7 @@ type DesktopDocumentViewOptions = Omit<Parameters<typeof DesktopPanelContent>[0]
   sizing: DesktopSizingOptions;
   keyboard: DesktopMobileKeyboard;
   pictureInPictureControl: JSX.Element;
+  clipboardControl?: JSX.Element;
   audioControl?: JSX.Element;
   onControlToggle: () => void;
   onClose: () => void;
@@ -30,6 +31,18 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
     <section class="desktop-document" aria-label={t("desktop.title")}>
       <DesktopPanelContent
         {...props}
+        notice={() => (
+          <>
+            {props.state !== "connecting" && props.state !== "connected" && (
+              <div class="desktop-toolbar">
+                <button class="desktop-button" type="button" onClick={() => props.onClose()}>
+                  {t("desktop.back")}
+                </button>
+              </div>
+            )}
+            {props.notice()}
+          </>
+        )}
         connection={() => (
           <div class="desktop-stage">
             {/* noVNC owns this island; controls remain Solid-owned siblings. */}
@@ -52,6 +65,7 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
               onInput={(event) => props.keyboard.handleInput(event)}
             />
             <nav class="desktop-touch-toolbar" aria-label={t("desktop.touchControls")}>
+              {props.clipboardControl}
               {props.audioControl}
               {props.pictureInPictureControl}
               <button

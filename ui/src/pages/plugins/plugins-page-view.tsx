@@ -32,6 +32,7 @@ import {
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { observeResize } from "../../lib/reactive/observers.ts";
 import { renderPluginCatalogResults as PluginCatalogResults } from "./catalog-results.tsx";
 import "./custom-elements.ts";
 import { renderPluginConsentDialog as PluginConsentDialog } from "./consent-dialog.tsx";
@@ -111,6 +112,37 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   const discovery = createMemo(() => ({
     ...page().discovery.read(),
   }));
+  const discoveryListHref = () => {
+    const location = page().discoveryListLocation(discovery());
+    return `${location.pathname}${location.search}`;
+  };
+  let catalogPanel!: HTMLDivElement;
+  let returnPosition: { top: number; selection: string } | undefined;
+  const catalogSelection = () => {
+    const state = discovery();
+    return JSON.stringify([page().gateway.epoch, state.intent, state.category, state.query]);
+  };
+  function RestoreCatalogScroll() {
+    onSettled(() => {
+      const saved = returnPosition;
+      returnPosition = undefined;
+      const viewport = catalogPanel.closest<HTMLElement>(".content");
+      if (!saved || !viewport) {
+        return undefined;
+      }
+      // The loading skeleton can scroll too, but would clamp the saved position.
+      const stop = observeResize([catalogPanel], () => {
+        if (saved.selection !== catalogSelection()) {
+          stop();
+        } else if (viewport.scrollHeight - viewport.clientHeight >= saved.top) {
+          viewport.scrollTop = saved.top;
+          stop();
+        }
+      });
+      return stop;
+    });
+    return null;
+  }
   const onOpenSkill = (
     request: PluginsSkillsReadParams,
     identity: { description?: string; publisher?: string },
@@ -357,6 +389,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           }
           tools={page().state.detail?.tools}
           onOpenTool={(tool) => page().skillPreview.openTool(tool)}
+          onOpenMcpServer={(server) => page().skillPreview.openMcpServer(server)}
           skillsSection={
             skills().length
               ? renderPluginSkillsSection(skills(), (skill) =>
@@ -376,10 +409,9 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           backHref={
             settings()
               ? `${overviewLocation().pathname ?? ""}${overviewLocation().search}`
-              : pathForRoute(
-                  page().surface === "discovery" ? "plugins" : settingsParentRoute(),
-                  page().context.basePath,
-                )
+              : page().surface === "discovery"
+                ? discoveryListHref()
+                : pathForRoute(settingsParentRoute(), page().context.basePath)
           }
           backLabel={t("tabs.plugins")}
           tab={page().state.installedDetailTab}
@@ -426,7 +458,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       <SettingsWorkspace>
         {PluginRowMessageView(page().state.pageNotice ?? undefined)}
         {page().surface === "discovery" ? (
-          <div {...pluginsHubPanel("plugins")}>
+          <div ref={(element) => (catalogPanel = element)} {...pluginsHubPanel("plugins")}>
             <Show when={page().state.catalogDetail && page().loading && !hasInventory()}>
               <div class={page().state.catalogDetail?.result ? "muted" : "sr-only"} role="status">
                 {t("pluginsPage.loading")}
@@ -456,10 +488,11 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     promptBlockedReason={page().recommendedPrompts.blockedReason()}
                     connected={page().gateway.connected}
                     skillsSection={catalogSkillsSection()}
+                    onOpenMcpServer={(server) => page().skillPreview.openMcpServer(server)}
                     preview={page().state.catalogDetail?.preview}
                     result={page().state.catalogDetail?.result ?? null}
                     error={page().state.catalogDetail?.error}
-                    backHref={pathForRoute("plugins", page().context.basePath)}
+                    backHref={discoveryListHref()}
                     onBack={() => page().closeCatalogDetail()}
                     onRetry={() =>
                       void page().showCatalogDetail(page().state.catalogDetail?.id ?? null)
@@ -476,7 +509,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     installBlockedReason={page().accessBlockedReason(
                       page().state.result?.mutationAllowed,
                     )}
-                    onInstall={() => void page().installCatalogEntry(catalogId())}
+                    onInstall={(detail) => void page().installCatalogEntry(catalogId(), detail)}
                     busy={Boolean(page().state.busy[`install:${catalogId()}`])}
                     installProgress={page()
                       .consent.read()
@@ -492,6 +525,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
               )
             ) : (
               <SettingsPage wide carapace>
+                <RestoreCatalogScroll />
                 <PluginCatalogResults
                   registerInstallAction={page().registerInstallAction}
                   {...discovery()}
@@ -509,16 +543,27 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                   installProgress={page().consent.read().installProgress}
                   inventory={page().state.result?.plugins}
                   entryHref={(id) => pathForPluginCatalogEntry(id, page().context.basePath)}
-                  onIntentChange={(intent) => void page().discovery.selectIntent(intent)}
-                  onCategoryChange={(category) => void page().discovery.selectCategory(category)}
-                  onQueryChange={(nextQuery) => page().discovery.updateQuery(nextQuery)}
-                  onOpenEntry={(id) =>
+                  onIntentChange={(intent) => page().selectDiscovery({ intent, category: null })}
+                  onCategoryChange={(category) =>
+                    page().selectDiscovery({ intent: "all", category })
+                  }
+                  onQueryChange={(nextQuery) => page().updateDiscoveryQuery(nextQuery)}
+                  onOpenEntry={(id) => {
+                    const top = catalogPanel.closest<HTMLElement>(".content")?.scrollTop;
+                    returnPosition = top ? { top, selection: catalogSelection() } : undefined;
                     page().context.navigate("plugins", {
                       pathname: pathForPluginCatalogEntry(id, page().context.basePath),
-                    })
-                  }
-                  onInstall={(id) => void page().installCatalogEntry(id)}
+                    });
+                  }}
+                  client={page().gateway.client}
+                  onInstall={(id, detail) => void page().installCatalogEntry(id, detail)}
                   onRetryInstall={(id) => void page().consent.retryInstall(`install:${id}`)}
+                  onSignIn={
+                    canCallGatewayMethod(page().gateway.snapshot, "mcp.authLogin", "operator.admin")
+                      ? (pluginId, serverName) => void page().mcpLogin.start(serverName, pluginId)
+                      : undefined
+                  }
+                  signInBusy={page().mcpLogin.busy}
                   busy={page().state.busy}
                   messages={page().state.messages}
                   onContinueInstall={(id, request) =>
@@ -558,8 +603,9 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       />
       <WizardLogin
         controller={props.page.mcpLogin.dialog}
+        browserSignIn
         signInIcon={
-          <Show when={detailPluginId()}>
+          <Show when={page().mcpLogin.subject() ?? detailPluginId()}>
             {(pluginId) => (
               <PluginArtTile
                 registerIcon={page().icons.register}

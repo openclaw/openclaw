@@ -1,8 +1,11 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { hasUsableOAuthCredential } from "./credential-state.js";
+import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import type {
   AuthProfileCooldownClassification,
   AuthProfileCredential,
@@ -139,9 +142,11 @@ export function reconcileWhamBlock(
 
 export type AuthProfileFailureReduction = {
   expectedProfile: AuthProfileCredential;
+  rejectedOAuthAccessHash?: string;
   observedAt: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
+  sharedRateLimit?: boolean;
   retryAfterMs?: number;
   whamResult: WhamCooldownProbeResult | null;
   probeEligible: boolean;
@@ -164,6 +169,20 @@ export function reduceAuthProfileFailure(
     return undefined;
   }
   const { expectedProfile, reason, modelId, retryAfterMs, whamResult } = input;
+  if (reason === "auth") {
+    if (profile.type === "oauth" && isPendingOAuthRefreshFence(profile)) {
+      return undefined;
+    }
+    if (
+      input.rejectedOAuthAccessHash &&
+      expectedProfile.type === "oauth" &&
+      (isPendingOAuthRefreshFence(expectedProfile) ||
+        (hasUsableOAuthCredential(expectedProfile, { now, refreshMarginMs: 0 }) &&
+          sha256Hex(expectedProfile.access) !== input.rejectedOAuthAccessHash))
+    ) {
+      return undefined;
+    }
+  }
   const currentWhamResult =
     whamResult &&
     input.probeEligible &&
@@ -194,6 +213,17 @@ export function reduceAuthProfileFailure(
       ? reconcileWhamBlock(stored, currentWhamResult, now)
       : (stored ?? {});
   const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
+  // One model's reply cannot disprove an overlapping, explicitly shared provider floor.
+  const previous = existing.rateLimitReset;
+  if (
+    input.sharedRateLimit !== undefined &&
+    computed !== existing &&
+    computed.rateLimitReset?.model &&
+    (input.sharedRateLimit || (previous && !previous.model && previous.at > now)) &&
+    resolveUsageWindowUntil(now, retryAfterMs ?? 0) > now
+  ) {
+    return { ...computed, rateLimitReset: { at: computed.rateLimitReset.at } };
+  }
   return currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
     : computed;

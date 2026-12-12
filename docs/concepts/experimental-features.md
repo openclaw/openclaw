@@ -193,12 +193,10 @@ still reach the model provider as part of the prompt.
 
 ## Decision assistance
 
-This opt-in enables experimental conversational tool filtering in the built-in
-OpenClaw runtime. Before an eligible user turn, the configured Decision provider
-judges whether the request needs tools. A conversational result can omit optional
-tools for that turn. Other harnesses keep their normal tools and perform no
-automatic prefilter inference. The switch does not select a provider, provision
-credentials, download models, or enable unrelated consumer modes.
+This opt-in enables [group participation](/concepts/decision-models#group-participation)
+and experimental conversational tool filtering in the built-in OpenClaw runtime.
+Other harnesses keep their normal tools. The switch does not select a provider,
+provision credentials, or download models.
 
 The switch and manually authored config use the same global Boolean:
 
@@ -400,9 +398,7 @@ members are refused rather than receiving unrestricted scopes.
 When OpenClaw ID turns on, and at Gateway start when it is already on, the Gateway
 writes any missing presets without overwriting owner-edited definitions. Installing
 presets uses the standard config writer: it rewrites the config file as JSON and
-removes JSON5 comments. When plugin policy blocks the Access page, startup and
-watcher reconciliation leave the config file unchanged; repair the plugin policy
-with Doctor first.
+removes JSON5 comments.
 
 The presets are:
 
@@ -517,25 +513,20 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
   OpenClaw ID**, **Turn on remote access**, **Signed-in devices**, **Copy claw link**,
   **Unlink from OpenClaw ID** and **Sign out of OpenClaw ID**, depending on your
   connection and setup state.
-- **Access**, under **Pages**: the **Remote access** page from the bundled
-  `openclaw-id-access` plugin (enabled by default). Turning OpenClaw ID on through
-  Labs, the config CLI, or setup adds this plugin to an existing nonempty
-  `plugins.allow` in the same config write. Empty or absent allowlists are unchanged.
-  Explicit `plugins.deny`, `plugins.entries["openclaw-id-access"].enabled: false`,
-  and `plugins.enabled: false` still win: activation warns that the Access page
-  stays off and leaves those settings unchanged. Turning OpenClaw ID off does not
-  remove the allowlist entry.
+- **Remote access**, in the sidebar's Users section below Activity: the Control UI
+  Access page at `/access`. It is listed for the claw's owners and members while
+  OpenClaw ID is on, and the route does not exist while it is off. Plugin policy
+  does not affect it.
 
-  Hand-edited or read-only configurations are not automatically repaired when
-  the allowlist blocks Access. The Gateway warns; run `openclaw doctor` and
-  accept the repair to add only `openclaw-id-access` to `plugins.allow`. Doctor
-  does not override explicit denies or disables, and declining preserves the file.
-  A read-only config must be made writable by its owner before repair.
+  OpenClaw 2026.12.1 shipped the page as the bundled `openclaw-id-access` plugin. `openclaw doctor --fix`, which also runs during `openclaw update`, removes
+  that plugin from `plugins.allow`, `plugins.deny`, and `plugins.entries`, and old
+  `/plugin?plugin=openclaw-id-access&id=access` links open `/access`. See
+  [Retired Access plugin](/gateway/doctor/config-migrations#retired-access-plugin).
 
   The page shows who may reach this
   claw through OpenClaw ID; its **People** section lets you invite someone,
   approve or deny their request, change a member's role, and remove members. Use an approved owner
-  browser to change access. Opening a named member or node join request in the Inbox,
+  browser to change access. Opening a named member or node join request in **Notifications**,
   or choosing **Review** in its prompt, shows that request without approving it.
   If it is no longer available, the page does not select another request.
   Devices paired with this Gateway are in
@@ -740,7 +731,7 @@ works with remote access off.
 ### Owner alerts
 
 Browser sign-in requests, join requests, recovery-kit uses and refused keys appear
-in the owner Inbox. They are also sent once each as notifications, through Web Push
+in **Notifications** for owners. Each alert is also sent once through Web Push
 to the claw's owner devices and as chat app direct messages to the person linked
 to the claw's owner account. Join and sign-in requests use **Approval requested**;
 recovery-kit uses and refused keys use **Account security**, which is on by

@@ -400,6 +400,28 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       ),
     );
 
+  sessionsCmd
+    .command("export-trajectories")
+    .description("Export completed SQLite trajectory runs or acknowledge verified uploads")
+    .option("--agent <id>", "Agent whose local trajectory store to use (required)")
+    .option("--output-dir <path>", "Private destination directory for the archive")
+    .option("--raw", "Export unredacted runtime events as stored", false)
+    .option("--after <cursor>", "Resume after a cursor returned by the exporter")
+    .option("--limit-runs <count>", "Maximum whole runs to export (default: 128)")
+    .option("--max-logical-bytes <size>", "Maximum uncompressed bytes to export (default: 128mb)")
+    .option("--ack <cursor>", "Acknowledge all runs through a verified uploaded cursor")
+    .option("--status", "Show local archive and guard status", false)
+    .option("--json", "Output JSON", false)
+    .action(
+      localSessionsAction(
+        "export-trajectories",
+        ["allAgents", "active", "limit", "verbose", "store"],
+        "bulk trajectory export targets one configured agent store",
+        async () =>
+          (await import("../../commands/export-trajectories.js")).exportTrajectoriesCommand,
+      ),
+    );
+
   registerSessionsLifecycleCommand(sessionsCmd, "archive");
   registerSessionsLifecycleCommand(sessionsCmd, "delete");
 

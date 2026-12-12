@@ -8,13 +8,15 @@ import {
 const timings: Parameters<typeof createPostgresConformanceEstimator>[0] = {
   workers: 3,
   preparationSeconds: { base: 10, runtime: 100 },
-  groupSeconds: { infra: 2, commands: 3 },
+  groupSeconds: { infra: 2, commands: 3, "cli-process": 4 },
   runtimeTargets: ["runtime-a", "runtime-b"],
   files: {
     a: { group: "infra", seconds: 30 },
     b: { group: "infra", seconds: 20 },
     c: { group: "commands", seconds: 40 },
     d: { group: "infra", seconds: 10 },
+    "cli-a": { group: "cli-process", seconds: 30 },
+    "cli-b": { group: "cli-process", seconds: 20 },
     "runtime-a": { group: "infra", seconds: 10 },
     "runtime-b": { group: "infra", seconds: 10 },
   },
@@ -35,6 +37,10 @@ describe("PostgreSQL conformance cost model", () => {
   it("shares workers within a configuration and sums sequential configurations", () => {
     expect(estimate(["a", "b"])).toBe(42);
     expect(estimate(["a", "b", "c"])).toBe(85);
+  });
+
+  it("adds serial CLI file times and charges their project startup once", () => {
+    expect(estimate(["cli-a", "cli-b"])).toBe(64);
   });
 
   it("charges runtime preparation once per occupied shard", () => {

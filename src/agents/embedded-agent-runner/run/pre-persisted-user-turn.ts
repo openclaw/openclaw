@@ -13,7 +13,10 @@ import { readSessionTranscriptAnchorsAsync } from "../../../config/sessions/sess
 import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { resolveSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../../../config/sessions/session-transcript-read-source.js";
-import type { TranscriptEntryAnchor } from "../../../config/sessions/transcript-entry-anchor.js";
+import {
+  sameTranscriptEntryAnchor,
+  type TranscriptEntryAnchor,
+} from "../../../config/sessions/transcript-entry-anchor.js";
 import { messagesMatchForIdempotentReplay } from "../../../config/sessions/transcript-message-equality.js";
 import { sameSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import {
@@ -26,7 +29,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import {
   isSessionWorkStartInvalidatedError,
-  SessionWorkStartChangedError,
+  SessionReplayAdmissionConflictError,
 } from "../../../config/sessions/work-start-error.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
@@ -36,13 +39,11 @@ import {
   isOpenClawDeliveryMirrorAssistantMessage,
   PLUGIN_NOTICE_KIND,
 } from "../../../shared/transcript-only-openclaw-assistant.js";
-import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import {
   AGENT_RUN_RESTART_ABORT_ERROR,
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
 } from "../../run-termination.js";
 import type { AgentSession } from "../../sessions/index.js";
-import { getLatestCompactionEntry } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReloadTranscriptCohort } from "../../sessions/session-manager-core.js";
 import {
   sessionManagerPrepareCurrentTurnReplay,
@@ -75,6 +76,14 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   const message = entry.message;
   if (message.role === "custom") {
     return readOwnNestedToolActivity(message)?.details.runId === runId;
+  }
+  // Context-free command exchanges are visible in history without advancing the foreground turn.
+  if (
+    (message.role === "user" || message.role === "assistant") &&
+    Reflect.get(message, "excludeFromContext") === true &&
+    asOptionalRecord(Reflect.get(message, "__openclaw"))?.contextFreeCommand === true
+  ) {
+    return true;
   }
   const delivery = isOpenClawDeliveryMirrorAssistantMessage(message)
     ? asOptionalRecord(Reflect.get(message, "openclawDeliveryMirror"))
@@ -316,9 +325,7 @@ export async function preparePersistedCurrentUserTurn(params: {
           throw new SessionTranscriptWriterClaimReboundError();
         }
         if (prepared && !facts.contextValidated) {
-          throw new SessionWorkStartChangedError(
-            "Persisted user turn changed before replay admission. Retry the turn.",
-          );
+          throw new SessionReplayAdmissionConflictError();
         }
         // Consume under the reader's writer FIFO and native mutation witness.
         const anchor = facts.anchors[0];
@@ -328,19 +335,17 @@ export async function preparePersistedCurrentUserTurn(params: {
     );
     assertCurrent();
     if (!accepted) {
-      throw new SessionWorkStartChangedError(
-        "Persisted user turn changed before replay admission. Retry the turn.",
-      );
+      throw new SessionReplayAdmissionConflictError();
     }
   };
   const readCurrentTurn = async (
     signal: AbortSignal | undefined,
     consume: (prepared: CurrentTurnReplayWitness | undefined) => void,
-    initial?: Pick<TranscriptEntryAnchor, "entryId" | "generation">,
+    initial?: TranscriptEntryAnchor,
   ) => {
     let selection: { entryId: string; generation: string | null } | undefined = initial;
     let consumed = false;
-    const read = () =>
+    const read = (refresh = false) =>
       withSource(signal, async (target, assertSource) => {
         const matchesUser = (entry: SessionEntry | undefined) =>
           entry?.type === "message" &&
@@ -358,21 +363,22 @@ export async function preparePersistedCurrentUserTurn(params: {
             selection &&
             (!current ||
               current.anchor.entryId !== selection.entryId ||
-              current.anchor.generation !== selection.generation)
+              current.anchor.generation !== selection.generation ||
+              (initial && !sameTranscriptEntryAnchor(initial, current.anchor)))
           ) {
-            throw new SessionWorkStartChangedError(
-              "Persisted user turn changed before replay admission. Retry the turn.",
-            );
+            throw new SessionReplayAdmissionConflictError();
           }
           witness = current;
           consumed = true;
           consume(current);
         };
-        if (getOwnedSessionTranscriptReader(target)) {
+        if (refresh || getOwnedSessionTranscriptReader(target)) {
           const allowInitial = Boolean(initialWriter) && !initialWriter?.committedFence;
-          const hint = sessionManager.resolveCurrentTurnEntryId((entry) =>
-            isInterruptedTurnEntry(entry, runId),
-          );
+          const hint =
+            (refresh ? selection?.entryId : undefined) ??
+            sessionManager.resolveCurrentTurnEntryId((entry) =>
+              isInterruptedTurnEntry(entry, runId),
+            );
           await sessionManager[sessionManagerReloadTranscriptCohort](
             {
               sessionKey: scope.sessionKey,
@@ -426,8 +432,7 @@ export async function preparePersistedCurrentUserTurn(params: {
       ) {
         throw error;
       }
-      // Refresh once before consumption, retaining the original user and live authority.
-      return await read();
+      return await read(true);
     }
   };
   const initial = params.initial
@@ -551,66 +556,6 @@ export function reconcilePrePersistedCurrentUserTurn(params: {
     durableTurnMatches ||
     params.currentUserTurnMessage?.excludeFromContext === true
   );
-}
-
-const compactedTurnReplayKeyPrefix = (turnKey: string) => `${turnKey}:replay:`;
-
-/**
- * Compaction can summarize the keyed turn away. The retry then resends it after the kept
- * tail, so that copy is written there too: the next turn's history keeps the question and
- * the request this retry sends. The turn key stays on the summarized original row (it is
- * unique per session); the copy is keyed per compaction, so repeated retries write it once.
- * Submission replays the copy in place through {@link resolveCurrentUserTurnContextKey}.
- */
-export async function persistCompactedCurrentUserTurnReplay(params: {
-  activeSession: { agent: { state: { messages: AgentMessage[] } } };
-  sessionManager: Pick<SessionManager, "appendMessageAsync" | "buildSessionContext" | "getBranch">;
-  currentUserTurnMessage: PersistedUserTurnMessage | undefined;
-}): Promise<void> {
-  const { activeSession, sessionManager, currentUserTurnMessage } = params;
-  const turnKey = currentUserTurnMessage?.idempotencyKey;
-  const compaction = turnKey ? getLatestCompactionEntry(sessionManager.getBranch()) : null;
-  if (!turnKey || !compaction) {
-    return;
-  }
-  const replayKey = `${compactedTurnReplayKeyPrefix(turnKey)}${compaction.id}`;
-  const context = sessionManager.buildSessionContext().messages;
-  if (
-    sessionMessagesContainIdempotencyKey(context, turnKey) ||
-    sessionMessagesContainIdempotencyKey(context, replayKey)
-  ) {
-    return;
-  }
-  const replayed: PersistedUserTurnMessage = {
-    ...currentUserTurnMessage,
-    idempotencyKey: replayKey,
-    display: false,
-  };
-  await sessionManager.appendMessageAsync(replayed);
-  activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
-    sessionManager.buildSessionContext().messages,
-  );
-}
-
-/** The key under which the current turn sits in live context: its own row or its replay copy. */
-export function resolveCurrentUserTurnContextKey(
-  messages: readonly AgentMessage[],
-  turnKey: string | undefined,
-): string | undefined {
-  if (!turnKey) {
-    return undefined;
-  }
-  const prefix = compactedTurnReplayKeyPrefix(turnKey);
-  const match = messages.findLast(
-    (message) =>
-      message.role === "user" &&
-      "idempotencyKey" in message &&
-      typeof message.idempotencyKey === "string" &&
-      (message.idempotencyKey === turnKey || message.idempotencyKey.startsWith(prefix)),
-  );
-  return match && "idempotencyKey" in match && typeof match.idempotencyKey === "string"
-    ? match.idempotencyKey
-    : turnKey;
 }
 
 type ForeignPendingUserTurns = {

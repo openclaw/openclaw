@@ -119,6 +119,7 @@ import { resolveTelegramToken } from "./token.js";
 import {
   parseTelegramTopicConversation,
   buildTelegramConversationId,
+  formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
   resolveTelegramTargetThread,
@@ -395,12 +396,15 @@ export const telegramPlugin = createChatChannelPlugin({
         return chatType === "unknown" ? undefined : chatType;
       },
       preserveHeartbeatThreadIdForGroupRoute: true,
-      formatTargetDisplay: ({ target, display, kind }) => {
+      formatTargetDisplay: ({ target, display, kind, threadId }) => {
         const formatted = display?.trim();
         if (formatted) {
           return formatted;
         }
-        const trimmedTarget = target.trim();
+        const trimmedTarget =
+          threadId === undefined
+            ? target.trim()
+            : formatTelegramDeliveryTarget(target.trim(), parseTelegramThreadId(threadId));
         if (!trimmedTarget) {
           return trimmedTarget;
         }
@@ -449,7 +453,10 @@ export const telegramPlugin = createChatChannelPlugin({
             : resolvedThreadId
               ? `telegram:${conversationId}`
               : `telegram:${chatId}`,
-          to: `telegram:${conversationId}`,
+          to:
+            parsed.chatType === "group"
+              ? buildTelegramRoutingTarget(chatId, thread)
+              : `telegram:${conversationId}`,
           ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
         });
         if (isGroup) {
@@ -864,4 +871,3 @@ export const telegramPlugin = createChatChannelPlugin({
   },
   outbound: telegramChannelOutbound,
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

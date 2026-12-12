@@ -93,8 +93,11 @@ async function readStatus(label: string): Promise<WrapperStatus | undefined> {
 }
 
 /** Bare `launchctl list` prints documented PID, last exit status and label columns. */
-async function listJob(label: string): Promise<{ pid?: number; status: number } | undefined> {
-  const reply = await command(["launchctl", "list"]);
+async function listJob(
+  label: string,
+  signal?: AbortSignal,
+): Promise<{ pid?: number; status: number } | undefined> {
+  const reply = await command(["launchctl", "list"], { signal });
   const [header, ...rows] = reply.stdout.split("\n");
   if (reply.exitCode !== 0 || header?.trim().split(/\s+/).join(" ") !== "PID Status Label") {
     throw failure();
@@ -159,13 +162,16 @@ function exited(status: Extract<WrapperStatus, { phase: "exited" }>): DurablePro
   };
 }
 
-async function readDurableProcess(label: string): Promise<DurableProcessObservation> {
+async function readDurableProcess(
+  label: string,
+  signal?: AbortSignal,
+): Promise<DurableProcessObservation> {
   assertLabel(label);
   const before = await readStatus(label);
   if (before?.phase === "exited") {
     return exited(before);
   }
-  const job = await listJob(label);
+  const job = await listJob(label, signal);
   // The wrapper can record its exit between the two reads.
   const status = await readStatus(label);
   if (status?.phase === "exited") {
@@ -291,7 +297,7 @@ async function stopDurableProcess(label: string, options: StopOptions = {}): Pro
 }
 
 /** The registry records the real result before the job and its files are released. */
-async function cleanupDurableProcess(label: string, options?: StopOptions): Promise<void> {
+async function cleanupDurableProcess(label: string, options?: StopOptions): Promise<boolean> {
   assertLabel(label);
   const reply = await command(["launchctl", "bootout", `${domain()}/${label}`], options);
   if (reply.exitCode !== 0 && (await listJob(label))) {
@@ -300,6 +306,7 @@ async function cleanupDurableProcess(label: string, options?: StopOptions): Prom
   for (const suffix of [".plist", ".spec.json", ".status.json", ".status.json.tmp"]) {
     await rm(file(label, suffix), { force: true });
   }
+  return true;
 }
 
 export const launchdDurableSupervisor: DurableProcessSupervisor = {

@@ -253,6 +253,9 @@ interactive tasks for desktop access. If the account cannot be identified or
 task creation is denied, the desktop task or Startup-folder fallback requires
 interactive logon; it cannot provide unattended boot startup. Run installation
 from an elevated terminal as the intended service user to register boot tasks.
+When a non-elevated reinstall, update or `openclaw doctor --fix` cannot replace an
+existing task, the task is left unchanged, still starts the refreshed `gateway.cmd`,
+and the command names the settings it could not apply.
 `openclaw doctor --fix` migrates recognized older Gateway definitions from
 interactive logon to unattended startup, backing up the definition and launcher
 before repair. Custom definitions remain operator-owned.

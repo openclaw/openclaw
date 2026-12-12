@@ -3,6 +3,7 @@ import os from "node:os";
 import nodePath from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Api } from "grammy";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests as createChannelIngressQueue,
@@ -170,6 +171,7 @@ function testRuntime(log = vi.fn(), error = vi.fn()) {
 }
 function startWebhookProvider(options: Parameters<typeof monitorTelegramProvider>[0]) {
   return monitorTelegramProvider({
+    channelRuntime: createPluginRuntimeMock().channel,
     token: TELEGRAM_TOKEN,
     accountId: "test",
     config: {},
@@ -369,6 +371,7 @@ function startScopedWebhook(options: Partial<WebhookOptions> = {}) {
 
 function startWebhookStartupFixture(options: Partial<WebhookOptions> = {}) {
   return startTelegramWebhook({
+    buildContext: buildChannelInboundEventContext,
     token: TELEGRAM_TOKEN,
     secret: TELEGRAM_SECRET,
     runtime: testRuntime(),
@@ -439,12 +442,14 @@ describe("startTelegramWebhook", () => {
       publicUrl: webhookUrl(getServerPort(gatewayServer), TELEGRAM_WEBHOOK_PATH),
     };
     const first = await firstModule.startTelegramWebhook({
+      buildContext: buildChannelInboundEventContext,
       ...base,
       accountId: "first",
       secret: "first-secret",
       setStatus: statusA,
     });
     const second = await secondModule.startTelegramWebhook({
+      buildContext: buildChannelInboundEventContext,
       ...base,
       accountId: "second",
       secret: "second-secret",
@@ -461,6 +466,7 @@ describe("startTelegramWebhook", () => {
       expect(statusA).not.toHaveBeenCalled();
       expect(statusB).toHaveBeenCalled();
       const ambiguous = await secondModule.startTelegramWebhook({
+        buildContext: buildChannelInboundEventContext,
         ...base,
         accountId: "ambiguous",
         secret: "second-secret",
@@ -1228,9 +1234,9 @@ describe("startTelegramWebhook", () => {
   );
 
   it("rejects startup when webhook secret is missing", async () => {
-    await expect(startTelegramWebhook({ token: "tok" })).rejects.toThrow(
-      /requires a non-empty secret token/i,
-    );
+    await expect(
+      startTelegramWebhook({ buildContext: buildChannelInboundEventContext, token: "tok" }),
+    ).rejects.toThrow(/requires a non-empty secret token/i);
   });
 
   it.each([
@@ -1382,4 +1388,3 @@ describe("startTelegramWebhook", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -107,6 +107,7 @@ async function invoke(
   const respond = vi.fn();
   const handler = expectDefined(channelPairingHandlers[method], `${method} test invariant`);
   await handler({
+    req: { type: "req", id: "pairing-test", method, params },
     params,
     respond,
     context: { getRuntimeConfig: () => ({}), logGateway: { warn: vi.fn() } },
@@ -243,7 +244,11 @@ it.each(["notification", "command-owner"])(
       ...target,
       pairingAdapter: pairingPlugin.pairing,
     });
-    expect(mocks.bootstrapOwner).toHaveBeenCalledWith({ channel: "whatsapp", id });
+    expect(mocks.bootstrapOwner).toHaveBeenCalledWith({
+      channel: "whatsapp",
+      accountId: "personal",
+      id,
+    });
     if (notify) {
       expect(mocks.notify).toHaveBeenCalledWith({
         channelId: "whatsapp",

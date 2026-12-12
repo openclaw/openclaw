@@ -83,15 +83,11 @@ struct OpenClawChatSwarmActivityState: Equatable {
     }
 }
 
-enum OpenClawChatSwarmDotStatus: Int, Comparable, Sendable {
+enum OpenClawChatSwarmDotStatus: Int, CaseIterable, Sendable {
     case running
     case queued
     case failed
     case done
-
-    static func < (lhs: Self, rhs: Self) -> Bool {
-        lhs.rawValue < rhs.rawValue
-    }
 
     var label: String {
         switch self {
@@ -131,46 +127,56 @@ func buildOpenClawChatSwarmGroups(
     matchesParent: (String) -> Bool) -> [OpenClawChatSwarmGroup]
 {
     struct Entry {
-        let phase: String?
-        let phaseRank: Int
-        let log: String?
-        let dot: OpenClawChatSwarmDot
+        let index: Int
+        let status: OpenClawChatSwarmDotStatus
     }
 
     var byGroup: [String: [Entry]] = [:]
-    for row in sessions {
+    for (index, row) in sessions.enumerated() {
         guard let groupID = ChatPayloadDecoding.trimmedNonEmptyString(row.swarmGroupId),
               SelfContainedSwarmHelpers.belongsToParent(row, groupID: groupID, matchesParent: matchesParent),
               let status = SelfContainedSwarmHelpers.status(row)
         else { continue }
-        let label = [row.label, row.displayName, row.derivedTitle, row.key]
-            .compactMap(ChatPayloadDecoding.trimmedNonEmptyString)
-            .first ?? row.key
-        byGroup[groupID, default: []].append(Entry(
-            phase: row.swarmPhase?.trimmingCharacters(in: .whitespacesAndNewlines),
-            phaseRank: row.swarmPhaseRank ?? .max,
-            log: row.swarmLog?.trimmingCharacters(in: .whitespacesAndNewlines),
-            dot: OpenClawChatSwarmDot(id: row.key, label: label, status: status)))
+        byGroup[groupID, default: []].append(Entry(index: index, status: status))
     }
 
-    return byGroup.map { groupID, entries in
-        var phaseBuckets: [String: (title: String?, rank: Int, dots: [OpenClawChatSwarmDot])] = [:]
+    return byGroup.compactMap { groupID, entries -> OpenClawChatSwarmGroup? in
+        guard entries.contains(where: { $0.status == .queued || $0.status == .running }) else { return nil }
+        var phaseBuckets: [String: (title: String?, rank: Int, entries: [Entry])] = [:]
         for entry in entries {
-            let phaseKey = entry.phase?.isEmpty == false ? entry.phase! : "\u{0}"
-            var bucket = phaseBuckets[phaseKey] ?? (entry.phase, entry.phaseRank, [])
-            bucket.rank = min(bucket.rank, entry.phaseRank)
-            bucket.dots.append(entry.dot)
-            phaseBuckets[phaseKey] = bucket
+            let row = sessions[entry.index]
+            let phase = row.swarmPhase?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let phaseKey = phase?.isEmpty == false ? phase! : "\u{0}"
+            let rank = row.swarmPhaseRank ?? .max
+            phaseBuckets[phaseKey, default: (phase, rank, [])].entries.append(entry)
+            let minimumRank = min(phaseBuckets[phaseKey]?.rank ?? .max, rank)
+            phaseBuckets[phaseKey]?.rank = minimumRank
         }
         let phases = phaseBuckets.map { key, bucket -> OpenClawChatSwarmPhase in
-            let ordered = bucket.dots.count > maxRenderedSwarmDotsPerPhase
-                ? bucket.dots.sorted { $0.status < $1.status }
-                : bucket.dots
+            var visible: [Entry] = []
+            if bucket.entries.count > maxRenderedSwarmDotsPerPhase {
+                for status in OpenClawChatSwarmDotStatus.allCases {
+                    for entry in bucket.entries where entry.status == status {
+                        visible.append(entry)
+                        if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                    }
+                    if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                }
+            } else {
+                visible = bucket.entries
+            }
+            let dots = visible.map { entry in
+                let row = sessions[entry.index]
+                let label = [row.label, row.displayName, row.derivedTitle, row.key]
+                    .compactMap(ChatPayloadDecoding.trimmedNonEmptyString)
+                    .first ?? row.key
+                return OpenClawChatSwarmDot(id: row.key, label: label, status: entry.status)
+            }
             return OpenClawChatSwarmPhase(
                 id: key,
                 title: bucket.title,
-                dots: Array(ordered.prefix(maxRenderedSwarmDotsPerPhase)),
-                hidden: max(0, ordered.count - maxRenderedSwarmDotsPerPhase))
+                dots: dots,
+                hidden: max(0, bucket.entries.count - maxRenderedSwarmDotsPerPhase))
         }.sorted { lhs, rhs in
             let leftRank = phaseBuckets[lhs.id]?.rank ?? .max
             let rightRank = phaseBuckets[rhs.id]?.rank ?? .max
@@ -179,19 +185,16 @@ func buildOpenClawChatSwarmGroups(
             }
             return lhs.id < rhs.id
         }
-        let dots = entries.map(\.dot)
         return OpenClawChatSwarmGroup(
             id: groupID,
             label: groupID.split(separator: ":").last.map(String.init) ?? groupID,
-            running: dots.count { $0.status == .running },
-            done: dots.count { $0.status == .done },
-            failed: dots.count { $0.status == .failed },
-            narrator: entries.compactMap(\.log).first { !$0.isEmpty },
+            running: entries.count { $0.status == .running },
+            done: entries.count { $0.status == .done },
+            failed: entries.count { $0.status == .failed },
+            narrator: entries.lazy.compactMap {
+                sessions[$0.index].swarmLog?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.first { !$0.isEmpty },
             phases: phases)
-    }.filter { group in
-        group.phases.contains { phase in
-            phase.dots.contains { $0.status == .queued || $0.status == .running }
-        }
     }.sorted { $0.id < $1.id }
 }
 

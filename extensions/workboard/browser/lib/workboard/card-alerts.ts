@@ -10,6 +10,7 @@ export type CardAlert = {
   timestamp: number;
   ageMs?: number;
   count?: number;
+  firstParentTitle?: string;
   repeatsSessionState?: CardSessionState;
 };
 
@@ -112,6 +113,7 @@ export function getCardAlerts(
       kind: "dependency",
       severity: "warning",
       title: dependencies.blockedParents.map((parent) => parent.title).join(", "),
+      firstParentTitle: dependencies.blockedParents.find((parent) => !parent.missing)?.title,
       timestamp: card.updatedAt,
       count: dependencies.blockedParents.length,
     });
