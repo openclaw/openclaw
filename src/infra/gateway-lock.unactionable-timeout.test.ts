@@ -49,7 +49,6 @@ async function makeCase() {
   return { env, lockDir, ...resolveGatewayLockPaths(env, lockDir) };
 }
 
-/** Same case with the default lock directory, where schema leases publish their projection. */
 async function makeDefaultLockDirCase() {
   const { env } = await makeCase();
   return { env, ...resolveGatewayLockPaths(env) };
@@ -139,8 +138,6 @@ describe("Gateway lock timeout diagnostics", () => {
   ])(
     "waits for a schema lease seen first through its default compatibility lock (releases: $releaseOnWait)",
     async ({ releaseOnWait, expectedWaits }) => {
-      // Default lock directory: the schema lease publishes gateway.state.lock there as
-      // agent-embedded/schema, and startup inspects that compatibility lock first.
       const { env, stateDir, stateLockPath } = await makeDefaultLockDirCase();
       const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
       const holder = acquireStateDatabaseSchemaLease(databasePath);
@@ -197,7 +194,6 @@ describe("Gateway lock timeout diagnostics", () => {
     const { env, stateDir, stateLockPath, configPath } = await makeDefaultLockDirCase();
     let lock: Awaited<ReturnType<typeof acquireGatewayLock>> = null;
     if (holder === "unverified schema record") {
-      // Live PID without start-time evidence: the identity check cannot verify it.
       await fs.mkdir(path.dirname(stateLockPath), { recursive: true });
       await fs.writeFile(
         stateLockPath,
