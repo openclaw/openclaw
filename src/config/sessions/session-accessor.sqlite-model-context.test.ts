@@ -37,8 +37,6 @@ import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-trans
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import * as navigationPages from "./session-model-context-pages.js";
 
-// A cold rebuild captures page receipts after reading rows; a write between the two must keep the
-// rebuild out of the cache. Armed per test, the hook commits that write just before a page receipt read.
 const receiptHook = vi.hoisted(() => ({
   beforePageReceipt: undefined as (() => void) | undefined,
 }));
@@ -306,7 +304,6 @@ const userMessage = (id: string, parentId: string | null, content: string, times
   message: { role: "user", content, timestamp },
 });
 
-// Counts navigation rows scanned by each model-context read.
 function observeNavigationScans() {
   const observed = { scanned: 0 };
   const original = navigationPages.readModelContextNavigationPages;
@@ -326,7 +323,6 @@ function observeNavigationScans() {
   return { observed, restore: () => spy.mockRestore() };
 }
 
-// A second connection that commits while a model-context read holds its snapshot.
 function openConcurrentWriter(scope: Parameters<typeof resolveSqliteTranscriptScope>[0]) {
   const resolved = resolveSqliteTranscriptScope(scope);
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
@@ -429,7 +425,6 @@ it("does not label an older SQL snapshot with a newer writer receipt", () =>
           expect(receipt()).not.toBe(before);
           return original(params);
         });
-      // The snapshot still sees a -> b; the next read must not reuse it after the rewrite.
       expect(read()).toMatchObject([{ id: "a" }, { id: "b" }]);
       expect(writes).toBe(1);
       spy.mockRestore();
@@ -453,7 +448,6 @@ it("keeps a cold rebuild out of the cache when a rewrite lands before its page r
     const read = () =>
       readSessionTranscriptModelContext(scope, undefined, { maxEvents: 10, maxBytes: 8192 });
     try {
-      // A native prompt annotation keeps navigation warm but changes the row's bytes.
       const annotated = {
         ...prompt,
         message: { ...prompt.message, __openclaw: { mirrorIdentity: "native-turn:prompt" } },
@@ -461,7 +455,6 @@ it("keeps a cold rebuild out of the cache when a rewrite lands before its page r
       receiptHook.beforePageReceipt = () => rewrite(1, prompt, annotated);
       read();
       expect(receiptHook.beforePageReceipt).toBeUndefined();
-      // Cached with the post-write receipt, the next read would trust the pre-write row bytes.
       observed.scanned = 0;
       read();
       expect(observed.scanned).toBeGreaterThan(0);

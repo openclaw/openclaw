@@ -51,7 +51,6 @@ export function writeAuthProfileJsonCell(
   if (target === "store") {
     withAuthProfileCredentialWrite(database, payload, write);
   } else if (kind === "agent") {
-    // Auth's own receipt refreshes health rows; this DML changes no session history.
     withSqliteDatabaseWriteScope(database, [], write);
   } else {
     write();
@@ -78,7 +77,6 @@ export function deleteAuthProfileJsonCell(
   if (target === "store") {
     withAuthProfileCredentialWrite(database, undefined, write);
   } else if (kind === "agent") {
-    // Auth's own receipt refreshes health rows; this DML changes no session history.
     withSqliteDatabaseWriteScope(database, [], write);
   } else {
     write();

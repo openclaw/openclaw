@@ -127,7 +127,6 @@ export function projectSessionModelContextNavigation(entry: SessionTreeEntry): S
   return projected as SessionTreeEntry;
 }
 
-/** Destructive history changes revoke navigation separately from payload-page writes. */
 export function modelContextNavigationWriteScope(sessionId: string) {
   return { sessionId, partition: "model-context-navigation" };
 }

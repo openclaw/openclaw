@@ -287,7 +287,6 @@ export function copySqliteSessionGenerationRows(params: {
   const { identities, rewriteWatermarks, trajectoryEvents, parentStreamEvents } =
     readSqliteSessionGenerationRows(params.source, params.sessionId);
   const destinationDb = getSessionKysely(params.destination.db);
-  // A copied generation may equal the previous one; replacement still revokes navigation.
   withoutSqliteDatabaseWriteScope(params.destination.db, () => {
     for (const table of tables) {
       executeSqliteQuerySync(

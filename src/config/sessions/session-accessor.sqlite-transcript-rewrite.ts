@@ -166,7 +166,6 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         : rotateTranscriptGenerationInTransaction(
             database,
             resolved.sessionId,
-            // Compared only when the generation rotates; admission-preserving rewrites skip it.
             !options.legacyTextStorage &&
               rewrites.every((row) =>
                 transcriptRewriteOnlyChangesUserMetadata(row.expectedEventJson, row.eventJson),

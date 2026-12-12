@@ -330,11 +330,6 @@ export function readSessionTranscriptContextSeed(
   return result.found ? result.value : { ...readSessionContextSeed([], seed), header: undefined };
 }
 
-/**
- * Reads the navigation write token, then starts the read snapshot. The order matters: a token read
- * after SQLite pins its view could certify rows older than it. Only event-limited reads can reuse
- * the history index, so other reads skip the receipt.
- */
 function runNavigationReadSnapshot<T>(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,

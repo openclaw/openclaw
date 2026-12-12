@@ -127,15 +127,12 @@ export function transcriptRewritePreservesProjection(
   );
 }
 
-/** Native prompt recording changes user metadata, not the conversation's structure. */
 export function transcriptRewriteOnlyChangesUserMetadata(
   beforeJson: string,
   afterJson: string,
 ): boolean {
   const before: unknown = JSON.parse(beforeJson);
   const after: unknown = JSON.parse(afterJson);
-  // Historical JSON can contain duplicate members with different SQL/JS meanings.
-  // Only canonical writer output is eligible for this narrower invalidation.
   if (JSON.stringify(before) !== beforeJson || JSON.stringify(after) !== afterJson) {
     return false;
   }

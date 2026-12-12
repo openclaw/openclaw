@@ -225,7 +225,6 @@ export function readModelContextNavigationPages(params: {
 }) {
   const { database, sessionId, generation, through, anchorId, maxEvents, readRows } = params;
   const cache = navigationCache(database);
-  // PostgreSQL retains its generation-based reuse; its snapshot receipts have a different lifetime.
   const postgres = isPostgresSqlConnection(database);
   const readIsCurrent = () =>
     postgres ||
@@ -382,7 +381,6 @@ export function readModelContextNavigationPages(params: {
     if (compacted && [...pages.values()].some((page) => page.token === undefined)) {
       return { rows, entries, anchorFound, prepared: undefined };
     }
-    // Page receipts are captured above; publish only if no write landed since the read began.
     if (!readIsCurrent()) {
       return { rows, entries, anchorFound, prepared: undefined };
     }
