@@ -160,10 +160,11 @@ test.for([
             read: vi.fn(async ({ hostId, threadId }) => ({ hostId, threadId, items: [] })),
           },
         });
+        const { pluginId, ...backend } = createClaudeMcpCliBackend();
         registry.cliBackends.push({
-          pluginId: "anthropic",
+          pluginId,
           source: "test",
-          backend: { ...createClaudeMcpCliBackend(), modelProvider: "anthropic" },
+          backend: { ...backend, modelProvider: "anthropic" },
         });
         setActivePluginRegistry(registry);
       }
@@ -254,13 +255,11 @@ test.for([
         );
         expect(dashboardTitleGenerationMocks.generate).toHaveBeenCalledOnce();
       } finally {
+        worktreeSpy.mockRestore();
         stopTitleObserver();
         releaseWorkspace.resolve();
-        worktreeSpy.mockRestore();
-        if (sessionKey) {
-          await settleWorkspaceRuns(context, storePath, sessionKey, true);
-          await removeSessionWorktree(sessionKey);
-        }
+        await settleWorkspaceRuns(context, storePath, sessionKey, true);
+        await removeSessionWorktree(sessionKey);
         setActivePluginRegistry(createEmptyPluginRegistry());
         testState.agentConfig = undefined;
       }
