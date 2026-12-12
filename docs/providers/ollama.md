@@ -44,7 +44,7 @@ job. Open the page that matches your task.
 
 ## Pull a model from the Control UI
 
-**Settings > Models** has a **Pull a model** section that asks your Ollama server (or llmman) to download a model onto that server. Pick **Ollama**, type a model such as `gemma4:e4b`, and press **Pull**. llmman is preselected unless Ollama is the only configured provider, and nothing downloads until you press the button. It follows `models.providers.ollama.baseUrl` when set, shows live progress with Cancel, and ends with a success, failure or cancelled message. With Ollama, Cancel, closing the browser and losing the Gateway connection all stop the download with the request. llmman differs: its button is **Stop watching**, and its server may keep downloading. See [Pull a model from the Control UI](/providers/llmman#pull-a-model-from-the-control-ui) for the full behavior.
+**Settings > Models** has a **Pull a model** section that asks your Ollama server (or llmman) to download a model onto that server. Pick **Ollama**, type a model such as `gemma4:e4b`, and press **Pull**. The configured provider is preselected (llmman when both or neither are configured), and nothing downloads until you press the button. It follows `models.providers.ollama.baseUrl` when set, shows live progress with Cancel, and ends with a success, failure or cancelled message. With Ollama, Cancel, closing the browser and losing the Gateway connection all stop the download with the request. llmman differs: its button is **Stop watching**, and its server may keep downloading. See [Pull a model from the Control UI](/providers/llmman#pull-a-model-from-the-control-ui) for the full behavior.
 
 ## Where each section moved
 

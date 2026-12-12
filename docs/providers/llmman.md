@@ -189,7 +189,7 @@ llmman pull qwen3.5:9b
 
 Administrators can also pull a model from **Settings > Models**, in the **Pull a model** section. The Gateway asks the llmman or Ollama server it already talks to to download the model, so the model lands on that server's storage. That is another machine when `baseUrl` points elsewhere. The browser never contacts the server itself.
 
-1. Choose the server. llmman is selected by default, or Ollama when only Ollama is a configured provider. OpenClaw does not probe which server is running.
+1. Choose the server. The configured provider is selected (llmman when both or neither are configured). OpenClaw does not probe which server is running.
 2. Type a model ref, such as `qwen3.8`, `gemma4:e4b` or `hf.co/org/model`.
 3. Press **Pull**. Nothing downloads before that.
 

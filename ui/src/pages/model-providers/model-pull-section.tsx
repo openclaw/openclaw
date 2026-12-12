@@ -1,4 +1,4 @@
-import { createEffect, createMemo, For, onSettled, Show } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
@@ -14,6 +14,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import "../../styles/model-providers.css";
 import {
+  defaultModelPullProvider,
   MODEL_PULL_PROVIDERS,
   MODEL_PULL_START_METHOD,
   modelPullCancelsServerWork,
@@ -100,14 +101,11 @@ export function createModelPullSection(gateway: ApplicationGateway) {
     /** The page's own refresh path, run after a successful pull so model lists pick it up. */
     onPulled: () => void;
     /** Provider ids the page already shows, used to pick the default server. */
-    configuredProviders?: readonly string[];
+    configuredProviders: readonly string[];
   }) {
     // The owner outlives this mount, so it reports a pull that finishes after a remount.
     onSettled(() => owner.onPulled(props.onPulled));
-    createEffect(
-      () => props.configuredProviders ?? [],
-      (configured) => owner.useConfiguredProviders(configured),
-    );
+    const selected = () => state().provider ?? defaultModelPullProvider(props.configuredProviders);
     return (
       <Show when={canPull()}>
         <SettingsSection
@@ -162,7 +160,7 @@ export function createModelPullSection(gateway: ApplicationGateway) {
             control={
               <SettingsSegmented
                 ariaLabel={t("modelProviders.pull.provider")}
-                value={state().provider}
+                value={selected()}
                 disabled={running()}
                 options={MODEL_PULL_PROVIDERS.map((provider) => ({
                   value: provider,
@@ -181,7 +179,7 @@ export function createModelPullSection(gateway: ApplicationGateway) {
                 class="model-providers__inline-form"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void owner.start();
+                  void owner.start(selected());
                 }}
               >
                 <label class="field">

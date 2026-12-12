@@ -20,15 +20,11 @@ export type ModelPullProvider = (typeof MODEL_PULL_PROVIDERS)[number];
  */
 export const modelPullCancelsServerWork = (provider: ModelPullProvider) => provider === "ollama";
 /**
- * The default is llmman, unless only Ollama is configured. Reachability is not probed: a pull to
- * an unreachable server fails visibly, and the person can pick the other server.
+ * The first configured server, else llmman. Reachability is not probed: a pull to an unreachable
+ * server fails visibly, and the person can pick the other server.
  */
-export const DEFAULT_MODEL_PULL_PROVIDER: ModelPullProvider = "llmman";
-
 export function defaultModelPullProvider(configured: readonly string[]): ModelPullProvider {
-  return configured.includes("ollama") && !configured.includes("llmman")
-    ? "ollama"
-    : DEFAULT_MODEL_PULL_PROVIDER;
+  return MODEL_PULL_PROVIDERS.find((provider) => configured.includes(provider)) ?? "llmman";
 }
 
 const MAX_NOTICES = 5;
@@ -50,7 +46,8 @@ export type ModelPullRun = {
 };
 
 export type ModelPullState = {
-  provider: ModelPullProvider;
+  /** The person's pick; null follows the configured default. */
+  provider: ModelPullProvider | null;
   model: string;
   run: ModelPullRun | null;
 };
@@ -85,7 +82,7 @@ export function modelPullOperations(gateway: ApplicationGateway): ModelPullOpera
 
 class ModelPullOperations {
   private readonly projection = observeState<ModelPullState>({
-    provider: DEFAULT_MODEL_PULL_PROVIDER,
+    provider: null,
     model: "",
     run: null,
   });
@@ -94,7 +91,6 @@ class ModelPullOperations {
   private readonly pulledListeners = new Set<() => void>();
 
   private connectionRevision: number;
-  private providerChosen = false;
 
   constructor(private readonly gateway: ApplicationGateway) {
     this.connectionRevision = gateway.connectionRevision;
@@ -110,8 +106,7 @@ class ModelPullOperations {
     const revision = this.gateway.connectionRevision;
     if (revision !== this.connectionRevision) {
       this.connectionRevision = revision;
-      this.state.provider = DEFAULT_MODEL_PULL_PROVIDER;
-      this.providerChosen = false;
+      this.state.provider = null;
       this.state.model = "";
       this.state.run = null;
     }
@@ -129,15 +124,7 @@ class ModelPullOperations {
   }
 
   setProvider(provider: ModelPullProvider) {
-    this.providerChosen = true;
     this.state.provider = provider;
-  }
-
-  /** Picks the default server from the configured providers until the person picks one. */
-  useConfiguredProviders(configured: readonly string[]) {
-    if (!this.providerChosen && !this.running) {
-      this.state.provider = defaultModelPullProvider(configured);
-    }
   }
 
   setModel(model: string) {
@@ -152,7 +139,7 @@ class ModelPullOperations {
   }
 
   /** Starts only from the explicit Pull action. Resolves when the server finishes. */
-  async start(): Promise<ModelPullRun["phase"] | undefined> {
+  async start(provider: ModelPullProvider): Promise<ModelPullRun["phase"] | undefined> {
     this.synchronize();
     const client = this.gateway.snapshot.client;
     const model = this.state.model.trim();
@@ -160,7 +147,6 @@ class ModelPullOperations {
       return undefined;
     }
     const pullId = generateUUID();
-    const { provider } = this.state;
     const current = () => {
       this.synchronize();
       const run = this.state.run;

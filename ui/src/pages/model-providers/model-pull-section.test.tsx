@@ -33,7 +33,7 @@ function connect(
   return application;
 }
 
-function mountOn(application: ReturnType<typeof connect>, configuredProviders?: string[]) {
+function mountOn(application: ReturnType<typeof connect>, configuredProviders: string[] = []) {
   const onPulled = vi.fn();
   const mounted = mountSolid(() => {
     const ModelPullSection = createModelPullSection(application.gateway);
