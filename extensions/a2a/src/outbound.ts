@@ -7,39 +7,76 @@ import {
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
-import { resolveA2aChannelAccount } from "./accounts.js";
+import { DEFAULT_ACCOUNT_ID, resolveA2aChannelAccount } from "./accounts.js";
+import { a2aPeerScope, currentReceiptGeneration, recordAcceptedSend } from "./task-receipts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 
 const A2aOutboundResponseSchema = z.object({
+  jsonrpc: z.string().optional(),
+  id: z.union([z.string(), z.number(), z.null()]).optional(),
   error: z
     .object({
       code: z.number(),
       message: z.string(),
     })
     .optional(),
-  result: z
-    .object({
-      task: z
-        .object({
-          id: z.string().optional(),
-        })
-        .optional(),
-    })
-    .optional(),
+  result: z.unknown().optional(),
 });
 
-export async function sendA2aChannelText(params: {
+const A2aTaskReferenceSchema = z.object({
+  id: z.string().optional(),
+  contextId: z.string().optional(),
+});
+const A2aSendResultSchema = z.union([
+  A2aTaskReferenceSchema.extend({ kind: z.literal("task"), id: z.string() }).transform((task) => ({
+    task,
+  })),
+  z
+    .object({ kind: z.string().optional(), task: A2aTaskReferenceSchema.optional() })
+    .refine((result) => result.kind !== "task"),
+]);
+// Rejection must still revoke a reported ID even when unrelated task fields are malformed.
+const A2aReportedTaskIdSchema = z.union([
+  z.object({ kind: z.literal("task"), id: z.string().optional() }).transform((task) => task.id),
+  z
+    .object({ task: z.object({ id: z.string().optional() }).optional() })
+    .transform((r) => r.task?.id),
+]);
+
+function revokeReportedTask(peerScope: string, result: unknown, generation: number): void {
+  const reported = A2aReportedTaskIdSchema.safeParse(result);
+  if (reported.success) {
+    recordAcceptedSend({
+      peerScope,
+      taskId: reported.data,
+      source: undefined,
+      contextId: undefined,
+      generation,
+    });
+  }
+}
+
+type A2aOutboundSendParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
   to: string;
   text: string;
   assertDirectAdapterHandoff?: () => void;
-}): Promise<{ to: string; messageId: string }> {
+  /** Host-resolved agent/session incarnation; absent for the plain outbound adapter. */
+  receiptSource?: string;
+};
+
+export function resolveA2aOutboundPeer(
+  params: Pick<A2aOutboundSendParams, "cfg" | "accountId" | "to">,
+) {
   const account = resolveA2aChannelAccount({
     cfg: params.cfg,
     accountId: params.accountId,
   });
+  if (!account.enabled || account.accountId !== DEFAULT_ACCOUNT_ID) {
+    throw new Error("A2A outbound tasks require the enabled default account");
+  }
   const peerName = params.to.replace(/^a2a:/i, "").trim();
   const peer = account.config.peers?.[peerName];
   if (!peer?.url) {
@@ -60,28 +97,40 @@ export async function sendA2aChannelText(params: {
     );
   }
 
-  const messageId = randomUUID();
-  const requestId = randomUUID();
+  return { accountId: account.accountId, peerName, peer: { ...peer, url: peer.url } };
+}
+
+export async function requestA2aPeer(
+  params: Pick<A2aOutboundSendParams, "cfg" | "accountId" | "to"> & {
+    method: "SendMessage" | "GetTask";
+    rpcParams: unknown;
+    legacyRpcParams?: unknown;
+    assertCurrent?: () => void;
+    resolvedPeer?: ReturnType<typeof resolveA2aOutboundPeer>;
+    receiptGeneration?: number;
+  },
+): Promise<{ result: unknown; correlated: boolean }> {
+  const { accountId, peerName, peer } = params.resolvedPeer ?? resolveA2aOutboundPeer(params);
+  const scope = a2aPeerScope({
+    accountId,
+    peerName,
+    url: peer.url,
+    outboundToken: peer.outboundToken,
+  });
+  const generation = params.receiptGeneration ?? currentReceiptGeneration();
   const headers: Record<string, string> = {
     "content-type": "application/json",
+    "A2A-Version": "1.0",
   };
   if (peer.outboundToken) {
     headers.authorization = `Bearer ${peer.outboundToken}`;
   }
 
-  const request = {
+  const request: { jsonrpc: string; id: string; method: string; params: unknown } = {
     jsonrpc: "2.0",
-    id: requestId,
-    method: "SendMessage",
-    params: {
-      message: {
-        messageId,
-        role: "ROLE_USER",
-        contextId: `ctx-oc-${peerName}`,
-        parts: [{ text: params.text }],
-      },
-      configuration: { returnImmediately: true },
-    },
+    id: randomUUID(),
+    method: params.method,
+    params: params.rpcParams,
   };
   const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
 
@@ -93,48 +142,93 @@ export async function sendA2aChannelText(params: {
       timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
       signal,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(peer.url),
-      auditContext: "a2a.outbound_send",
+      auditContext: params.method === "SendMessage" ? "a2a.outbound_send" : "a2a.outbound_read",
       // A redirected A2A task could be delivered to an unintended agent.
       maxRedirects: 0,
-      beforeRequest: params.assertDirectAdapterHandoff,
+      beforeRequest: params.assertCurrent,
       init: {
         method: "POST",
-        headers,
+        headers: { ...headers },
         body: JSON.stringify(request),
       },
     });
     try {
-      if (!response.ok) {
+      if (!response.ok && response.status !== 400) {
         throw new Error(
           `outbound A2A request to peer ${peerName} failed (HTTP ${response.status})`,
         );
       }
 
-      const parsed = A2aOutboundResponseSchema.safeParse(
-        await readProviderJsonResponse(response, `peer ${peerName} A2A response`, {
-          requestHeaders: headers,
-        }),
-      );
-      if (!parsed.success) {
+      const raw = await readProviderJsonResponse(response, `peer ${peerName} A2A response`, {
+        requestHeaders: headers,
+        ...(params.method === "GetTask" ? { maxBytes: 1024 * 1024 } : {}),
+      });
+      const parsed = A2aOutboundResponseSchema.safeParse(raw);
+      // A version rejection may use HTTP 400. Only a correlated JSON-RPC rejection
+      // proves the first send was not accepted, so never retry an ambiguous failure.
+      if (
+        !response.ok &&
+        !(
+          attempt === 0 &&
+          parsed.success &&
+          parsed.data.jsonrpc === "2.0" &&
+          parsed.data.id === request.id &&
+          parsed.data.error?.code === -32009 &&
+          !Object.hasOwn(parsed.data, "result")
+        )
+      ) {
+        if (params.method === "SendMessage") {
+          const envelope = z.object({ result: z.unknown().optional() }).safeParse(raw);
+          if (envelope.success) {
+            revokeReportedTask(scope, envelope.data.result, generation);
+          }
+        }
+        throw new Error(
+          `outbound A2A request to peer ${peerName} failed (HTTP ${response.status})`,
+        );
+      }
+      if (!parsed.success || (parsed.data.error && Object.hasOwn(parsed.data, "result"))) {
+        const envelope = z.object({ result: z.unknown().optional() }).safeParse(raw);
+        if (params.method === "SendMessage" && envelope.success) {
+          revokeReportedTask(scope, envelope.data.result, generation);
+        }
         throw new Error(`peer ${peerName} returned an invalid A2A JSON-RPC response`);
       }
 
+      const correlated = parsed.data.jsonrpc === "2.0" && parsed.data.id === request.id;
+      if (
+        params.method === "SendMessage" &&
+        parsed.data.id !== undefined &&
+        parsed.data.id !== request.id
+      ) {
+        revokeReportedTask(scope, parsed.data.result, generation);
+        throw new Error(`peer ${peerName} returned an A2A response with a mismatched request ID`);
+      }
+      if (params.method === "GetTask" && !correlated) {
+        throw new Error(`peer ${peerName} returned an uncorrelated A2A JSON-RPC response`);
+      }
+
       if (parsed.data.error) {
-        if (attempt === 0 && parsed.data.error.code === -32601) {
-          // Hermes-generation A2A 0.3 peers only expose the shipped dotted method.
-          request.method = "message/send";
+        if (attempt === 0 && [-32601, -32009].includes(parsed.data.error.code) && correlated) {
+          // A2A 0.3 peers expose slash-style compatibility methods.
+          request.method = params.method === "SendMessage" ? "message/send" : "tasks/get";
+          headers["A2A-Version"] = "0.3";
+          request.params = params.legacyRpcParams ?? params.rpcParams;
+          if (params.method === "SendMessage") {
+            request.id = randomUUID();
+          }
           continue;
         }
         throw new Error(
-          `outbound A2A request to peer ${peerName} failed: ${parsed.data.error.message}`,
+          `outbound A2A request to peer ${peerName} failed: ${params.method === "GetTask" ? `JSON-RPC error ${parsed.data.error.code}` : parsed.data.error.message}`,
         );
       }
 
-      if (!parsed.data.result) {
+      if (!Object.hasOwn(parsed.data, "result")) {
         throw new Error(`peer ${peerName} returned an A2A response without a result`);
       }
 
-      return { to: params.to, messageId: parsed.data.result.task?.id ?? messageId };
+      return { result: parsed.data.result, correlated };
     } finally {
       // Each attempt owns its guard lease, including before the compatibility retry.
       await release();
@@ -142,4 +236,81 @@ export async function sendA2aChannelText(params: {
   }
 
   throw new Error(`outbound A2A request to peer ${peerName} exhausted its compatibility retry`);
+}
+
+export async function sendA2aChannelText(params: A2aOutboundSendParams): Promise<{
+  to: string;
+  messageId: string;
+  taskId?: string;
+  reportedTaskId?: string;
+  contextId: string;
+  readAvailable: boolean;
+}> {
+  const messageId = randomUUID();
+  const resolvedPeer = resolveA2aOutboundPeer(params);
+  const { accountId, peerName, peer } = resolvedPeer;
+  const contextId = `ctx-oc-${peerName}`;
+  const generation = currentReceiptGeneration();
+  const response = await requestA2aPeer({
+    ...params,
+    method: "SendMessage",
+    rpcParams: {
+      message: { messageId, role: "ROLE_USER", contextId, parts: [{ text: params.text }] },
+      configuration: { returnImmediately: true },
+    },
+    legacyRpcParams: {
+      message: {
+        messageId,
+        kind: "message",
+        role: "user",
+        contextId,
+        parts: [{ kind: "text", text: params.text }],
+      },
+      configuration: { blocking: false },
+    },
+    resolvedPeer,
+    receiptGeneration: generation,
+    assertCurrent: params.assertDirectAdapterHandoff,
+  });
+  const result = A2aSendResultSchema.safeParse(response.result);
+  if (!result.success) {
+    revokeReportedTask(
+      a2aPeerScope({ accountId, peerName, url: peer.url, outboundToken: peer.outboundToken }),
+      response.result,
+      generation,
+    );
+    throw new Error("peer returned an invalid A2A SendMessage result");
+  }
+  // Preserve legacy send receipts, but only a correlated response can grant task reads.
+  const taskId = response.correlated ? result.data.task?.id : undefined;
+  // Settle every accepted send exactly once in the operation that owns peer resolution.
+  // Uncorrelated or receiptless sends can revoke an old receipt, but cannot grant one.
+  const readAvailable = recordAcceptedSend({
+    peerScope: a2aPeerScope({
+      accountId,
+      peerName,
+      url: peer.url,
+      outboundToken: peer.outboundToken,
+    }),
+    taskId: result.data.task?.id,
+    source: response.correlated ? params.receiptSource : undefined,
+    contextId: result.data.task?.contextId ?? contextId,
+    generation,
+  });
+  const reportedTaskId = result.data.task?.id;
+  const normalizedTaskId = reportedTaskId?.trim().toLowerCase();
+  const deliveryId =
+    reportedTaskId &&
+    normalizedTaskId &&
+    !["unknown", "skipped", "suppressed"].includes(normalizedTaskId)
+      ? reportedTaskId
+      : messageId;
+  return {
+    to: params.to,
+    messageId: deliveryId,
+    taskId,
+    reportedTaskId,
+    contextId: result.data.task?.contextId ?? contextId,
+    readAvailable,
+  };
 }

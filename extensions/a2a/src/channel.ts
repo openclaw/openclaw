@@ -36,6 +36,7 @@ import {
 import { DEFAULT_ACCOUNT_ID } from "./accounts.js";
 import { A2A_CHANNEL_ID, a2aChannelSetupPlugin } from "./channel-base.js";
 import { dispatchA2aInbound } from "./inbound.js";
+import { a2aMessageActions } from "./message-actions.js";
 import { sendA2aChannelText } from "./outbound.js";
 import {
   A2aProtocolError,
@@ -47,6 +48,7 @@ import {
 } from "./protocol.js";
 import { filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
+import { clearA2aTaskReadReceipts } from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
@@ -247,6 +249,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         },
       }),
     }),
+    actions: a2aMessageActions,
     gateway: {
       startAccount: async (ctx) => {
         const { account } = ctx;
@@ -597,6 +600,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           await waitUntilAbort(ctx.abortSignal);
         } finally {
+          clearA2aTaskReadReceipts();
           // Stop admission before releasing blocked responses; otherwise shutdown can
           // admit a task after its lifecycle-owned waiters and timers were cleared.
           for (const unregister of unregisterRoutes.toReversed()) {

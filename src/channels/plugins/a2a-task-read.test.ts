@@ -1,0 +1,456 @@
+import { createServer } from "node:http";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { runMessageAction } from "../../infra/outbound/message-action-runner.js";
+import { revokePluginRecord } from "../../plugins/registry-lifecycle.js";
+import { createPluginRegistry } from "../../plugins/registry.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import type { PluginRuntime } from "../../plugins/runtime/types.js";
+import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
+import { mockPinnedHostnameResolution } from "../../test-helpers/ssrf.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { dispatchChannelMessageAction } from "./message-action-dispatch.js";
+import type { ChannelMessageActionContext, ChannelPlugin } from "./types.public.js";
+
+function requestBodyText(body: unknown): string {
+  if (typeof body !== "string") {
+    throw new Error("expected the request body to be a JSON string");
+  }
+  return body;
+}
+
+const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: ChannelPlugin }>({
+  pluginId: "a2a",
+  artifactBasename: "api.js",
+});
+let fixtureId = 0;
+
+afterEach(() => {
+  resetPluginRuntimeStateForTest();
+  vi.restoreAllMocks();
+});
+
+function fixture(taskIdOverride?: string) {
+  mockPinnedHostnameResolution();
+  const sequence = ++fixtureId;
+  const taskId = taskIdOverride ?? `host-task-${sequence}`;
+  const owner = createPluginRegistry({
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    runtime: {} as PluginRuntime,
+    activateGlobalSideEffects: false,
+  });
+  const record = createPluginRecord({ id: "a2a", origin: "bundled" });
+  owner.registry.plugins.push(record);
+  owner
+    .createApi(record, { config: {}, registrationMode: "full" })
+    .registerChannel({ plugin: a2aChannelPlugin });
+  setActivePluginRegistry(owner.registry);
+  let contextId = `fixture-context-${sequence}`;
+  let state = "TASK_STATE_WORKING";
+  const methods: string[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    const rpc = JSON.parse(requestBodyText(init?.body)) as {
+      id: string;
+      method: string;
+      params: { message?: { contextId: string }; id?: string };
+    };
+    methods.push(rpc.method);
+    if (rpc.params.message) {
+      contextId = rpc.params.message.contextId;
+    }
+    const task = {
+      id: taskId,
+      contextId,
+      status: { state },
+      artifacts:
+        state === "TASK_STATE_COMPLETED"
+          ? [{ parts: [{ text: `Synthetic answer ${sequence}` }] }]
+          : [],
+    };
+    return new Response(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        result: rpc.method === "SendMessage" ? { task } : task,
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+  });
+  const context: ChannelMessageActionContext = {
+    channel: "a2a",
+    action: "send",
+    params: { to: "peer", message: "Synthetic request" },
+    cfg: {
+      channels: {
+        a2a: {
+          enabled: true,
+          peers: {
+            peer: {
+              token: "fixture-inbound",
+              outboundToken: "fixture-outbound",
+              url: "https://peer.example.test/a2a/v1",
+            },
+            other: {
+              token: "fixture-other-inbound",
+              outboundToken: "fixture-outbound",
+              url: "https://peer.example.test/a2a/v1",
+            },
+          },
+        },
+      },
+    },
+    accountId: "default",
+    requesterAccountId: "telegram-default",
+    requesterSenderId: "fixture-human",
+    agentId: "main",
+    sessionKey: `agent:main:telegram:group:fixture-${sequence}`,
+    sessionId: `fixture-session-${sequence}`,
+    conversationReadOrigin: "delegated",
+    toolContext: { currentChannelProvider: "telegram", currentChannelId: "fixture-human-chat" },
+    assertDirectAdapterHandoff: () => undefined,
+  };
+  const readContext: ChannelMessageActionContext = {
+    ...context,
+    action: "read",
+    params: { to: "peer", messageId: taskId },
+  };
+  return {
+    context,
+    readContext,
+    record,
+    registry: owner.registry,
+    fetch,
+    methods,
+    complete: () => {
+      state = "TASK_STATE_COMPLETED";
+    },
+  };
+}
+
+describe("A2A task reads through real host action admission", () => {
+  it.each(["v1", "legacy"] as const)(
+    "uses a %s HTTP peer and rejects task-ID reassignment before read I/O",
+    async (protocol) => {
+      const f = fixture();
+      vi.restoreAllMocks();
+      const taskId = f.readContext.params.messageId;
+      const requests: { method: string; version: string | undefined; historyLength?: number }[] =
+        [];
+      let contextId = "";
+      const peer = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.from(chunk));
+        }
+        const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id: string;
+          method: string;
+          params: {
+            message?: {
+              kind?: string;
+              contextId: string;
+              role: string;
+              parts: { kind?: string }[];
+            };
+            historyLength?: number;
+          };
+        };
+        const versionHeader = req.headers["a2a-version"];
+        const version = typeof versionHeader === "string" ? versionHeader : undefined;
+        requests.push({ method: rpc.method, version, historyLength: rpc.params.historyLength });
+        if (protocol === "legacy" && version === "1.0") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              error: { code: -32601, message: "Method not found" },
+            }),
+          );
+          return;
+        }
+        const expectedVersion = protocol === "legacy" ? "0.3" : "1.0";
+        const expectedSend = protocol === "legacy" ? "message/send" : "SendMessage";
+        const expectedRead = protocol === "legacy" ? "tasks/get" : "GetTask";
+        if (
+          version !== expectedVersion ||
+          ![expectedSend, expectedRead].includes(rpc.method) ||
+          (protocol === "legacy" &&
+            rpc.params.message &&
+            (rpc.params.message.kind !== "message" ||
+              rpc.params.message.role !== "user" ||
+              rpc.params.message.parts[0]?.kind !== "text"))
+        ) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              error: { code: -32602, message: "Invalid wire contract" },
+            }),
+          );
+          return;
+        }
+        contextId = rpc.params.message?.contextId ?? contextId;
+        const task = {
+          id: taskId,
+          contextId,
+          status: { state: protocol === "legacy" ? "completed" : "TASK_STATE_COMPLETED" },
+          artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
+          ...(rpc.method === expectedRead && rpc.params.historyLength !== 0
+            ? { history: "h".repeat(1024 * 1024 + 1) }
+            : {}),
+        };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result:
+              rpc.method === expectedSend
+                ? protocol === "v1"
+                  ? { task }
+                  : { ...task, kind: "task" }
+                : task,
+          }),
+        );
+      });
+      await new Promise<void>((resolve, reject) => {
+        peer.once("error", reject);
+        peer.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const address = peer.address();
+        if (!address || typeof address === "string") {
+          throw new Error("HTTP peer did not bind a TCP port");
+        }
+        const cfg = {
+          channels: {
+            a2a: {
+              enabled: true,
+              peers: {
+                peer: { token: "fixture-inbound", url: `http://127.0.0.1:${address.port}/a2a` },
+              },
+            },
+          },
+        };
+        const send = { ...f.context, cfg };
+        const read = { ...f.readContext, cfg };
+        await expect(dispatchChannelMessageAction(send)).resolves.toMatchObject({
+          details: { readAvailable: true },
+        });
+        await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
+          details: { terminal: true, text: "Synthetic HTTP answer" },
+        });
+        await expect(
+          dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
+        ).rejects.toThrow("exact agent/session");
+        const expected =
+          protocol === "v1"
+            ? ["SendMessage", "GetTask"]
+            : ["SendMessage", "message/send", "GetTask", "tasks/get"];
+        expect(requests.map((request) => request.method)).toEqual(expected);
+        expect(
+          requests
+            .filter((request) => request.method === "GetTask" || request.method === "tasks/get")
+            .every((request) => request.historyLength === 0),
+        ).toBe(true);
+        await expect(
+          dispatchChannelMessageAction({ ...send, sessionKey: "agent:main:other" }),
+        ).resolves.toMatchObject({ details: { readAvailable: false } });
+        await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
+        expect(requests.map((request) => request.method)).toEqual([
+          ...expected,
+          ...(protocol === "v1" ? ["SendMessage"] : ["SendMessage", "message/send"]),
+        ]);
+      } finally {
+        peer.closeAllConnections();
+        await new Promise<void>((resolve, reject) => {
+          peer.close((error) => {
+            if (error) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+        });
+      }
+    },
+  );
+
+  it.each(["peer-task", "", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
+    "settles an accepted send with task ID %j when the caller closes after peer acceptance",
+    async (taskId) => {
+      const f = fixture(taskId);
+      let callerOpen = true;
+      const original = f.fetch.getMockImplementation()!;
+      f.fetch.mockImplementationOnce(async (...args) => {
+        const response = await original(...args);
+        callerOpen = false;
+        return response;
+      });
+
+      const result = await runMessageAction({
+        cfg: f.context.cfg,
+        action: "send",
+        params: { channel: "a2a", target: "peer", message: "Synthetic request" },
+        agentId: f.context.agentId ?? undefined,
+        sessionKey: f.context.sessionKey ?? undefined,
+        sessionId: f.context.sessionId ?? undefined,
+        defaultAccountId: "default",
+        gatewayOwnedDelivery: true,
+        skipQueue: true,
+        messageActionAuthorization: {
+          requesterAccountId: f.context.requesterAccountId ?? undefined,
+          toolContext: f.context.toolContext,
+        },
+        assertDirectAdapterHandoff: () => {
+          if (!callerOpen) {
+            throw new Error("synthetic caller closed");
+          }
+        },
+      });
+
+      expect(result).toMatchObject({
+        kind: "send",
+        handledBy: "plugin",
+        payload: { ok: true, taskId, readAvailable: taskId.length > 0 },
+      });
+      if (result.kind !== "send") {
+        throw new Error("expected a send result");
+      }
+      const payload = result.payload as { messageId: string; taskId: string };
+      const request = JSON.parse(requestBodyText(f.fetch.mock.calls[0]?.[1]?.body)) as {
+        params: { message: { messageId: string } };
+      };
+      expect(payload.messageId).toBe(
+        taskId === "peer-task" ? taskId : request.params.message.messageId,
+      );
+      expect(f.methods).toEqual(["SendMessage"]);
+    },
+  );
+
+  it("allows the originating cross-channel session, not a guessed task ID in another session", async () => {
+    const f = fixture();
+    await expect(dispatchChannelMessageAction(f.context)).resolves.toMatchObject({
+      details: { readAvailable: true },
+    });
+    await expect(dispatchChannelMessageAction(f.readContext)).resolves.toMatchObject({
+      details: { state: "working", terminal: false },
+    });
+    f.complete();
+    await expect(dispatchChannelMessageAction(f.readContext)).resolves.toMatchObject({
+      details: {
+        state: "completed",
+        terminal: true,
+        text: expect.stringContaining("Synthetic answer"),
+      },
+    });
+    await expect(
+      dispatchChannelMessageAction({
+        ...f.readContext,
+        sessionKey: "agent:main:other",
+        params: {
+          ...f.readContext.params,
+          sessionKey: f.context.sessionKey,
+          sessionId: f.context.sessionId,
+          conversationReadOrigin: "direct-operator",
+        },
+      }),
+    ).rejects.toThrow("exact agent/session");
+    expect(f.methods).toEqual(["SendMessage", "GetTask", "GetTask"]);
+  });
+
+  it.each([
+    { sessionKey: "agent:main:telegram:group:other" },
+    { sessionId: "another-incarnation" },
+    { agentId: "another-agent" },
+    { accountId: "another-account" },
+    { params: { to: "other" } },
+  ])("denies another source or configured peer through host admission: %j", async (overrides) => {
+    const f = fixture();
+    await dispatchChannelMessageAction(f.context);
+    f.fetch.mockClear();
+    await expect(
+      dispatchChannelMessageAction({
+        ...f.readContext,
+        ...overrides,
+        params: { ...f.readContext.params, ...overrides.params },
+      }),
+    ).rejects.toThrow(/exact agent\/session|default account/);
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a read after the admitting plugin is revoked while provider I/O is pending", async () => {
+    const f = fixture();
+    await dispatchChannelMessageAction(f.context);
+    const started = createDeferred();
+    const release = createDeferred();
+    const original = f.fetch.getMockImplementation()!;
+    f.fetch.mockImplementationOnce(async (...args) => {
+      started.resolve(undefined);
+      await release.promise;
+      return await original(...args);
+    });
+    const read = dispatchChannelMessageAction(f.readContext);
+    await awaitGateBeforeSettlement(started.promise, read, "read settled before provider I/O");
+    revokePluginRecord(f.registry, f.record);
+    release.resolve(undefined);
+    await expect(read).rejects.toThrow(
+      "Plugin a2a was reloaded during the read. Retry the action.",
+    );
+  });
+
+  it("keeps a timed-out read on the original task without sending another message", async () => {
+    const f = fixture();
+    await dispatchChannelMessageAction(f.context);
+    f.fetch.mockRejectedValueOnce(new DOMException("Synthetic read timeout", "TimeoutError"));
+    await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
+      "Synthetic read timeout",
+    );
+    f.complete();
+    await expect(dispatchChannelMessageAction(f.readContext)).resolves.toMatchObject({
+      details: {
+        state: "completed",
+        terminal: true,
+        text: expect.stringContaining("Synthetic answer"),
+      },
+    });
+    const requests = f.fetch.mock.calls.map(
+      ([, init]) =>
+        JSON.parse(requestBodyText(init?.body)) as {
+          method: string;
+          params: { id?: string };
+        },
+    );
+    expect(requests.map((rpc) => rpc.method)).toEqual(["SendMessage", "GetTask", "GetTask"]);
+    expect(requests[1]!.params.id).toBe(requests[2]!.params.id);
+  });
+
+  it("rejects an unknown peer or task before any I/O without falling back to send", async () => {
+    const f = fixture();
+    await dispatchChannelMessageAction(f.context);
+    f.fetch.mockClear();
+    for (const params of [
+      { to: "unknown-peer", messageId: f.readContext.params.messageId },
+      { to: "peer", messageId: "unknown-task" },
+    ]) {
+      await expect(dispatchChannelMessageAction({ ...f.readContext, params })).rejects.toThrow();
+    }
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
+  it("permits explicit host-attested operator reconciliation without a sender receipt", async () => {
+    const f = fixture();
+    // The operator's host context, not a params field, supplies this authority.
+    await expect(
+      dispatchChannelMessageAction({
+        ...f.readContext,
+        conversationReadOrigin: "direct-operator",
+        sessionKey: undefined,
+        sessionId: undefined,
+      }),
+    ).resolves.toMatchObject({ details: { state: "working" } });
+    expect(f.methods).toEqual(["GetTask"]);
+  });
+});
