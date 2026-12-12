@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -442,7 +443,12 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(recalledFile, malformed);
     await fs.writeFile(olderFile, malformed);
     await fs.mkdir(path.join(sweep.workspaceDir, directoryPath));
-    await fs.mkdir(path.join(sweep.workspaceDir, aliasPath));
+    const rootAlias = path.join(sweep.workspaceDir, aliasPath);
+    if (process.platform === "win32") {
+      await fs.mkdir(rootAlias);
+    } else {
+      execFileSync("mkfifo", [rootAlias], { timeout: 5_000 });
+    }
     await fs.writeFile(aliasFile, malformed);
     await fs.writeFile(path.join(sweep.workspaceDir, "memory", "2026-04-03.md"), `- ${FRAGMENT}\n`);
     const outcome = await sweep.run("cron");
@@ -498,7 +504,7 @@ describe("dreaming sweep diary publication", () => {
     await fs.writeFile(today, "# Repaired daily note\n");
     await fs.writeFile(recalledFile, `${repaired}\n`);
     await fs.writeFile(olderFile, `${olderText}\n`);
-    await fs.rm(path.join(sweep.workspaceDir, aliasPath), { recursive: true });
+    await fs.rm(rootAlias, { recursive: true });
     await fs.writeFile(aliasFile, `${aliasText}\n`);
     expectHandled(await sweep.run("cron"));
     expect(await fs.readFile(memoryPath, "utf8")).toContain(repaired);

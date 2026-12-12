@@ -21,7 +21,7 @@ import {
   prepareRemDreaming,
 } from "./dreaming-phases.js";
 import { formatErrorMessage } from "./dreaming-shared.js";
-import { readWorkspaceText } from "./memory-workspace-files.js";
+import { inspectWorkspaceFile, readWorkspaceText } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { resolveAdmissionPolicy } from "./session-ingestion.js";
 import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
@@ -81,12 +81,15 @@ export function createDreamingSourceFiles(
           return false;
         }
         try {
+          if (!(await inspectWorkspaceFile(params.workspaceDir, sourcePath)).isFile()) {
+            continue;
+          }
           if ((await readText(sourcePath)) !== undefined) {
             return false;
           }
         } catch (error) {
           const code = extractErrorCode(error);
-          if (code === "EISDIR" || code === "ENOTDIR") {
+          if (code === "ENOENT" || code === "EISDIR" || code === "ENOTDIR") {
             continue;
           }
           if (code === "EACCES" || code === "EPERM") {
