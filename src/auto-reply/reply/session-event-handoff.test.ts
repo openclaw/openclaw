@@ -64,10 +64,8 @@ import {
 } from "./session-event-handoff.js";
 import { prepareSessionEventTargetForHost as prepareTarget } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
-// These cases stop before turn admission. Unexpected dispatch is a failure,
-// never a synthetic adoption/settlement supplied by the fixture.
 const dispatch = vi.hoisted(() =>
-  vi.fn(() => {
+  vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
     throw new Error("Unexpected reply dispatch for a retired event target");
   }),
 );
@@ -206,6 +204,21 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it.for(["busy", "aborted"] as const)(
+    "reports a final dispatch refusal before event execution (%s)",
+    async (refusal, { receiptState: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const dispatchResult = {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+        sessionEventFinalDispatchRefusal: refusal,
+      };
+      dispatch.mockResolvedValueOnce(dispatchResult);
+      const receipt = enqueueCompletion(target);
+      await expectStopped(receipt, "failed", `Final reply dispatch was ${refusal}`);
+    },
+  );
+
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },
   }) => {
