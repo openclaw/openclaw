@@ -685,7 +685,7 @@ export async function deliverOutboundPayloadsCore(
           const parts = receipt?.parts;
           if (
             !mediaResults &&
-            parts?.length &&
+            parts?.[0] &&
             parts.length <= payloadSummary.mediaUrls.length &&
             (!permanent ||
               (attemptedMediaCount !== undefined &&
