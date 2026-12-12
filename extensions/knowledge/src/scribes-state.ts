@@ -230,6 +230,7 @@ type ScribeHistory = {
 function memoryImportState(
   session: ScribeSession,
   history: ScribeHistory | undefined,
+  current: ScribeResult | undefined,
 ): Pick<ScribeSnapshot, "status" | "importRunId"> | undefined {
   const key = setupIdempotencyKey("memory", session.key, "");
   const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
@@ -255,6 +256,14 @@ function memoryImportState(
   }
   if (session.status === "killed" && session.lastRunId?.startsWith(key)) {
     return { status: "stopped" };
+  }
+  if (
+    !current &&
+    session.status === "done" &&
+    session.lastRunId &&
+    !session.lastRunId.startsWith(key)
+  ) {
+    return { status: "available" };
   }
   return undefined;
 }
@@ -510,7 +519,7 @@ export async function loadScribes(
       }
       const memory =
         scribe.id === "memory" && session && !session.archived && !job
-          ? memoryImportState(session, chat)
+          ? memoryImportState(session, chat, current)
           : undefined;
       const snapshot: ScribeSnapshot = {
         scribe,

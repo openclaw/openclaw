@@ -578,10 +578,13 @@ function detail(
     actions.append(turnOff);
   }
   const importing = status === "importing" || status === "waiting";
+  const retryImport =
+    status === "stopped" ||
+    (scribe.id === "memory" && status === "available" && session?.status === "done");
   if (!job && status !== "starting" && !importing) {
     const again = button(
       t(
-        status === "failing" || status === "stopped"
+        status === "failing" || retryImport
           ? "knowledge.scribes.startAgain"
           : `knowledge.scribes.catalog.${scribe.id}.start`,
       ),
@@ -743,12 +746,11 @@ function detail(
   const runId = snapshot.importRunId;
   if (session && runId) {
     const stop = control(t("knowledge.scribes.stop"), () =>
-      host.request("chat.abort", {
-        agentId,
-        sessionKey: session.key,
-        runId,
-        userInitiated: true,
-      }),
+      host
+        .request("chat.abort", { agentId, sessionKey: session.key, runId, userInitiated: true })
+        .catch(() => {
+          throw new ScribeActionError(t("knowledge.scribes.stopFailed"));
+        }),
     );
     if (status === "waiting") {
       const notice = el("div", undefined, "knowledge-notice scribe-update");
@@ -760,7 +762,7 @@ function detail(
       actions.append(stop);
     }
   }
-  if (snapshot.result || (!importing && status !== "stopped")) {
+  if (snapshot.result || (!importing && !retryImport)) {
     root.append(
       renderScribeRunHistory(snapshot, runs, host.basePath, runHistoryFailed, ui.errorText),
     );

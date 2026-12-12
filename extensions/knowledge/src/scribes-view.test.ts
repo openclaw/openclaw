@@ -905,6 +905,15 @@ it("stops only the waiting Memory import from its notice", async () => {
   const followUp = await render();
   expect(followUp.textContent).not.toContain("Waiting for a reply");
   expect(buttonNamed(followUp, "Stop")).toBeUndefined();
+  Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
+  messages.push({ role: "assistant", content: "OK" });
+  const finished = await render();
+  expect(finished.querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(buttonNamed(finished, "Start again…").disabled).toBe(false);
+  messages.push(statusLine("failed", "Store was not writable."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  messages.push(statusLine("done", "One file read."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {
