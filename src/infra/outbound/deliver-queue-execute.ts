@@ -165,19 +165,21 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     await runOutboundDeliveryCommitHooks(deliveredResults);
   };
   const auditBatch = () => ({ payloadCount, results: deliveredResults, payloadOutcomes });
-  let confirmedBatch: ReturnType<typeof resolveConfirmedDeliveryEvidence> = undefined;
-  let batchDecided = false;
+  const batchDecision: {
+    decided: boolean;
+    proof: ReturnType<typeof resolveConfirmedDeliveryEvidence>;
+  } = { decided: false, proof: undefined };
   const decideDeliveryBatch = (settled = false): void => {
     if (
-      batchDecided ||
+      batchDecision.decided ||
       (params.onDeliveryBatch === undefined && !(queueOwner && params.cronRunReceipt)) ||
       (!settled && payloadOutcomes.length < payloadCount)
     ) {
       return;
     }
-    batchDecided = true;
-    confirmedBatch = resolveConfirmedDeliveryEvidence(auditBatch(), params);
-    params.onDeliveryBatch?.(Boolean(confirmedBatch));
+    batchDecision.decided = true;
+    batchDecision.proof = resolveConfirmedDeliveryEvidence(auditBatch(), params);
+    params.onDeliveryBatch?.(Boolean(batchDecision.proof));
   };
   const failedTerminals = (failureStage: AuditMessageFailureStage) =>
     failedOutboundAuditTerminals({ ...auditBatch(), failureStage });
@@ -394,7 +396,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       (payloadOutcomes.some(hasMissingDeliveryIdentity) ||
         ((params.cronRunReceipt !== undefined || params.onDeliveryBatch !== undefined) &&
           failedOutcomes.length === 0 &&
-          !confirmedBatch))
+          !batchDecision.proof))
     ) {
       const error = "platform send returned no delivery identity for part of the delivery batch";
       await failAfterPlatformSend(queueOwner, error);
@@ -480,8 +482,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               .ack(
                 results.length === 0 && typeof params.completionRetention === "object"
                   ? { suppressCompletionReceipt: true }
-                  : params.cronRunReceipt && confirmedBatch
-                    ? { confirmedDelivery: { ...confirmedBatch, directDelivery: true } }
+                  : params.cronRunReceipt && batchDecision.proof
+                    ? { confirmedDelivery: { ...batchDecision.proof, directDelivery: true } }
                     : undefined,
               )
               .then(() => true)
