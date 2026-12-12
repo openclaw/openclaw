@@ -1,3 +1,4 @@
+import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { JSDOM } from "jsdom";
@@ -103,7 +104,6 @@ const transcriptEvent = (
 });
 
 function installRosterDom() {
-  // Retain Node's typed-array realm for SQLite RPC while UI owners register their elements.
   const dom = new JSDOM("<body></body>", { url: "http://localhost", pretendToBeVisual: true });
   for (const name of [
     "window",
@@ -199,7 +199,7 @@ test.each([
     });
     const received = collectSessionRowFrames(ws);
     ws.on("message", (data) => {
-      const frame: EventFrame = JSON.parse(data.toString());
+      const frame: EventFrame = JSON.parse(rawDataToString(data));
       if (frame.event === "sessions.changed" || frame.event === "session.message") {
         decoder.dispatch(frame, gateway.emitEvent);
       }
