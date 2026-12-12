@@ -1513,7 +1513,7 @@ describe("runReplyAgent active steering", () => {
     const entry = { sender: "Ada", body: "Thursday" };
     followupRun.currentInboundContext = { text: entry.body };
     bindQueuedGroupHistory(followupRun, {
-      owner: Symbol(),
+      owner: Symbol("group-history"),
       key: "group",
       includesSender: () => true,
       ownBlock: entry.body,
