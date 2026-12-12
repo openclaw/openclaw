@@ -66,6 +66,7 @@ import {
   UpdateStateSchemaVersionsSchema,
   type UpdateStateSchemaVersion,
 } from "./update-candidate-state.versions.js";
+import { rebaseUpdateCandidateSubagentParents } from "./update-candidate-subagent-parents.worker.js";
 
 export {
   readUpdateDatabaseGenerationsIsolated,
@@ -703,6 +704,12 @@ export async function snapshotUpdateCandidateState(
               .where("path", "=", stored),
           );
         }
+        rebaseUpdateCandidateSubagentParents(db, {
+          files,
+          admittedDatabases,
+          sourceRoot,
+          targetPath,
+        });
       },
     });
     progress.complete((await fs.stat(target)).size);
