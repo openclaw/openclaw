@@ -8,7 +8,18 @@ import {
 
 const connectMock = vi.spyOn(net, "connect");
 
-function makeLocalPreflightParams(provider: "ollama" | "vllm", baseUrl?: string) {
+const providerLookupMock = vi.hoisted(() => ({
+  resolveProviderRuntimePlugin:
+    vi.fn<
+      (params: { provider: string }) => { id: string; createStreamFn?: () => unknown } | undefined
+    >(),
+}));
+vi.mock("../../plugins/provider-hook-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveProviderRuntimePlugin: providerLookupMock.resolveProviderRuntimePlugin,
+}));
+
+function makeLocalPreflightParams(provider: "ollama" | "vllm" | "apple-fm", baseUrl?: string) {
   return {
     cfg: {
       models: {
@@ -45,6 +56,8 @@ function mockUnavailableEndpoint(error: Error) {
 describe("preflightCronModelProvider", () => {
   beforeEach(() => {
     connectMock.mockReset();
+    providerLookupMock.resolveProviderRuntimePlugin.mockReset();
+    providerLookupMock.resolveProviderRuntimePlugin.mockReturnValue(undefined);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
     resetCronModelProviderPreflightCacheForTest();
@@ -97,6 +110,28 @@ describe("preflightCronModelProvider", () => {
       expect(connectMock).toHaveBeenCalledOnce();
     },
   );
+
+  it("bypasses the HTTP probe and its cached failure only for active native Apple FM", async () => {
+    mockUnavailableEndpoint(new Error("ECONNREFUSED"));
+    const params = makeLocalPreflightParams("apple-fm", "http://127.0.0.1");
+    expect(await preflightCronModelProvider(params)).toMatchObject({ status: "unavailable" });
+    expect(connectMock).toHaveBeenCalledOnce();
+
+    providerLookupMock.resolveProviderRuntimePlugin.mockReturnValue({
+      id: "apple-fm",
+      createStreamFn: () => undefined,
+    });
+    expect(await preflightCronModelProvider(params)).toEqual({ status: "available" });
+    expect(providerLookupMock.resolveProviderRuntimePlugin).toHaveBeenCalledWith({
+      provider: "apple-fm",
+      config: params.cfg,
+    });
+    expect(connectMock).toHaveBeenCalledOnce();
+
+    const http = makeLocalPreflightParams("vllm", "http://127.0.0.1");
+    expect(await preflightCronModelProvider(http)).toMatchObject({ status: "unavailable" });
+    expect(connectMock).toHaveBeenCalledOnce();
+  });
 
   it.each(["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.0.222", "[::1]", "[::ffff:7f00:1]"])(
     "checks local endpoint host %s without retaining its socket or timer",
