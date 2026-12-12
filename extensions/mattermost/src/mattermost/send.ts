@@ -233,7 +233,10 @@ export async function sendMessageMattermost(
       client.assertRequestCurrent?.();
       uploadError = err instanceof Error ? err : new Error(String(err));
       // An unchecked URL fallback would bypass an explicit operator media cap.
-      if (opts.requireMediaUpload || mediaLimit.source !== "platform") {
+      if (
+        opts.requireMediaUpload ||
+        (mediaLimit.source !== "platform" && mediaLimit.source !== "default")
+      ) {
         throw new Error(`Mattermost media upload failed: ${uploadError.message}`, {
           cause: err,
         });

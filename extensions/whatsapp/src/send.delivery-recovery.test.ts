@@ -15,6 +15,7 @@ import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testi
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { whatsappChannelOutbound as outbound, whatsappMessageAdapter } from "./channel-outbound.js";
+import { whatsappSetupPlugin } from "./channel.setup.js";
 import { createWebSendApi } from "./inbound/send-api.js";
 import { createAcceptedWhatsAppSendResult as acceptedSend } from "./inbound/send-result.test-helper.js";
 import type { ActiveWebListener } from "./inbound/types.js";
@@ -100,6 +101,7 @@ beforeEach(() => {
           ...createOutboundTestPlugin({
             id: "whatsapp",
             outbound,
+            capabilities: whatsappSetupPlugin.capabilities,
           }),
           message: whatsappMessageAdapter,
         },

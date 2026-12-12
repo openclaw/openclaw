@@ -64,6 +64,7 @@ describe("ClickClack channel capabilities", () => {
       chatTypes: ["direct", "group"],
       threads: true,
       media: true,
+      mediaMaxMb: { inbound: 64, outbound: 64 },
       blockStreaming: true,
     });
   });

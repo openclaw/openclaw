@@ -1,9 +1,15 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import nodePath from "node:path";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createPluginRuntimeMock,
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { nextcloudTalkPlugin } from "../channel-plugin-api.js";
 import {
   createAllowlistedAccount,
   createAttachment,
@@ -162,6 +168,11 @@ async function stage(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "nextcloud-talk", source: "test", plugin: nextcloudTalkPlugin },
+    ]),
+  );
   pairingMock.mockReturnValue({
     readStoreForDmPolicy: vi.fn(async () => []),
     issueChallenge: vi.fn(),
@@ -172,6 +183,7 @@ beforeEach(() => {
   );
 });
 afterEach(async () => {
+  resetPluginRuntimeStateForTest();
   await Promise.all(
     tempDirs.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })),
   );

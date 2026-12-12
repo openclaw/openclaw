@@ -1,7 +1,7 @@
 import { channelMediaLimitReloadPrefixes } from "openclaw/plugin-sdk/account-helpers";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { getChatChannelMeta } from "openclaw/plugin-sdk/channel-plugin-common";
-import { resolveTelegramAccountConfig } from "./account-config.js";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import type { ResolvedTelegramAccount } from "./accounts.js";
 import { resolveTelegramMediaMaxMb } from "./api-root.js";
@@ -30,7 +30,7 @@ export function createTelegramSetupPluginBase(params: {
       threads: true,
       media: true,
       mediaMaxMb: ({ cfg, accountId }) =>
-        resolveTelegramMediaMaxMb(resolveTelegramAccountConfig(cfg, accountId ?? "default")),
+        resolveTelegramMediaMaxMb(mergeTelegramAccountConfig(cfg, accountId ?? "default")),
       tts: {
         voice: {
           synthesisTarget: "voice-note",
