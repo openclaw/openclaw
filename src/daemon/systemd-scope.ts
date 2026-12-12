@@ -19,7 +19,7 @@ import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { GATEWAY_SERVICE_KIND, isGatewayServiceEnv, NODE_SERVICE_KIND } from "./constants.js";
 import { resolveDaemonHomeDir } from "./paths.js";
-import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
+import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
@@ -333,8 +333,15 @@ export async function readSystemdGatewayCommand(
   }
   const executable = command.programArguments[0] ?? "";
   const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
+  const script = runtime ? resolveRuntimeScriptPosition(command.programArguments).position : 0;
   const profile = parseCliProfileArgs(
-    buildParseArgv(command.programArguments, runtime ? "openclaw" : executable),
+    typeof script === "number"
+      ? [
+          "node",
+          command.programArguments[script] ?? executable,
+          ...command.programArguments.slice(script + 1),
+        ]
+      : buildParseArgv(command.programArguments, runtime ? "openclaw" : executable),
   );
   if (!profile.ok) {
     throw new Error("Systemd Gateway profile could not be inspected. Set OPENCLAW_SYSTEMD_UNIT.");
@@ -342,7 +349,12 @@ export async function readSystemdGatewayCommand(
   if (profile.profile) {
     applyCliProfileEnv({ profile: profile.profile, env: serviceEnv, homedir: accountHome });
   }
-  const programArguments = runtime ? profile.argv : [executable, ...profile.argv.slice(2)];
+  const programArguments =
+    runtime && typeof script === "number"
+      ? [...command.programArguments.slice(0, script + 1), ...profile.argv.slice(2)]
+      : runtime
+        ? profile.argv
+        : [executable, ...profile.argv.slice(2)];
   if (getCommandPathWithRootOptions(profile.argv, 1)[0] === "node") {
     return null;
   }

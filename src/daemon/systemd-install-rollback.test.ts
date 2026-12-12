@@ -70,19 +70,23 @@ async function createInstallFixture() {
 }
 
 it.each([
-  { kind: undefined, explicit: false, profileArg: false },
-  { kind: "gateway", explicit: false, profileArg: true },
-  { kind: "gateway", explicit: true, profileArg: true },
+  { kind: undefined, explicit: false, profileArg: false, profile: "node-work", runtime: false },
+  { kind: "gateway", explicit: false, profileArg: true, profile: "node-work", runtime: false },
+  { kind: "gateway", explicit: true, profileArg: true, profile: "node-work", runtime: true },
+  { kind: "node", explicit: false, profileArg: false, profile: "default", runtime: false },
 ])(
   "does not replace an effective Node host ($kind, explicit=$explicit, profileArg=$profileArg)",
-  async ({ kind, explicit, profileArg }) => {
+  async ({ kind, explicit, profileArg, profile, runtime }) => {
     const { env, unit, installArgs } = await createInstallFixture();
-    const legacy = path.join(path.dirname(unit), "openclaw-node-work.service");
+    const name = profile === "default" ? "openclaw.service" : "openclaw-node-work.service";
+    const legacy = path.join(path.dirname(unit), name);
     const original = "[Service]\nExecStart=/usr/bin/openclaw node run\n";
     await fs.writeFile(legacy, original, { mode: 0o600 });
     native.read.mockResolvedValue({
       programArguments: [
-        "/usr/bin/openclaw",
+        ...(runtime
+          ? ["/usr/bin/node", "--enable-source-maps", "/srv/openclaw/dist/index.js"]
+          : ["/usr/bin/openclaw"]),
         ...(profileArg ? ["--profile", "work", "--log-level", "debug"] : []),
         "node",
         "run",
@@ -94,8 +98,8 @@ it.each([
         ...installArgs,
         env: {
           ...env,
-          OPENCLAW_PROFILE: "node-work",
-          OPENCLAW_SYSTEMD_UNIT: explicit ? "openclaw-node-work.service" : undefined,
+          OPENCLAW_PROFILE: profile,
+          OPENCLAW_SYSTEMD_UNIT: explicit ? name : undefined,
         },
       }),
     ).rejects.toThrow("Gateway service identity could not be verified");
