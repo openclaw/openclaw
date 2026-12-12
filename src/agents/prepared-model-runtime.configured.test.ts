@@ -32,6 +32,11 @@ it("keeps credential-only providers out of static catalog preparation", () => {
         referenced: modelProvider({ apiKey: { source: "file", provider: "fixture", id: "key" } }),
         blank: modelProvider({ apiKey: " " }),
         unrelated: modelProvider(),
+        lmstudio: modelProvider({
+          api: "openai-completions",
+          auth: "none",
+          models: [modelDefinition("pinned", { contextWindow: 32_768 })],
+        }),
       },
     },
   };

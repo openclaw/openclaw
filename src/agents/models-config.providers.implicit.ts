@@ -11,6 +11,7 @@ import { raceWithTimeout } from "@openclaw/retry";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
+  resolveProviderCatalogDiscoveryTimeoutMs,
   withProviderCatalogExpiry,
   withProviderCatalogDiscoveryBudget,
 } from "../plugins/provider-catalog-expiry.js";
@@ -28,6 +29,7 @@ import {
   runProviderStaticCatalog,
   type PreparedProviderStaticCatalog,
 } from "../plugins/provider-discovery.js";
+import { needsServingContextDiscovery } from "../plugins/provider-model-compat.js";
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import { prepareProviderExternalAuthWithPlugin } from "../plugins/provider-runtime.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
@@ -39,7 +41,7 @@ import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
-import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
+import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import { mergeProviderModels, type SourceModelFields } from "./models-config.merge.js";
 import {
   buildPluginCatalogConfig,
@@ -701,14 +703,8 @@ export async function resolveImplicitProviders(
     for (const id of unownedProviderIds) {
       const provider = findNormalizedProviderValue(params.explicitProviders ?? undefined, id);
       if (
-        provider?.api !== "openai-completions" ||
-        provider.auth !== "none" ||
-        !provider.baseUrl ||
-        !provider.models?.some(
-          (model) =>
-            model.contextWindow === undefined &&
-            modelTransportRoutesPhysicallyMatch(provider, model),
-        ) ||
+        !provider ||
+        !needsServingContextDiscovery(provider) ||
         discoveryProviders.some((entry) => matchesProviderPluginRef(entry, id))
       ) {
         continue;
@@ -724,7 +720,15 @@ export async function resolveImplicitProviders(
             const result = await discoverOpenAICompatibleLocalModels({
               baseUrl: provider.baseUrl,
               label: id,
-              configuredProvider: { config: ctx.config, id, catalogDeclaration: provider },
+              configuredProvider: {
+                config: ctx.config,
+                id,
+                catalogDeclaration: findNormalizedProviderValue(ctx.config.models?.providers, id),
+              },
+              timeoutMs: resolveProviderCatalogDiscoveryTimeoutMs(
+                id,
+                MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS,
+              ),
               env: ctx.env,
               signal: ctx.signal,
               rawResult: true,

@@ -4,6 +4,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import * as transport from "../infra/net/fetch-guard.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -31,6 +32,34 @@ const plugin = (
   fields: Partial<ProviderPlugin> = {},
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
+
+it("uses the prepared headers and provider timeout for custom context discovery", async () => {
+  await withOpenClawTestState({ label: "custom-catalog" }, async (state) => {
+    fixture.providers = [];
+    using send = vi.spyOn(transport, "fetchWithSsrFGuard").mockRejectedValue(new Error("offline"));
+    const custom = {
+      baseUrl: "http://127.0.0.1:8080/v1",
+      api: "openai-completions" as const,
+      auth: "none" as const,
+      models: [modelDefinition("local")],
+      timeoutSeconds: 10,
+      headers: { "x-fixture": "source" },
+    };
+    const resolved = { ...custom, headers: { "x-fixture": "prepared" } };
+    await resolveImplicitProviders({
+      ...discovery(),
+      agentDir: state.agentDir(),
+      env: state.env,
+      explicitProviders: { custom },
+      discoveryAuthConfig: { models: { providers: { custom: resolved } } },
+      providerDiscoveryProviderIds: ["custom"],
+      onProviderCatalogOutcome: vi.fn(),
+    });
+    const [sent] = send.mock.calls[0]!;
+    expect.soft(sent.timeoutMs).toBe(10_000);
+    expect(new Headers(sent.init?.headers).get("x-fixture")).toBe("prepared");
+  });
+});
 
 it("keeps canonical outcome authority when only its alias is selected", async () => {
   await withOpenClawTestState({ label: "implicit-catalog-outcomes" }, async (state) => {

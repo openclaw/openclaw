@@ -16,7 +16,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../config/types.secrets.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PreparedProviderStaticCatalog } from "../plugins/provider-discovery.js";
+import { needsServingContextDiscovery } from "../plugins/provider-model-compat.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { readAgentDatabaseReadAdmissionRefusal } from "../state/agent-database-admission.js";
 import { getOrLoadAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
@@ -108,7 +110,8 @@ export function collectPreparedModelRuntimeProviderIds(
     for (const [providerId, providerConfig] of Object.entries(config.models?.providers ?? {})) {
       if (
         hasConfiguredSecretInput(providerConfig.apiKey) ||
-        (providerConfig.auth === "none" && providerConfig.api === "openai-completions")
+        (needsServingContextDiscovery(providerConfig) &&
+          resolveProviderRefOwnership({ provider: providerId, config }).status === "unowned")
       ) {
         addProviderId(providerId);
       }
