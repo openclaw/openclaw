@@ -51,7 +51,7 @@ beforeEach(async () => {
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
-const install = vi.hoisted(() => ({ kind: "git" }));
+const install = vi.hoisted(() => ({ kind: "git", untrackedBranch: "" }));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -93,7 +93,9 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
       root: "/tmp/openclaw-checkout",
       installKind: install.kind,
       packageManager: "pnpm",
-      git: { upstream: "origin/main", tag: "v2026.11.6", branch: null },
+      git: install.untrackedBranch
+        ? { sha: "b".repeat(40), branch: install.untrackedBranch, upstream: null }
+        : { upstream: "origin/main", tag: "v2026.11.6", branch: null },
     },
     installReceipt: null,
   }),
@@ -193,6 +195,7 @@ afterEach(async () => {
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
+  install.untrackedBranch = "";
   missingCredentials.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
@@ -209,6 +212,13 @@ afterEach(async () => {
   useWireGateway.enabled = false;
   vi.unstubAllEnvs();
   process.exitCode = undefined;
+});
+
+it("prepares a pinned commit locally from main without a tracking branch", async () => {
+  const sha = "a".repeat(40);
+  install.untrackedBranch = "main";
+  await runReleaseUpdateCli({ json: true, yes: true, restart: false, runningRoot: root, sha });
+  expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
 it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {

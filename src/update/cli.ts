@@ -52,7 +52,7 @@ import {
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget, resolveTargetKind } from "./target.js";
+import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 /** Prepare, plus a trial that includes the boot migration. */
@@ -392,10 +392,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   // The protocol names the tracked upstream with the commit; the install status already reads it.
-  const upstreamRef = opts.sha
+  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const upstreamRef = needsUpstream
     ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
     : undefined;
-  if (opts.sha && !upstreamRef) {
+  if (needsUpstream && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );
@@ -763,6 +764,7 @@ async function updateWithoutGateway(
       currentVersion: VERSION,
       ...(await resolveStartupInstallStatus(false, new AbortController().signal)).status,
     }).channel;
+  const pin = opts.gitTag ?? localGitCommit(opts);
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,
@@ -772,8 +774,8 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
-    gitPin: opts.gitTag
-      ? { tag: opts.gitTag, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+    gitPin: pin
+      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
       : undefined,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,

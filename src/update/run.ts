@@ -116,7 +116,7 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
-  gitPin?: { tag: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
+  gitPin?: { ref: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
   /** The CLI's explicit channel, distinct from the effective saved/default channel above. */
   requestedChannel?: UpdateChannel;
   sha?: string;
@@ -214,7 +214,7 @@ export async function prepareUpdate(params: {
             kind: "git",
             channel: params.channel,
             checkout: params.runningRoot,
-            tag: pin.tag,
+            ...(params.sha ? { sha: params.sha } : { tag: pin.ref }),
             timeoutMs: remainingMs(),
           });
         } catch (error) {
@@ -229,7 +229,7 @@ export async function prepareUpdate(params: {
             json: pin.json,
             currentVersion: version ?? "an unknown Gateway version",
             targetVersion: target.version,
-            tag: pin.tag,
+            tag: pin.ref,
             signal: controller.signal,
           }).finally(cancelDeadline);
           if (controller.signal.aborted || Date.now() >= deadline) {
@@ -250,7 +250,7 @@ export async function prepareUpdate(params: {
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
-        trial: superseded ? null : trial,
+        trial,
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
@@ -433,6 +433,7 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
+        !(params.sha && (superseded || serving.selection?.sourceRollback)) &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
