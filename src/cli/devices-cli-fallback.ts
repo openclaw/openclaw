@@ -7,19 +7,24 @@ import {
   readConnectPairingRequiredMessage,
   type ConnectPairingRequiredDetails,
 } from "../../packages/gateway-protocol/src/connect-error-details.js";
-import { buildGatewayConnectionDetails } from "../gateway/call.js";
+import {
+  buildGatewayConnectionDetails,
+  isGatewayCredentialsRequiredError,
+} from "../gateway/call.js";
 import type { DevicePairingList } from "../gateway/device-pairing-list.types.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
+import { probePortUsage } from "../infra/ports-probe.js";
 import { formatPairingApproveCommand } from "./pairing-command-format.js";
 
 const FALLBACK_STATE_MISMATCH_MESSAGE =
   "Gateway requires device pairing, but local fallback pairing state does not contain the gateway request.";
 
-export function resolveLocalPairingFallback(
+export async function resolveLocalPairingFallback(
   opts: { url?: string },
   error: unknown,
-): { details: ConnectPairingRequiredDetails; notice: string } | null {
+  signal?: AbortSignal,
+): Promise<{ details: ConnectPairingRequiredDetails; notice: string } | null> {
   // Local fallback is only safe for implicit loopback gateway URLs.
   const message = normalizeLowercaseStringOrEmpty(normalizeErrorMessage(error));
   const details = readConnectPairingRequiredMessage(message);
@@ -30,7 +35,8 @@ export function resolveLocalPairingFallback(
     error.kind === "closed" &&
     error.code === undefined &&
     error.requestDispatched !== true;
-  if (!details && !unreachable) {
+  const missingCredentials = isGatewayCredentialsRequiredError(error);
+  if (!details && !unreachable && !missingCredentials) {
     return null;
   }
   if (typeof opts.url === "string" && opts.url.trim().length > 0) {
@@ -43,8 +49,19 @@ export function resolveLocalPairingFallback(
     return null;
   }
   try {
-    if (!isLoopbackHost(new URL(connection.url).hostname)) {
+    const url = new URL(connection.url);
+    if (!isLoopbackHost(url.hostname)) {
       return null;
+    }
+    if (missingCredentials) {
+      const port = Number(url.port || (url.protocol === "wss:" ? 443 : 80));
+      if ((await probePortUsage(port, undefined, signal)) !== "free") {
+        return null;
+      }
+      const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+      if (await readActiveGatewayLockIdentity({ requireInspection: true, signal })) {
+        return null;
+      }
     }
     return {
       details: details ?? {},

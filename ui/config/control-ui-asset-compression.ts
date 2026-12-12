@@ -6,12 +6,16 @@ import { isControlUiChatLocalePreloadAsset } from "./control-ui-chat-locale-prel
 // the published-updater budget without removing startup or stylesheet sidecars.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
   const asset = file.toLowerCase();
-  if (boot || asset.endsWith(".css") || bytes >= 24 * 1024) {
+  if (boot || asset.endsWith(".css")) {
     return true;
   }
-  return asset.endsWith(".js")
-    ? bytes >= 16 * 1024 && isControlUiChatLocalePreloadAsset(file)
-    : bytes >= 18 * 1024;
+  if (!asset.endsWith(".js")) {
+    return bytes >= 18 * 1024;
+  }
+  if (asset === "sw.js" || asset.startsWith("assets/plugins/")) {
+    return bytes >= 24 * 1024;
+  }
+  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
 /** Keep asset identities, but remove generated hashes from budget compression. */
