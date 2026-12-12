@@ -1,4 +1,5 @@
 import { createMemo, For } from "solid-js";
+import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { normalizeTextScale, TEXT_SCALE_STOPS, type TextScaleStop } from "../../app/settings.ts";
 import { normalizeTerminalFontFamily } from "../../app/terminal-font.ts";
 import type { ThemeName } from "../../app/theme.ts";
@@ -35,6 +36,7 @@ export function TextSection(
   },
 ) {
   const branding = themeBrandingProjection;
+  const nativeIOSTextSize = nativeEmbedHost()?.platform === "ios";
   const options = createMemo(() =>
     Object.entries(TYPEFACES).map(([face, metadata]) => ({
       value: face,
@@ -54,19 +56,25 @@ export function TextSection(
           <SettingsRow
             setting="local.textScale"
             title={t("configView.appearance.textSize")}
-            description={t("quickSettings.personal.browserOnly")}
+            description={
+              nativeIOSTextSize
+                ? t("configView.appearance.nativeIOSTextSizeHint")
+                : t("quickSettings.personal.browserOnly")
+            }
             stackedOnNarrow={true}
             control={
-              <SettingsSegmented
-                value={String(props.textScale)}
-                ariaLabel={t("configView.appearance.textSize")}
-                options={TEXT_SCALE_STOPS.map((stop) => ({
-                  value: String(stop),
-                  label: `${stop}%`,
-                  title: t(TEXT_SCALE_LABELS[stop]),
-                }))}
-                onChange={(value) => props.setTextScale(normalizeTextScale(Number(value)))}
-              />
+              nativeIOSTextSize ? undefined : (
+                <SettingsSegmented
+                  value={String(props.textScale)}
+                  ariaLabel={t("configView.appearance.textSize")}
+                  options={TEXT_SCALE_STOPS.map((stop) => ({
+                    value: String(stop),
+                    label: `${stop}%`,
+                    title: t(TEXT_SCALE_LABELS[stop]),
+                  }))}
+                  onChange={(value) => props.setTextScale(normalizeTextScale(Number(value)))}
+                />
+              )
             }
           />
         </div>

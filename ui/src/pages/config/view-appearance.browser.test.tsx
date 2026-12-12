@@ -155,6 +155,33 @@ describe("config appearance preferences", () => {
     ).toContain("Saved to your profile");
   });
 
+  it("replaces the web text size picker with guidance in the native iOS embed", () => {
+    Object.assign(window, {
+      __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" },
+    });
+    onTestFinished(() => Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__"));
+    const { container } = renderAppearance();
+    const textSizeRow = settingsRow(container, "Text size");
+    expect(textSizeRow.querySelector(".settings-segmented")).toBeNull();
+    expect(textSizeRow.querySelector(".settings-row__desc")?.textContent).toContain(
+      "iOS Text Size",
+    );
+  });
+
+  it("keeps the web text size picker functional in the standalone browser", () => {
+    const { container, props } = renderAppearance();
+    document.body.append(container);
+    onTestFinished(() => container.remove());
+    const textSizeRow = settingsRow(container, "Text size");
+    expect(textSizeRow.querySelector(".settings-segmented")).not.toBeNull();
+    const large = textSizeRow.querySelector<HTMLInputElement>(
+      '.settings-segmented__input[value="110"]',
+    );
+    expect(large).not.toBeNull();
+    large?.click();
+    expect(props.setTextScale).toHaveBeenCalledWith(110);
+  });
+
   it("uses dark ink on a light custom accent swatch", () => {
     const custom = renderAppearance({
       accent: "#c3cfdb",
