@@ -29,7 +29,7 @@ describe("mistral onboard", () => {
     });
     expect(provider?.models.map((m) => m.id)).toEqual(["custom-model", "mistral-large-latest"]);
     const mistralDefault = provider?.models.find((model) => model.id === "mistral-large-latest");
-    expect(mistralDefault?.contextWindow).toBe(262144);
+    expect(mistralDefault?.contextWindow).toBe(1_048_576);
     expect(mistralDefault?.maxTokens).toBe(16384);
   });
 
