@@ -14,6 +14,10 @@ struct ChatNarration {
 
     private var segments: [Segment] = []
 
+    var isEmpty: Bool {
+        self.segments.isEmpty
+    }
+
     @discardableResult
     mutating func receive(_ event: OpenClawAgentEventPayload, history: [OpenClawChatMessage]) -> Bool {
         let text = (event.data["progressText"]?.value as? String ?? "")
@@ -84,9 +88,13 @@ struct ChatNarration {
                 continue
             }
             guard ChatMessageVisibleText.hasVisibleText(in: segment.message) else { continue }
+            if result.count == messages.count {
+                result.reserveCapacity(messages.count + self.segments.count)
+            }
+            let userKey = "\(segment.runID):user"
             let owner = result.firstIndex {
-                $0.role.lowercased() == "user" &&
-                    ($0.transcriptRunID == segment.runID || $0.idempotencyKey == "\(segment.runID):user")
+                ($0.transcriptRunID == segment.runID || $0.idempotencyKey == userKey) &&
+                    $0.role.lowercased() == "user"
             }
             let start = owner.map { result.index(after: $0) } ?? result.startIndex
             let index = segment.message.timestamp.flatMap { timestamp in
@@ -134,10 +142,6 @@ struct ChatNarration {
 }
 
 extension OpenClawChatViewModel {
-    var transcriptMessages: [OpenClawChatMessage] {
-        self.narration.projecting(self.messages)
-    }
-
     /// The CLI streams one cumulative assistant item across tool calls. Only its unsealed
     /// suffix belongs in the trailing bubble; a terminal replacement starts its own text.
     func updateCLIAssistantText(_ text: String, runID: String) {
@@ -165,14 +169,10 @@ extension OpenClawChatViewModel {
         guard event.stream == "item", event.data["kind"]?.value as? String == "preamble",
               self.ownsLiveTelemetryRun(event.runId)
         else { return }
-        if self.isApplyingRunSnapshot {
-            var narration = self.narration
-            guard narration.receive(event, history: self.messages) else { return }
-            self.narration = narration
-        } else {
-            self.invalidateRunSnapshots()
-            self.narration.receive(event, history: self.messages)
-        }
+        if !self.isApplyingRunSnapshot { self.invalidateRunSnapshots() }
+        var narration = self.narration
+        guard narration.receive(event, history: self.messages) else { return }
+        self.narration = narration
         self.markTimelineChanged()
     }
 }

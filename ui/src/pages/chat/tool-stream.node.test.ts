@@ -797,6 +797,21 @@ describe("app-tool-stream result blocks", () => {
     }
   });
 
+  it("preserves the last preview and stdout tail on compact progress", () => {
+    const host = createHost({ chatRunId: "run-1" });
+    const emit = toolEvents(host, "run-1", { name: "exec", toolCallId: "command" });
+    emit(1, { phase: "start" });
+    const liveOutput = { text: "latest stdout", omittedChars: 12 };
+    emit(2, { phase: "update", partialResult: { text: "preview", liveOutput } });
+    emit(3, { phase: "update" });
+    const entry = host.toolStreamById.get(buildToolStreamIdentity("run-1", "command"));
+    expect(entry?.output).toBe("preview");
+    expect(entry?.liveOutput).toEqual(liveOutput);
+    emit(4, { phase: "result", result: { text: "done" } });
+    expect(entry?.output).toBe("done");
+    expect(entry?.liveOutput).toBeUndefined();
+  });
+
   it("does not revive a live output tail from late progress after a run terminates", () => {
     useToolStreamFakeTimers();
     const host = { ...createHost({ chatRunId: "run-1" }), settings: {}, chatMessages: [] };
