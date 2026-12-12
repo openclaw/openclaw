@@ -114,13 +114,15 @@ async function startScriptedProvider() {
   };
 }
 
-type UsageFrame = { id: string; at: number; key?: string };
+type UsageFrame = { id: string; at: number; key?: string; index: number };
 /** Passes, holds or fails `sessions.usage` at the socket; everything else is untouched. */
 async function controlUsage(page: Page) {
   const state = {
     mode: "pass" as "pass" | "hold" | "fail",
     // Scales lifetime cost in delivered responses so a refreshed total is visibly new.
     costScale: 1,
+    // Requests from this index on are priced double, so their totals differ from earlier ones.
+    doubledFrom: Infinity,
     held: [] as Array<{ id: string; key?: string; deliver: () => void }>,
     requests: [] as UsageFrame[],
     responses: [] as Array<
@@ -148,6 +150,7 @@ async function controlUsage(page: Page) {
           id: frame.id,
           at: Date.now(),
           key: typeof params?.key === "string" ? params.key : undefined,
+          index: state.requests.length,
         };
         sent.set(frame.id, request);
         state.requests.push(request);
@@ -179,11 +182,12 @@ async function controlUsage(page: Page) {
       if (frame?.type === "res" && request) {
         const deliver = () => {
           const payload = asOptionalRecord(frame.payload);
-          if (state.costScale !== 1 && Array.isArray(payload?.sessions)) {
+          const scale = state.costScale * (request.index >= state.doubledFrom ? 2 : 1);
+          if (scale !== 1 && Array.isArray(payload?.sessions)) {
             for (const row of payload.sessions) {
               const usage = asOptionalRecord(asOptionalRecord(row)?.usage);
               if (usage && typeof usage.totalCost === "number") {
-                usage.totalCost *= state.costScale;
+                usage.totalCost *= scale;
               }
             }
             socket.send(JSON.stringify(frame));
@@ -802,6 +806,7 @@ suite.define(() => {
           await expect.poll(header, { timeout: 30_000 }).toMatch(shows(60_000));
           const intermediate = await header();
           const finalBoundary = usage.state.requests.length;
+          usage.state.doubledFrom = finalBoundary;
           finalStep.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
           await expect.poll(header, { timeout: 30_000 }).toMatch(shows(70_000));
@@ -841,6 +846,17 @@ suite.define(() => {
               { timeout: 90_000 },
             )
             .toBe(true);
+          // The shown amount is the final reply's, not one an earlier reply could also explain.
+          const shownCost = displayedUsd(await sessionCell(page, "Cost"));
+          const earlier = usage.state.responses
+            .filter((response) => response.key === alpha.key && response.index < finalBoundary)
+            .map((response) => response.totalCost);
+          expect(
+            earlier.filter(
+              (cost) => cost !== null && shownCost !== null && Math.abs(cost - shownCost) < 0.01,
+            ),
+          ).toEqual([]);
+          usage.state.doubledFrom = Infinity;
           record({
             sample,
             scenario: "run-drift-settled",
