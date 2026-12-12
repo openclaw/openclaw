@@ -176,19 +176,23 @@ it("offers making a participant's grants permanent only for grants that allow it
         { identityId: "carol", tool: "exec", grantedBy: "alex", grantedAt: 3, actions },
       ],
     });
-  const makePermanent = vi.fn();
+  const clear = vi.fn(async () => true);
   const [grants, setGrants] = createSignal(result(["revoke"]));
+  const [canClear, setCanClear] = createSignal(true);
   const view = mountSolid(() => (
     <ChatDetailsPeople
       people={[carol]}
       toolGrants={grants()}
-      onMakeToolGrantsPermanent={makePermanent}
+      onClearToolGrants={canClear() ? clear : undefined}
     />
   ));
   const label = "Make Carol’s session tools permanent with a role";
   expect(view.queryByRole("button", { name: label })).toBeNull();
   setGrants(result(["revoke", "makePermanent"]));
   flush();
-  view.getByRole("button", { name: label }).click();
-  expect(makePermanent).toHaveBeenCalledExactlyOnceWith("carol", ["exec", "write"]);
+  expect(view.getByRole("button", { name: label })).toBeDefined();
+  setCanClear(false);
+  flush();
+  expect(view.queryByRole("button", { name: label })).toBeNull();
+  expect(clear).not.toHaveBeenCalled();
 });

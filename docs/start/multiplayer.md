@@ -125,8 +125,8 @@ Plugin reload is denied because it can approve new plugin capabilities.
 Agent policy can still deny
 any listed tool. There is no per-person tool override: duplicate the role to give
 one person a different policy. **Make permanent…** next to a participant's
-session grants in Session details does this for you, adding the granted tools to
-a copy of their role.
+session grants in Session details does this for you: it adds the granted tools
+to their own role, or to a copy of a shared role, and removes the session grants.
 
 Listing tools intentionally delegates agent or Gateway capabilities. Existing
 role and scope checks use the admitted participant, not the session creator.

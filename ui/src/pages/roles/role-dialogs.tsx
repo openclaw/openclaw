@@ -30,7 +30,12 @@ export type RoleDialog =
   | { kind: "assign"; role: string }
   | { kind: "delete"; role: string }
   | { kind: "enable-default"; role: string }
-  | { kind: "make-permanent"; person: string; tools: readonly string[] };
+  | {
+      kind: "make-permanent";
+      person: string;
+      tools: readonly string[];
+      clear: (tools: readonly string[]) => Promise<boolean>;
+    };
 
 const PRESETS: readonly RolePreset[] = ["guest", "operator", "admin", "blank"];
 const PRESET_KEYS: Record<RolePreset, string> = {
@@ -198,13 +203,21 @@ type DialogProps = {
 function useCreate(props: DialogProps) {
   const taken = (name: string) => props.roles.catalog().roles.some((role) => role.name === name);
   const [created, setCreated] = createSignal<string | null>(null);
+  const [assigned, setAssigned] = createSignal(false);
   return {
     taken,
     created,
-    async create(name: string, definition: RoleDefinition, move: readonly RoleProfile[]) {
+    unassigned: () => (assigned() ? null : created()),
+    async create(
+      name: string,
+      definition: RoleDefinition | undefined,
+      move: readonly RoleProfile[],
+      finish?: () => Promise<boolean>,
+    ) {
       const role = created() ?? name;
       if (!created()) {
         if (
+          !definition ||
           !(await props.roles.patch(
             (base) => buildRoleCreate(base, role, definition),
             "Create role " + role,
@@ -215,7 +228,13 @@ function useCreate(props: DialogProps) {
         }
         setCreated(role);
       }
-      if (move.length && !(await props.roles.assign(move, role))) {
+      if (!assigned()) {
+        if (move.length && !(await props.roles.assign(move, role))) {
+          return;
+        }
+        setAssigned(true);
+      }
+      if (finish && !(await finish())) {
         return;
       }
       props.onClose();
@@ -328,14 +347,24 @@ function DuplicateRoleDialog(props: DialogProps) {
           <p class="roles-hint">{t("rolesPage.moveHint")}</p>
         </fieldset>
       </Show>
-      <CreatedNotAssigned role={flow.created()} />
+      <CreatedNotAssigned role={flow.unassigned()} />
       <ErrorAlert roles={props.roles} />
     </Frame>
   );
 }
 
-function MakePermanentDialog(props: DialogProps & { person: string; tools: readonly string[] }) {
+function MakePermanentDialog(
+  props: DialogProps & {
+    person: string;
+    tools: readonly string[];
+    clear: (tools: readonly string[]) => Promise<boolean>;
+  },
+) {
   const flow = useCreate(props);
+  const [updated, setUpdated] = createSignal<string | null>(null);
+  const [clearFailed, setClearFailed] = createSignal(false);
+  const [clearing, setClearing] = createSignal(false);
+  const loading = () => props.roles.loading() || !props.roles.peopleLoaded();
   const profile = () => props.roles.profiles().find((entry) => entry.id === props.person);
   const source = () => profile()?.effectiveRole ?? "";
   const definition = () =>
@@ -347,25 +376,48 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
   const suggested = createMemo(() => (source() ? personalRoleName(source(), label()) : ""));
   const [name, setName] = createSignal(() => suggested());
   const problem = createMemo(() => (flow.created() ? null : nameError(name(), flow.taken)));
-  const target = createMemo(() =>
-    flow.created() || !props.roles.peopleLoaded()
-      ? null
-      : personalRole(props.roles.catalog(), props.roles.profiles(), props.person),
+  const target = createMemo(
+    () =>
+      updated() ??
+      (flow.created() || loading()
+        ? null
+        : personalRole(props.roles.catalog(), props.roles.profiles(), props.person)),
   );
-  const update = async (role: string, base: RoleDefinition) => {
-    if (
-      await props.roles.patch(
-        (config) => buildRoleEdit(config, role, base, withParticipantTools(base, props.tools)),
-        "Add session tools to role " + role,
-        t("rolesPage.saved"),
-      )
-    ) {
+  const saved = () => Boolean(updated() || (flow.created() && !flow.unassigned()));
+  const finish = async () => {
+    setClearing(true);
+    const ok = await props.clear(props.tools);
+    setClearing(false);
+    setClearFailed(!ok);
+    return ok;
+  };
+  const update = async (role: string, base: RoleDefinition | undefined) => {
+    if (!updated()) {
+      if (
+        !base ||
+        !(await props.roles.patch(
+          (config) => buildRoleEdit(config, role, base, withParticipantTools(base, props.tools)),
+          "Add session tools to role " + role,
+          t("rolesPage.saved"),
+        ))
+      ) {
+        return;
+      }
+      setUpdated(role);
+    }
+    if (await finish()) {
       props.onClose();
       props.onOpen(role);
     }
   };
   const blocked = () => {
-    if (!props.roles.peopleLoaded()) {
+    if (!props.roles.canAdmin()) {
+      return t("rolesPage.adminOnly");
+    }
+    if (props.roles.loadError()) {
+      return t("rolesPage.loadFailed") + " " + props.roles.loadError();
+    }
+    if (loading() || saved()) {
       return null;
     }
     if (!profile()) {
@@ -383,29 +435,43 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
             ? t("rolesPage.permanentDescription", { role: source(), name: label() })
             : t("rolesPage.permanentDescriptionNoRole", { name: label() })
       }
-      busy={props.roles.busy()}
+      busy={props.roles.busy() || clearing()}
       wide
       onClose={props.onClose}
       submitLabel={
-        flow.created()
-          ? t("rolesPage.retryAssign")
-          : target()
-            ? t("rolesPage.permanentAddSubmit", { name: label() })
-            : t("rolesPage.permanentSubmit", { name: label() })
+        clearFailed()
+          ? t("rolesPage.permanentRetryClear")
+          : flow.unassigned()
+            ? t("rolesPage.retryAssign")
+            : target()
+              ? t("rolesPage.permanentAddSubmit", {
+                  tools: props.tools.join(", "),
+                  name: label(),
+                })
+              : t("rolesPage.permanentSubmit", { name: label() })
       }
-      submitDisabled={!definition() || (!target() && (!name() || Boolean(problem())))}
+      submitDisabled={
+        Boolean(blocked()) ||
+        loading() ||
+        (!saved() && (!definition() || (!target() && (!name() || Boolean(problem())))))
+      }
       onSubmit={() => {
         const base = definition();
         const person = profile();
         const role = target();
-        if (base && role) {
+        if (role) {
           void update(role, base);
-        } else if (base && person) {
-          void flow.create(name(), withParticipantTools(base, props.tools), [person]);
+        } else {
+          void flow.create(
+            name(),
+            base && withParticipantTools(base, props.tools),
+            person ? [person] : [],
+            finish,
+          );
         }
       }}
     >
-      <Show when={!props.roles.peopleLoaded()}>
+      <Show when={loading() && !props.roles.loadError()}>
         <p class="roles-hint" role="status">
           {t("rolesPage.permanentLoading")}
         </p>
@@ -451,12 +517,13 @@ function MakePermanentDialog(props: DialogProps & { person: string; tools: reado
           </fieldset>
         )}
       </Show>
-      <p class="roles-hint">
-        {target()
-          ? t("rolesPage.permanentGrantsHintInPlace", { name: label(), role: source() })
-          : t("rolesPage.permanentGrantsHint", { name: label() })}
-      </p>
-      <CreatedNotAssigned role={flow.created()} />
+      <p class="roles-hint">{t("rolesPage.permanentClearsHint", { name: label() })}</p>
+      <CreatedNotAssigned role={flow.unassigned()} />
+      <Show when={clearFailed()}>
+        <InlineAlert tone="warning" role="note">
+          {t("rolesPage.permanentClearFailed")}
+        </InlineAlert>
+      </Show>
       <ErrorAlert roles={props.roles} />
     </Frame>
   );
@@ -782,6 +849,7 @@ export function RoleDialogs(props: {
             role=""
             person={dialog().person}
             tools={dialog().tools}
+            clear={dialog().clear}
             onClose={props.onClose}
             onOpen={props.onOpen}
           />

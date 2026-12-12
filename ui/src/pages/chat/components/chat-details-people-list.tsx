@@ -56,6 +56,7 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
               <Show when={grants()?.length ? grants() : undefined}>
                 {(rows) => (
                   <ChatSessionToolGrants
+                    person={person().identity.id}
                     name={name()}
                     grants={rows()}
                     disabledReason={props.revokeToolGrantDisabledReason}
@@ -64,9 +65,11 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
                         ? (tool) => props.onRevokeToolGrant?.(person().identity.id, tool)
                         : undefined
                     }
-                    onMakePermanent={
-                      props.onMakeToolGrantsPermanent
-                        ? (tools) => props.onMakeToolGrantsPermanent?.(person().identity.id, tools)
+                    onClearGrants={
+                      props.onClearToolGrants
+                        ? (tools) =>
+                            props.onClearToolGrants?.(person().identity.id, tools) ??
+                            Promise.resolve(false)
                         : undefined
                     }
                   />
