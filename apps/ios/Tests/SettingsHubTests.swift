@@ -13,6 +13,14 @@ import XCTest
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubTests {
+    @Test func `Pairing can upgrade device access but cannot change a role`() {
+        let limited = GatewaySessionPhase.connected(GatewaySessionInfo(roleAllowsAdmin: false))
+        #expect(limited.applying(.addressResolved("localhost")).connectedInfo?.offersPairingUpgrade == false)
+        #expect(GatewaySessionInfo(roleAllowsAdmin: true).offersPairingUpgrade)
+        #expect(GatewaySessionInfo().offersPairingUpgrade)
+        #expect(!GatewaySessionInfo(hasAdminScope: true).offersPairingUpgrade)
+    }
+
     @Test func `Dashboard settings require an active admin session outside demo and screenshots`() {
         let cases: [(connected: Bool, admin: Bool, demo: Bool, screenshot: Bool, dashboard: Bool)] = [
             (true, true, false, false, true),

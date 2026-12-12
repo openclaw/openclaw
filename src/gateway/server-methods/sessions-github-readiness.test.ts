@@ -320,6 +320,7 @@ it("observes repository-only shared receipts while personal receipts remain priv
         session_key: sessionKey,
         workspace_id: workspace.workspaceId,
         branch: workspace.branch,
+        // Written by releases that recorded effect state; the receipt no longer exposes it.
         last_effect: "push",
         effect_state: "dispatched",
       };
@@ -339,11 +340,9 @@ it("observes repository-only shared receipts while personal receipts remain priv
       expect(await observe(f)).toMatchObject({
         custody: { kind: "qualified", source: "repository" },
         target: { kind: "supported", basis: "repository-url" },
-        request: {
-          kind: "observed",
-          receipt: { requestId, effect: { kind: "push", status: "dispatched" } },
-        },
+        request: { kind: "observed", receipt: { requestId, status: "requested" } },
       });
+      expect((await observe(f)).request).not.toHaveProperty("receipt.effect");
       expect((await observe(f, { requestId })).remedies).toContainEqual({
         kind: "observe_request",
         requestId,
