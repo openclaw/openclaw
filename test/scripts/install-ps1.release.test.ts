@@ -286,14 +286,13 @@ $NoGitUpdate = $NoOnboard = $true
 $root = Join-Path $script:InstallerTempDirectory ('npm-retry-' + [guid]::NewGuid().ToString('N'))
 $oldProfile = $env:USERPROFILE
 $oldPath = $env:Path
-$nativeRuntime = ${toPowerShellSingleQuotedLiteral(process.execPath)}
-function git { & $nativeRuntime -e "process.exit(0)" }
+function git { $global:LASTEXITCODE = 0 }
 function Ensure-Node { return $true }
 function Ensure-Pnpm {
     param([string]$RepoDir, [string]$InstallDirectory)
     if ($script:PublicationFails -and -not (Test-NpmOpenClawCmdShim -Path $npmShim -ExpectedLauncher $npmEntry)) { throw 'Build preparation hid the previous npm command' }
     $command = Join-Path $InstallDirectory 'pnpm.ps1'
-    Set-Content -LiteralPath $command -Value ${toPowerShellSingleQuotedLiteral("& " + toPowerShellSingleQuotedLiteral(process.execPath) + " -e 'process.exit(0)'")}
+    Set-Content -LiteralPath $command -Value '$global:LASTEXITCODE = 0'
     return $command
 }
 function Test-ShouldPreferOfflinePnpmInstall { return $false }
@@ -331,35 +330,27 @@ function Invoke-OpenClawCommand {
 }
 function node {
     $input | Out-Null
-    $nativeExitCode = 0
-    try {
-        if ($args[0] -eq '-') {
-            $script:RefreshReached = $true
-            if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
-            try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $nativeExitCode = 1; return }
-            if ($script:PublicationFails) { $nativeExitCode = 2; return }
-            [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
-        } elseif ($args[0] -notin @($script:GitEntry, $npmEntry) -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
-    } finally {
-        & $nativeRuntime -e "process.exit($nativeExitCode)"
-    }
+    $global:LASTEXITCODE = 0
+    if ($args[0] -eq '-') {
+        $script:RefreshReached = $true
+        if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
+        try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $global:LASTEXITCODE = 1; return }
+        if ($script:PublicationFails) { $global:LASTEXITCODE = 2; return }
+        [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
+    } elseif ($args[0] -notin @($script:GitEntry, $npmEntry) -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
 }
 function Get-NpmCommandPath { return 'npm' }
 function Invoke-NpmCommand {
     param([string]$CommandPath, [string[]]$Arguments)
-    $nativeExitCode = 0
-    try {
-        switch ($Arguments -join ' ') {
-            'config get prefix' { return $script:NpmPrefix }
-            'uninstall -g openclaw' {
-                if ($script:UninstallFails) { $nativeExitCode = 17; return }
-                Remove-Item -LiteralPath $script:PackageRoot -Recurse -Force
-                Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), (Join-Path $script:NpmPrefix 'openclaw.ps1') -Force -ErrorAction SilentlyContinue
-            }
-            default { throw "unexpected npm command: $Arguments" }
+    $global:LASTEXITCODE = 0
+    switch ($Arguments -join ' ') {
+        'config get prefix' { return $script:NpmPrefix }
+        'uninstall -g openclaw' {
+            if ($script:UninstallFails) { $global:LASTEXITCODE = 17; return }
+            Remove-Item -LiteralPath $script:PackageRoot -Recurse -Force
+            Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), (Join-Path $script:NpmPrefix 'openclaw.ps1') -Force -ErrorAction SilentlyContinue
         }
-    } finally {
-        & $nativeRuntime -e "process.exit($nativeExitCode)"
+        default { throw "unexpected npm command: $Arguments" }
     }
 }
 try {
@@ -409,7 +400,7 @@ try {
         if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
         $script:DoctorFails = $false
         $script:InstallExitCode = 0
-        $retainedOutput = Main 6>&1 | Out-String
+        $retainedOutput = (Main *>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
         if ($retainedOutput -match 'OpenClaw installed successfully|Upgrade complete' -or $retainedOutput -notmatch 'Git switch incomplete' -or $retainedOutput -notmatch 'npm-fixture-version' -or $retainedOutput -notmatch [regex]::Escape($npmShim)) { throw 'Retained npm was reported as a completed Git switch' }
         $script:PublicationFails = $false
         if ($layout -eq 'shared') {
