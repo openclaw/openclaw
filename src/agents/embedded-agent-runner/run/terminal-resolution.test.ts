@@ -10,7 +10,10 @@ import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.te
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
-import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
+import {
+  emitTrustedDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../../../infra/diagnostic-events.js";
 import { decodePostgresError } from "../../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
@@ -461,6 +464,34 @@ describe("terminal resolution", () => {
     } finally {
       stopSessionTurnHealth();
     }
+  });
+
+  it("keeps a harness error when the same embedded run ends in an external abort", async () => {
+    using cleanup = new DisposableStack();
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    const runId = "failed-before-abort";
+    emitTrustedDiagnosticEvent({
+      type: "harness.run.error",
+      runId,
+      harnessId: "embedded",
+      phase: "send",
+      errorCategory: "other",
+      durationMs: 2,
+    });
+    await waitForDiagnosticEventsDrained();
+    expect(readSessionTurnHealth().turnErrors).toBe(1);
+    const resolved = await resolveTerminal({
+      assistant: textAssistant("partial"),
+      attemptOverrides: { terminal: { kind: "aborted", source: "external" } },
+      runParams: { runId },
+    });
+    expectComplete(resolved);
+    expect(resolved.result.meta.aborted).toBe(true);
+    expect(readSessionTurnHealth()).toEqual({
+      turnErrors: 1,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+    });
   });
 
   it("acknowledges an already-delivered input without empty-response recovery", async () => {

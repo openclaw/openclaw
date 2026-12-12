@@ -27,6 +27,7 @@ import {
   hasVisibleAgentPayload,
   hasCompletedSourceReplyDeliveryEvidence,
 } from "../embedded-agent-runner/delivery-evidence.js";
+import { isSignalTimeoutReason } from "../failover-error.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import {
   withGatewayToolCallerIdentity,
@@ -133,24 +134,32 @@ export async function runWithCliTurn(
             ),
         );
         const { meta } = result;
-        const failed = meta.timeoutPhase !== undefined || (!meta.aborted && Boolean(meta.error));
+        const timedOut =
+          meta.timeoutPhase !== undefined ||
+          meta.stopReason === "timeout" ||
+          (signal.aborted && isSignalTimeoutReason(signal.reason));
+        const failed = timedOut || (!meta.aborted && Boolean(meta.error));
+        const outcome = failed
+          ? "error"
+          : meta.aborted || meta.livenessState === "blocked"
+            ? "interrupted"
+            : "completed";
         const replied =
-          !failed &&
-          !meta.aborted &&
+          outcome === "completed" &&
           !meta.yielded &&
           !meta.continuationPending &&
           meta.livenessState !== "paused" &&
-          meta.livenessState !== "blocked" &&
           (hasCompletedSourceReplyDeliveryEvidence(result) ||
             (meta.terminalReply
               ? meta.terminalReply.disposition === "visible"
               : hasVisibleAgentPayload(result)));
-        recordResolvedSessionTurn(params.runId, failed, replied ? meta.durationMs : undefined);
+        recordResolvedSessionTurn(params.runId, outcome, replied ? meta.durationMs : undefined);
         return result;
       } catch (error) {
-        if (classifyCliRunFailure(error, signal) !== "aborted") {
-          recordResolvedSessionTurn(params.runId, true);
-        }
+        recordResolvedSessionTurn(
+          params.runId,
+          classifyCliRunFailure(error, signal) === "aborted" ? "interrupted" : "error",
+        );
         throw error;
       } finally {
         if (ownedDiagnostics) {

@@ -1,9 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
 import {
   emitInternalDiagnosticEvent,
+  emitTrustedDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -138,69 +139,158 @@ describe("Claude CLI run diagnostics", () => {
     }
   });
 
-  it.each(["gemini-cli", "claude-cli"])(
-    "counts settled replies and timeouts, not yields or cancellation: %s",
-    async (provider) => {
-      using cleanup = new DisposableStack();
-      startSessionTurnHealth();
-      cleanup.defer(stopSessionTurnHealth);
-      const runId = "cli-health-" + provider;
-      const lifecycle = captureLifecycle(runId);
-      const settle = async (result: Awaited<ReturnType<Parameters<typeof runWithCliTurn>[1]>>) => {
-        await runWithCliTurn(
-          {
-            sessionId: "",
-            sessionFile: "/synthetic/cli-health.jsonl",
-            workspaceDir: "/synthetic",
-            prompt: "test",
-            timeoutMs: 1_000,
-            runId,
-            provider,
-          },
-          async () => result,
-        );
-        await waitForDiagnosticEventsDrained();
-      };
-      const processed = (durationMs: number) =>
-        emitInternalDiagnosticEvent({
-          type: "message.processed",
-          channel: "webchat",
+  describe.each(["gemini-cli", "claude-cli"])("%s turn health", (provider) => {
+    beforeEach(startSessionTurnHealth);
+    afterEach(stopSessionTurnHealth);
+    const run = (
+      runId: string,
+      execute: Parameters<typeof runWithCliTurn>[1],
+      abortSignal?: AbortSignal,
+    ) =>
+      runWithCliTurn(
+        {
+          sessionId: "",
+          sessionFile: "/synthetic/cli-health.jsonl",
+          workspaceDir: "/synthetic",
+          prompt: "test",
+          timeoutMs: 1_000,
+          provider,
           runId,
-          outcome: "completed",
-          durationMs,
-        });
-      await settle({
+          abortSignal,
+        },
+        execute,
+      );
+    const processed = (runId: string, durationMs: number) =>
+      emitInternalDiagnosticEvent({
+        type: "message.processed",
+        channel: "webchat",
+        runId,
+        outcome: "completed",
+        durationMs,
+      });
+    it("keeps a visible reply separate from a yield and a user cancellation", async () => {
+      await run("visible", async () => success("done", 42));
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 42, sampleCount: 1 });
+      processed("visible", 75);
+      const lifecycle = captureLifecycle("yielded");
+      await run("yielded", async () => ({
         meta: {
           durationMs: 120_000,
           yielded: true,
           livenessState: "paused",
           stopReason: "end_turn",
         },
-      });
+      }));
+      await waitForDiagnosticEventsDrained();
       if (provider === "claude-cli") {
         expect(lifecycle.eventOf("run.completed").outcome).toBe("completed");
       }
-      processed(120_000);
-      expect(readSessionTurnHealth().replyLatency.sampleCount).toBe(0);
-      await settle(success("done", 42));
-      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 42, sampleCount: 1 });
-      processed(75);
-      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 75, sampleCount: 1 });
-      await settle({ meta: { durationMs: 10, aborted: true, stopReason: "aborted" } });
+      processed("yielded", 120_000);
+      await run("cancelled", async () => ({
+        meta: { durationMs: 10, aborted: true, stopReason: "aborted" },
+      }));
+      processed("cancelled", 1000);
       expect(readSessionTurnHealth()).toEqual({
         turnErrors: 0,
-        replyLatency: { sampleCount: 0, p95Ms: null },
+        replyLatency: { p95Ms: 75, sampleCount: 1 },
       });
-      await settle({
-        meta: { durationMs: 20, aborted: true, stopReason: "timeout", timeoutPhase: "provider" },
-      });
-      processed(90);
+    });
+    it.each(["provider phase", "stop reason", "signal"] as const)(
+      "counts a returned timeout indicated by %s",
+      async (kind) => {
+        const controller = new AbortController();
+        const runId = "timeout-" + kind;
+        await run(
+          runId,
+          async () => {
+            if (kind === "signal") {
+              controller.abort(new DOMException("deadline", "TimeoutError"));
+            }
+            return {
+              meta: {
+                durationMs: 20,
+                aborted: true,
+                ...(kind === "provider phase" ? { timeoutPhase: "provider" as const } : {}),
+                stopReason: kind === "stop reason" ? "timeout" : "aborted",
+              },
+            };
+          },
+          controller.signal,
+        );
+        processed(runId, 90);
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: 1,
+          replyLatency: { p95Ms: null, sampleCount: 0 },
+        });
+      },
+    );
+    it("counts a thrown failure but discards provisional latency on a thrown abort", async () => {
+      const failure = new Error("backend failed");
+      await expect(
+        run("thrown-error", async () => {
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      const controller = new AbortController();
+      const abort = new DOMException("stopped", "AbortError");
+      await expect(
+        run(
+          "thrown-abort",
+          async () => {
+            emitTrustedDiagnosticEvent({
+              type: "run.completed",
+              runId: "thrown-abort",
+              outcome: "completed",
+              durationMs: 42,
+            });
+            controller.abort(abort);
+            throw abort;
+          },
+          controller.signal,
+        ),
+      ).rejects.toBe(abort);
+      processed("thrown-abort", 90);
       expect(readSessionTurnHealth()).toEqual({
         turnErrors: 1,
-        replyLatency: { sampleCount: 0, p95Ms: null },
+        replyLatency: { p95Ms: null, sampleCount: 0 },
       });
-    },
-  );
+    });
+    it.each(["aborted", "blocked"] as const)(
+      "retains a same-run harness error through a %s retry until a successful reply",
+      async (kind) => {
+        const runId = "retry-" + kind;
+        emitTrustedDiagnosticEvent({
+          type: "harness.run.error",
+          runId,
+          harnessId: provider,
+          phase: "send",
+          errorCategory: "other",
+          durationMs: 2,
+        });
+        if (kind === "aborted") {
+          await waitForDiagnosticEventsDrained();
+          expect(readSessionTurnHealth().turnErrors).toBe(1);
+        }
+        await run(runId, async () => ({
+          meta: {
+            durationMs: 10,
+            ...(kind === "blocked" ? { livenessState: "blocked" as const } : { aborted: true }),
+          },
+        }));
+        await waitForDiagnosticEventsDrained();
+        processed(runId, 99);
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: 1,
+          replyLatency: { p95Ms: null, sampleCount: 0 },
+        });
+        await run(runId, async () => success("recovered", 35));
+        expect(readSessionTurnHealth()).toEqual({
+          turnErrors: 0,
+          replyLatency: { p95Ms: 35, sampleCount: 1 },
+        });
+      },
+    );
+  });
 
   it("nests model calls beneath synthetic run and harness spans", async () => {
     const runId = "run-claude-hierarchy";

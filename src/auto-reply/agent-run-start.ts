@@ -47,41 +47,34 @@ export function warnLegacyAgentRunStart(): void {
   });
 }
 
-export function observeAgentRunId(
-  options: RunStartOptions | undefined,
-  observe: StartObserver,
-): RunStartOptions {
-  return {
-    [observedStart]: (start) => {
-      observe(start);
-      options?.[observedStart]?.(start);
-    },
-  };
-}
-
 /** Observe either public callback contract without discarding completion ownership. */
 export function observeAgentRunStart(
   options: RunStartOptions | undefined,
   observe: StartObserver,
 ): RunStartOptions {
-  if (!options?.onPreparedAgentRunStart && !options?.onAgentRunStart) {
-    return observeAgentRunId(options, observe);
-  }
+  const { onAgentRunStart, onPreparedAgentRunStart } = options ?? {};
+  const observeAll: StartObserver = (start) => {
+    observe(start);
+    options?.[observedStart]?.(start);
+  };
   return {
-    [observedStart]: undefined,
-    onPreparedAgentRunStart: (start) => {
-      observe(start);
-      return notifyPreparedAgentRunStart(options, start);
-    },
-    onAgentRunStart: (...args) => {
-      const start = { runId: args[0], executionIdentityToken: args[1] };
-      observe(start);
-      options?.[observedStart]?.(start);
-      if (options?.onAgentRunStart) {
-        warnLegacyAgentRunStart();
-        return options.onAgentRunStart(...args);
-      }
-      return undefined;
-    },
+    [observedStart]: onPreparedAgentRunStart || onAgentRunStart ? undefined : observeAll,
+    onPreparedAgentRunStart: onPreparedAgentRunStart
+      ? (start) => {
+          observeAll(start);
+          return onPreparedAgentRunStart(start);
+        }
+      : undefined,
+    onAgentRunStart:
+      onAgentRunStart || onPreparedAgentRunStart
+        ? (...args) => {
+            observeAll({ runId: args[0], executionIdentityToken: args[1] });
+            if (onAgentRunStart) {
+              warnLegacyAgentRunStart();
+              return onAgentRunStart(...args);
+            }
+            return undefined;
+          }
+        : undefined,
   };
 }

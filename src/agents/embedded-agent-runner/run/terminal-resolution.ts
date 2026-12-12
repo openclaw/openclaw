@@ -561,11 +561,12 @@ async function completeEmbeddedRun(
   }
   const continuationPending = !error && input.continuationPending;
   const pending = !error && (continuationPending || input.attempt.yieldDetected);
+  const interrupted = terminalAborted || livenessState === "blocked";
   const failed =
     !pending &&
     (Boolean(error) ||
       terminalTimedOut ||
-      (!terminalAborted && !stopReason && !input.intentionalTerminalCompletion));
+      (!interrupted && !stopReason && !input.intentionalTerminalCompletion));
   // Label only partial assistant prose: terminal tool output already completes
   // the reply, and a silent cron result must not gain a visible notice.
   const hasPartialAssistantText =
@@ -679,8 +680,8 @@ async function completeEmbeddedRun(
     terminalReply.disposition === "visible" || sourceReplyDeliveryState === "delivered";
   recordResolvedSessionTurn(
     input.runParams.runId,
-    failed,
-    !failed && !pending && !terminalAborted && replied ? durationMs : undefined,
+    failed ? "error" : interrupted ? "interrupted" : "completed",
+    !pending && replied ? durationMs : undefined,
   );
   return {
     action: "complete",

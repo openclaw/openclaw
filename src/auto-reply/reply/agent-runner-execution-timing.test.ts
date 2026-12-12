@@ -72,33 +72,44 @@ it("settles the turn's attribution before model-routing hooks run", async () => 
   }
 });
 
-it("notifies passive start observers without requesting a transcript watermark", async () => {
-  using read = vi
-    .spyOn(transcriptWatermarks, "readSessionTranscriptStartAsync")
-    .mockRejectedValue(new Error("unavailable watermark"));
-  const observe = vi.fn();
-  const turn = createMinimalRunAgentTurnParams({
-    opts: { runId: "observed-run", ...observeAgentRunStart(undefined, observe) },
-  });
-  state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
-    await params.onExecutionStarted?.({ backend: "cloud-worker" });
-    params.onExecutionPhase?.({ phase: "process_spawned", backend: "cloud-worker" });
-    return { payloads: [{ text: "answer" }], meta: {} };
-  });
-  expect((await executeAgentTurn(turn)).outcome.kind).toBe("settled");
-  expect(observe).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ runId: "observed-run" }),
-  );
-  expect(read).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+  "observes a start without a watermark (legacy callback: %s)",
+  async (legacy) => {
+    using read = vi
+      .spyOn(transcriptWatermarks, "readSessionTranscriptStartAsync")
+      .mockRejectedValue(new Error("unavailable watermark"));
+    const observe = vi.fn();
+    const onAgentRunStart = vi.fn();
+    const callbacks = observeAgentRunStart(legacy ? { onAgentRunStart } : undefined, observe);
+    expect(callbacks.onPreparedAgentRunStart).toBeUndefined();
+    const turn = createMinimalRunAgentTurnParams({
+      opts: { runId: "observed-run", ...callbacks },
+    });
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      await params.onExecutionStarted?.({ backend: "cloud-worker" });
+      params.onExecutionPhase?.({ phase: "process_spawned", backend: "cloud-worker" });
+      return { payloads: [{ text: "answer" }], meta: {} };
+    });
+    expect((await executeAgentTurn(turn)).outcome.kind).toBe("settled");
+    expect(observe).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ runId: "observed-run" }),
+    );
+    if (legacy) {
+      expect(onAgentRunStart).toHaveBeenCalledTimes(1);
+      expect(onAgentRunStart.mock.lastCall?.[0]).toBe("observed-run");
+      expect(onAgentRunStart.mock.lastCall?.[3]).toBeNull();
+    }
+    expect(read).not.toHaveBeenCalled();
+  },
+);
 
 it("announces a remote native run before its worker starts writing replies", async () => {
-  const onAgentRunStart = vi.fn();
+  const onPreparedAgentRunStart = vi.fn();
   const finishObservation = vi.fn(() => {
     throw new Error("synthetic timing sink failure");
   });
   const turn = createMinimalRunAgentTurnParams();
-  turn.opts = { onAgentRunStart, onTranscriptStartPreparation: () => finishObservation };
+  turn.opts = { onPreparedAgentRunStart, onTranscriptStartPreparation: () => finishObservation };
   turn.followupRun.run.config = {
     agents: {
       defaults: { models: { "anthropic/claude": { agentRuntime: { id: "openclaw" } } } },
@@ -112,26 +123,26 @@ it("announces a remote native run before its worker starts writing replies", asy
   state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
     await params.onExecutionStarted?.({ backend: "cloud-worker" });
     params.onExecutionPhase?.({ phase: "process_spawned", backend: "cloud-worker" });
-    startsBeforeReply = onAgentRunStart.mock.calls.length;
+    startsBeforeReply = onPreparedAgentRunStart.mock.calls.length;
     return { payloads: [{ text: "worker answer" }], meta: {} };
   });
   const result = await executeAgentTurn(turn);
   expect(result.outcome.kind).toBe("settled");
   expect(startsBeforeReply).toBe(1);
-  expect(onAgentRunStart.mock.lastCall?.[3]).toEqual(transcriptStart);
+  expect(onPreparedAgentRunStart.mock.lastCall?.[0].transcriptStart).toEqual(transcriptStart);
   expect(finishObservation).toHaveBeenCalledOnce();
 });
 
 it.each(["settled", "pending"] as const)(
   "uses the starting fallback candidate's facts after a prior %s preparation",
   async (preparationState) => {
-    const onAgentRunStart = vi.fn();
+    const onPreparedAgentRunStart = vi.fn();
     const fallbackModel = "claude-opus-4-6";
     const pendingObservations = new Set<number>();
     let nextObservation = 0;
     const turn = createMinimalRunAgentTurnParams();
     turn.opts = {
-      onAgentRunStart,
+      onPreparedAgentRunStart,
       onTranscriptStartPreparation: () => {
         const observation = ++nextObservation;
         pendingObservations.add(observation);
@@ -178,7 +189,7 @@ it.each(["settled", "pending"] as const)(
         retiredRead.resolve(priorStart);
         await retiredEvent;
         await currentPreparation;
-        startsBeforeCurrentPhase = onAgentRunStart.mock.calls.length;
+        startsBeforeCurrentPhase = onPreparedAgentRunStart.mock.calls.length;
         params.onExecutionPhase?.({ phase: "model_call_started" });
         return { payloads: [{ text: "done" }], meta: {} };
       },
@@ -202,8 +213,8 @@ it.each(["settled", "pending"] as const)(
       const result = await executeAgentTurn(turn);
       expect(result.outcome.kind).toBe("settled");
       expect(startsBeforeCurrentPhase).toBe(0);
-      expect(onAgentRunStart).toHaveBeenCalledTimes(1);
-      expect(onAgentRunStart.mock.lastCall?.[3]).toEqual(currentStart);
+      expect(onPreparedAgentRunStart).toHaveBeenCalledTimes(1);
+      expect(onPreparedAgentRunStart.mock.lastCall?.[0].transcriptStart).toEqual(currentStart);
       expect(pendingObservations.size).toBe(0);
     } finally {
       retiredRead.resolve(priorStart);
@@ -213,7 +224,7 @@ it.each(["settled", "pending"] as const)(
 );
 
 it("keeps native start facts when an earlier event's preparation settles late", async () => {
-  const onAgentRunStart = vi.fn();
+  const onPreparedAgentRunStart = vi.fn();
   const entered = createDeferred();
   const fallback = createDeferred<TranscriptStart>();
   const nativeStart = createTranscriptStart("native-start", 11);
@@ -225,7 +236,7 @@ it("keeps native start facts when an earlier event's preparation settles late", 
     });
   state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
     params.onExecutionPhase?.({ phase: "model_call_started" });
-    expect(onAgentRunStart).not.toHaveBeenCalled();
+    expect(onPreparedAgentRunStart).not.toHaveBeenCalled();
     const early = params.onAgentEvent?.({ stream: "compaction", data: { phase: "start" } });
     await entered.promise;
     await params.onAgentEvent?.({
@@ -238,9 +249,9 @@ it("keeps native start facts when an earlier event's preparation settles late", 
     return { payloads: [{ text: "done" }], meta: {} };
   });
   try {
-    await executeAgentTurn(createMinimalRunAgentTurnParams({ opts: { onAgentRunStart } }));
-    expect(onAgentRunStart).toHaveBeenCalledTimes(1);
-    expect(onAgentRunStart.mock.lastCall?.[3]).toEqual(nativeStart);
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ opts: { onPreparedAgentRunStart } }));
+    expect(onPreparedAgentRunStart).toHaveBeenCalledTimes(1);
+    expect(onPreparedAgentRunStart.mock.lastCall?.[0].transcriptStart).toEqual(nativeStart);
     expect(prepare).toHaveBeenCalledTimes(1);
   } finally {
     fallback.resolve(nativeStart);

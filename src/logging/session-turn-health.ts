@@ -4,14 +4,15 @@ import {
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 
-type Turn = { at: number; seq: number; failed: boolean; durationMs?: number };
+type TurnOutcome = "completed" | "error" | "interrupted";
+type Turn = { at: number; seq: number; outcome: TurnOutcome; durationMs?: number };
 type Event = Extract<
   DiagnosticEventPayload,
   { type: "run.completed" | "harness.run.error" | "message.processed" }
 >;
 
 export class SessionTurnHealthWindow {
-  private readonly turns = new Map<string, Turn>();
+  private readonly turns = new Map<string, Turn & { settledSeq: number }>();
 
   constructor(private readonly capacity = 4096) {}
 
@@ -21,10 +22,20 @@ export class SessionTurnHealthWindow {
     }
     const previous = this.turns.get(runId);
     if (previous && previous.seq > turn.seq) {
+      if (turn.outcome === "error" && turn.seq > previous.settledSeq) {
+        previous.outcome = "error";
+        previous.settledSeq = turn.seq;
+      }
       return;
     }
     this.turns.delete(runId);
-    this.turns.set(runId, turn);
+    const interrupted = turn.outcome === "interrupted";
+    this.turns.set(runId, {
+      ...turn,
+      outcome: interrupted && previous?.outcome === "error" ? "error" : turn.outcome,
+      settledSeq: interrupted ? (previous?.settledSeq ?? -1) : turn.seq,
+      durationMs: turn.outcome === "completed" ? turn.durationMs : undefined,
+    });
     if (this.turns.size > this.capacity) {
       const oldest = this.turns.keys().next();
       if (!oldest.done) {
@@ -42,22 +53,21 @@ export class SessionTurnHealthWindow {
     if (
       event.type === "message.processed" &&
       event.outcome !== "error" &&
-      (event.outcome !== "completed" || !prior || prior.failed || prior.durationMs === undefined)
+      (event.outcome !== "completed" || prior?.durationMs === undefined)
     ) {
       return;
     }
-    const failed =
-      event.type === "harness.run.error" ||
-      event.outcome === "error" ||
-      (prior?.failed === true && event.outcome !== "completed");
+    const outcome =
+      event.type === "harness.run.error" || event.outcome === "error"
+        ? "error"
+        : event.outcome === "completed"
+          ? "completed"
+          : "interrupted";
     this.terminal(id, {
       at: event.ts,
       seq: event.seq,
-      failed,
-      durationMs:
-        !failed && event.outcome === "completed"
-          ? (event.durationMs ?? prior?.durationMs)
-          : undefined,
+      outcome,
+      durationMs: outcome === "completed" ? (event.durationMs ?? prior?.durationMs) : undefined,
     });
   }
 
@@ -67,7 +77,7 @@ export class SessionTurnHealthWindow {
     for (const [id, turn] of this.turns) {
       if (turn.at <= now - 300_000) {
         this.turns.delete(id);
-      } else if (turn.failed) {
+      } else if (turn.outcome === "error") {
         turnErrors++;
       } else if (
         turn.durationMs !== undefined &&
@@ -123,11 +133,15 @@ export function stopSessionTurnHealth() {
   active = undefined;
 }
 
-export function recordResolvedSessionTurn(runId: string, failed: boolean, durationMs?: number) {
+export function recordResolvedSessionTurn(
+  runId: string,
+  outcome: TurnOutcome,
+  durationMs?: number,
+) {
   active?.terminal(runId, {
     at: Date.now(),
     seq: getInternalDiagnosticEventSequence() + 0.5,
-    failed,
+    outcome,
     durationMs,
   });
 }

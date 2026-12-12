@@ -87,14 +87,38 @@ describe("session turn health", () => {
     });
   });
 
+  it("accepts a delayed harness error across interruptions, but not across a completed retry", () => {
+    const window = new SessionTurnHealthWindow();
+    const runId = "retry";
+    const error = {
+      type: "harness.run.error",
+      harnessId: "fixture",
+      phase: "send",
+      errorCategory: "other",
+      durationMs: 1,
+      runId,
+      ts: 100,
+    } as const;
+    window.terminal(runId, { outcome: "interrupted", at: 100, seq: 3 });
+    window.record({ ...error, seq: 2 });
+    expect(window.snapshot(101).turnErrors).toBe(1);
+    window.terminal(runId, { outcome: "completed", at: 100, seq: 5, durationMs: 25 });
+    window.terminal(runId, { outcome: "interrupted", at: 100, seq: 6 });
+    window.record({ ...error, seq: 4 });
+    expect(window.snapshot(101)).toEqual({
+      turnErrors: 0,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+    });
+  });
+
   it("evicts the oldest turns at capacity, and uses nearest-rank p95 only for successes", () => {
     const window = new SessionTurnHealthWindow(21);
-    window.terminal("evicted", { at: 1, seq: 1, failed: true });
+    window.terminal("evicted", { at: 1, seq: 1, outcome: "error" });
     for (let i = 1; i <= 20; i++) {
-      window.terminal(String(i), { at: i + 1, seq: i + 1, failed: false, durationMs: i });
+      window.terminal(String(i), { at: i + 1, seq: i + 1, outcome: "completed", durationMs: i });
     }
-    window.terminal("missing-stop", { at: 22, seq: 22, failed: true, durationMs: 500 });
-    window.terminal("", { at: 23, seq: 23, failed: true });
+    window.terminal("missing-stop", { at: 22, seq: 22, outcome: "error", durationMs: 500 });
+    window.terminal("", { at: 23, seq: 23, outcome: "error" });
     expect(window.snapshot(30)).toEqual({
       turnErrors: 1,
       replyLatency: { p95Ms: 19, sampleCount: 20 },

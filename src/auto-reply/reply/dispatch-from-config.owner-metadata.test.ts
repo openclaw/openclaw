@@ -95,22 +95,24 @@ it("preserves failed resolutions and replaces run duration with successful end-t
   const at = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(at);
   resources.defer(() => clock.mockRestore());
-  for (const failed of [true, false]) {
+  for (const runId of ["missing-stop", "observed", "prepared"]) {
     clock.mockReturnValue(at);
-    const runId = failed ? "missing-stop" : "success";
+    const failed = runId === "missing-stop";
     const onPreparedAgentRunStart = vi.fn(() => "reply-dispatch");
     const { state: dispatch } = await gather(
       cfg,
       dispatcher,
       resources,
-      failed ? { runId, onPreparedAgentRunStart } : undefined,
+      runId === "prepared" ? { onPreparedAgentRunStart } : undefined,
     );
-    const opts = dispatch.getReplyOptions();
     const start = { runId, transcriptStart: null };
-    if (failed) {
-      expect(notifyPreparedAgentRunStart(opts, start)).toBe("reply-dispatch");
+    if (runId === "prepared") {
+      const opts = dispatch.params.replyOptions;
+      expect(opts?.runId).toBeUndefined();
+      expect(opts?.onPreparedAgentRunStart?.(start)).toBe("reply-dispatch");
       expect(onPreparedAgentRunStart).toHaveBeenCalledExactlyOnceWith(start);
     } else {
+      const opts = dispatch.getReplyOptions();
       expect([opts?.runId, opts?.onAgentRunStart, opts?.onPreparedAgentRunStart]).toEqual([
         undefined,
         undefined,
@@ -118,14 +120,17 @@ it("preserves failed resolutions and replaces run duration with successful end-t
       ]);
       expect(notifyPreparedAgentRunStart(opts, start)).toBeUndefined();
     }
-    recordResolvedSessionTurn(runId, failed, failed ? undefined : 25);
+    recordResolvedSessionTurn(runId, failed ? "error" : "completed", failed ? undefined : 25);
     expect(readSessionTurnHealth().turnErrors).toBe(1);
     startSessionTurnHealth();
-    clock.mockReturnValue(at + 175);
+    const elapsed = runId === "prepared" ? 250 : 175;
+    clock.mockReturnValue(at + elapsed);
     dispatch.recordProcessed("completed");
     expect(readSessionTurnHealth()).toEqual({
       turnErrors: 1,
-      replyLatency: failed ? { p95Ms: null, sampleCount: 0 } : { p95Ms: 175, sampleCount: 1 },
+      replyLatency: failed
+        ? { p95Ms: null, sampleCount: 0 }
+        : { p95Ms: elapsed, sampleCount: runId === "prepared" ? 2 : 1 },
     });
   }
 });
