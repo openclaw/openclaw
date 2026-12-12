@@ -126,7 +126,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     requesterAuthorityJson: string | null;
     origin?: GitHubPublicationOrigin;
   }): Promise<RepositoryGitHubPublicationRow> => {
-    const { head: previous } = await readRepositoryGitHubPublicationBranchAsync({
+    const previous = await readRepositoryGitHubPublicationBranchAsync({
       workspaceId: input.workspace.workspaceId,
       branch: input.workspace.branch,
       pushRepository: input.target.pushRepository,

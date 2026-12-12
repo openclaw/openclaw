@@ -449,6 +449,7 @@ function createPreparedModelRuntimePublicationCandidate(
   isOwnerRegistered: ((key: string, owner: PreparedModelRuntimeOwner) => boolean) | undefined,
   isBuildCurrent: (() => boolean) | undefined,
   registerEntriesAfterBuildStart: boolean | undefined,
+  retainNativeInventory: boolean | undefined,
 ) {
   const generation = owner.generation;
   const key = ownerKey(input);
@@ -468,6 +469,7 @@ function createPreparedModelRuntimePublicationCandidate(
     input,
     catalogOwner: owner.catalogOwner,
     inventoryOwner: owner,
+    retainNativeInventory: retainNativeInventory && owner.snapshot !== undefined,
     // Account entitlement belongs to the agent and credential, not the workspace. The retention
     // guards decide which of the configured owner's rows hold for this input.
     seedInventory:
@@ -513,6 +515,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     isBuildCurrent?: () => boolean;
     onBuildStats?: (stats: PreparedModelRuntimeBuildStats) => void;
     registerEntriesAfterBuildStart?: boolean;
+    retainNativeInventory?: boolean;
     selectPluginGeneration?: (
       owner: PreparedModelRuntimeOwner,
     ) => PreparedModelRuntimePluginGeneration | undefined;
@@ -544,6 +547,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       params.isOwnerRegistered,
       params.isBuildCurrent,
       params.registerEntriesAfterBuildStart,
+      params.retainNativeInventory,
     );
   });
   const groups = groupRecords(candidates, (candidate) => candidate.catalogMode);

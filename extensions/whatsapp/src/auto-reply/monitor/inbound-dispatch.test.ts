@@ -294,63 +294,27 @@ describe("prepared WhatsApp inbound boundary", () => {
     expect(buildWhatsAppInboundTransportContext(msg).correlationId).toBeUndefined();
   });
 
-  it("uses a non-empty sender name for incoming direct-message conversation labels", async () => {
-    const named = await prepare({
-      msg: message({
-        platform: { chatJid: "15550001111@s.whatsapp.net", fromMe: false },
-        admission: { conversation: { kind: "direct", id: "+15550001111" } },
-      }),
-      route: route({ sessionKey: "agent:main:whatsapp:direct:+15550001111" }),
-      sender: { id: "+15550001111", name: "  Alice  ", e164: "+15550001111" },
-    });
-    expect(named.inbound.conversation.label).toBe("Alice");
-    expect(named.ctxPayload.ConversationLabel).toBe("Alice");
-    expect(named.ctxPayload.SenderName).toBe("  Alice  ");
-  });
-
   it.each([
-    {
-      label: "missing sender name",
-      fromMe: false,
-      kind: "direct" as const,
-      conversationId: "+15550001111",
-      senderName: undefined,
-    },
-    {
-      label: "blank sender name",
-      fromMe: false,
-      kind: "direct" as const,
-      conversationId: "+15550001111",
-      senderName: "   ",
-    },
-    {
-      label: "self-sent direct message",
-      fromMe: true,
-      kind: "direct" as const,
-      conversationId: "+15550001111",
-      senderName: "Owner",
-    },
-    {
-      label: "incoming group message",
-      fromMe: false,
-      kind: "group" as const,
-      conversationId: "123@g.us",
-      senderName: "Alice",
-    },
+    { name: "incoming direct message", sender: "  Alice  ", expected: "Alice" },
+    { name: "missing sender name", kind: "direct" as const },
+    { name: "blank sender name", sender: "   " },
+    { name: "self-sent direct message", sender: "Owner", fromMe: true },
+    { name: "incoming group message", sender: "Alice", kind: "group" as const, chatId: "123@g.us" },
   ])(
-    "keeps conversationId as ConversationLabel for $label",
-    async ({ fromMe, kind, conversationId, senderName }) => {
+    "resolves ConversationLabel for $name",
+    async ({ sender, fromMe = false, kind = "direct", chatId = "+1000", expected = chatId }) => {
       const prepared = await prepare({
         msg: message({
-          platform: { chatJid: conversationId, fromMe },
-          admission: { conversation: { kind, id: conversationId } },
+          platform: { chatJid: kind === "direct" ? "1000@s.whatsapp.net" : chatId, fromMe },
+          admission: { conversation: { kind, id: chatId } },
           ...(kind === "group" ? { group: { subject: "Team Room" } } : {}),
         }),
-        route: route({ sessionKey: `agent:main:whatsapp:${kind}:${conversationId}` }),
-        sender: { id: "+15550001111", name: senderName, e164: "+15550001111" },
+        route: route({ sessionKey: `agent:main:whatsapp:${kind}:${chatId}` }),
+        sender: { id: "+1000", name: sender, e164: "+1000" },
       });
-      expect(prepared.inbound.conversation.label).toBe(conversationId);
-      expect(prepared.ctxPayload.ConversationLabel).toBe(conversationId);
+      expect(prepared.inbound.conversation.label).toBe(expected);
+      expect(prepared.ctxPayload.ConversationLabel).toBe(expected);
+      expect(prepared.ctxPayload.SenderName).toBe(sender);
     },
   );
 });
