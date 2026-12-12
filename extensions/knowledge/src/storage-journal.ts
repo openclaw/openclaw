@@ -8,7 +8,7 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { AttachInput } from "./attachment-contract.js";
 import { attachChunk } from "./attachments.js";
-import { fileStamp, settledStamp } from "./evidence-files.js";
+import { fileStamp } from "./evidence-files.js";
 import type { GitChange } from "./git-history.js";
 import { SourceCheckInput, type SourceIdentity } from "./ingestion-contract.js";
 import { releaseSupersessionGuards } from "./lifecycle.js";
@@ -27,7 +27,7 @@ import {
 } from "./storage-types.js";
 import { checkpointKey } from "./store-manifest.js";
 import { textWindow } from "./text-window.js";
-import { cachePublishedRecords } from "./vault-scan.js";
+import { cachePublishedRecords, settleCatalogPublication } from "./vault-scan.js";
 import { digest } from "./vault.js";
 /** Journal reads and recovery: resume, history, revisions, mutation receipts and source checks. */
 export class StorageJournal extends StorageBase {
@@ -117,12 +117,10 @@ export class StorageJournal extends StorageBase {
       this.assertCheckpoint(db, plan.before);
       const verified = new Map<string, string>();
       const scopedRoot = path.join(files.root, plan.scope);
+      const scanCache = this.real.scanCache(scopedRoot);
       const rememberStamp = (relative: string) => {
-        if (plan.originals) {
-          const stamp = fileStamp(scopedRoot, relative);
-          if (settledStamp(stamp)) {
-            verified.set(relative, stamp);
-          }
+        if (plan.originals || scanCache.preview) {
+          verified.set(relative, fileStamp(scopedRoot, relative));
         }
       };
       try {
@@ -256,13 +254,23 @@ export class StorageJournal extends StorageBase {
         },
         { operationLabel: "knowledge.resume" },
       );
-      if (result.state === "published" && verified.size) {
-        cachePublishedRecords(
-          this.real.scanCache(scopedRoot),
-          plan.records ?? [plan.record],
+      if (result.state === "published") {
+        const records = plan.records ?? [plan.record];
+        if (plan.originals) {
+          cachePublishedRecords(scanCache, records, verified, plan.descriptors ?? {});
+        }
+        settleCatalogPublication(
+          scanCache,
+          records,
           verified,
-          plan.descriptors ?? {},
+          plan.changes.flatMap((change) =>
+            change.path.startsWith(plan.scope + "/")
+              ? [change.path.slice(plan.scope.length + 1)]
+              : [],
+          ),
         );
+      } else {
+        scanCache.preview = undefined;
       }
       return result;
     });
