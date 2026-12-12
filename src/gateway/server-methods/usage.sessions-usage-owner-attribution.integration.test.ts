@@ -25,6 +25,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createPersistCronSessionEntry } from "../../cron/isolated-agent/run-session-state.js";
 import { prepareCronSession } from "../../cron/isolated-agent/session.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
@@ -366,16 +367,29 @@ it("limits a workflow copy to the original's usage through settlement", async ()
     const sessionId = "source";
     const runId = "inventory";
     const endedAt = Math.floor(Date.now() / 60_000) * 60_000 - 30_000;
-    const entry = await upsertSessionEntryCore(scope, {
-      sessionId,
-      updatedAt: endedAt - 1,
-      backgroundTurn: { runId },
-    });
-    for (const [id, ts, cost] of [
-      [runId, endedAt, 2],
-      ["later", endedAt + 1, 4],
+    const forkSource = { sessionKey: "agent:main:dashboard:earlier", sessionId: "earlier" };
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: endedAt - 1, forkSource });
+    expect(loadSessionEntryReadOnly(scope)?.backgroundTurn).toBeUndefined();
+    const entry = await patchSessionEntryCore(scope, () => ({ backgroundTurn: { runId } }));
+    const query = { key, range: "all", groupBy: "instance" };
+    const moved = { ...query, throughMovedRunId: runId };
+    await writeUsage({ ...scope, sessionId }, state.workspaceDir, 20, endedAt, 2);
+    await warmTarget(scope, sessionId);
+    registerAgentRunContext(runId, { sessionKey: key, projectSessionActive: true });
+    try {
+      const live = await readUsage(moved);
+      expect(live.sessions).toMatchObject([{ computing: true, usage: { totalCost: 2 } }]);
+      expect(live.partial).toBeDefined();
+    } finally {
+      clearAgentRunContext(runId);
+    }
+    for (const [id, ts] of [
+      [runId, endedAt],
+      ["later", endedAt + 1],
     ] as const) {
-      await writeUsage({ ...scope, sessionId }, state.workspaceDir, cost * 10, ts, cost);
+      if (id === "later") {
+        await writeUsage({ ...scope, sessionId }, state.workspaceDir, 40, ts, 4);
+      }
       await applySessionEntryOperation(scope, {
         kind: "lifecycle",
         lifecycle: {
@@ -387,11 +401,17 @@ it("limits a workflow copy to the original's usage through settlement", async ()
         },
       });
     }
-    expect(loadSessionEntryReadOnly(scope)?.backgroundTurn).toEqual({ runId, endedAt });
+    expect(loadSessionEntryReadOnly(scope)).toMatchObject({
+      sessionId,
+      forkSource,
+      backgroundTurn: { runId, endedAt },
+    });
     await warmTarget(scope, sessionId);
-    const query = { key, range: "all", groupBy: "instance" };
     expect((await readUsage(query)).totals).toMatchObject({ input: 60, totalCost: 6 });
-    expect((await readUsage({ ...query, throughMovedRunId: runId })).totals).toMatchObject({
+    const settled = await readUsage(moved);
+    expect(settled.partial).toBeUndefined();
+    expect(settled.sessions[0]?.computing).toBeFalsy();
+    expect(settled.totals).toMatchObject({
       input: 20,
       totalCost: 2,
     });

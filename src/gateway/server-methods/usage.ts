@@ -8,6 +8,7 @@ import {
   ErrorCodes,
   validateSessionsUsageParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { matchesPersistedClientRunId } from "../../config/sessions/terminal-status.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
 import type { UsageOverviewSqlPageOrder } from "../../infra/session-cost-usage-overview-sql.worker.js";
@@ -395,16 +396,19 @@ export const usageHandlers: GatewayRequestHandlers = {
             () => [],
           );
           let visibleEntries = selectedEntries;
+          let workflowRunning = false;
           const source = selectedEntries[0];
           if (throughMovedRunId && source) {
             const moved = source.storeEntry?.backgroundTurn;
             if (
-              moved?.runId !== throughMovedRunId ||
+              !moved ||
+              !matchesPersistedClientRunId(moved.runId, throughMovedRunId) ||
               (moved.endedAt === undefined &&
-                getAgentRunContext(throughMovedRunId)?.sessionKey !== source.key)
+                getAgentRunContext(moved.runId)?.sessionKey !== source.key)
             ) {
               visibleEntries = [];
             } else {
+              workflowRunning = moved.endedAt === undefined;
               endMs = Math.min(endMs, moved.endedAt ?? now);
             }
           }
@@ -481,17 +485,22 @@ export const usageHandlers: GatewayRequestHandlers = {
             : overviewSummaries?.summarizing
               ? { count: overviewSummaries.summarizing, of: overviewSummaries.instances }
               : undefined;
-          const summarizing: SessionsUsageResult["partial"] = unsummarized?.count
+          const summarizing: SessionsUsageResult["partial"] = workflowRunning
             ? {
                 reason: "summarizing",
-                message: `Usage is still being summarized for ${unsummarized.count} of ${unsummarized.of} sessions; totals are incomplete and update automatically.`,
+                message: "The workflow is still running. Usage shows the cost so far.",
               }
-            : undefined;
+            : unsummarized?.count
+              ? {
+                  reason: "summarizing",
+                  message: `Usage is still being summarized for ${unsummarized.count} of ${unsummarized.of} sessions; totals are incomplete and update automatically.`,
+                }
+              : undefined;
 
           const usageByEntry = new Map(
             mergedEntries.map((entry, index) => [
               entry,
-              { usage: summaries[index], computing: computing[index] },
+              { usage: summaries[index], computing: workflowRunning || computing[index] },
             ]),
           );
           for (const { entry: merged, creator } of matchedEntries) {
@@ -543,15 +552,16 @@ export const usageHandlers: GatewayRequestHandlers = {
           return {
             updatedAt: now,
             sessions,
-            cacheStatus: budget.exhausted()
-              ? {
-                  cachedFiles: 0,
-                  pendingFiles: 0,
-                  staleFiles: 0,
-                  ...cacheStatus,
-                  status: "partial" as const,
-                }
-              : cacheStatus,
+            cacheStatus:
+              budget.exhausted() || workflowRunning
+                ? {
+                    cachedFiles: 0,
+                    pendingFiles: 0,
+                    staleFiles: 0,
+                    ...cacheStatus,
+                    status: "partial" as const,
+                  }
+                : cacheStatus,
             ...(budget.exhausted()
               ? { partial: { reason: "time-budget" as const, message: budget.hint } }
               : summarizing

@@ -22,6 +22,13 @@ export async function readMovedUsage(
   if (own) {
     addCostUsageTotals(usage, own);
   }
+  const unavailable = (error: unknown) => {
+    signal.throwIfAborted();
+    if (error instanceof Error && error.name === "AbortError") {
+      throw error;
+    }
+    return undefined;
+  };
   let next: typeof source | undefined = source;
   while (next && !seen.has(next.sessionId)) {
     signal.throwIfAborted();
@@ -29,15 +36,19 @@ export async function readMovedUsage(
     const sessionId: string = next.sessionId;
     const throughMovedRunId: string = next.runId;
     seen.add(sessionId);
-    const [response, { session }] = await Promise.all([
-      read(key, throughMovedRunId),
-      client.request<{ session: GatewaySessionRow | null }>(
-        "sessions.describe",
-        { key, agentId: target.agentId },
-        { signal },
-      ),
+    const [response, description] = await Promise.all([
+      read(key, throughMovedRunId).catch(unavailable),
+      client
+        .request<{ session: GatewaySessionRow | null }>(
+          "sessions.describe",
+          { key, agentId: target.agentId },
+          { signal },
+        )
+        .catch(unavailable),
     ]);
-    const row = response.sessions.find(
+    signal.throwIfAborted();
+    const session = description?.session;
+    const row = response?.sessions.find(
       (item) => item.sessionId === sessionId && areUiSessionKeysEquivalent(item.key, key),
     );
     if (row?.usage) {
@@ -52,7 +63,7 @@ export async function readMovedUsage(
       partial = true;
       break;
     }
-    partial ||= Boolean(response.partial || row?.computing || !row?.usage);
+    partial ||= Boolean(response?.partial || row?.computing || !row?.usage);
     next =
       session.movedRunId && session.forkSource
         ? { ...session.forkSource, runId: session.movedRunId }

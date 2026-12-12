@@ -3,6 +3,7 @@ import {
   registerSubagentRun,
 } from "../agents/subagents/registry/subagent-registry.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunContext, listLiveAgentRunIds } from "../infra/agent-run-registry.js";
 import { readRunWorkflowSkill } from "../skills/runtime/run-usage.js";
@@ -66,7 +67,9 @@ export async function registerBackgroundTurn(params: {
       spawnedBy: params.foregroundSessionKey,
       backgroundTurn: {
         runId: turn.runId,
-        ...(entry.lastRunId === turn.runId ? { endedAt: entry.endedAt } : {}),
+        ...(entry.lastRunId && matchesPersistedClientRunId(entry.lastRunId, turn.runId)
+          ? { endedAt: entry.endedAt }
+          : {}),
       },
     }),
     { preserveActivity: true },

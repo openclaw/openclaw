@@ -456,4 +456,16 @@ it("reads the bound instance's lifetime cost, flagging lower bounds and unpriced
     partial: true,
     cacheHitRate: null,
   });
+  request.mockImplementation((_method, params) => {
+    if (asNullableObjectRecord(params)?.key === target.sessionKey) {
+      return { sessions: [{ ...response().sessions[0], usage: usage(1) }] };
+    }
+    throw new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message: "Missing source" });
+  });
+  expect(await store.refresh(moved)).toBe("ready");
+  expect(store.get(moved)).toMatchObject({
+    report,
+    failed: false,
+    cost: { usd: 1, partial: true, cacheHitRate: null },
+  });
 });
