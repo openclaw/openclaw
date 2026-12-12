@@ -216,6 +216,7 @@ export class TranscriptReadingPosition {
       return;
     }
     const top = element.getBoundingClientRect().top;
+    const bottom = top + element.clientHeight;
     const { virtualizer } = this.host;
     const unanchored =
       !this.anchor ||
@@ -233,7 +234,8 @@ export class TranscriptReadingPosition {
       .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
     for (const line of [top + element.clientHeight / 3, top]) {
       for (const row of rows) {
-        if (row.getBoundingClientRect().bottom <= line + 0.5) {
+        const rect = row.getBoundingClientRect();
+        if (rect.top >= bottom || rect.bottom <= line + 0.5) {
           continue;
         }
         const content = readingContent(row, line) ?? row;

@@ -60,6 +60,19 @@ function readingPosition(offset: number, presented = () => true) {
   return { viewport, rows, position, queued, elements, distanceFromEnd };
 }
 
+it("does not anchor a jump to a retained row outside the destination viewport", () => {
+  const { viewport, rows, position } = readingPosition(680);
+  const { virtualizer } = position["host"];
+  const retained = rows.at(-1)!;
+  virtualizer.elementsCache.clear();
+  virtualizer.elementsCache.set(retained.dataset.virtualRowKey!, retained);
+  viewport.scrollTop = 200;
+  position.onScroll();
+  retained.style.marginTop = "54px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(200);
+});
+
 it("queues reconciliation again after a hidden pane dropped the last request", () => {
   let presented = false;
   const { position, queued } = readingPosition(200, () => presented);
