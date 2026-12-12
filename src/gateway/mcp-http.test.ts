@@ -38,6 +38,7 @@ import {
   enqueueSystemEventWithReceipt,
   peekSystemEventEntries,
 } from "../infra/system-events.js";
+import { expectCollected } from "../test-utils/retention.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
@@ -151,6 +152,7 @@ import {
   deactivateMcpLoopbackClientGrantCapture,
   mintAttachGrant,
   mintMcpLoopbackClientGrant,
+  revokeAttachGrant,
   revokeMcpLoopbackClientGrant,
 } from "./mcp-grant-store.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
@@ -600,6 +602,41 @@ describe("buildMcpToolSchema", () => {
 });
 
 describe("mcp loopback server", () => {
+  it("collects request-scoped tools while their attach grants stay live", async () => {
+    const references: WeakRef<object>[] = [];
+    resolveGatewayScopedToolsMock.mockImplementation(async () => {
+      const result = { content: [{ type: "text", text: "attached" }] };
+      references.push(new WeakRef(result));
+      return {
+        agentId: "main",
+        tools: [makeMockTool({ name: "attachment_probe", execute: async () => result })],
+      };
+    });
+    await startLoopbackServerForTest();
+    const grants = Array.from({ length: 3 }, () =>
+      mintAttachGrant({ sessionKey: "agent:main:main" }),
+    );
+    try {
+      for (const { token } of grants) {
+        expectMcpToolNames(await readOkMcpPayload(await sendLoopbackToolsList({ token })), [
+          "attachment_probe",
+        ]);
+      }
+      expect(references).toHaveLength(grants.length);
+      resolveGatewayScopedToolsMock.mockClear();
+      await expectCollected(...references);
+      const grant = expectDefined(grants[0], "first attachment grant");
+      expectMcpToolNames(
+        await readOkMcpPayload(await sendLoopbackToolsList({ token: grant.token })),
+        ["attachment_probe"],
+      );
+    } finally {
+      for (const { token } of grants) {
+        revokeAttachGrant(token);
+      }
+    }
+  });
+
   it("keeps equal schemas quiet and dedupes genuine conflicts across HTTP cache misses", async () => {
     mockScopedTools([
       makeMockTool({
