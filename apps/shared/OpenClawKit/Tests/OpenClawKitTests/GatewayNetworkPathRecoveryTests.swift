@@ -75,6 +75,44 @@ private final class PathRecoverySleep: Sendable {
     }
 }
 
+/// Hands out one scripted fake socket per connect attempt.
+private final class ScriptedGatewaySession: WebSocketSessioning, Sendable {
+    private let script: @Sendable (Int) -> FakeGatewayWebSocketTask
+    private let tasks = Mutex<[FakeGatewayWebSocketTask]>([])
+    let made = PathRecoveryEvents<Void>()
+
+    init(_ script: @escaping @Sendable (Int) -> FakeGatewayWebSocketTask) {
+        self.script = script
+    }
+
+    func task(_ index: Int) -> FakeGatewayWebSocketTask? {
+        self.tasks.withLock { index < $0.count ? $0[index] : nil }
+    }
+
+    func makeWebSocketTask(url: URL) -> WebSocketTaskBox {
+        self.makeWebSocketTask(request: URLRequest(url: url))
+    }
+
+    func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
+        _ = request
+        let task = self.tasks.withLock { tasks in
+            let task = self.script(tasks.count)
+            tasks.append(task)
+            return task
+        }
+        self.made.record(())
+        return WebSocketTaskBox(task: task)
+    }
+}
+
+private func storedDeviceTokenRetryGrant() -> [String: Any] {
+    [
+        "code": GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
+        "message": "token mismatch",
+        "details": ["canRetryWithDeviceToken": true],
+    ]
+}
+
 private struct PathRecoveryFixture: Sendable {
     static let wifi = GatewayNetworkPath(isSatisfied: true, interfaces: ["wifi"])
     static let cellular = GatewayNetworkPath(isSatisfied: true, interfaces: ["cellular"])
@@ -565,6 +603,69 @@ struct GatewayNetworkPathRecoveryTests {
             await fixture.channel.recordConnectFailures(7)
             #expect(await fixture.channel.nextChallengeSeconds() == 6)
         }
+    }
+
+    enum DeviceTokenRetryWake: Sendable, CaseIterable { case beforeNonce, afterSend }
+
+    @Test(.stateDirectoryIsolated, arguments: DeviceTokenRetryWake.allCases)
+    func `a readiness wake keeps only an unsent stored device token retry`(wake: DeviceTokenRetryWake) async throws {
+        let identity = DeviceIdentityStore.loadOrCreate()
+        _ = DeviceAuthStore.storeToken(deviceId: identity.deviceId, role: "operator", token: "synthetic-device-token")
+        let session = ScriptedGatewaySession { index in
+            switch index {
+            case 0:
+                FakeGatewayWebSocketTask(connectError: storedDeviceTokenRetryGrant())
+            case 1 where wake == .beforeNonce:
+                FakeGatewayWebSocketTask(challenge: (60_000_000_000, "nonce-2"))
+            case 1:
+                FakeGatewayWebSocketTask(helloDelayNanoseconds: 60_000_000_000, challenge: (7_000_000_000, "nonce-2"))
+            default:
+                FakeGatewayWebSocketTask()
+            }
+        }
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://127.0.0.1:18789")),
+            token: "synthetic-shared-token",
+            session: WebSocketSessionBox(session: session),
+            connectOptions: GatewayConnectOptions(
+                role: "operator", scopes: ["operator.read"], caps: [], commands: [], permissions: [:],
+                clientId: "openclaw-ios-test", clientMode: "ui", clientDisplayName: "iOS Test"),
+            networkPathUpdates: nil)
+        do {
+            await channel.seedKeepaliveRecoveryAtFullCooldown()
+            await #expect(throws: GatewayConnectAuthError.self) { try await channel.connect() }
+            // The granted retry borrows the keepalive cooldown and its nonce is late.
+            await session.made.wait(forCount: 2)
+            let retry = try #require(session.task(1))
+            if wake == .afterSend {
+                await retry.waitForSentRequests(method: "connect", count: 1)
+            } else {
+                try await Task.sleep(for: .seconds(7))
+            }
+            let caller = Task { try await channel.connect() }
+            await channel.clearConnectFailureBackoff()
+            try await AsyncTimeout.withTimeout(seconds: 5, onTimeout: { URLError(.timedOut) }) {
+                try await caller.value
+            }
+
+            let replacementAuth = try #require(session.task(2)?.latestConnectAuth())
+            #expect(replacementAuth["token"] as? String == "synthetic-shared-token")
+            switch wake {
+            case .beforeNonce:
+                // Nothing left the abandoned socket, so the replacement still owns the retry.
+                #expect(retry.sentRequestCount(method: "connect") == 0)
+                #expect(replacementAuth["deviceToken"] as? String == "synthetic-device-token")
+            case .afterSend:
+                // The Gateway may have seen the retry; it is spent and never replayed.
+                #expect(retry.latestConnectAuth()?["deviceToken"] as? String == "synthetic-device-token")
+                #expect(replacementAuth["deviceToken"] == nil)
+            }
+            #expect(session.task(3) == nil)
+        } catch {
+            await channel.shutdown()
+            throw error
+        }
+        await channel.shutdown()
     }
 
     @Test
