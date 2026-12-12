@@ -258,7 +258,6 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   }
   const expectedPort = (await resolveGatewayConfigPorts()).explicit;
   let context = await resolveGatewayLifecycleContext(service);
-  let preflight = getGatewayServiceStartContext();
   const beforeServiceMutation = () => {
     assertGatewayServiceActionAllowed("start", "start the gateway");
     return releaseOpenClawStateDatabaseCustody();
@@ -295,14 +294,16 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
       });
       if (result) {
         context = createGatewayLifecycleContext(service, result.lifecycle);
-        preflight = undefined;
       }
       return result;
     },
-    postStartCheck: async ({ fail, warnings, runningPid, watchReplaced }) => {
-      const watchReplacedPid = watchReplaced ? runningPid : undefined;
+    postStartCheck: async ({ fail, warnings, runningPid, target }) => {
+      const preflight = target === "started" ? undefined : getGatewayServiceStartContext();
+      const watchReplacedPid = target === "missing-entrypoint" ? runningPid : undefined;
       let waitingForStartupProbe =
-        !watchReplaced && runningPid !== undefined && runningPid === preflight?.maintenancePid;
+        target === "already-running" &&
+        runningPid !== undefined &&
+        runningPid === preflight?.maintenancePid;
       const { deadlineMs } = resolveGatewayStartupTiming();
       const { port } = context;
       const deadlineAt = preflight?.deadlineAt ?? performance.now() + deadlineMs;
@@ -341,7 +342,6 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           observed.waitOutcome === "stopped-free" &&
           observed.staleConnection === "installation-replaced"
         ) {
-          preflight = undefined;
           return { exitedPort: port };
         }
       }

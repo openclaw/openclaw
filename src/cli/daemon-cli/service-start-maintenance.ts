@@ -218,7 +218,12 @@ async function waitForServiceStartupMaintenance<T extends object>(
       );
     }
   } catch (error) {
-    if (action === "start" && attributed && deadline.expiredPhase === "startup maintenance") {
+    if (
+      action === "start" &&
+      attributed &&
+      deadline.expiredPhase === "startup maintenance" &&
+      error === deadline.signal.reason
+    ) {
       const { createDaemonActionContext } = await import("./response.js");
       createDaemonActionContext({
         action: "start",
