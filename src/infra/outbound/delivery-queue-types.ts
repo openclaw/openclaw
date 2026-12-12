@@ -23,8 +23,6 @@ import type { OutboundIdentity } from "./identity.js";
 import type { PreparedOutboundBatch } from "./prepared-batch.js";
 import type { OutboundSessionContext } from "./session-context.js";
 
-export const FINAL_TEXT_RECOVERY_MAX_ATTEMPTS = 2;
-
 /** Serializable owner callback for a durable queue entry. */
 export type DurableDeliveryCompletion =
   | {

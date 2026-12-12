@@ -1,12 +1,9 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
-import {
-  FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
-  hasActiveDeliveryOwner,
-  type QueuedDelivery,
-} from "./delivery-queue-types.js";
+import { hasActiveDeliveryOwner, type QueuedDelivery } from "./delivery-queue-types.js";
 
 const DEFAULT_MAX_RETRIES = 5;
+const FINAL_TEXT_RECOVERY_MAX_ATTEMPTS = 2;
 const TEXT_FINAL_FIELDS: Record<string, true> = {
   text: true,
   replyToId: true,
@@ -49,8 +46,7 @@ export function canReplayAmbiguousFinalText(
     entry.retryAmbiguousFinalText === true &&
     reconciliation?.status !== "not_sent" &&
     (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&
-    resolveDeliveryQueueAttemptCount(entry) <
-      Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry))
+    resolveDeliveryQueueAttemptCount(entry) < resolveFinalTextRecoveryMaxAttempts(entry)
   );
 }
 
@@ -99,7 +95,13 @@ const PERMANENT_ERROR_PATTERNS: readonly RegExp[] = [
   /User .* not in room/i,
 ];
 
-export function resolveMaxRetries(entry: QueuedDelivery): number {
+export function resolveFinalTextRecoveryMaxAttempts(
+  entry: Pick<QueuedDelivery, "maxRetries">,
+): number {
+  return Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry));
+}
+
+export function resolveMaxRetries(entry: Pick<QueuedDelivery, "maxRetries">): number {
   const configured = entry.maxRetries;
   return typeof configured === "number" && Number.isInteger(configured) && configured > 0
     ? configured

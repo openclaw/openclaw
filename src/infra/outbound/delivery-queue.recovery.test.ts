@@ -986,17 +986,19 @@ describe("delivery-queue recovery", () => {
     },
   );
 
-  it.each(["recovered", "exhausted", "untyped"] as const)(
+  it.each(["recovered", "exhausted", "untyped", "one-attempt limit"] as const)(
     "preserves bounded final-text recovery across storage restart: %s",
     async (outcome) => {
+      const maxRetries = outcome === "one-attempt limit" ? 1 : undefined;
       const id = await enqueue({
         payloads: [{ text: "Saved **final answer**" }],
         retryAmbiguousFinalText: true,
         requiresProducerClaim: true,
+        maxRetries,
       });
       const claimId = await claimDeliveryPlatformSendAttempt(id, tmpDir());
       expect(claimId).toEqual(expect.any(String));
-      await reserveDeliveryAttempt(id, 2, tmpDir(), claimId);
+      await reserveDeliveryAttempt(id, maxRetries ?? 2, tmpDir(), claimId);
       await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claimId);
       await deliveryQueueStorage.failDeliveryAfterPlatformSend(
         id,
@@ -1023,7 +1025,8 @@ describe("delivery-queue recovery", () => {
         return [{ channel: "demo-channel-a", messageId: "recovered-final" }];
       });
       await recover({ deliver });
-      expect(deliver).toHaveBeenCalledTimes(outcome === "untyped" ? 0 : 1);
+      const expectedSends = outcome === "untyped" || outcome === "one-attempt limit" ? 0 : 1;
+      expect(deliver).toHaveBeenCalledTimes(expectedSends);
       if (outcome === "exhausted") {
         const pending = await expectPending({ id, attemptCount: 2, retryCount: 2 });
         expect(pending?.ambiguousTransportError).toBe(true);
@@ -1034,7 +1037,7 @@ describe("delivery-queue recovery", () => {
       }
       await closeStateDatabaseForTest();
       await recover({ deliver });
-      expect(deliver).toHaveBeenCalledTimes(outcome === "untyped" ? 0 : 1);
+      expect(deliver).toHaveBeenCalledTimes(expectedSends);
       expect(await loadPendingDeliveries(tmpDir())).toEqual([]);
     },
   );
