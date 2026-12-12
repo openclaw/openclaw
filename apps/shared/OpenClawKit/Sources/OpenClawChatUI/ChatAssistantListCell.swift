@@ -11,9 +11,20 @@ struct ChatAssistantListCell: Identifiable {
 
     let id: ID
     let group: ChatAssistantRunGroup
-    let part: ChatAssistantRunGroup.Part?
-    let joinsAbove: Bool
-    let joinsBelow: Bool
+    let position: Int
+    private let partIndex: Int
+
+    var part: ChatAssistantRunGroup.Part? {
+        self.partIndex < self.group.parts.count ? self.group.parts[self.partIndex] : nil
+    }
+
+    var joinsAbove: Bool {
+        self.group.runID != nil && self.partIndex > 0
+    }
+
+    var joinsBelow: Bool {
+        self.group.runID != nil && self.partIndex + 1 < self.group.cellCount
+    }
 
     /// The messages and tool calls the cell shows. An older page can re-identify a surviving cell:
     /// an activity run is named by its first call, and a tool result merges into its call's row.
@@ -146,35 +157,36 @@ struct ChatAssistantListCell: Identifiable {
             }
             var cells = previous.cells
             cells.removeLast(live.group.parts.count + 1)
-            if group.id != .live { cells.append(contentsOf: ChatAssistantListCell.cells([group][...])) }
+            if group.id != .live { ChatAssistantListCell.append(group, to: &cells) }
             return cells
         }
     }
 
     static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>) -> [Self] {
-        groups.flatMap { group in
-            let count = group.parts.count + (group.includesLive ? 1 : 0)
-            var cells = group.parts.enumerated().map { index, part in
-                let id: ID = switch part {
-                case let .row(row): Self.rowID(row)
-                case let .tool(tool): .tool(tool.runID, tool.id)
-                }
-                return Self(
-                    id: id,
-                    group: group,
-                    part: part,
-                    joinsAbove: group.runID != nil && index > 0,
-                    joinsBelow: group.runID != nil && index < count - 1)
-            }
-            if group.includesLive {
-                cells.append(Self(
-                    id: .live,
-                    group: group,
-                    part: nil,
-                    joinsAbove: group.runID != nil && !group.parts.isEmpty,
-                    joinsBelow: false))
-            }
-            return cells
+        var cells: [Self] = []
+        cells.reserveCapacity(groups.reduce(0) { $0 + $1.cellCount })
+        for group in groups {
+            self.append(group, to: &cells)
         }
+        return cells
+    }
+
+    private static func append(_ group: ChatAssistantRunGroup, to cells: inout [Self]) {
+        for (index, part) in group.parts.enumerated() {
+            let id: ID = switch part {
+            case let .row(row): Self.rowID(row)
+            case let .tool(tool): .tool(tool.runID, tool.id)
+            }
+            cells.append(Self(id: id, group: group, position: cells.count, partIndex: index))
+        }
+        if group.includesLive {
+            cells.append(Self(id: .live, group: group, position: cells.count, partIndex: group.parts.count))
+        }
+    }
+}
+
+extension ChatAssistantRunGroup {
+    fileprivate var cellCount: Int {
+        self.parts.count + (self.includesLive ? 1 : 0)
     }
 }
