@@ -9,7 +9,6 @@ import {
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { CronCreatorSandboxAuthority } from "../cron/scheduled-occurrence.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   isDeeplyFrozenPlainData,
@@ -17,10 +16,8 @@ import {
 } from "../shared/immutable-data.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
-import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
 import type { UserProfileRoleChange } from "../state/user-profile-writes.js";
-import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 import { bumpGatewayAccessRevision } from "./gateway-access-revision.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
@@ -28,7 +25,7 @@ import {
   openclawIdTunnelRolePolicy,
   openclawIdSubjectRolePolicy,
 } from "./openclaw-id/tunnel-principal.js";
-import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -315,58 +312,15 @@ export function resolveCreatorSandbox(
     return undefined;
   }
   const actor = creation?.actor;
-  return actor?.type === "human" &&
-    actor.id &&
-    resolveOperatorRolePolicyForProfile(actor.id, cfg)?.sandbox === "required"
-    ? "required"
-    : undefined;
-}
-
-type CronCreatorSandboxCreation = {
-  actor?: SessionCreatedActor;
-  channelRequester?: Omit<CronAuthenticatedChannelRequester, "version">;
-  openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
-};
-
-export async function prepareCronCreatorSandbox(
-  cfg: OpenClawConfig,
-  creation: CronCreatorSandboxCreation | undefined,
-): Promise<CronCreatorSandboxAuthority> {
-  const actor = creation?.actor;
-  if (cfg.gateway?.roles === undefined || actor?.type !== "human" || actor.source !== "channel") {
-    return { sandbox: resolveCreatorSandbox(cfg, creation) };
+  if (actor?.type !== "human" || !actor.id) {
+    return undefined;
   }
-  const requester = creation?.channelRequester;
-  const originalProfileId =
-    actor.delegatedBy?.type === "human" && actor.delegatedBy.source === "profile"
-      ? actor.delegatedBy.id
-      : undefined;
-  if (!requester || !actor.id || actor.id !== requester.senderId || !originalProfileId) {
-    throw new OperatorRefusalError("automation-channel-owner-unrecorded", {
-      action: "run this automation",
-    });
-  }
-  const linked = await prepareUserChannelIdentityAuthority({
-    channelId: requester.channel,
-    accountId: requester.accountId,
-    senderId: requester.senderId,
-  });
-  if (!linked || linked.linked.profileId !== originalProfileId) {
-    throw new OperatorRefusalError("requester-access-ended", { action: "run this automation" });
-  }
-  const assertCurrent = () => {
-    if (!linked.isCurrent()) {
-      throw new OperatorRefusalError("requester-access-ended", { action: "run this automation" });
-    }
-  };
-  assertCurrent();
-  return {
-    sandbox: resolveCreatorSandbox(cfg, {
-      ...creation,
-      actor: { ...actor, source: "profile", id: originalProfileId },
-    }),
-    assertCurrent,
-  };
+  const defaultRole = cfg.gateway?.roles?.default;
+  const role =
+    actor.source === "channel"
+      ? defaultRole && cfg.gateway?.roles?.definitions[defaultRole]
+      : resolveOperatorRolePolicyForProfile(actor.id, cfg);
+  return role && role.sandbox === "required" ? "required" : undefined;
 }
 
 /** Resolves the current named policy from the connection's verified profile identity. */

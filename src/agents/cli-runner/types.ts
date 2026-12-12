@@ -36,6 +36,7 @@ import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-ca
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "../harness/types.js";
 import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.js";
 import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
@@ -214,7 +215,11 @@ type CliPreparedBackend = Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> 
     adoptProcessToken: (processToken: string) => void;
     /** Revoke the bearer when the child process that holds it exits. */
     revokeProcessToken: () => void;
-    activate: (captureKey: string, assertCurrent: () => void) => void;
+    activate: (
+      captureKey: string,
+      assertCurrent: () => void,
+      getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"],
+    ) => void;
     deactivate: (captureKey: string) => void;
     captureNativeTools?: (tools: unknown) => void;
   };

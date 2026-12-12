@@ -121,15 +121,14 @@ const refusalCauses = {
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   },
-  "automation-channel-owner-unrecorded": {
-    why: "The automation does not record a verified channel creator profile.",
-    nextStep:
-      "Ask an administrator to select an owner on the Automations page, or recreate the automation from a linked chat.",
-  },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-requester-source-required": {
+    why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
+    nextStep: "Open it on the Automations page and enable it again while signed in.",
   },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",

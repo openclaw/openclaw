@@ -12,6 +12,7 @@ import {
   buildReconciledSidebarZone,
   collectSidebarSessionRowsByKey,
   createSidebarSessionRowsComparator,
+  createSidebarSessionSelection,
   findSidebarSessionRow,
   resolveSidebarMainSessionKey,
 } from "./app-sidebar-session-navigation-logic.ts";
@@ -23,6 +24,27 @@ import {
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
 import { TeamSessionSlots } from "./solid/session-presentation.tsx";
+
+it("clears the range anchor so the next Shift-click starts at the active session", () => {
+  const rows = ["active", "middle", "last"].map((key) =>
+    projectSidebarSession({ key }, undefined, {
+      routeSessionKey: "active",
+      highlightCurrentSession: true,
+    }),
+  );
+  const publish = vi.fn();
+  const selection = createSidebarSessionSelection(() => rows, publish);
+  selection.toggle("middle");
+  selection.extend("last");
+  expect([...selection.selectedKeys]).toEqual(["middle", "last"]);
+  selection.clear();
+  expect(selection.selectedKeys.size).toBe(0);
+  publish.mockClear();
+  selection.clear();
+  expect(publish).not.toHaveBeenCalled();
+  selection.extend("last");
+  expect([...selection.selectedKeys]).toEqual(["active", "middle", "last"]);
+});
 
 it("indexes held pin backing rows once while preserving route and source precedence", () => {
   const key = vi.fn(() => "agent:main:pin");

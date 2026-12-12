@@ -3,6 +3,7 @@ import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronCreatorActor } from "../../cron/human-owner.js";
 import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
 import { createCronExecutionId } from "../../cron/run-id.js";
 import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
@@ -292,7 +293,7 @@ export function buildSessionEventContext(params: {
   const creatorSandbox =
     automation &&
     resolveCreatorSandbox(params.cfg, {
-      actor: automation.job.createdActor,
+      actor: resolveCronCreatorActor(params.cfg, automation.job, automation.job.createdActor),
       openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
     });
   // The ordinary session writer owns creation and the job's captured facts. An existing target

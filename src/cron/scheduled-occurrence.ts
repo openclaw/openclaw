@@ -29,11 +29,6 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
     assertOwnerCurrent?: () => void;
   }>;
 
-export type CronCreatorSandboxAuthority = Readonly<{
-  sandbox?: "required";
-  assertCurrent?: () => void;
-}>;
-
 /** Run-specific facts an executor supplies when its run is admitted. */
 type ScheduledOccurrenceRun = {
   cfg: OpenClawConfig;
@@ -69,7 +64,6 @@ export type ScheduledOccurrence = Readonly<{
     /** Set with `binding`; aborts once the parent is reset or removed. */
     signal?: AbortSignal;
   }>;
-  prepareCreatorSandbox?: (cfg: OpenClawConfig) => Promise<CronCreatorSandboxAuthority>;
   /** Admit current ownership when this trigger or payload starts, then fix its run facts. */
   mint: (run: ScheduledOccurrenceRun) => Promise<MintedScheduledExecution>;
   /** Releases the parent generation; the occurrence owner calls it once the occurrence settles. */

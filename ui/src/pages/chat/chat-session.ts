@@ -326,12 +326,13 @@ export function reconcileChatAccessProgram(
   if (!entry?.availableAccessPrograms || entry.available === false) {
     return undefined;
   }
+  const current = row.cyberAccessProgram ?? entry.cyberAccessProgramDefault;
   const program = resolveDaybreakModelSwitch(
     entry.availableAccessPrograms.cyber,
-    row.cyberAccessProgram,
+    current,
     row.cyberAccessProgram,
   );
-  return program === undefined
+  return program === undefined || program === current
     ? undefined
     : switchChatSetting(host, { kind: "cyberAccessProgram", value: program }, sessionKey);
 }

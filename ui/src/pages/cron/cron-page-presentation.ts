@@ -195,8 +195,11 @@ export function createCronPresentation(deps: CronPresentationDeps) {
         loadCronStatus(current, {
           ...options,
           onDefinitionChanged(job) {
-            // Reading follows the saved definition. An open form keeps its draft and revision.
-            if (deps.readingJob() && !isCronMutationBlocked(current, job.id)) {
+            if (
+              deps.readingJob() &&
+              !current.cronFormEdited &&
+              !isCronMutationBlocked(current, job.id)
+            ) {
               startCronEdit(current, job);
             }
           },

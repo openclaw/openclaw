@@ -1,6 +1,9 @@
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import { isConfiguredCommandOwner } from "../auto-reply/command-owner-facts.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { type OperatorRefusalCause, operatorRefusalText } from "../gateway/operator-refusal.js";
+import { resolveUserChannelIdentity } from "../state/user-channel-identities.js";
 import {
   isUserProfileCatalogReady,
   readResidentUserProfileId,
@@ -57,19 +60,6 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
-/** Legacy jobs keep their execution semantics until their human owner changes. */
-export function hasTransferredCronOwner(
-  job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
-): boolean {
-  if (!job.ownerProfileId) {
-    return false;
-  }
-  const creator = job.createdActor;
-  return (
-    creator?.type !== "human" || creator.source !== "profile" || creator.id !== job.ownerProfileId
-  );
-}
-
 /** A label cannot authorize a script copy; it can only reject a mismatched authenticated source. */
 export function isCronScriptClonerSource(
   job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,
@@ -91,6 +81,30 @@ export function cronExecutionActor(
   return job.ownerProfileId
     ? { type: "human", source: "profile", id: job.ownerProfileId }
     : job.createdActor;
+}
+
+/** A channel creator's role is what that sender gets now: owner, linked profile, else unlinked. */
+export function resolveCronCreatorActor(
+  cfg: OpenClawConfig,
+  job: Pick<CronStoredJob, "toolsAllowProvenance">,
+  actor: SessionCreatedActor | undefined,
+): SessionCreatedActor | undefined {
+  const requester =
+    actor?.type === "human" && actor.source === "channel"
+      ? job.toolsAllowProvenance?.channelRequester
+      : undefined;
+  if (!requester) {
+    return actor;
+  }
+  if (isConfiguredCommandOwner(cfg, requester)) {
+    return undefined;
+  }
+  const linked = resolveUserChannelIdentity({
+    channelId: requester.channel,
+    accountId: requester.accountId,
+    senderId: requester.senderId,
+  });
+  return linked ? { type: "human", source: "profile", id: linked.profileId } : actor;
 }
 
 /** Model runs must not borrow a retained session's previous owner's credentials. */
