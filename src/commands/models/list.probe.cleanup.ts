@@ -32,7 +32,7 @@ export async function disposeAuthProbeDirectory(
       { cause },
     );
   }
-  retireSqliteDatabaseAdmissionForPath(databasePath, { requireSoleDescriptor: true });
+  retireSqliteDatabaseAdmissionForPath(databasePath);
   await fs.rm(ownedDir, { recursive: true, force: true });
 }
 
