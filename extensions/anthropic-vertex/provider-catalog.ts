@@ -1,7 +1,3 @@
-import {
-  resolveClaudeOpus55ModelIdentity,
-  resolveClaudeSonnet55ModelIdentity,
-} from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ModelDefinitionConfig,
@@ -142,8 +138,8 @@ export function normalizeAnthropicVertexResolvedModel(
   const ref = { id: modelId, params: model.params };
   const fable5 = resolveClaudeFable5ModelIdentity(ref) !== undefined;
   const mythos5 = resolveClaudeMythos5ModelIdentity(ref) !== undefined;
-  const opus5 = resolveClaudeOpus5ModelIdentity(ref) !== undefined;
-  const sonnet5 = resolveClaudeSonnet5ModelIdentity(ref) !== undefined;
+  const opus5 = resolveClaudeOpus5ModelIdentity(ref);
+  const sonnet5 = resolveClaudeSonnet5ModelIdentity(ref);
   if (!fable5 && !mythos5 && !opus5 && !sonnet5) {
     return undefined;
   }
@@ -166,9 +162,9 @@ export function normalizeAnthropicVertexResolvedModel(
       (model.thinkingLevelMap.off === "low" && model.thinkingLevelMap.minimal === "low"));
   const region = resolveAnthropicVertexClientRegion({ baseUrl: model.baseUrl });
   const cost =
-    opus5 && !resolveClaudeOpus55ModelIdentity(ref)
+    opus5 && !/^claude-opus-5-5(?=$|[^a-z0-9])/.test(opus5)
       ? resolveClaude5Cost(region, OPUS_5_COST)
-      : sonnet5 && !resolveClaudeSonnet55ModelIdentity(ref)
+      : sonnet5 && !/^claude-sonnet-5-5(?=$|[^a-z0-9])/.test(sonnet5)
         ? resolveClaude5Cost(region, SONNET_5_COST)
         : undefined;
   const costMatches = !cost || modelCostsEqual(model.cost, cost);
