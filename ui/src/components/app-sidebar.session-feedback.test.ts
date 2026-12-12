@@ -49,13 +49,12 @@ import "./app-sidebar.tsx";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
 
 const hint = "No active sessions match this filter";
+const localPagination = '[data-session-section="ungrouped"] button[aria-label="Show more"]';
 const pagination = ".sidebar-session-pagination--roster button";
 type Roster = Awaited<ReturnType<typeof mountRoster>>;
-const localPageButton = (sidebar: HTMLElement) =>
+const pageButton = (sidebar: HTMLElement, selector = pagination) =>
   vi.waitFor(() => {
-    const button = sidebar.querySelector<HTMLButtonElement>(
-      '[data-session-section="ungrouped"] button[aria-label="Show more"]',
-    );
+    const button = sidebar.querySelector<HTMLButtonElement>(selector);
     expect(button).not.toBeNull();
     return button!;
   });
@@ -433,14 +432,13 @@ describe("sidebar session feedback", () => {
     sidebar.activeRouteId = "chat";
     sidebar.sessionKey = keys.at(-1)!;
     await settleLitElement(sidebar);
-    const localMore = await localPageButton(sidebar);
+    const localMore = await pageButton(sidebar, localPagination);
     expect(sidebar.querySelector(pagination)).toBeNull();
     localMore.click();
     await settleLitElement(sidebar);
     expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
-    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
+    const focusedButton = await pageButton(sidebar);
     const button = () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
-    const focusedButton = button();
     focusedButton.focus();
     sidebar.sessionKey = keys.at(-2)!;
     await settleLitElement(sidebar);
@@ -501,10 +499,10 @@ describe("sidebar session feedback", () => {
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
     await settleLitElement(sidebar);
     // Reveal the held flat page before activating its remote continuation.
-    const reveal = await localPageButton(sidebar);
+    const reveal = await pageButton(sidebar, localPagination);
     reveal.click();
     await settleLitElement(sidebar);
-    sidebar.querySelector<HTMLButtonElement>(pagination)!.click();
+    (await pageButton(sidebar)).click();
     setSessionsGrouping(sidebar.sessionOrganizer, "category");
     await settleLitElement(sidebar);
     pending.resolve({
@@ -689,7 +687,7 @@ describe("sidebar session feedback", () => {
     sidebar.toggleSection("category:Design");
     await settleLitElement(sidebar);
     harness.list.mockClear();
-    sidebar.querySelector<HTMLButtonElement>(pagination)!.click();
+    (await pageButton(sidebar)).click();
     await vi.waitFor(() =>
       expect(sidebar.querySelector(`[data-session-key="${older}"]`)).not.toBeNull(),
     );
@@ -704,8 +702,7 @@ describe("sidebar session feedback", () => {
     const first = { ...harness.result, hasMore: true, nextOffset: 1 };
     harness.publishList({ result: first });
     const { sidebar } = await mountSidebar(createGateway(client), harness.sessions);
-    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
-    const button = sidebar.querySelector<HTMLButtonElement>(pagination)!;
+    const button = await pageButton(sidebar);
     return { sidebar, first, button, list: harness.list.mockClear() };
   }
 
