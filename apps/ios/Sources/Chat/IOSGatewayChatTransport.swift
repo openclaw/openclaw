@@ -93,6 +93,8 @@ ChatPRReaderTransport {
     }
 
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
+
+    static let historyPageMaxBytes = 256 * 1024
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
@@ -922,7 +924,7 @@ ChatPRReaderTransport {
             agentID: target.agentID,
             inputRunIDs: inputRunIDs,
             cursor: cursor,
-            maxBytes: cursor == nil ? nil : 256 * 1024)
+            maxBytes: Self.historyPageMaxBytes)
         return try await self.gateway.request(
             method: request.method,
             params: request.params,
