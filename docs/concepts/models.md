@@ -124,8 +124,10 @@ Utility tasks request thinking off so their bounded output budgets go to the
 title, observer digest, or summary rather than hidden reasoning. This also
 overrides configured native Ollama `think`/`thinking` and OpenAI-compatible
 `enable_thinking` switches for these requests, without changing ordinary chat
-reasoning, other model parameters, or task timeouts. Providers that require
-reasoning still apply their supported minimum; see
+reasoning, other model parameters, or task timeouts. Reasoning models still get
+a minimal 1,024-token allowance on top of the task budget, within the model's
+output limit, because many local servers ignore the off request or cannot receive
+it. Providers that require reasoning still apply their supported minimum; see
 [Ollama thinking control](/providers/ollama/advanced).
 
 For the typed decision model class, available models, rubrics, and plugin API,

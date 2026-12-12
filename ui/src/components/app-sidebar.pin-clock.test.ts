@@ -158,6 +158,7 @@ it("wakes a cross-agent pin on the all-agent roster read, not a primary sidebar 
   );
   sidebar.sidebarEntries = entries(before, crossAgent, rosterAnchor);
   sidebar.sidebarAgentsMode = "roster";
+  await sidebar.sessionData.refreshSidebarSessions();
   await settleRoster(sidebar);
   await publish(wakeAt);
   await vi.advanceTimersByTimeAsync(19);
