@@ -388,7 +388,11 @@ function ActivityGroupBody(props: {
       </Show>
       <Show when={moveToBackground()}>
         {(move) => (
-          <button class="chat-activity-group__background" type="button" onClick={() => move()()}>
+          <button
+            class="chat-inline-disclosure chat-activity-group__background"
+            type="button"
+            onClick={() => move()()}
+          >
             {t("chat.view.runInBackground")}
           </button>
         )}

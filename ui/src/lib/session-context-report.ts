@@ -4,6 +4,7 @@ import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { promptCacheHitRate } from "../../../src/shared/prompt-cache-hit-rate.js";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
 import { isRetryableGatewayReadError } from "./gateway-errors.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
@@ -19,7 +20,6 @@ type SessionContextReportTarget = {
   sessionId?: string;
   model?: string;
   provider?: string;
-  /** The chat this one took the place of; its spend belongs to this conversation too. */
   movedFrom?: { sessionKey: string; sessionId: string };
   used: number;
 };
@@ -131,44 +131,29 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         },
         { key: readKey, includeContextWeight: readKey === sessionKey, signal: controller.signal },
       );
-    const movedFrom = target.movedFrom;
-    const promise = Promise.all([read(sessionKey), movedFrom && read(movedFrom.sessionKey)])
-      .then(([response, moved]): SessionContextReportOutcome => {
-        if (!current() || entry.target.used !== target.used) {
-          return "retired";
-        }
-        entry.retry.reset();
+    const promise = read(sessionKey)
+      .then(async (response): Promise<SessionContextReportOutcome> => {
         const row = response.sessions.find((item) =>
           areUiSessionKeysEquivalent(item.key, sessionKey),
         );
         const sameInstance = !target.sessionId || row?.sessionId === target.sessionId;
         const own = sameInstance ? row?.usage : undefined;
-        const movedRow = moved?.sessions.find(
-          (item) =>
-            movedFrom &&
-            areUiSessionKeysEquivalent(item.key, movedFrom.sessionKey) &&
-            item.sessionId === movedFrom.sessionId,
-        );
-        const extra = movedRow?.usage;
-        const countersIncomplete = Boolean(
-          response.partial ||
-          row?.computing ||
-          (movedFrom && (moved?.partial || !movedRow || movedRow.computing)),
-        );
-        const usage =
-          own && extra
-            ? {
-                ...own,
-                totalCost: own.totalCost + extra.totalCost,
-                input: own.input + extra.input,
-                output: own.output + extra.output,
-                cacheRead: own.cacheRead + extra.cacheRead,
-                cacheWrite: own.cacheWrite + extra.cacheWrite,
-                cacheUnmeasuredInput:
-                  (own.cacheUnmeasuredInput ?? 0) + (extra.cacheUnmeasuredInput ?? 0),
-                missingCostEntries: own.missingCostEntries + extra.missingCostEntries,
-              }
-            : own;
+        const source = target.movedFrom;
+        const moved =
+          sameInstance && source
+            ? await retryControlUiImport(
+                () => import("./sessions/moved-usage.runtime.ts"),
+                controller.signal,
+              ).then(({ readMovedUsage }) =>
+                readMovedUsage(receipt.client, target, source, own, read, controller.signal),
+              )
+            : undefined;
+        if (!current() || entry.target.used !== target.used) {
+          return "retired";
+        }
+        entry.retry.reset();
+        const usage = moved?.usage ?? own;
+        const countersIncomplete = Boolean(response.partial || row?.computing || moved?.partial);
         const report = row?.contextWeight;
         const matches =
           report &&

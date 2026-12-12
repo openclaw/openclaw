@@ -262,7 +262,7 @@ export async function runHeaderSessionOperation(
     case "fork":
       return createChildSession(host, session, scope, {
         fork: true,
-        title: action.title,
+        title: action.background ? session.label : action.title,
         background: action.background,
       });
     case "move-to-top-level":

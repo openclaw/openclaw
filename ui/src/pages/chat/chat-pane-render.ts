@@ -1,4 +1,3 @@
-import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { merge } from "solid-js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
@@ -100,6 +99,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? prTarget.store.get(prTarget.key)
         : undefined;
     const providerPaused = Boolean(selectedSession?.providerReview);
+    const gatewaySnapshot = this.context.gateway.snapshot;
+    const mainKey = resolveUiConfiguredMainKey({
+      agentsList: this.context.agents.state.agentsList,
+      hello: gatewaySnapshot.hello,
+    });
     const workflowRun = state.workflowSkillRun;
     const onMoveToBackground =
       workflowRun &&
@@ -108,13 +112,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       !selectedSession.channel &&
       selectedSession.createdVia !== "channel" &&
       !resolveChannelSessionInfo(selectedSession.key).channelSession &&
-      canArchiveSessionRow(
-        selectedSession,
-        resolveUiConfiguredMainKey({
-          agentsList: this.context.agents.state.agentsList,
-          hello: this.context.gateway.snapshot.hello,
-        }),
-      ) &&
+      canArchiveSessionRow(selectedSession, mainKey) &&
       areUiSessionKeysEquivalent(workflowRun.sessionKey, state.sessionKey) &&
       (workflowRun.runId === state.chatRunId ||
         selectedSession.activeRunIds?.includes(workflowRun.runId))
@@ -196,11 +194,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sessionKey: `${currentAgentId ?? ""}\0${state.sessionKey}`,
       session: cachedSession ?? selectedSession,
     });
-    const gatewaySnapshot = this.context.gateway.snapshot;
-    const mainKey = resolveUiConfiguredMainKey({
-      agentsList: this.context.agents.state.agentsList,
-      hello: gatewaySnapshot.hello,
-    });
     const placementComposer = this.placementComposerPresentation(
       selectedSession,
       placementStartup !== null,
@@ -268,24 +261,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         });
     const ownMessages = catalog ? this.history.catalogMessages : state.chatMessages;
     const followed = state.followedTurn;
-    const followedStart = Number(asRecord(followed?.messages[0])?.timestamp ?? 0);
-    const followedAt = ownMessages.findIndex(
-      (message) => Number(asRecord(message)?.timestamp ?? 0) > followedStart,
-    );
     const following =
-      followed?.messages.length &&
+      followed &&
       selectedSession?.movedTurn &&
       selectedSession.parentSessionKey &&
       areUiSessionKeysEquivalent(selectedSession.parentSessionKey, followed.sessionKey)
         ? followed
         : undefined;
-    const messages = following
-      ? ownMessages.toSpliced(
-          followedAt < 0 ? ownMessages.length : followedAt,
-          0,
-          ...following.messages,
-        )
-      : ownMessages;
+    const messages = following ? following.merge(ownMessages) : ownMessages;
     const publicationScope = this.captureConnectionScope();
     const readPublicationRow = () => {
       const row = selectedChatSessionRow(state);

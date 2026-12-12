@@ -30,6 +30,7 @@ import type {
   HeaderMenuAction,
   HeaderSessionOperation,
 } from "./chat-pane-session-menu-contract.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
 import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
@@ -305,7 +306,7 @@ type HeaderSessionMutationAdmission = {
   scope: SidebarSessionMutationScope & { signal: AbortSignal };
   owner: string;
   draftSignal: AbortSignal;
-  isCurrent?: () => boolean;
+  fork?: { state: ChatPageHost; sessionId: ChatPageHost["currentSessionId"]; agentId: string };
 };
 export async function runHeaderSessionMutation(
   owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
@@ -331,9 +332,18 @@ export async function runHeaderSessionMutation(
   const outcomeOwner = admission?.owner ?? owner.headerOutcomeOwner;
   const draftSignal = admission?.draftSignal ?? owner.headerSessionDraftAbortController.signal;
   const capturedRow = admission ? row : { ...row };
+  const fork = admission?.fork;
   const isCurrent = (candidate: SidebarSessionMutationScope) =>
     owner.isHeaderSessionActionCurrent(candidate, outcomeOwner) &&
-    (admission?.isCurrent?.() ?? true);
+    (!fork ||
+      (!candidate.signal?.aborted &&
+        owner.state === fork.state &&
+        fork.state.currentSessionId === fork.sessionId &&
+        areUiSessionKeysEquivalent(fork.state.sessionKey, row.key) &&
+        resolveChatAgentId(fork.state) === fork.agentId));
+  if (fork && !isCurrent(scope)) {
+    return "stale";
+  }
   try {
     const { runHeaderSessionOperation } = await retryControlUiImport(
       () => import("./chat-pane-session-operations.ts"),

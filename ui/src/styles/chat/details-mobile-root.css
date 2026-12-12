@@ -209,14 +209,6 @@
   gap: 4px;
 }
 
-.chat-details-mobile-root .chat-details-subagents__list {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.chat-details-mobile-root .chat-details-subagents__list > [role="listitem"] {
-  min-width: 0;
-}
-
 /* Root rows supplied by native owners share the same mobile list geometry. */
 .chat-details-mobile-root
   :is(

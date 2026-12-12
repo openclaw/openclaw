@@ -119,7 +119,7 @@ export type ChatPageHost = ChatHost &
     observerDigest: SessionObserverDigest | null;
     followedTurn: {
       sessionKey: string;
-      messages: unknown[];
+      merge: (messages: unknown[]) => unknown[];
       runId: string | null;
       toolMessages: Record<string, unknown>[];
     } | null;
