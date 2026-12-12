@@ -53,12 +53,7 @@ export function createLifecycleEventBroadcastHandler(params: {
         : [emittedEvent.sessionKey],
       dropIfSlow: true,
     };
-    // Key-only lifecycle deletes invalidate membership; a later row is not deletion evidence.
-    if (
-      emittedEvent.reason === "delete" ||
-      !routingAgentId ||
-      (!eventAgentId && !compatibilityOwnerAgentId)
-    ) {
+    const broadcastInvalidation = (withoutRow: boolean) =>
       params.broadcastToConnIds(
         "sessions.changed",
         {
@@ -68,9 +63,19 @@ export function createLifecycleEventBroadcastHandler(params: {
           ...(emittedEvent.catalogChanged ? { catalogChanged: true } : {}),
           ts: Date.now(),
         },
-        connIds,
-        broadcastOptions,
+        params.sessionEventSubscribers.getAll(),
+        withoutRow
+          ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
+          : broadcastOptions,
       );
+    // Key-only lifecycle deletes invalidate membership; a later row is not deletion evidence.
+    if (
+      emittedEvent.reason === "delete" ||
+      emittedEvent.reason === "run-settled" ||
+      !routingAgentId ||
+      (!eventAgentId && !compatibilityOwnerAgentId)
+    ) {
+      broadcastInvalidation(emittedEvent.reason === "run-settled");
       return;
     }
     const projection = params.getSessionRowProjection?.();
@@ -169,8 +174,13 @@ export function createLifecycleEventBroadcastHandler(params: {
         );
       });
     // Capture lifecycle edges before queueing; the Gateway drain owns all waiting publications.
-    await runOutsideAsyncWorkScope(() =>
-      projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
-    );
+    try {
+      await runOutsideAsyncWorkScope(() =>
+        projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
+      );
+    } catch (error) {
+      broadcastInvalidation(true);
+      throw error;
+    }
   };
 }
