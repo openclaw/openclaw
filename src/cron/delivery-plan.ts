@@ -26,7 +26,7 @@ export type CronDeliveryPlan = Pick<
   requested: boolean;
 };
 
-function resolveAnnounceChannel(params: {
+export function resolveAnnounceChannel(params: {
   channel?: CronMessageChannel;
   to?: string;
 }): CronMessageChannel {
