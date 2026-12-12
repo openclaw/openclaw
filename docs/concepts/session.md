@@ -282,7 +282,8 @@ Sessions are reused until you reset them manually or opt into an automatic reset
   switches the model, and `/new default` clears a pinned model.
 
 When both daily and idle resets are configured, whichever expires first wins.
-The message that triggers an automatic reset continues in the new conversation.
+The message that triggers an automatic reset continues in the new conversation; voice consults reset the same way.
+Browser Talk consults use the `webchat` key of `session.resetByChannel`; phone, meeting and FaceTime consults run as agent turns and reset like typed messages. In browser Talk the spoken words are saved just before the consult and count as activity, so an expired idle window can look fresh to that consult; the daily reset is unaffected ([#191870](https://github.com/openclaw/openclaw/issues/191870)).
 Heartbeat, cron, exec, and other system-event turns may write session metadata,
 but those writes do not extend daily or idle reset freshness. When a reset
 rolls the session, queued system-event notices for the old session are

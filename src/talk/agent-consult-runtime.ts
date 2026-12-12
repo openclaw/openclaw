@@ -36,6 +36,10 @@ import {
   collectRealtimeVoiceAgentConsultVisibleText,
   type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "./agent-consult-tool.js";
+import {
+  resetConsultSessionBeforeAdmission,
+  type ConsultSessionResetHooks,
+} from "./voice-session-reset.js";
 
 type RealtimeVoiceAgentConsultRuntime = PluginRuntimeCore["agent"];
 
@@ -258,7 +262,7 @@ function assertRealtimeVoiceConsultNotInterrupted(
   }
 }
 
-type ConsultRealtimeVoiceAgentParams = {
+type ConsultRealtimeVoiceAgentParams = ConsultSessionResetHooks & {
   cfg: OpenClawConfig;
   agentRuntime: RealtimeVoiceAgentConsultRuntime;
   logger: Pick<RuntimeLogger, "warn">;
@@ -437,6 +441,8 @@ async function consultRealtimeVoiceAgentInternal(
     storePath,
   };
   await assertConsultModelSelectionUnlocked(modelLockParams);
+  const resetContext = { cwd: cwd ?? workspaceDir, entry: initialSessionEntry, runsAgentTurn };
+  await resetConsultSessionBeforeAdmission({ ...params, ...modelLockParams, ...resetContext });
   const lifecycleAbortController = new AbortController();
   const lifecycleInterruption = new Error(
     "Realtime voice agent consult interrupted by a session lifecycle change.",
@@ -504,6 +510,8 @@ async function consultRealtimeVoiceAgentInternal(
       const sessionEntry = await (async () => {
         const { cfg, sessionKey, spawnedBy, contextMode, agentRuntime, logger } = params;
         const now = Date.now();
+        // Spoken requests are idle-reset activity; the command owner stamps its own turns.
+        const activity = runsAgentTurn ? {} : { lastInteractionAt: now };
         const deliveryFields = resolveDeliverySessionFields(resolvedDeliveryContext);
         const requesterSessionKey = spawnedBy?.trim();
         const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
@@ -555,7 +563,7 @@ async function consultRealtimeVoiceAgentInternal(
             },
             entryPatch: {
               skipExisting: true,
-              skipped: { ...deliveryFields, updatedAt: now },
+              skipped: { ...deliveryFields, updatedAt: now, ...activity },
               forked: { ...deliveryFields, ...spawnLineage, updatedAt: now },
             },
           });
@@ -589,7 +597,7 @@ async function consultRealtimeVoiceAgentInternal(
           },
           prepare: (entry) => {
             if (entry.sessionId?.trim()) {
-              return { ...deliveryFields, updatedAt: now };
+              return { ...deliveryFields, updatedAt: now, ...activity };
             }
             return {
               ...deliveryFields,
@@ -631,6 +639,7 @@ async function consultRealtimeVoiceAgentInternal(
         >
       >;
       try {
+        const transcript = params.getTranscript ? await params.getTranscript() : params.transcript;
         abortSignal.throwIfAborted();
         await assertConsultModelSelectionUnlocked(modelLockParams);
         abortSignal.throwIfAborted();
@@ -640,7 +649,7 @@ async function consultRealtimeVoiceAgentInternal(
           // but tools still see the resolved account, destination and thread.
           runPromise = params.agentRuntime.runCommandFromIngress(
             {
-              message: buildRealtimeVoiceAgentConsultPrompt(params),
+              message: buildRealtimeVoiceAgentConsultPrompt({ ...params, transcript }),
               agentId,
               sessionKey: params.sessionKey,
               messageProvider: toolAuthorityOverlay.messageProvider,
@@ -706,7 +715,7 @@ async function consultRealtimeVoiceAgentInternal(
             workspaceDir,
             cwd,
             config: params.cfg,
-            prompt: buildRealtimeVoiceAgentConsultPrompt(params),
+            prompt: buildRealtimeVoiceAgentConsultPrompt({ ...params, transcript }),
             provider: params.provider,
             model: params.model,
             thinkLevel: params.thinkLevel ?? "high",
