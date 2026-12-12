@@ -1,9 +1,11 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 // @vitest-environment node
 import type { SessionsDeleteResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import { sessionRpcHarness, sessionRow, patchReceipt } from "./session-rpc.test-support.ts";
@@ -64,6 +66,103 @@ function archiveRows(
     { archived: true },
   );
 }
+
+it.each(["none", "refused", "read"] as const)(
+  "previews a held category batch and retains the correct placement (later move=%s)",
+  async (laterMove) => {
+    const rows = ["first", "second", "neighbor"].map((id) =>
+      sessionRow(`dashboard:${id}`, {
+        category: "Planning",
+        updatedAt: 1,
+        archived: false,
+        agentId: "main",
+      }),
+    );
+    const [first, second] = rows;
+    const receipt = {
+      outcomes: [
+        { ok: true, key: first!.key, agentId: "main" },
+        {
+          ok: false,
+          key: second!.key,
+          agentId: "main",
+          error: { code: "INVALID_REQUEST", message: "Refused" },
+        },
+      ],
+    };
+    const reply = createDeferred<typeof receipt>();
+    const later = createDeferred<never>();
+    let rejectRefresh = false;
+    let readLaterMove = false;
+    const { request, sessions } = sessionRpcHarness(
+      {
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.list": () => {
+          if (rejectRefresh) {
+            throw new Error("Could not read sessions");
+          }
+          return readLaterMove
+            ? sessionsResult(
+                [{ ...first!, category: undefined, updatedAt: 3 }, second!, rows[2]!],
+                3,
+              )
+            : sessionsResult(rows, 1);
+        },
+        "sessions.patchMany": () => reply.promise,
+        "sessions.patch": () => later.promise,
+      },
+      createTestGatewayClient,
+    );
+    const query = { agentId: "main", source: "sidebar", rowMode: "sidebar", limit: 50 } as const;
+    const list = sessions.observeList(query, () => {});
+    onTestFinished(list.dispose);
+    await sessions.refreshList(query);
+    const targets = rows.slice(0, 2).map(({ key, sessionId }) => ({
+      key,
+      agentId: "main",
+      expectedSessionId: sessionId,
+    }));
+    const patch = { category: "Launch review" };
+    const categories = () =>
+      sessions.listSnapshot(query).result?.sessions.map((row) => row.category);
+    expect(categories()).toEqual(["Planning", "Planning", "Planning"]);
+    const operation = sessions.patchMany(targets, patch, true);
+    let next: ReturnType<typeof sessions.patch> | undefined;
+    try {
+      await waitForFast(() =>
+        expect(request.mock.calls.some(([method]) => method === "sessions.patchMany")).toBe(true),
+      );
+      expect(categories()).toEqual(["Launch review", "Launch review", "Planning"]);
+      if (laterMove === "refused") {
+        next = sessions.patch(
+          first!.key,
+          { category: "Next" },
+          { ...targets[0], deferListRefresh: true },
+        );
+        expect(categories()).toEqual(["Next", "Launch review", "Planning"]);
+      } else if (laterMove === "read") {
+        readLaterMove = true;
+        await sessions.refreshList({ ...query, force: true });
+      }
+    } finally {
+      reply.resolve(receipt);
+      await operation;
+    }
+    if (next) {
+      const rejected = expect(next).rejects.toThrow("Later move refused");
+      expect(categories()).toEqual(["Next", "Planning", "Planning"]);
+      later.reject(
+        new GatewayRequestError({ code: "INVALID_REQUEST", message: "Later move refused" }),
+      );
+      await rejected;
+    }
+    const settled = [laterMove === "read" ? undefined : "Launch review", "Planning", "Planning"];
+    expect(categories()).toEqual(settled);
+    rejectRefresh = true;
+    await sessions.reconcileMutation("main");
+    expect(categories()).toEqual(settled);
+  },
+);
 
 it.each(["none", "before acknowledgement"] as const)(
   "settles only accepted archives after an intervening read: %s",

@@ -98,6 +98,7 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
   getSessionNavigationState(): { selectedAgentId: string };
   selectedVisibleSessions(): SidebarRecentSession[];
+  canPreviewBatchGroupMove(category: string, rows: readonly SidebarRecentSession[]): boolean;
   switchChipAgent(
     agentId: string,
     resolveKey: typeof import("./sidebar-agent-menu-session-key.ts").resolveAgentMenuSessionKey,

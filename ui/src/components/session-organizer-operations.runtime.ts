@@ -241,6 +241,7 @@ async function moveSessionRowsToCategory(
   rows: readonly SidebarRecentSession[],
   category: string | null,
   scope: SidebarSessionMutationScope,
+  previewCategory = false,
 ): Promise<SessionActionRow[] | null> {
   const successful: SessionActionRow[] = [];
   // Keep caller order and batch together only rows needing the same placement.
@@ -250,16 +251,18 @@ async function moveSessionRowsToCategory(
     while (end < rows.length && needsGroupPromotion(rows[end]!) === promote) {
       end += 1;
     }
+    const previewPlacement = previewCategory && !promote;
     const result = await patchSessionRows(
       deps,
       rows.slice(start, end),
       { category, ...(promote ? { sidebarRoot: true } : {}) },
       scope,
+      { previewCategory: previewPlacement },
     );
     if (!result) {
       return null;
     }
-    if (category !== null) {
+    if (category !== null && !previewPlacement) {
       for (const row of result) {
         deps.pruneSidebarSessionEntry(row.key);
       }
@@ -276,6 +279,7 @@ export async function runBatchSessionAction(
   rows: SidebarRecentSession[],
   allUnread: boolean,
   scope: SidebarSessionMutationScope,
+  previewCategory = false,
 ): Promise<void> {
   switch (action.kind) {
     case "toggle-unread":
@@ -292,11 +296,11 @@ export async function runBatchSessionAction(
       for (const row of rows) {
         if ((row.category ?? null) !== action.category || needsGroupPromotion(row)) {
           toMove.push(row);
-        } else if (action.category !== null) {
+        } else if (action.category !== null && !previewCategory) {
           deps.pruneSidebarSessionEntry(row.key);
         }
       }
-      await moveSessionRowsToCategory(deps, toMove, action.category, scope);
+      await moveSessionRowsToCategory(deps, toMove, action.category, scope, previewCategory);
       break;
     }
     case "toggle-archived":

@@ -132,6 +132,7 @@ export async function patchSessionRows(
   options: {
     deferListRefresh?: boolean;
     sessionScope?: boolean;
+    previewCategory?: boolean;
   } = {},
 ): Promise<SessionActionRow[] | null> {
   if (typeof patch.archived === "boolean" && rows.some((row) => !row.sessionId?.trim())) {
@@ -220,7 +221,10 @@ export async function patchSessionRows(
       break;
     }
     try {
-      const result = await scope.sessions.patchMany(params.targets, params.patch);
+      const result =
+        options.previewCategory && rows.length <= SESSIONS_PATCH_MANY_MAX_TARGETS
+          ? await scope.sessions.patchMany(params.targets, params.patch, true)
+          : await scope.sessions.patchMany(params.targets, params.patch);
       if (!result || !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
         return null;
       }

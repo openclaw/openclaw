@@ -28,7 +28,9 @@ import { registerSessionMutationOperations } from "./session-mutation-operations
 import type { SessionMutationsHost } from "./session-mutations-host.ts";
 import { projectSessionPatchRowFields } from "./session-patch-row-facts.ts";
 import {
+  type createOptimisticRowField,
   type PendingRowTarget,
+  pendingRowIdentity,
   type SessionPinFields,
   resolvePendingConversation,
 } from "./session-pending-rows.ts";
@@ -434,9 +436,80 @@ export async function patchSessionBatch(
   snapshot: ReturnType<SessionMutationsHost["snapshot"]>,
   targets: SessionsPatchManyParams["targets"],
   patchParams: SessionsPatchManyParams["patch"],
+  categories?: ReturnType<typeof createOptimisticRowField<"category">>,
 ): Promise<SessionsPatchManyResult | null> {
   if (!host.connection.isCurrent(scope)) {
     return null;
+  }
+  const category = patchParams.category;
+  if (
+    categories &&
+    category &&
+    targets.length > 1 &&
+    Object.keys(patchParams).length === 1 &&
+    snapshot.phase === "connected" &&
+    !snapshot.deferredIntentCount &&
+    !snapshot.deferredIntentDraining
+  ) {
+    const readRow = (target: PendingRowTarget) =>
+      host.findRow(
+        (row, agentId) =>
+          row.sessionId === target.sessionId &&
+          pendingRowIdentity(snapshot, row, agentId) === target.identity,
+      );
+    const claims = targets.map((target) => {
+      const identity = resolvePendingConversation(snapshot, target.key, target.agentId);
+      const sessionId = target.expectedSessionId?.trim();
+      if (!identity || !sessionId) {
+        return null;
+      }
+      const row = { ...identity, sessionId };
+      const held = readRow(row);
+      if (!held) {
+        return null;
+      }
+      const confirm = host.capturePatchFields(row);
+      const token = categories.prepare(() => category)(row);
+      return token ? { row, confirm, token, updatedAt: held.updatedAt } : null;
+    });
+    let result: SessionsPatchManyResult;
+    try {
+      result = await requestSessionPatchMany(scope.client, { targets, patch: patchParams });
+    } catch (error) {
+      const current = host.connection.isCurrent(scope);
+      for (const claim of claims) {
+        if (claim) {
+          categories.settle(claim.row, claim.token, false, current);
+        }
+      }
+      if (current && !isRejectedSessionMutation(error)) {
+        for (const agentId of new Set(targets.map((target) => target.agentId))) {
+          void host.reconcileMutation(agentId).catch(() => undefined);
+        }
+        throw new Error(t("connection.sessionMoveUncertain", { error: formatUiError(error) }), {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    const current = host.connection.isCurrent(scope);
+    const readCutoff = host.readRevision();
+    claims.forEach((claim, index) => {
+      if (!claim || !categories.read(claim.row.identity)) {
+        return;
+      }
+      const outcome = result.outcomes[index];
+      const target = targets[index];
+      const accepted =
+        outcome?.ok === true && outcome.key === target?.key && outcome.agentId === target.agentId;
+      const held = current && accepted ? readRow(claim.row) : undefined;
+      const confirm = held && held.updatedAt === claim.updatedAt;
+      if (confirm) {
+        claim.confirm({ ...claim.row, updatedAt: null, readCutoff, fields: { category } });
+      }
+      categories.settle(claim.row, claim.token, Boolean(confirm), current);
+    });
+    return result;
   }
   const { archived, pinned } = patchParams;
   // Batch outcomes confirm pin intent without returning the Gateway's pin timestamp.
