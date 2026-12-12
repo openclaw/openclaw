@@ -34,13 +34,24 @@ export const twitchOutbound = {
     const trimmed = to?.trim() ?? "";
     const allowListRaw = normalizeStringEntries(allowFrom ?? []);
     const hasWildcard = allowListRaw.includes("*");
-    const allowList = allowListRaw
-      .filter((entry: string) => entry !== "*")
+    const configured = allowListRaw.filter(
+      (entry: string) => entry !== "*" && !/^\d+$/.test(entry),
+    );
+    const allowList = configured
       .map((entry: string) => normalizeTwitchMessagingTarget(entry))
       .filter((entry): entry is string => entry.length > 0);
 
     const normalizedTo = normalizeTwitchMessagingTarget(trimmed);
     const restricted = mode === "implicit" || mode === "heartbeat";
+    // Direct-message entries normalize away. An empty result is not an open list.
+    if (restricted && !hasWildcard && configured.length > 0 && allowList.length === 0) {
+      return {
+        ok: false,
+        error: new Error(
+          "Direct-message addresses are unsupported in Twitch allowFrom. Use Twitch user IDs.",
+        ),
+      };
+    }
     if (
       normalizedTo &&
       (!restricted || hasWildcard || allowList.length === 0 || allowList.includes(normalizedTo))

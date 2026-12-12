@@ -128,6 +128,8 @@ export const twitchConfigAdapter = {
   listAccountIds,
   resolveAccount: resolveTwitchAccount,
   defaultAccountId: resolveDefaultTwitchAccountId,
+  resolveAllowFrom: ({ cfg, accountId }: { cfg: OpenClawConfig; accountId?: string | null }) =>
+    resolveTwitchAccount(cfg, accountId).allowFrom,
   resolveDefaultTo: ({ cfg, accountId }: { cfg: OpenClawConfig; accountId?: string | null }) =>
     resolveTwitchAccountContext(cfg, accountId).account?.channel,
   isConfigured: (account: ResolvedTwitchAccount, cfg: OpenClawConfig) =>

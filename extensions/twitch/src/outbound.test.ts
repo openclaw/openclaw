@@ -80,6 +80,36 @@ describe("outbound", () => {
       twitchOutbound.resolveTarget!({ to, mode: "implicit", allowFrom: ["#primary"] }),
     ).toMatchObject({ ok: false, error: expect.any(Error) });
   });
+  it.each(["implicit", "heartbeat"] as const)(
+    "keeps %s delivery when allowFrom is only a documented user id",
+    (mode) => {
+      expect(
+        twitchOutbound.resolveTarget!({
+          to: "#home",
+          mode,
+          allowFrom: ["123456789"],
+        }),
+      ).toEqual({ ok: true, to: "home" });
+    },
+  );
+  it.each(["implicit", "heartbeat"] as const)(
+    "denies %s delivery when allowFrom has only direct-message entries",
+    (mode) => {
+      expect(
+        twitchOutbound.resolveTarget!({
+          to: "#anychannel",
+          mode,
+          allowFrom: ["user:alice", "dm:bob"],
+        }),
+      ).toEqual({
+        ok: false,
+        error: expect.objectContaining({
+          message:
+            "Direct-message addresses are unsupported in Twitch allowFrom. Use Twitch user IDs.",
+        }),
+      });
+    },
+  );
   it.each(
     ["", "TwItCh:", "TwItCh-ChAt:"].flatMap((provider) =>
       ["", "ChAnNeL:", "GrOuP:", "CoNvErSaTiOn:", "RoOm:"].flatMap((kind) =>
