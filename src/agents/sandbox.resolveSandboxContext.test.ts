@@ -144,6 +144,24 @@ afterAll(async () => {
 });
 
 describe("resolveSandboxContext", () => {
+  it("uses the run’s Knowledge config when seeding an empty sandbox", async () => {
+    const workspaceDir = await createSandboxFixtureDir("knowledge-seed");
+    const config = sandboxConfig("docker", {
+      workspaceAccess: "none",
+      workspaceRoot: path.join(workspaceDir, "sandboxes"),
+    });
+    config.plugins = { slots: { memory: "knowledge" } };
+    const workspace = await ensureSandboxWorkspaceForSession({
+      config,
+      workspaceDir,
+      sessionKey: "agent:main:knowledge-seed",
+    });
+    expect(workspace).not.toBeNull();
+    const instructions = await fs.readFile(path.join(workspace!.workspaceDir, "AGENTS.md"), "utf8");
+    expect(instructions).toContain("## Red Lines");
+    expect(instructions).not.toContain("Read a memory file before you edit it");
+  });
+
   it.each(["rw", "none"] as const)(
     "protects initially absent skill roots in a %s workspace",
     async (workspaceAccess) => {

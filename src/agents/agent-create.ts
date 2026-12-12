@@ -570,6 +570,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           beforePersistentApply();
           const workspace = await ensureAgentWorkspace({
             dir: workspaceDir,
+            config: nextConfig,
             guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             ensureBootstrapFiles: !skipBootstrap && !params.deferInitialization,
             purpose: params.purpose,

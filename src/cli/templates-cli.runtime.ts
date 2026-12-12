@@ -491,10 +491,7 @@ async function runTemplatesAddFromSource(
         );
         if (applied.agentRetained && applied.status !== "complete") {
           // Offline Add has no resume, so the package BOOTSTRAP.md stays held.
-          await seedDeferredWorkspaceDefaults(
-            plan.agent.workspace,
-            getRuntimeConfig().agents?.defaults,
-          );
+          await seedDeferredWorkspaceDefaults(plan.agent.workspace, getRuntimeConfig());
         }
         return applied;
       },

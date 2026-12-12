@@ -68,13 +68,7 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
-    await ensureSandboxWorkspace(
-      sandboxWorkspaceDir,
-      agentWorkspaceDir,
-      params.config?.agents?.defaults?.skipBootstrap,
-      params.config?.agents?.defaults?.skipOptionalBootstrapFiles,
-      guard,
-    );
+    await ensureSandboxWorkspace(sandboxWorkspaceDir, agentWorkspaceDir, params.config, guard);
   } else {
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);
   }

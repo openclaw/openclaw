@@ -5,7 +5,9 @@ import { StringDecoder } from "node:string_decoder";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import { normalizeSlotValue } from "../plugins/slots.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import {
   DEFAULT_AGENTS_FILENAME,
@@ -82,9 +84,19 @@ export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string
   });
 }
 
+function hasFileMemoryInstructions(name: string): boolean {
+  return name === DEFAULT_AGENTS_FILENAME || name === DEFAULT_USER_FILENAME;
+}
+
 export async function isGeneratedTemplateHash(fileName: string, hash: string): Promise<boolean> {
   try {
     if (hash === sha256Hex(await loadWorkspaceTemplate(fileName))) {
+      return true;
+    }
+    if (
+      hasFileMemoryInstructions(fileName) &&
+      hash === sha256Hex(renderWorkspaceMemorySection(await readWorkspaceTemplate(fileName), false))
+    ) {
       return true;
     }
   } catch (error) {
@@ -113,7 +125,7 @@ export async function fileDiffersFromTemplate(
   }
 }
 
-export function loadWorkspaceTemplate(name: string): Promise<string> {
+function readWorkspaceTemplate(name: string): Promise<string> {
   return getOrCreatePromise(
     workspaceTemplateCache,
     name,
@@ -138,4 +150,31 @@ export function loadWorkspaceTemplate(name: string): Promise<string> {
     },
     { cacheRejections: false },
   );
+}
+
+function renderWorkspaceMemorySection(template: string, fileMemory: boolean): string {
+  return template.replace(
+    /<!-- workspace-file-memory -->(?:\r?\n){0,2}([\s\S]*?)<!-- \/workspace-file-memory -->(?:\r?\n){0,2}/u,
+    (_section, instructions: string) => (fileMemory ? instructions : ""),
+  );
+}
+
+export async function loadWorkspaceTemplate(
+  name: string,
+  config?: OpenClawConfig,
+): Promise<string> {
+  const template = await readWorkspaceTemplate(name);
+  if (!hasFileMemoryInstructions(name)) {
+    return template;
+  }
+  if (normalizeSlotValue(config?.plugins?.slots?.memory) !== "knowledge") {
+    return renderWorkspaceMemorySection(template, true);
+  }
+  const { resolveEffectivePluginActivationState } = await import("../plugins/config-state.js");
+  const knowledge = resolveEffectivePluginActivationState({
+    id: "knowledge",
+    origin: "bundled",
+    rootConfig: config,
+  });
+  return renderWorkspaceMemorySection(template, !knowledge.enabled);
 }

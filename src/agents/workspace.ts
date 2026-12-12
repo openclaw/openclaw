@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Minimatch } from "minimatch";
 import type { ChatType } from "../channels/chat-type.js";
-import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { retainMutationAuthority } from "../infra/mutation-authority.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -419,6 +419,7 @@ export async function isWorkspaceBootstrapPending(dir: string): Promise<boolean>
 type EnsureAgentWorkspaceParams = {
   dir?: string;
   ensureBootstrapFiles?: boolean;
+  config?: OpenClawConfig;
   /** Approved custom-agent instructions; never replaces an existing AGENTS.md. */
   purpose?: string;
   /** Creation-time role content; existing workspace files are still preserved. */
@@ -483,12 +484,12 @@ export async function ensureAgentWorkspace(
 export async function ensureSandboxWorkspace(
   workspaceDir: string,
   seedFrom?: string,
-  skipBootstrap?: boolean,
-  skipOptionalBootstrapFiles?: OptionalBootstrapFileName[],
+  config?: OpenClawConfig,
   guard?: WorkspaceStateGuard,
 ): Promise<void> {
   const dir = resolveUserPath(workspaceDir);
   const seed = seedFrom ? resolveUserPath(seedFrom) : undefined;
+  const { skipBootstrap, skipOptionalBootstrapFiles } = config?.agents?.defaults ?? {};
   const skipOptional = skipOptionalBootstrapFiles && [...skipOptionalBootstrapFiles];
   const capturedGuard = captureWorkspacePreparationGuard(guard);
   const beforeMutation = createWorkspaceFileMutationGuard({
@@ -508,6 +509,7 @@ export async function ensureSandboxWorkspace(
     );
     await ensureAgentWorkspaceOwned({
       dir,
+      config,
       ensureBootstrapFiles: !skipBootstrap,
       skipOptionalBootstrapFiles: skipOptional,
       guard: preparationGuard,
@@ -539,6 +541,21 @@ async function ensureAgentWorkspaceOwned(
     await validateWorkspaceFilesystemEvidence(expiryEvidence);
     assertHost?.();
   };
+  let config = params.config;
+  const loadMemoryTemplate = async (
+    name: typeof DEFAULT_AGENTS_FILENAME | typeof DEFAULT_USER_FILENAME,
+  ) => {
+    if (!config) {
+      const { getRuntimeConfigSnapshot, readBestEffortConfig } =
+        await import("../config/config.js");
+      config =
+        getRuntimeConfigSnapshot() ??
+        (await readBestEffortConfig({ observe: false, skipPluginValidation: true }));
+    }
+    return loadWorkspaceTemplate(name, config);
+  };
+  const loadAgentsTemplate = async () =>
+    params.templates?.[DEFAULT_AGENTS_FILENAME] ?? loadMemoryTemplate(DEFAULT_AGENTS_FILENAME);
   const purpose = params?.purpose?.trim();
   if (purpose && (params?.templates || getAgentWorkspaceAccess(dir))) {
     throw new WorkspaceBootstrapSeedConflictError(
@@ -605,7 +622,7 @@ async function ensureAgentWorkspaceOwned(
     if (purpose) {
       await publishAgentInstructions(
         path.join(dir, DEFAULT_AGENTS_FILENAME),
-        () => loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME),
+        loadAgentsTemplate,
         purpose,
         guard,
       );
@@ -680,14 +697,12 @@ async function ensureAgentWorkspaceOwned(
     await clearExpiredState();
   }
 
-  const loadAgentsTemplate = async () =>
-    params?.templates?.[DEFAULT_AGENTS_FILENAME] ?? loadWorkspaceTemplate(DEFAULT_AGENTS_FILENAME);
   const loadSoulTemplate = async () =>
     params?.templates?.[DEFAULT_SOUL_FILENAME] ?? loadWorkspaceTemplate(DEFAULT_SOUL_FILENAME);
   const loadIdentityTemplate = async () =>
     params?.templates?.[DEFAULT_IDENTITY_FILENAME] ??
     loadWorkspaceTemplate(DEFAULT_IDENTITY_FILENAME);
-  const loadUserTemplate = () => loadWorkspaceTemplate(DEFAULT_USER_FILENAME);
+  const loadUserTemplate = () => loadMemoryTemplate(DEFAULT_USER_FILENAME);
   // Filesystem checks above are async. Another process may have
   // completed setup while they ran, so optional-file policy needs fresh state.
   initialState = await readCanonicalWorkspaceStateSnapshot(dir, undefined, guard);

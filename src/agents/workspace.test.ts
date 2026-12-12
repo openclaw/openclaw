@@ -13,6 +13,7 @@ import {
   withTestTimeout,
 } from "../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../test/helpers/workspace-filesystem-block.js";
+import { prepareReplyWorkspace } from "../auto-reply/reply/reply-workspace.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -239,6 +240,35 @@ it("refuses to re-seed a future-attested workspace after only generated remnants
   await replaceWorkspace({ [AGENTS]: generatedAgents });
   await expectWorkspaceVanished(ensureWorkspace());
   await expectPathMissing(workspacePath(BOOTSTRAP));
+});
+
+it("seeds Knowledge workspaces without the file-memory instructions", async () => {
+  const knowledge = { plugins: { slots: { memory: " knowledge " } } };
+  await prepareReplyWorkspace({
+    dir: tempDir,
+    ensureBootstrapFiles: true,
+    useFastTestBootstrap: false,
+    provisioningInput: { cfg: knowledge, agentId: "ember", workspaceDir: tempDir },
+  });
+  const instructions = await readWorkspaceFile(AGENTS);
+  expect(instructions).toContain("## Red Lines");
+  expect(instructions).toContain("## Tools");
+  expect(instructions).not.toMatch(/workspace-file-memory|## Memory|MEMORY\.md/);
+  const preferences = await readWorkspaceFile(USER);
+  expect(preferences).toContain("replace a changed one in place");
+  expect(preferences).not.toContain("memory/");
+  const fileWorkspace = workspacePath("file-memory");
+  await ensureWorkspace(true, {
+    dir: fileWorkspace,
+    config: { plugins: { ...knowledge.plugins, entries: { knowledge: { enabled: false } } } },
+  });
+  const existing = await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8");
+  expect(existing).toContain("Read a memory file before you edit it");
+  expect(await fs.readFile(path.join(fileWorkspace, USER), "utf8")).toContain(
+    "keep history in `memory/`",
+  );
+  await ensureWorkspace(true, { dir: fileWorkspace, config: knowledge });
+  expect(await fs.readFile(path.join(fileWorkspace, AGENTS), "utf8")).toBe(existing);
 });
 
 it("accepts attested historical AGENTS.md while ignoring retired generated hashes", async () => {

@@ -16,14 +16,15 @@ OpenClaw agents use a workspace directory. Default: `~/.openclaw/workspace` (con
 mkdir -p ~/.openclaw/workspace
 ```
 
-2. Copy the default workspace templates into it:
+2. Copy the default persona into it:
 
 ```bash
-cp docs/reference/templates/AGENTS.md ~/.openclaw/workspace/AGENTS.md
 cp docs/reference/templates/SOUL.md ~/.openclaw/workspace/SOUL.md
 ```
 
-3. Optional: use this file's personal-assistant skill roster instead of the generic template:
+OpenClaw creates `AGENTS.md` with the instructions for your memory provider when it initializes the workspace. If you use file-based memory and want to create the file manually, copy `docs/reference/templates/AGENTS.md` into the workspace. When switching an existing workspace to file-based memory, review the template’s **Memory** section and copy the instructions you want into your own `AGENTS.md`.
+
+3. If you use file-based memory, you can use this personal-assistant skill roster in place of the generic template.
 
 ```bash
 cp docs/reference/AGENTS.default.md ~/.openclaw/workspace/AGENTS.md

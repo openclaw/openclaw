@@ -43,7 +43,8 @@ async function workspaceFixture(files: Record<string, string> = {}) {
     sandbox,
     read,
     agentsPath: path.join(sandbox, DEFAULT_AGENTS_FILENAME),
-    prepare: () => ensureSandboxWorkspace(sandbox, seed, true),
+    prepare: () =>
+      ensureSandboxWorkspace(sandbox, seed, { agents: { defaults: { skipBootstrap: true } } }),
     expectMissing: () => expect(read()).rejects.toThrow("no such file"),
   };
 }
@@ -83,7 +84,12 @@ describe("ensureSandboxWorkspace", () => {
           } else {
             void filesystemBlock.arm(sandbox, 1).then(() => entered.resolve());
           }
-          preparation = ensureSandboxWorkspace(sandbox, seed, true, undefined, guard);
+          preparation = ensureSandboxWorkspace(
+            sandbox,
+            seed,
+            { agents: { defaults: { skipBootstrap: true } } },
+            guard,
+          );
           void preparation.catch(() => undefined);
           if (phase === "queued") {
             guard.assertHost = replacementGuard;
@@ -180,9 +186,9 @@ describe("ensureSandboxWorkspace", () => {
         return result;
       });
 
-    await expect(ensureSandboxWorkspace(alias, seed, true)).rejects.toBeInstanceOf(
-      WorkspaceAliasRepointedError,
-    );
+    await expect(
+      ensureSandboxWorkspace(alias, seed, { agents: { defaults: { skipBootstrap: true } } }),
+    ).rejects.toBeInstanceOf(WorkspaceAliasRepointedError);
     expect(await fs.readFile(path.join(original, DEFAULT_AGENTS_FILENAME), "utf8")).toBe(content);
     expect(await fs.readdir(replacement)).toEqual([]);
   });

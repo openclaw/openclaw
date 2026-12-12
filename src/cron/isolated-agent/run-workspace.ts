@@ -75,6 +75,7 @@ export async function prepareCronSessionWorkspace(params: {
     });
     assertCurrent();
     await ensureAgentWorkspace({
+      config: params.cfg,
       dir: params.defaultWorkspaceDir,
       ensureBootstrapFiles: !params.agentCfg.skipBootstrap && !params.isFastTestEnv,
       skipOptionalBootstrapFiles: params.agentCfg.skipOptionalBootstrapFiles,
